@@ -2,8 +2,7 @@ pub fn deployment_url(origin: &str, hostname: &str) -> String {
     let scheme = origin.split("://").next().unwrap_or("http");
     let port = origin
         .split("://")
-        .nth(1)
-        .and_then(|rest| rest.rsplit_once(':').map(|(_, port)| port));
+.nth(1).and_then(|rest| rest.rsplit_once(':').map(|(_, port)| port));
     format!(
         "{scheme}://{hostname}{}",
         port.map(|value| format!(":{value}")).unwrap_or_default()
@@ -26,10 +25,7 @@ pub fn safe_slug(value: &str) -> String {
 }
 pub fn content_type(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default();
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
     match extension.as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",

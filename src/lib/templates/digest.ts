@@ -35,11 +35,7 @@ const actions = {
         to: { column: "user_id" },
         changes: ["body"],
         subject: "Your log: {changes.count} entries",
-        body: "What you wrote before {kernel.now}:\n{changes}",
-      },
-    },
-  },
-};
+        body: "What you wrote before {kernel.now}:\n{changes}" } } } };
 
 const html = templatePage({
   title: "What happened",
@@ -82,6 +78,4 @@ ${templateSession}
 });`);
 
 export const digestTemplate: TemplateSource = {
-  ...templateCatalog.digest,
-  files: templateFiles(html, script, schema, actions),
-};
+...templateCatalog.digest, files: templateFiles(html, script, schema, actions) };

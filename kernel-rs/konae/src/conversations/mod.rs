@@ -173,8 +173,7 @@ pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS conversation_tombstones(
           owner TEXT NOT NULL, project TEXT NOT NULL, conversation TEXT NOT NULL,
           deleted_at INTEGER NOT NULL, PRIMARY KEY(owner,project,conversation));"
-    )
-    ?;
+) ?;
     kernel::ensure_table_columns(db, "conversations", &[
         ("project_epoch", "INTEGER NOT NULL DEFAULT 1"),
         ("byte_size", "INTEGER NOT NULL DEFAULT 0"),
@@ -205,45 +204,29 @@ impl FromRequestParts<Konae> for OwnerProject {
         }
 
         let AxumPath(ProjectPath { project }) = AxumPath::from_request_parts(parts, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
+.await.map_err(IntoResponse::into_response)?;
         let headers = &parts.headers;
         if !kernel::same_origin(headers)
             || !kernel::runtime::valid_host(&state.kernel, headers)
             || super::security::from_app_origin(state, headers).await
             || !super::owners::oauth::valid_owner_host(state, headers).await
         {
-            return Err(fail(
-                StatusCode::FORBIDDEN,
-                "Cross-origin or app-origin conversation request rejected.",
-            ));
+            return Err(fail(StatusCode::FORBIDDEN, "Cross-origin or app-origin conversation request rejected."));
         }
         if headers.get(header::AUTHORIZATION).is_some() {
-            return Err(fail(
-                StatusCode::FORBIDDEN,
-                "Conversation history requires an owner browser session.",
-            ));
+            return Err(fail(StatusCode::FORBIDDEN, "Conversation history requires an owner browser session."));
         }
         let Ok(auth) = super::mcp::authenticate_owner(state, headers) else {
-            return Err(fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Owner identity is unavailable.",
-            ));
+            return Err(fail(StatusCode::SERVICE_UNAVAILABLE, "Owner identity is unavailable."));
         };
         let Some(owner) = auth.filter(|owner| owner.session) else {
-            return Err(fail(
-                StatusCode::UNAUTHORIZED,
-                "An owner browser session is required.",
-            ));
+            return Err(fail(StatusCode::UNAUTHORIZED, "An owner browser session is required."));
         };
         if headers
             .get("x-konae-owner-id")
             .is_some_and(|expected| expected.as_bytes() != owner.id.as_bytes())
         {
-            return Err(fail(
-                StatusCode::CONFLICT,
-                "The signed-in owner changed. Reload before continuing.",
-            ));
+            return Err(fail(StatusCode::CONFLICT, "The signed-in owner changed. Reload before continuing."));
         }
         let db = crate::database::store(state).map_err(internal)?;
         schema(&db).map_err(internal)?;
@@ -252,13 +235,9 @@ impl FromRequestParts<Konae> for OwnerProject {
                 "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND owner=?2)",
                 params![project, owner.id],
                 |r| r.get(0),
-            )
-            .map_err(internal)?;
+).map_err(internal)?;
         if !exists {
-            return Err(fail(
-                StatusCode::NOT_FOUND,
-                "Project is not available to this owner.",
-            ));
+            return Err(fail(StatusCode::NOT_FOUND, "Project is not available to this owner."));
         }
         Ok(Self { owner: owner.id, db })
     }
@@ -340,18 +319,10 @@ async fn list(
     request: Request,
 ) -> Result<Response, Response> {
     let page = Query::<Page>::try_from_uri(request.uri())
-        .map(|q| q.0)
-        .unwrap_or(Page {
-            before: None,
-            before_id: None,
-            limit: None,
-        });
+.map(|q| q.0).unwrap_or(Page { before: None, before_id: None, limit: None, });
     let limit = page.limit.unwrap_or(50);
     if !(1..=50).contains(&limit) {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "Conversation page limit must be between 1 and 50.",
-        ));
+        return Err(fail(StatusCode::BAD_REQUEST, "Conversation page limit must be between 1 and 50."));
     }
     let before = page.before.unwrap_or(MAX_SAFE_INTEGER);
     let items = query_rows(&db,
@@ -360,10 +331,7 @@ async fn list(
         conversation_json,
     ).map_err(internal)?;
     let next = if items.len() == limit {
-        items.last().map(|item| json!({"before":item["updatedAt"],"beforeId":item["id"]}))
-    } else {
-        None
-    };
+        items.last().map(|item| json!({"before":item["updatedAt"],"beforeId":item["id"]})) } else { None };
     Ok(json_response(json!({"items":items,"nextCursor":next})))
 }
 
@@ -391,10 +359,7 @@ async fn create(
         || input.pi_version.len() > 64
         || input.registry_version.len() > 128
     {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "Conversation ID or version fields are invalid.",
-        ));
+        return Err(fail(StatusCode::BAD_REQUEST, "Conversation ID or version fields are invalid."));
     }
     let now = now_ms();
     let tx = begin_write(&mut db)?;
@@ -408,10 +373,7 @@ async fn create(
     }
     let inserted = tx.execute("INSERT OR IGNORE INTO conversations(id,owner,project,project_epoch,format_version,pi_version,registry_version,title,created_at,updated_at,byte_size) SELECT ?1,?2,?3,(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3),?4,?5,?6,?7,?8,?8,?9 WHERE EXISTS(SELECT 1 FROM projects WHERE id=?3 AND owner=?2) AND NOT EXISTS(SELECT 1 FROM conversation_tombstones WHERE owner=?2 AND project=?3 AND conversation=?1)",params![input.id,owner,project,input.format_version,input.pi_version,input.registry_version,input.title.unwrap_or_default(),now,bytes.len() as i64]).map_err(internal)?;
     if inserted != 1 {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "Conversation ID already exists or is tombstoned.",
-        ));
+        return Err(fail(StatusCode::CONFLICT, "Conversation ID already exists or is tombstoned."));
     }
     tx.commit().map_err(internal)?;
     Ok(json_response(
@@ -463,10 +425,7 @@ async fn claim(
         params![owner, project], |r| Ok((r.get(0)?, r.get(1)?)),
     ).optional().unwrap_or(None);
     if lease.is_some_and(|(_, expires)| expires > now) {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "Another executor still holds this project's live lease.",
-        ));
+        return Err(fail(StatusCode::CONFLICT, "Another executor still holds this project's live lease."));
     }
     let project_generation = project_generation(&tx, &owner, &project).unwrap_or(0);
     if project_generation != input.expected_generation {
@@ -483,10 +442,7 @@ async fn claim(
         .checked_add(1)
         .filter(|v| *v <= MAX_SAFE_INTEGER)
     else {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "Conversation generation namespace exhausted.",
-        ));
+        return Err(fail(StatusCode::CONFLICT, "Conversation generation namespace exhausted."));
     };
     let expires = now.saturating_add(60_000);
     tx.execute("INSERT INTO conversation_project_generations(owner,project,generation) VALUES(?1,?2,?3) ON CONFLICT(owner,project) DO UPDATE SET generation=excluded.generation",params![owner,project,next]).map_err(internal)?;
@@ -578,10 +534,7 @@ async fn request_stop(
     let tx = begin_write(&mut db)?;
     let live:Option<(String,i64)>=tx.query_row("SELECT executor_id,generation FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND generation=?4 AND expires_at>?5",params![owner,project,conversation,input.generation,now],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
     let Some((executor, generation)) = live else {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "There is no live project executor to request stop from.",
-        ));
+        return Err(fail(StatusCode::CONFLICT, "There is no live project executor to request stop from."));
     };
     tx.execute("INSERT INTO conversation_stop_requests(owner,project,conversation,executor_id,generation,request_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(owner,project) DO UPDATE SET conversation=excluded.conversation,executor_id=excluded.executor_id,generation=excluded.generation,request_id=excluded.request_id,created_at=excluded.created_at",params![owner,project,conversation,executor,generation,input.request_id,now]).map_err(internal)?;
     tx.commit().map_err(internal)?;
@@ -603,10 +556,7 @@ async fn lease_change(
     let tx = begin_write(&mut db)?;
     let live: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5 AND expires_at>?6)",params![owner,project,conversation,input.executor_id,input.generation,now],|r|r.get(0)).unwrap_or(false);
     if !live {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "Project execution lease is expired or fenced.",
-        ));
+        return Err(fail(StatusCode::CONFLICT, "Project execution lease is expired or fenced."));
     }
     if release {
         let running:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state='running')",params![owner,project],|r|r.get(0)).unwrap_or(true);
@@ -615,10 +565,7 @@ async fn lease_change(
         }
     }
     let expires = if release {
-        now
-    } else {
-        now.saturating_add(60_000)
-    };
+        now } else { now.saturating_add(60_000) };
     tx.execute("UPDATE conversation_execution_leases SET expires_at=?6 WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5",params![owner,project,conversation,input.executor_id,input.generation,expires]).map_err(internal)?;
     if release {
         let _=tx.execute("DELETE FROM conversation_live_authority WHERE conversation=?1 AND owner=?2 AND project=?3 AND generation=?4",params![conversation,owner,project,input.generation]);
@@ -650,10 +597,7 @@ async fn mint_id(
         || input.candidate < 0
         || input.candidate > MAX_SAFE_INTEGER
     {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "Pi IDs and generation must be safe integers.",
-        ));
+        return Err(fail(StatusCode::BAD_REQUEST, "Pi IDs and generation must be safe integers."));
     }
     let tx = begin_write(&mut db)?;
     let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases l JOIN conversations c ON c.id=l.conversation WHERE l.conversation=?1 AND l.owner=?2 AND l.project=?3 AND l.generation=?4 AND l.expires_at>?5 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.format_version=?6 AND c.pi_version=?7 AND c.registry_version=?8)",params![conversation,owner,project,input.generation,now_ms(),SUPPORTED_FORMAT,SUPPORTED_PI_VERSION,RESUMABLE_REGISTRY_VERSION],|r|r.get(0)).unwrap_or(false);
@@ -668,9 +612,7 @@ async fn mint_id(
             "SELECT high_water FROM conversation_id_highwater WHERE owner=?1 AND project=?2",
             params![owner, project],
             |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None);
+).optional().unwrap_or(None);
     let next = old.unwrap_or(0).saturating_add(1).max(input.candidate);
     if next <= 0 || next > MAX_SAFE_INTEGER {
         return Err(fail(StatusCode::CONFLICT, "Pi ID namespace exhausted."));
@@ -775,9 +717,7 @@ async fn commit(
             let projection: WriteProjection = match serde_json::from_str(record.get()) {
                 Ok(value) => value,
                 Err(_) => {
-                    refusal = Some(
-                        "Pi StorageWrite record must name its type and indexed fields.".into(),
-                    );
+                    refusal = Some("Pi StorageWrite record must name its type and indexed fields.".into());
                     break 'batches;
                 }
             };
@@ -796,19 +736,13 @@ async fn commit(
                     }
                 }
             } else {
-                None
-            };
+                None };
             if kind.starts_with("document.") {
                 let document_id = if kind == "document.create" {
-                    projection.record.as_ref().and_then(|r| r.id)
-                } else {
-                    projection.id
-                };
+                    projection.record.as_ref().and_then(|r| r.id) } else { projection.id };
                 if document_id.is_none_or(|id| id < 0 || id > MAX_SAFE_INTEGER) {
                     refusal = Some(
-                        "Pi document StorageWrite must preserve its native safe integer record id."
-                            .into(),
-                    );
+                        "Pi document StorageWrite must preserve its native safe integer record id.".into());
                     break 'batches;
                 }
                 if matches!(kind, "document.create" | "document.change")
@@ -892,10 +826,7 @@ async fn commit(
             }
             let checkpoint_payload = checkpoint.payload.get().to_owned();
             if checkpoint_payload.len() > 256 * 1024 {
-                return Err(fail(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Atomic checkpoint metadata exceeds 256 KiB.",
-                ));
+                return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "Atomic checkpoint metadata exceeds 256 KiB."));
             }
             if total
                 .saturating_add(total_added)
@@ -958,18 +889,15 @@ fn timeline_summary(payload: &str) -> Value {
                 let clipped = text.chars().take(TEXT_LIMIT).collect::<String>();
                 let was_clipped = text.chars().count() > TEXT_LIMIT;
                 if was_clipped { json!({"text":clipped,"clipped":true}) } else { json!({"text":clipped}) }
-            })
-        }).collect::<Vec<_>>()).unwrap_or_default();
+            }) }).collect::<Vec<_>>()).unwrap_or_default();
         let calls = message.get("content").and_then(Value::as_array).map(|parts| parts.iter().filter(|part| part.get("type").and_then(Value::as_str)==Some("toolCall")).map(|part| {
             let mut call = serde_json::Map::new();
             for key in ["id", "name"] { if let Some(value) = part.get(key) { call.insert(key.to_owned(), value.clone()); } }
             if let Some(timestamp) = message.get("timestamp") { call.insert("timestamp".into(), timestamp.clone()); }
-            Value::Object(call)
-        }).collect::<Vec<_>>()).unwrap_or_default();
+            Value::Object(call) }).collect::<Vec<_>>()).unwrap_or_default();
         let string_content = message.get("content").and_then(Value::as_str).map(|text| {
             let clipped = text.chars().take(TEXT_LIMIT).collect::<String>();
-            json!([{"text":clipped,"clipped":text.chars().count()>TEXT_LIMIT}])
-        });
+            json!([{"text":clipped,"clipped":text.chars().count()>TEXT_LIMIT}]) });
         let mut summary = serde_json::Map::new();
         summary.insert("role".into(), Value::String(role.to_owned()));
         summary.insert("content".into(), string_content.unwrap_or(Value::Array(content)));
@@ -977,8 +905,7 @@ fn timeline_summary(payload: &str) -> Value {
         for key in ["toolCallId", "toolName", "isError", "stopReason", "timestamp"] {
             if let Some(value) = message.get(key).filter(|value| !value.is_null()) { summary.insert(key.to_owned(), value.clone()); }
         }
-        Some(Value::Object(summary))
-    }).take(8).collect::<Vec<_>>()).unwrap_or_default();
+        Some(Value::Object(summary)) }).take(8).collect::<Vec<_>>()).unwrap_or_default();
     let data = value.get("data").and_then(Value::as_object);
     let mut summary = json!({"kind":kind,"messages":messages});
     if let Some(intent) = data.and_then(|data| data.get("intent")).and_then(Value::as_object) {
@@ -1003,10 +930,7 @@ async fn records(
     require_conversation(&db, &owner, &project, &conversation)?;
     let limit = page.limit.unwrap_or(50);
     if !(1..=50).contains(&limit) {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "Conversation page limit must be between 1 and 50.",
-        ));
+        return Err(fail(StatusCode::BAD_REQUEST, "Conversation page limit must be between 1 and 50."));
     }
     let before = page.before.unwrap_or(MAX_SAFE_INTEGER);
     let ids_only = page.ids_only.unwrap_or(false);
@@ -1027,20 +951,13 @@ async fn records(
                 "ordinal":r.get::<_,i64>(1)?,
                 "id":r.get::<_,Option<i64>>(2)?,
                 "type":r.get::<_,String>(3)?,
-                "formatVersion":r.get::<_,i64>(4)?
-            });
+                "formatVersion":r.get::<_,i64>(4)? });
             if !ids_only {
                 item["summary"] = timeline_summary(&payload);
             }
-            Ok(item)
-        },
-    ).map_err(internal)?;
+            Ok(item) }).map_err(internal)?;
     let next = if rows.len() == limit {
-        rows.last()
-            .map(|r| json!({"before":r["sequence"],"beforeOrdinal":r["ordinal"]}))
-    } else {
-        None
-    };
+        rows.last().map(|r| json!({"before":r["sequence"],"beforeOrdinal":r["ordinal"]})) } else { None };
     Ok(json_response(json!({"items":rows,"nextCursor":next})))
 }
 
@@ -1058,12 +975,7 @@ async fn details(
     let id = match record.parse::<i64>() {
         Ok(v) if v >= 0 && v <= MAX_SAFE_INTEGER => v,
         _ => {
-            return fail(
-                StatusCode::BAD_REQUEST,
-                "Pi entry ID must be a safe integer.",
-            )
-        }
-    };
+            return fail(StatusCode::BAD_REQUEST, "Pi entry ID must be a safe integer.") } };
     let payload:Option<String>=db.query_row("SELECT r.payload FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND r.record_id=?2 AND c.owner=?3 AND c.project=?4 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?3 AND project=?4) AND c.deleted=0",params![conversation,id,owner,project],|r|r.get(0)).optional().unwrap_or(None);
     match payload {
         Some(v) => raw_response(v),
@@ -1176,9 +1088,7 @@ async fn receipt(
     AxumPath((project, conversation, request_id)): AxumPath<(String, String, String)>,
     OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
-        return response;
-    }
+    if let Err(response) = require_conversation(&db, &owner, &project, &conversation) { return response; }
     match db.query_row("SELECT receipt FROM conversation_batches WHERE conversation=?1 AND owner=?2 AND project=?3 AND request_id=?4",params![conversation,owner,project,request_id],|r|r.get::<_,String>(0)).optional(){Ok(Some(v))=>match serde_json::from_str(&v){Ok(v)=>json_response(v),Err(e)=>internal(e)},Ok(None)=>fail(StatusCode::NOT_FOUND,"Conversation receipt is not available."),Err(e)=>internal(e)}
 }
 
@@ -1202,27 +1112,18 @@ async fn checkpoint(
         || input.sequence < 0
         || input.sequence > MAX_SAFE_INTEGER
     {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "Checkpoint ID or sequence is invalid.",
-        ));
+        return Err(fail(StatusCode::BAD_REQUEST, "Checkpoint ID or sequence is invalid."));
     }
     let encoded = input.payload.get().to_owned();
     let refs = checkpoint_blob_refs(&input.payload)?;
     let tx = begin_write(&mut db)?;
     let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_live_authority l JOIN conversations c ON c.id=l.conversation WHERE l.conversation=?1 AND l.owner=?2 AND l.project=?3 AND l.generation=c.current_generation AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3))",params![conversation,owner,project],|r|r.get(0)).unwrap_or(false);
     if !live {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "Checkpoint requires the current live writer generation.",
-        ));
+        return Err(fail(StatusCode::CONFLICT, "Checkpoint requires the current live writer generation."));
     }
     let checkpoint_seq:Option<i64>=tx.query_row("SELECT last_seq FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND deleted=0",params![conversation,owner,project],|r|r.get(0)).optional().unwrap_or(None);
     if checkpoint_seq.is_none_or(|last| input.sequence > last) {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "Checkpoint sequence is ahead of acknowledged native history.",
-        ));
+        return Err(fail(StatusCode::CONFLICT, "Checkpoint sequence is ahead of acknowledged native history."));
     }
     require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs)?;
     let total = metadata_bytes(&tx, &owner).map_err(internal)?;
@@ -1270,8 +1171,7 @@ fn require_checkpoint_blobs(
 fn record_checkpoint_blobs(db: &Connection, conversation: &str, refs: &[String]) -> rusqlite::Result<()> {
     for digest in refs {
         let size: i64 = db
-            .query_row("SELECT size FROM conversation_blobs WHERE digest=?1", [digest], |row| row.get(0))
-            .unwrap_or(0);
+.query_row("SELECT size FROM conversation_blobs WHERE digest=?1", [digest], |row| row.get(0)).unwrap_or(0);
         db.execute(
             "INSERT OR IGNORE INTO conversation_blob_refs(conversation,digest,size) VALUES(?1,?2,?3)",
             params![conversation, digest, size],
@@ -1320,8 +1220,7 @@ async fn checkpoints(
             sequence: r.get(1)?,
             payload,
             created_at: r.get(3)?,
-        })
-    }).map_err(internal)?;
+        }) }).map_err(internal)?;
     Ok(serialized_response(&Page { items }))
 }
 
@@ -1334,10 +1233,7 @@ async fn put_blob(
     request: Request,
 ) -> Result<Response, Response> {
     if !is_digest(&digest) {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "Blob path must be a SHA-256 digest.",
-        ));
+        return Err(fail(StatusCode::BAD_REQUEST, "Blob path must be a SHA-256 digest."));
     }
     let bytes = to_bytes(request.into_body(), BLOB_LIMIT).await
         .map_err(|_| fail(StatusCode::PAYLOAD_TOO_LARGE, "Immutable file exceeds 20 MiB."))?;
@@ -1357,9 +1253,7 @@ async fn put_blob(
             "SELECT bytes FROM conversation_blobs WHERE digest=?1",
             [&digest],
             |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None);
+).optional().unwrap_or(None);
     let owner_has_digest:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_blob_refs r JOIN conversations c ON c.id=r.conversation WHERE r.digest=?1 AND c.owner=?2)",params![digest,owner],|r|r.get(0)).unwrap_or(false);
     if !owner_has_digest {
         let total:i64=tx.query_row("SELECT COALESCE(SUM(size),0) FROM (SELECT DISTINCT b.digest,b.size FROM conversation_blobs b JOIN conversation_blob_refs r ON r.digest=b.digest JOIN conversations c ON c.id=r.conversation WHERE c.owner=?1)",[&owner],|r|r.get(0)).unwrap_or(0);
@@ -1369,10 +1263,7 @@ async fn put_blob(
     }
     if let Some(old) = existing {
         if old != bytes.as_ref() {
-            return Err(fail(
-                StatusCode::CONFLICT,
-                "Content-addressed immutable blob digest collision.",
-            ));
+            return Err(fail(StatusCode::CONFLICT, "Content-addressed immutable blob digest collision."));
         }
     } else {
         tx.execute(
@@ -1396,10 +1287,7 @@ async fn blob(
     match bytes {
         Some(bytes) => {
             let mut response = kernel::security::no_store(bytes);
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                "application/octet-stream".parse().unwrap(),
-            );
+            response.headers_mut().insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
             response
         }
         None => fail(
@@ -1426,8 +1314,7 @@ async fn download(
         Ok(json!({"callId":r.get::<_,String>(0)?,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)?,"tool":r.get::<_,String>(3)?,"effectClass":r.get::<_,String>(4)?,"argsHash":r.get::<_,String>(5)?,"intent":intent.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"state":r.get::<_,String>(7)?,"result":result.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(9)?,"observationCallId":r.get::<_,Option<String>>(10)?,"createdAt":r.get::<_,i64>(11)?,"updatedAt":r.get::<_,i64>(12)?}))
     }).map_err(internal)?;
     let file_values = query_rows(&db, "SELECT b.digest,b.bytes FROM conversation_blob_refs r JOIN conversation_blobs b ON b.digest=r.digest WHERE r.conversation=?1 ORDER BY b.digest", [&conversation], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-    }).map_err(internal)?;
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)) }).map_err(internal)?;
     let total: usize = file_values.iter().map(|(_, b)| b.len()).sum();
     if total > OWNER_BLOB_LIMIT as usize {
         return Err(fail(
@@ -1440,8 +1327,7 @@ async fn download(
         .map(|(digest, bytes)| DownloadBlob {
             digest,
             base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-        })
-        .collect();
+        }).collect();
     let envelope = DownloadEnvelope {
         version: 1,
         format_version: format,
@@ -1479,8 +1365,7 @@ async fn remove(
             "SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND state IN ('running','unknown'))",
             params![owner, project, conversation],
             |r| r.get(0),
-        )
-        .unwrap_or(true);
+).unwrap_or(true);
     if unresolved {
         return Err(fail(
             StatusCode::CONFLICT,
@@ -1496,10 +1381,7 @@ async fn remove(
         "conversation_checkpoints",
         "conversation_blob_refs",
     ] {
-        tx.execute(
-            &format!("DELETE FROM {table} WHERE conversation=?1"),
-            [&conversation],
-        ).map_err(internal)?;
+        tx.execute(&format!("DELETE FROM {table} WHERE conversation=?1"), [&conversation]).map_err(internal)?;
     }
     tx.execute("DELETE FROM conversations WHERE id=?1", [&conversation]).map_err(internal)?;
     let _ = tx.execute("DELETE FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3",params![owner,project,conversation]);
@@ -1536,34 +1418,18 @@ pub(super) fn delete_project_tx(
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE conversation IN (SELECT id FROM conversations WHERE owner=?1 AND project=?2)"),params![owner,project])?;
     }
-    tx.execute(
-        "DELETE FROM conversations WHERE owner=?1 AND project=?2",
-        params![owner, project],
-    )?;
+    tx.execute("DELETE FROM conversations WHERE owner=?1 AND project=?2", params![owner, project])?;
     tx.execute(
         "DELETE FROM conversation_execution_leases WHERE owner=?1 AND project=?2",
         params![owner, project],
     )?;
-    tx.execute(
-        "DELETE FROM conversation_stop_requests WHERE owner=?1 AND project=?2",
-        params![owner, project],
-    )?;
-    tx.execute(
-        "DELETE FROM conversation_effects WHERE owner=?1 AND project=?2",
-        params![owner, project],
-    )?;
-    tx.execute(
-        "DELETE FROM conversation_used_ids WHERE owner=?1 AND project=?2",
-        params![owner, project],
-    )?;
-    tx.execute(
-        "DELETE FROM conversation_id_highwater WHERE owner=?1 AND project=?2",
-        params![owner, project],
-    )?;
+    tx.execute("DELETE FROM conversation_stop_requests WHERE owner=?1 AND project=?2", params![owner, project])?;
+    tx.execute("DELETE FROM conversation_effects WHERE owner=?1 AND project=?2", params![owner, project])?;
+    tx.execute("DELETE FROM conversation_used_ids WHERE owner=?1 AND project=?2", params![owner, project])?;
+    tx.execute("DELETE FROM conversation_id_highwater WHERE owner=?1 AND project=?2", params![owner, project])?;
     tx.execute("DELETE FROM conversation_blobs WHERE NOT EXISTS(SELECT 1 FROM conversation_blob_refs r WHERE r.digest=conversation_blobs.digest)",[])?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

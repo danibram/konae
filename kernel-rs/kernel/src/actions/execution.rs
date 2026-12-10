@@ -98,8 +98,7 @@ fn read_query(
         let connection = if for_response {
             crate::app_recovery::open_read_for_response(path)?
         } else {
-            crate::app_recovery::open_read_only(path)?
-        };
+            crate::app_recovery::open_read_only(path)? };
         crate::app_data::restrict_app_database(&connection, Default::default())?;
         if for_response {
             crate::app_data::arm_deadline(&connection)?;
@@ -122,8 +121,7 @@ pub(super) fn query_protected(
 ) -> Result<Vec<Value>> {
     if let Some((search, binding)) = super::search::read(action, "<query>")? {
         return super::search::query_protected(connection, search, binding, params, |connection, params| {
-            query_rows(connection, action, params)
-        });
+            query_rows(connection, action, params) });
     }
     query_rows(connection, action, params)
 }
@@ -135,8 +133,7 @@ pub fn run_query_on_connection(
 ) -> Result<Vec<Value>> {
     if let Some((search, binding)) = super::search::read(action, "<query>")? {
         return super::search::query(connection, search, binding, params, |connection, params| {
-            query_rows(connection, action, params)
-        });
+            query_rows(connection, action, params) });
     }
     query_rows(connection, action, params)
 }
@@ -147,11 +144,7 @@ fn query_rows(
     params: Vec<SqlValue>,
 ) -> Result<Vec<Value>> {
     let mut statement = connection.prepare_cached(&action.statement)?;
-    let names = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let names = statement.column_names().into_iter().map(str::to_owned).collect::<Vec<_>>();
     let mut budget = ResultBudget::default();
     bounded_rows(statement.query_map(params_from_iter(params), |row| {
         bounded_row(row, &names, &mut budget)?
@@ -185,8 +178,7 @@ pub fn run_mutation_on_connection(
             .prepare_cached(&action.statement)?
             .execute(params_from_iter(params))? as u64
     } else {
-        let mut statement =
-            connection.prepare_cached(&notify::with_returning(&action.statement, &columns))?;
+        let mut statement = connection.prepare_cached(&notify::with_returning(&action.statement, &columns))?;
         let mut cursor = statement.query(params_from_iter(params))?;
         let mut serialized_bytes = 2usize;
 
@@ -195,8 +187,7 @@ pub fn run_mutation_on_connection(
                 let object = bounded_object(row, &columns, &mut budget)?
                     .ok_or_else(|| anyhow::anyhow!("{QUERY_RESULT_TOO_LARGE}"))?;
                 serialized_bytes = serialized_bytes
-                    .saturating_add(usize::from(!rows.is_empty()))
-                    .saturating_add(serde_json::to_vec(&object)?.len());
+.saturating_add(usize::from(!rows.is_empty())).saturating_add(serde_json::to_vec(&object)?.len());
                 if serialized_bytes > 2 * 1024 * 1024 {
                     anyhow::bail!("{QUERY_RESULT_TOO_LARGE}");
                 }
@@ -205,8 +196,7 @@ pub fn run_mutation_on_connection(
         }
         drop(cursor);
         drop(statement);
-        connection.changes()
-    };
+        connection.changes() };
     let last_insert_id = connection.last_insert_rowid();
     Ok(Ran {
         answer: json!({"changes": changes, "lastInsertId": last_insert_id}),
@@ -230,8 +220,7 @@ pub(crate) fn run_mutation_effects_on_connection(
         let id = uuid::Uuid::new_v4().to_string();
         let effect = notify::IntentEffect::new(id.clone(), action, context, &ran)?;
         crate::app_data::with_kernel_effect_access(internal_access, || {
-            crate::execution::prepare_effect(connection, &effect)
-        })?;
+            crate::execution::prepare_effect(connection, &effect) })?;
         ran.notify_intent = Some(id);
     }
     if action.issue.is_some() && ran.answer["changes"].as_u64().unwrap_or(0) > 0 {
@@ -241,13 +230,11 @@ pub(crate) fn run_mutation_effects_on_connection(
             at: context.at, read_rule: context.documents_rule.ok_or_else(|| anyhow::anyhow!("The Documents download rule is unavailable."))?,
         }, &ran)? {
             crate::app_data::with_kernel_effect_access(internal_access, || {
-                crate::execution::prepare_effect(connection, &effect)
-            })?;
+                crate::execution::prepare_effect(connection, &effect) })?;
         }
     }
     Ok(ran)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

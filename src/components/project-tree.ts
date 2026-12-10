@@ -63,9 +63,7 @@ export function renamePath(tree: ProjectTree, fromInput: string, toInput: string
   const staying = Object.keys(tree.files).filter((name) => moved(name) === name);
   const remaining = Object.fromEntries(staying.map((name) => [name, tree.files[name]]));
   const stayingDirectories = new Set([
-    ...tree.directories.filter((name) => moved(name) === name),
-    ...directoriesForFiles(remaining),
-  ]);
+...tree.directories.filter((name) => moved(name) === name),...directoriesForFiles(remaining)]);
 
   requireNoFile(remaining, to);
   const takenFolder = existingDirectory(stayingDirectories, to);
@@ -87,8 +85,6 @@ export function renamePath(tree: ProjectTree, fromInput: string, toInput: string
   const files = Object.fromEntries(Object.entries(tree.files).map(([name, content]) => [moved(name), content]));
   const directories = new Set([
     ...tree.directories.map(moved),
-    ...directoriesForFiles(files),
-    ...(isDirectory ? [to, ...ancestorsOf(to)] : ancestorsOf(to)),
-  ]);
+...directoriesForFiles(files),...(isDirectory ? [to,...ancestorsOf(to)] : ancestorsOf(to))]);
   return { files, directories: [...directories].sort(), encodings: keptEncodings(tree.encodings, files, { rename: moved }) };
 }

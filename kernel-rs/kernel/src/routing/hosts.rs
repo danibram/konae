@@ -76,14 +76,12 @@ fn domain_name(raw: &str) -> Result<String> {
             !label.is_empty()
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        });
+                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') });
     if !labels_ok {
         bail!("KONAE_DOMAIN={raw} is not a domain name, such as konae.es or localhost.");
     }
     Ok(domain)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

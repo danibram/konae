@@ -53,9 +53,7 @@ pub async fn transaction<T: Send + 'static>(
     work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let path = path(&state.data_root);
-    if let Some(database) = state.app_recovery.database_for_path(&path)? {
-        return database.write(work).await;
-    }
+    if let Some(database) = state.app_recovery.database_for_path(&path)? { return database.write(work).await; }
 
     tokio::task::spawn_blocking(move || {
         let mut connection = open_path(path)?;
@@ -166,7 +164,6 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
     source.execute_batch("ROLLBACK")?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

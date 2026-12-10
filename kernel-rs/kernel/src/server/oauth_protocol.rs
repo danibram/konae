@@ -38,9 +38,6 @@ pub fn challenge(verifier: &str) -> String {
 }
 
 pub fn code_location(mut uri: Url, code: &str, state: &str, issuer: &str) -> String {
-    uri.query_pairs_mut()
-        .append_pair("code", code)
-        .append_pair("state", state)
-        .append_pair("iss", issuer);
+    uri.query_pairs_mut().append_pair("code", code).append_pair("state", state).append_pair("iss", issuer);
     uri.to_string()
 }

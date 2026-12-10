@@ -222,8 +222,7 @@ pub(super) async fn audit(source: &Source, copy: &str, key: Option<&CopyKey>) ->
                 let bytes = verified_bytes(source, copy, &manifest, component, key).await?;
                 ensure!(!path.ends_with(EMPTY_DATA_PAYLOAD) || bytes.is_empty(), "Invalid empty data marker.");
             }
-            Ok(())
-        }.await;
+            Ok(()) }.await;
         let status = match &result {
             Ok(()) => "recovered",
             Err(e) if missing(e) => "missing",
@@ -265,7 +264,6 @@ pub(crate) async fn operator_command() -> Result<bool> {
     ensure!(complete, "Some internal backup contents are missing or could not be verified.");
     Ok(true)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

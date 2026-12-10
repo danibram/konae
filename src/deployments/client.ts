@@ -55,8 +55,7 @@ export async function deployProject(project: MiniAppProject, visibility: Deploym
   return publishProject<DeploymentReceipt>(client, {
     project,
     prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialModules: moduleStates, observedSourcesRevision }),
-    confirm: confirmSchema,
-  });
+    confirm: confirmSchema });
 }
 
 

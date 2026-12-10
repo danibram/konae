@@ -55,9 +55,7 @@ pub async fn issue(state: &AppState, deployment: &Deployment, user_id: &str, ent
         })
         .await
         .map_err(|_| anyhow::anyhow!("The request did not complete."))?
-        .map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?
-        .map_err(anyhow::Error::msg)?
-    };
+.map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?.map_err(anyhow::Error::msg)? };
     Ok(json!({
         "userId": user_id,
         "email": email,
@@ -85,8 +83,7 @@ async fn enter(State(state): State<AppState>, headers: HeaderMap, request: Reque
     let invalid = || error(StatusCode::GONE, &AuthError::InvalidChallenge.to_string());
     let Ok(answer) = serde_json::from_slice::<EntryAnswer>(&bytes) else { return invalid() };
     let session = super::identity::write_identity(&state, &deployment.id, move |auth| {
-        auth.redeem_entry(&answer.token)
-    }).await;
+        auth.redeem_entry(&answer.token) }).await;
     match session {
         Ok(session) => {
             println!("{} entered app {} as {}.", session.user.entered_by.as_deref().unwrap_or_default(), deployment.id, session.user.name);
@@ -111,7 +108,6 @@ const ENTRY_PAGE: &str = crate::own_page::inline_stylesheet!(
 const match=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=match?'/p/'+match[1]:'';const token=new URLSearchParams(location.hash.slice(1)).get('entry');history.replaceState(null,'',location.pathname);const fail=(text)=>{document.querySelector('#error').textContent=text+' Ask for a new link.'};if(!token){fail('This link has no entry token.')}else{fetch(prefix+'/_konae/enter',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})}).then(async(response)=>{if(response.ok){location.replace(prefix+'/');return}const body=await response.json().catch(()=>({}));fail(body.error||'The app did not open.')},()=>fail('The app did not answer.'))}
 </script></html>"#
 );
-
 #[cfg(test)]
 mod tests {
     use super::*;

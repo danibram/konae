@@ -56,9 +56,7 @@ export function addItemSource(item: "task" | "note", { showErrors = false } = {}
     `${indent}await miniapp.actions.call('${item}s.create', { title });`,
     `${indent}${field}.value = '';`,
     `${indent}await load${name}s();`,
-    ...(showErrors ? ["  } catch (error) { showError(error); }"] : []),
-    "}",
-  ].join("\n");
+...(showErrors ? ["  } catch (error) { showError(error); }"] : []), "}"].join("\n");
 }
 
 export const templateStatus = '<p id="status" class="ui-status" role="status" aria-live="polite"></p>';

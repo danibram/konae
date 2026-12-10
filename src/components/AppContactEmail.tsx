@@ -32,9 +32,7 @@ export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: s
         confirm(observed, written) {
           if (observed.contactEmail !== written.contactEmail) throw new Error(notObserved);
           setNotice(observed.contactEmail ? "Saved." : "Contact email removed.");
-        },
-      },
-    );
+        } });
   };
 
   const submit = (event: FormEvent) => {

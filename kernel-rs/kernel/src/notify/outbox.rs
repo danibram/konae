@@ -54,10 +54,7 @@ impl IntentEffect {
         context: MutationContext,
         changed: &crate::Ran,
     ) -> anyhow::Result<Self> {
-        let declaration = action
-            .notify
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Notify declaration is missing."))?;
+        let declaration = action.notify.clone().ok_or_else(|| anyhow::anyhow!("Notify declaration is missing."))?;
         Ok(Self {
             id,
             payload: IntentPayload {
@@ -101,10 +98,7 @@ impl crate::execution::TransactionEffect for IntentEffect {
 pub(super) fn ensure_intent_schema(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(INTENT_SCHEMA)?;
     if !crate::table_has_column(connection, "__konae_notify_intents", "transfer_state")? {
-        connection.execute(
-            "ALTER TABLE __konae_notify_intents ADD COLUMN transfer_state TEXT",
-            [],
-        )?;
+        connection.execute("ALTER TABLE __konae_notify_intents ADD COLUMN transfer_state TEXT", [])?;
     }
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS __konae_notify_pending
@@ -118,10 +112,7 @@ pub(crate) fn pause_exported_intents(path: &std::path::Path) -> anyhow::Result<(
         return Ok(());
     };
     check_portable_pending(&connection, None)?;
-    connection.execute(
-        "UPDATE __konae_notify_intents SET transfer_state='paused' WHERE state='pending'",
-        [],
-    )?;
+    connection.execute("UPDATE __konae_notify_intents SET transfer_state='paused' WHERE state='pending'", [])?;
     Ok(())
 }
 
@@ -211,8 +202,7 @@ fn check_portable_pending(connection: &Connection, destination: Option<&str>) ->
 fn check_intents(
     connection: &Connection, state: &str, check: impl Fn(&str, &Value) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let mut statement =
-        connection.prepare("SELECT id,payload_json FROM __konae_notify_intents WHERE state=?1")?;
+    let mut statement = connection.prepare("SELECT id,payload_json FROM __konae_notify_intents WHERE state=?1")?;
     for row in statement.query_map([state], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
         let (id, payload) = row?;
         check(&id, &serde_json::from_str(&payload)?)?;
@@ -229,9 +219,7 @@ pub(crate) fn validate_imported_intents(path: &Path, destination: &str) -> anyho
 }
 
 pub(crate) fn wake_for_commit(state: &AppState, app: &str) {
-    state
-        .dispatcher
-        .wake(crate::execution::WorkResource::Notices, app.to_owned());
+    state.dispatcher.wake(crate::execution::WorkResource::Notices, app.to_owned());
 }
 
 enum OutboxAccess {
@@ -272,8 +260,7 @@ fn pending_intent(
          ORDER BY created_at,id LIMIT 1",
             [requested],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+).optional()?;
     result
         .map(|(id, json)| Ok((id, serde_json::from_str(&json)?)))
         .transpose()
@@ -299,9 +286,7 @@ async fn deliver_turn(
     tokio::task::spawn_blocking(move || {
         let _publication = publication;
         let _guard = guard;
-        state
-            .app_recovery
-            .allow_store_change(&deployment.id, "deliver app notices")?;
+        state.app_recovery.allow_store_change(&deployment.id, "deliver app notices")?;
         if crate::maintenance::pause(&state.data_root, &deployment.id).is_some() {
             return Ok(Turn::Maintenance);
         }
@@ -312,10 +297,7 @@ async fn deliver_turn(
         let Some((id, payload)) = pending_intent(&path, requested.as_deref())? else {
             return Ok(Turn::Idle);
         };
-        anyhow::ensure!(
-            payload.app == deployment.id,
-            "Notify intent {id} belongs to another app."
-        );
+        anyhow::ensure!(payload.app == deployment.id, "Notify intent {id} belongs to another app.");
         deliver(&state, &deployment, queue, &id, &payload)
             .with_context(|| format!("Notify intent {id} remains pending"))?;
         let changed = crate::app_recovery::open_read_write(&path)?.execute(
@@ -347,10 +329,8 @@ fn deliver(
             id,
             recipient,
             &format!("refused:{reason}"),
-        )?
-        .context("The app database is unavailable for the notice receipt.")?;
-        Ok(())
-    };
+)?.context("The app database is unavailable for the notice receipt.")?;
+        Ok(()) };
     let send = |account: Option<&str>,
                 recipient: &str,
                 rows: &[&Map<String, Value>],
@@ -418,8 +398,7 @@ fn deliver(
                 let result = if index < MAX_RECIPIENTS_PER_RUN {
                     send_to_account(account, &rows, rows.len() as u64, "not-a-verified-account")
                 } else {
-                    record_refusal(account, "recipient-cap")
-                };
+                    record_refusal(account, "recipient-cap") };
                 if let Err(failure) = result {
                     first_failure.get_or_insert(failure);
                 }
@@ -431,9 +410,7 @@ fn deliver(
 
 #[cfg(test)]
 pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id: &str) {
-    let publication = crate::AppLock::Publication
-        .acquire(state, &deployment.id, false)
-        .await;
+    let publication = crate::AppLock::Publication.acquire(state, &deployment.id, false).await;
     if let Err(error) = deliver_turn(state, &deployment.id, Some(id.to_owned()), publication).await
     {
         eprintln!("Notify intent {id} failed: {error:#}");
@@ -462,10 +439,7 @@ pub fn spawn_worker(state: AppState) {
                 Ok(Turn::Maintenance) => NextTurn::CheckAt(Instant::now() + Duration::from_secs(60)),
                 Err(failure) => {
                     eprintln!("Notify delivery for {app} failed: {failure:#}");
-                    NextTurn::Retry
-                }
-            }
-        }).await;
+                    NextTurn::Retry } } }).await;
     });
 }
 
@@ -473,11 +447,7 @@ pub(crate) async fn wake_pending(state: &AppState) {
     let apps = crate::deployments::deployment_ids(state).await;
     for app in apps {
         if state
-            .app_recovery
-            .allow_store_change(&app, "deliver app notices")
-            .is_err()
-        {
-            continue;
+.app_recovery.allow_store_change(&app, "deliver app notices").is_err() { continue;
         }
         let path = crate::layout::database(&state.data_root, &app);
         let pending = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
@@ -489,11 +459,7 @@ pub(crate) async fn wake_pending(state: &AppState) {
                  WHERE state='pending' AND COALESCE(transfer_state,'')<>'paused')",
                 [],
                 |row| row.get(0),
-            )?)
-        })
-        .await
-        .context("Notify startup scan stopped")
-        .and_then(|pending| pending);
+)?) }).await.context("Notify startup scan stopped").and_then(|pending| pending);
         match pending {
             Ok(false) => continue,
             Ok(true) => {}
@@ -520,8 +486,7 @@ pub(crate) fn record_delivery_result(
     }
     let mut connection = crate::app_recovery::open_read_write(&path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    let transaction =
-        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     anyhow::ensure!(
         crate::exact_table_exists(&transaction, "__konae_notify_intents")?,
         "Mail receipt for notice intent {intent_id} cannot be copied because the app database has no portable notice table."
@@ -533,9 +498,7 @@ pub(crate) fn record_delivery_result(
     let previous = payload["results"].get(recipient);
     if previous
         .and_then(Value::as_str)
-        .is_some_and(|prior| delivery_progress(prior) >= delivery_progress(result))
-    {
-        transaction.commit()?;
+.is_some_and(|prior| delivery_progress(prior) >= delivery_progress(result)) { transaction.commit()?;
         return Ok(Some(false));
     }
     let first_receipt = previous.is_none();
@@ -548,18 +511,11 @@ pub(crate) fn record_delivery_result(
         "UPDATE __konae_notify_intents SET payload_json=?1 WHERE id=?2",
         rusqlite::params![json, intent_id],
     )?;
-    anyhow::ensure!(
-        changed == 1,
-        "Mail receipt for notice intent {intent_id} did not reach the app database."
-    );
+    anyhow::ensure!(changed == 1, "Mail receipt for notice intent {intent_id} did not reach the app database.");
     transaction.commit()?;
     if first_receipt && let Some(action) = payload["action"].as_str() {
         let outcome = result.strip_prefix("refused:").unwrap_or("queued");
-        crate::usage::count(
-            data_root,
-            app,
-            crate::usage::Operation::Notify(format!("{action}: {outcome}")),
-        );
+        crate::usage::count(data_root, app, crate::usage::Operation::Notify(format!("{action}: {outcome}")));
     }
     Ok(Some(true))
 }

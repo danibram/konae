@@ -126,8 +126,7 @@ function OverviewCharts({ apps }: { apps: UsageApp[] }) {
     ["Published apps", number.format(published.length)],
     ["Page views", number.format(published.reduce((sum, { summary }) => sum + kindTotal(summary, "page_view"), 0))],
     ["Active accounts", number.format(published.reduce((sum, { summary }) => sum + summary.accounts.active, 0))],
-    ["Storage now", formatBytes(published.reduce((sum, { summary }) => sum + summary.storage.total, 0))],
-  ] as const;
+    ["Storage now", formatBytes(published.reduce((sum, { summary }) => sum + summary.storage.total, 0))]] as const;
   return <section aria-labelledby="usage-overview-heading"><h2 id="usage-overview-heading">All apps</h2>
     <dl className="ui-stats">{tiles.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
   </section>;

@@ -46,10 +46,7 @@ pub fn validate_range(from: &str, to: &str) -> Result<(i64, i64)> {
         anyhow::bail!("from and to must be dates written YYYY-MM-DD.");
     };
     anyhow::ensure!(start <= end, "from must not be after to.");
-    anyhow::ensure!(
-        end - start < USAGE_DAYS,
-        "Usage covers at most 400 days at a time."
-    );
+    anyhow::ensure!(end - start < USAGE_DAYS, "Usage covers at most 400 days at a time.");
     Ok((start, end))
 }
 
@@ -103,8 +100,7 @@ fn read_usage_in(snapshot: Option<&Connection>, range: &DateWindow<'_>) -> Resul
             if let Some(error) = error {
                 run["error"] = Value::String(error);
             }
-            Ok(run)
-        })?;
+            Ok(run) })?;
     }
     if let Some(db) = snapshot
         && table_exists(db, "usage_daily")?
@@ -118,21 +114,17 @@ fn read_usage_in(snapshot: Option<&Connection>, range: &DateWindow<'_>) -> Resul
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)?,
-            ))
-        })?;
+)) })?;
         let mut sums = BTreeMap::<(String, String), i64>::new();
         for row in rows {
             let (day, kind, name, count) = row?;
             let total = sums.entry((kind.clone(), name.clone())).or_default();
             *total = total
-                .checked_add(count)
-                .ok_or_else(|| anyhow::anyhow!("A Usage total exceeds its integer range."))?;
+.checked_add(count).ok_or_else(|| anyhow::anyhow!("A Usage total exceeds its integer range."))?;
             days.push(json!({"day": day, "kind": kind, "name": name, "count": count}));
         }
         totals = sums
-            .into_iter()
-            .map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count}))
-            .collect();
+.into_iter().map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count})).collect();
     }
     Ok(json!({"from": from, "to": to, "days": days, "totals": totals, "scheduled": scheduled}))
 }
@@ -153,17 +145,14 @@ pub fn read_summary(
             read_accounts_in(db, from, to)?,
             function_latency::read(db, range.start, range.end)?,
             function_latency::read_actions(db, range.start, range.end)?,
-        ))
-    })?;
+)) })?;
     let program: crate::ActionProgram = serde_json::from_str(&deployment.actions)?;
     let mut actions: Vec<Value> = program
         .actions
         .iter()
         .map(|(name, a)| {
             json!({"name": name, "kind": a.kind,
-        "http": a.http, "signal": a.signal, "schedule": a.schedule, "notify": a.notify})
-        })
-        .collect();
+        "http": a.http, "signal": a.signal, "schedule": a.schedule, "notify": a.notify}) }).collect();
     actions.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let DateWindow { start, end, .. } = range;
     Ok(
@@ -202,12 +191,7 @@ fn read_metrics(snapshot: Option<&Connection>, from: &str, to: &str) -> Result<M
         )?;
         if exists {
             started_at = db
-                .query_row(
-                    "SELECT value FROM metric_meta WHERE key = 'started_at'",
-                    [],
-                    |r| r.get(0),
-                )
-                .ok();
+.query_row("SELECT value FROM metric_meta WHERE key = 'started_at'", [], |r| r.get(0)).ok();
             pruned_through = db.query_row("SELECT MAX(value) FROM metric_meta WHERE key IN ('usage_daily_pruned_through', 'metric_daily_pruned_through', 'account_daily_pruned_through')", [], |r| r.get(0))?;
             earliest_day = db.query_row("SELECT MIN(day) FROM metric_daily", [], |r| r.get(0))?;
             metrics = query_rows(db,
@@ -254,13 +238,7 @@ impl AccountSummary {
         let email = |account: &str| -> Option<String> {
             identity
                 .as_ref()?
-                .query_row(
-                    "SELECT email FROM app_users WHERE id = ?1",
-                    [account],
-                    |row| row.get(0),
-                )
-                .ok()
-        };
+.query_row("SELECT email FROM app_users WHERE id = ?1", [account], |row| row.get(0)).ok() };
         self.totals["top"] = json!(self.most_active.into_iter().map(|account| json!({
             "account": account.id, "email": email(&account.id), "opens": account.opens, "actions": account.actions,
             "activeDays": account.days, "lastAt": account.last_at,
@@ -287,12 +265,7 @@ fn read_accounts_in(snapshot: Option<&Connection>, from: &str, to: &str) -> Resu
         return Ok(AccountSummary::empty());
     }
     let started_at: Option<i64> = db
-        .query_row(
-            "SELECT value FROM metric_meta WHERE key = 'accounts_started_at'",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
+.query_row("SELECT value FROM metric_meta WHERE key = 'accounts_started_at'", [], |r| r.get(0)).ok();
     let (active, opens, actions): (i64, i64, i64) = db.query_row(
         "SELECT COUNT(DISTINCT account), COALESCE(SUM(CASE kind WHEN 'open' THEN count END), 0), COALESCE(SUM(CASE kind WHEN 'action' THEN count END), 0)
          FROM account_daily WHERE day BETWEEN ?1 AND ?2",
@@ -314,9 +287,7 @@ fn read_accounts_in(snapshot: Option<&Connection>, from: &str, to: &str) -> Resu
                 actions: r.get(2)?,
                 days: r.get(3)?,
                 last_at: r.get(4)?,
-            })
-        },
-    )?;
+            }) })?;
     Ok(AccountSummary {
         totals: json!({"active": active, "opens": opens, "actions": actions, "days": days, "top": [], "limit": ACCOUNTS_PAGE, "startedAt": started_at}),
         most_active: rows,
@@ -355,19 +326,12 @@ pub fn storage(data_root: &Path, id: &str) -> Value {
     use crate::layout;
     let index = layout::files(data_root, id).join("index.json");
     let files: Vec<Value> = std::fs::read(&index)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let file_bytes: u64 =
         crate::file_store::file_references_with_pending_uploads(&layout::files(data_root, id), &layout::database(data_root, id))
             .map(|references| references.iter().map(|(_, size)| *size).sum::<u64>())
             .unwrap_or_else(|_| {
-                files
-                    .iter()
-                    .filter_map(|file| file["size"].as_u64())
-                    .sum::<u64>()
-            })
-            + bytes_on_disk(&index);
+                files.iter().filter_map(|file| file["size"].as_u64()).sum::<u64>() }) + bytes_on_disk(&index);
     let limits = crate::file_store::FileLimits::from_env().unwrap_or_default();
     let database_exists = layout::database(data_root, id).is_file();
     let parts = [
@@ -402,13 +366,7 @@ pub fn storage(data_root: &Path, id: &str) -> Value {
             None,
             true,
         ),
-        (
-            "backups",
-            bytes_on_disk(&layout::backups(data_root, id)),
-            None,
-            false,
-        ),
-    ];
+        ("backups", bytes_on_disk(&layout::backups(data_root, id)), None, false), ];
     let total: u64 = parts.iter().filter(|part| part.3).map(|part| part.1).sum();
     json!({
         "total": total,
@@ -422,16 +380,12 @@ pub fn compact_overview(mut summary: Value) -> Value {
         object.remove("functionLatency");
         object.remove("functionActionLatency");
     }
-    let latest = summary["usage"]["days"]
-        .as_array()
-        .and_then(|days| days.last())
-        .cloned();
+    let latest = summary["usage"]["days"].as_array().and_then(|days| days.last()).cloned();
     summary["usage"]["days"] = json!(latest.into_iter().collect::<Vec<_>>());
     summary["usage"]["scheduled"] = json!([]);
     summary["accounts"]["days"] = json!([]);
     summary["accounts"]["top"] = json!([]);
-    let mut totals: std::collections::BTreeMap<(String, String), i64> =
-        std::collections::BTreeMap::new();
+    let mut totals: std::collections::BTreeMap<(String, String), i64> = std::collections::BTreeMap::new();
     for row in summary["usage"]["totals"].as_array().into_iter().flatten() {
         let kind = row["kind"].as_str().unwrap_or("").to_owned();
         let name = match (
@@ -445,10 +399,7 @@ pub fn compact_overview(mut summary: Value) -> Value {
     }
     summary["usage"]["totals"] = json!(
         totals
-            .into_iter()
-            .map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count}))
-            .collect::<Vec<_>>()
-    );
+.into_iter().map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count})).collect::<Vec<_>>());
     let mut outcomes: std::collections::BTreeMap<(String, String, String), (i64, i64)> =
         std::collections::BTreeMap::new();
     for row in summary["metrics"].as_array().into_iter().flatten() {
@@ -488,14 +439,9 @@ pub(super) fn retained_states(
     let sql = format!(
         "SELECT state, COUNT(*) FROM {table} WHERE {column} = ?1 AND created_at >= ?2 AND created_at < ?3{} GROUP BY state ORDER BY state",
         if table == "jobs" {
-            " AND purpose = 'notify'"
-        } else {
-            ""
-        }
-    );
+            " AND purpose = 'notify'" } else { "" });
     let states = query_rows(&db, &sql, params![scope, from, to], |r| {
-        Ok(json!({"state": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?}))
-    })?;
+        Ok(json!({"state": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?})) })?;
     Ok(json!({"states": states, "retainedOnly": true}))
 }
 

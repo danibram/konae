@@ -36,9 +36,7 @@ export function persistWorkspace(
   _projects: readonly MiniAppProject[],
   activeProjectId: string,
   deployments: DeploymentIndex,
-  storage: Pick<Storage, "setItem"> = localStorage,
-) {
-  storage.setItem(activeProjectKey, activeProjectId);
+  storage: Pick<Storage, "setItem"> = localStorage) { storage.setItem(activeProjectKey, activeProjectId);
   storage.setItem(deploymentsKey, JSON.stringify(Object.fromEntries(Object.entries(deployments).map(([projectId, deployment]) => [projectId, withoutAccessCode(deployment)]))));
 }
 

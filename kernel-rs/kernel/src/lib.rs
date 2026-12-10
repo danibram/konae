@@ -145,8 +145,7 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_file_name(format!(".{name}.tmp-{}", Uuid::new_v4()));
     let result = async {
         tokio::fs::write(&temp, bytes).await?;
-        tokio::fs::rename(&temp, path).await
-    }.await;
+        tokio::fs::rename(&temp, path).await }.await;
     if result.is_err() {
         let _ = tokio::fs::remove_file(&temp).await;
     }
@@ -221,14 +220,9 @@ pub fn decode_base64(value: &str) -> Result<Vec<u8>> {
     const LEGACY: GeneralPurpose = GeneralPurpose::new(
         &alphabet::STANDARD,
         GeneralPurposeConfig::new()
-            .with_decode_padding_mode(DecodePaddingMode::RequireNone)
-            .with_decode_allow_trailing_bits(true),
-    );
+.with_decode_padding_mode(DecodePaddingMode::RequireNone).with_decode_allow_trailing_bits(true));
     let normalized = value
-        .trim()
-        .trim_start_matches("data:")
-        .split_once(',')
-        .map_or(value, |(_, encoded)| encoded);
+.trim().trim_start_matches("data:").split_once(',').map_or(value, |(_, encoded)| encoded);
     if let Ok(bytes) = STANDARD.decode(normalized) {
         return Ok(bytes);
     }
@@ -239,8 +233,7 @@ pub fn decode_base64(value: &str) -> Result<Vec<u8>> {
             b'-' => b'+',
             b'_' => b'/',
             other => other,
-        })
-        .collect();
+        }).collect();
     let valid_last_byte = |byte: &u8| byte.is_ascii_alphanumeric() || b"+/".contains(byte);
     if encoded.len() % 4 == 1 && encoded.last().is_some_and(valid_last_byte) {
         encoded.pop();
@@ -277,10 +270,7 @@ pub fn base64url(value: &str) -> Result<Vec<u8>> {
         !value.is_empty()
             && value.len() % 4 != 1
             && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
-        "Invalid base64url encoding."
-    );
+.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)), "Invalid base64url encoding.");
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(value)

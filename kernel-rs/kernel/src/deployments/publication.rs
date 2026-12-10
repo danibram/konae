@@ -91,8 +91,7 @@ impl Publication {
                     "DELETE FROM installation_app_publications WHERE app_id=?1 AND pending=?2",
                     params![self.app, serde_json::to_string(self)?],
                 )? == 1,
-                "The pending app publication changed before completion."
-            );
+                "The pending app publication changed before completion.");
         }
         tx.commit()?;
         db.verify_read()
@@ -147,8 +146,7 @@ impl RecoveredPublication {
                 "SELECT pending FROM installation_app_publications WHERE app_id=?1",
                 [app],
                 |row| row.get(0),
-            )
-            .optional()?;
+).optional()?;
         db.verify_read()?;
         let Some(pending) = pending else {
             return Ok(None);
@@ -156,8 +154,7 @@ impl RecoveredPublication {
         let publication: Publication = serde_json::from_str(&pending)?;
         ensure!(
             publication.version == 1 && publication.app == app && publication.draft.is_some(),
-            "Invalid pending publication for {app}."
-        );
+            "Invalid pending publication for {app}.");
         let confirmed = publication.candidate == Candidate::read(cut, app)?;
         Ok(Some(Self {
             publication,
@@ -182,14 +179,8 @@ pub(crate) fn retire_without_cut(
     let apps = crate::query_rows(&tx, "SELECT app_id FROM installation_app_publications",
         [], |row| row.get::<_, String>(0))?;
     for app in apps {
-        ensure!(
-            !recovered.contains(&app),
-            "Recovered app {app} has an unresolved publication."
-        );
-        tx.execute(
-            "DELETE FROM installation_app_publications WHERE app_id=?1",
-            [&app],
-        )?;
+        ensure!(!recovered.contains(&app), "Recovered app {app} has an unresolved publication.");
+        tx.execute("DELETE FROM installation_app_publications WHERE app_id=?1", [&app])?;
     }
     tx.commit()?;
     db.verify_read()
@@ -198,7 +189,6 @@ pub(crate) fn retire_without_cut(
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     crate::app_data::clear_existing_app_rows(db, &["installation_app_publications"], app)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

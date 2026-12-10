@@ -23,10 +23,7 @@ pub fn check_setting_expected(
         let message = if can_read {
             format!(
                 "The setting changed since you read it. Its current value is {current}. Read it again before changing it."
-            )
-        } else {
-            "The setting changed since you read it. Read it again before changing it.".to_owned()
-        };
+) } else { "The setting changed since you read it. Read it again before changing it.".to_owned() };
         return Err(refuse("setting.changed", message));
     }
     Ok(())
@@ -94,15 +91,12 @@ pub fn assert_case<T>(case: &Value, outcome: Result<T, Refusal>) {
         (None, Err(refusal)) => panic!("{name}: refused with {refusal:?}"),
         (Some(message), Ok(_)) => panic!("{name}: passed, but the case expects {message}"),
         (Some(message), Err(refusal)) => {
-            let code = case["code"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{name}: a refusal case names no code"));
+            let code = case["code"].as_str().unwrap_or_else(|| panic!("{name}: a refusal case names no code"));
             assert_eq!(refusal.message, message, "{name}");
             assert_eq!(refusal.code, code, "{name}");
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;

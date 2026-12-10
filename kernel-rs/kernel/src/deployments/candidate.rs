@@ -33,17 +33,9 @@ pub(super) fn prepare_candidate(
     url: String,
     require_published_sources: bool,
 ) -> std::result::Result<Candidate, ReleaseFailure> {
-    let release_sources = match input.project.sources() {
-        Ok(files) => files,
-        Err(message) => return failed(FailureKind::Invalid, &message),
-    };
+    let release_sources = match input.project.sources() { Ok(v) => v, Err(message) => return failed(FailureKind::Invalid, &message) };
     let digest_sources = || {
-        sources::digest(
-            release_sources
-                .iter()
-                .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-        )
-    };
+        sources::digest(release_sources.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice()))) };
     if require_published_sources
         && input.initial_released.as_ref().is_some_and(|released| {
             released.source_digest.as_deref() != Some(digest_sources().as_str())
@@ -54,15 +46,9 @@ pub(super) fn prepare_candidate(
             "The imported folder has a draft that differs from its published sources. Supply the published sources before importing this release into S3 storage.",
         );
     }
-    let draft = input
-        .initial_released
-        .as_ref()
-        .map(|_| (input.project.clone(), input.visibility.clone()));
+    let draft = input.initial_released.as_ref().map(|_| (input.project.clone(), input.visibility.clone()));
     let imported_snapshot = input.initial_released.as_ref();
-    let input = match input.restored() {
-        Ok(input) => input,
-        Err(e) => return failed(FailureKind::Invalid, &e.to_string()),
-    };
+    let input = match input.restored() { Ok(v) => v, Err(e) => return failed(FailureKind::Invalid, &e.to_string()) };
     let actions = input
         .project
         .files
@@ -70,9 +56,7 @@ pub(super) fn prepare_candidate(
         .cloned()
         .unwrap_or_else(|| r#"{"version":1,"actions":{}}"#.to_owned());
     let program = validated.program;
-    if let Err(refusal) = artifact::check_page_files(&program, &input.artifact.files) {
-        return refused(&refusal);
-    }
+    if let Err(refusal) = artifact::check_page_files(&program, &input.artifact.files) { return refused(&refusal); }
     if !runtime::valid_app_id(&input.project.id) {
         return failed(FailureKind::Invalid, "Invalid project ID.");
     }
@@ -83,15 +67,10 @@ pub(super) fn prepare_candidate(
             || input.initial_modules.is_some()
             || input.initial_package.is_some())
     {
-        return failed(
-            FailureKind::Conflict,
-            "Portable state can only be imported on the first deployment.",
-        );
+        return failed(FailureKind::Conflict, "Portable state can only be imported on the first deployment.");
     }
     let package_policy = input
-        .initial_package
-        .as_ref()
-        .and_then(|package| package.manifest.signup_policy.as_ref());
+.initial_package.as_ref().and_then(|package| package.manifest.signup_policy.as_ref());
     let initial_signup_policy = match input.initial_signup_policy.as_ref().or(package_policy) {
         Some(policy) => match SignupPolicy::from_input(policy.mode, &policy.allowlist) {
             Ok(policy) => Some(policy),
@@ -101,9 +80,7 @@ pub(super) fn prepare_candidate(
     };
 
     let package_methods = input
-        .initial_package
-        .as_ref()
-        .and_then(|package| package.manifest.sign_in_methods.as_ref());
+.initial_package.as_ref().and_then(|package| package.manifest.sign_in_methods.as_ref());
     let initial_sign_in_methods = match input.initial_sign_in_methods.as_ref().or(package_methods) {
         Some(methods) => match sign_in_methods_from_input(methods) {
             Ok(methods) => Some(methods),
@@ -113,12 +90,7 @@ pub(super) fn prepare_candidate(
     };
 
     let id = input.project.id.clone();
-    let released_schema = input
-        .project
-        .files
-        .get("schema.sql")
-        .cloned()
-        .unwrap_or_default();
+    let released_schema = input.project.files.get("schema.sql").cloned().unwrap_or_default();
     let mut manifest = input.project.manifest.clone();
     manifest["visibility"] = Value::String(input.visibility.clone());
     for (path, pin) in [sources::FILE_INTAKE, sources::SEARCH, sources::FTPS_DESTINATIONS] {
@@ -196,8 +168,7 @@ impl Candidate {
             &encodings,
             self.transforms(),
             Some(&deployment.modules),
-        )
-        .await?;
+).await?;
         if let Some((draft, visibility)) = &self.draft {
             let mut settings = Settings::read(root, &deployment.id)?;
             settings.name.clone_from(&draft.name);

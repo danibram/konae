@@ -86,10 +86,7 @@ impl Exporter {
         let settings = parse_settings(
             std::env::var("KONAE_OTLP_TRACES_ENDPOINT").ok().as_deref(),
             std::env::var("KONAE_OTLP_TRACES_HEADERS").ok().as_deref(),
-            std::env::var("KONAE_OTLP_TRACES_SAMPLE_RATE")
-                .ok()
-                .as_deref(),
-        )?;
+            std::env::var("KONAE_OTLP_TRACES_SAMPLE_RATE").ok().as_deref())?;
         let Some(settings) = settings else {
             return Ok(None);
         };
@@ -97,10 +94,7 @@ impl Exporter {
     }
 
     fn start(settings: Settings) -> Result<Self> {
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(POST_TIMEOUT)
-            .build()?;
+        let client = Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(POST_TIMEOUT).build()?;
         let (tx, rx) = mpsc::channel(QUEUE_TRACES);
         let inner = Arc::new(Inner {
             tx,
@@ -126,10 +120,7 @@ impl Exporter {
             shutdown_notify: Arc::clone(&inner.shutdown_notify),
         };
         *inner
-            .worker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(tokio::spawn(worker(worker_config, rx)));
+.worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(tokio::spawn(worker(worker_config, rx)));
         Ok(Self { inner })
     }
 
@@ -152,36 +143,20 @@ impl Exporter {
 
     pub(crate) fn enqueue(&self, trace: CompletedTrace) {
         if self.inner.shutdown_requested.load(Ordering::Acquire) {
-            self.inner
-                .losses
-                .shutdown
-                .fetch_add(trace.span_count() as u64, Ordering::Relaxed);
+            self.inner.losses.shutdown.fetch_add(trace.span_count() as u64, Ordering::Relaxed);
             return;
         }
         let bytes = trace.queued_bytes();
-        let previous = self
-            .inner
-            .queued_bytes
-            .fetch_add(bytes as u64, Ordering::AcqRel);
+        let previous = self.inner.queued_bytes.fetch_add(bytes as u64, Ordering::AcqRel);
         if previous.saturating_add(bytes as u64) > QUEUE_BYTES as u64 {
-            self.inner
-                .queued_bytes
-                .fetch_sub(bytes as u64, Ordering::AcqRel);
-            self.inner
-                .losses
-                .queue_full
-                .fetch_add(trace.span_count() as u64, Ordering::Relaxed);
+            self.inner.queued_bytes.fetch_sub(bytes as u64, Ordering::AcqRel);
+            self.inner.losses.queue_full.fetch_add(trace.span_count() as u64, Ordering::Relaxed);
             return;
         }
         if let Err(error) = self.inner.tx.try_send(QueuedTrace { trace, bytes }) {
             let payload = error.into_inner();
-            self.inner
-                .queued_bytes
-                .fetch_sub(payload.bytes as u64, Ordering::AcqRel);
-            self.inner
-                .losses
-                .queue_full
-                .fetch_add(payload.trace.span_count() as u64, Ordering::Relaxed);
+            self.inner.queued_bytes.fetch_sub(payload.bytes as u64, Ordering::AcqRel);
+            self.inner.losses.queue_full.fetch_add(payload.trace.span_count() as u64, Ordering::Relaxed);
         }
     }
 
@@ -189,17 +164,10 @@ impl Exporter {
         *self
             .inner
             .shutdown_deadline
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(tokio::time::Instant::now() + Duration::from_secs(1));
+.lock().unwrap_or_else(|error| error.into_inner()) = Some(tokio::time::Instant::now() + Duration::from_secs(1));
         self.inner.shutdown_requested.store(true, Ordering::Release);
         self.inner.shutdown_notify.notify_one();
-        let worker = self
-            .inner
-            .worker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
+        let worker = self.inner.worker.lock().unwrap_or_else(|error| error.into_inner()).take();
         if let Some(worker) = worker {
             let _ = tokio::time::timeout(Duration::from_millis(1100), worker).await;
         }
@@ -215,27 +183,18 @@ fn parse_settings(
         .unwrap_or("1")
         .parse::<f64>()
         .ok()
-        .filter(|rate| rate.is_finite() && (0.0..=1.0).contains(rate))
-        .context("Invalid KONAE_OTLP_TRACES_SAMPLE_RATE")?;
+.filter(|rate| rate.is_finite() && (0.0..=1.0).contains(rate)).context("Invalid KONAE_OTLP_TRACES_SAMPLE_RATE")?;
     let headers = if let Some(raw) = raw_headers {
-        let HeaderConfig(values) =
-            serde_json::from_str(raw).context("Invalid KONAE_OTLP_TRACES_HEADERS")?;
+        let HeaderConfig(values) = serde_json::from_str(raw).context("Invalid KONAE_OTLP_TRACES_HEADERS")?;
         values
             .into_iter()
             .map(|(name, value)| {
-                let name = HeaderName::from_bytes(name.as_bytes())
-                    .context("Invalid KONAE_OTLP_TRACES_HEADERS")?;
-                let value =
-                    HeaderValue::from_str(&value).context("Invalid KONAE_OTLP_TRACES_HEADERS")?;
+                let name = HeaderName::from_bytes(name.as_bytes()).context("Invalid KONAE_OTLP_TRACES_HEADERS")?;
+                let value = HeaderValue::from_str(&value).context("Invalid KONAE_OTLP_TRACES_HEADERS")?;
                 if name == CONTENT_TYPE || name == HeaderName::from_static("host") {
                     bail!("Invalid KONAE_OTLP_TRACES_HEADERS");
                 }
-                Ok((name, value))
-            })
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        Vec::new()
-    };
+                Ok((name, value)) }).collect::<Result<Vec<_>>>()? } else { Vec::new() };
     let Some(endpoint) = endpoint else {
         return Ok(None);
     };
@@ -244,9 +203,7 @@ fn parse_settings(
         || endpoint.host_str().is_none()
         || endpoint.username() != ""
         || endpoint.password().is_some()
-        || endpoint.fragment().is_some()
-    {
-        bail!("Invalid KONAE_OTLP_TRACES_ENDPOINT");
+        || endpoint.fragment().is_some() { bail!("Invalid KONAE_OTLP_TRACES_ENDPOINT");
     }
     Ok(Some(Settings {
         endpoint,
@@ -269,10 +226,7 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
     let mut shutdown_deadline = None;
     loop {
         if shutdown_deadline.is_none() && config.shutdown_requested.load(Ordering::Acquire) {
-            shutdown_deadline = *config
-                .shutdown_deadline
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            shutdown_deadline = *config.shutdown_deadline.lock().unwrap_or_else(|error| error.into_inner());
         }
         if queue.is_empty() && !open {
             break;
@@ -315,26 +269,13 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
             continue;
         }
         if shutdown_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-            config
-                .losses
-                .shutdown
-                .fetch_add(queue.len() as u64, Ordering::Relaxed);
-            let reserved_bytes = queue
-                .iter()
-                .map(|(_, _, reserved)| *reserved)
-                .sum::<usize>();
+            config.losses.shutdown.fetch_add(queue.len() as u64, Ordering::Relaxed);
+            let reserved_bytes = queue.iter().map(|(_, _, reserved)| *reserved).sum::<usize>();
             queue.clear();
-            config
-                .queued_bytes
-                .fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
+            config.queued_bytes.fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
             while let Ok(trace) = rx.try_recv() {
-                config
-                    .losses
-                    .shutdown
-                    .fetch_add(trace.trace.span_count() as u64, Ordering::Relaxed);
-                config
-                    .queued_bytes
-                    .fetch_sub(trace.bytes as u64, Ordering::AcqRel);
+                config.losses.shutdown.fetch_add(trace.trace.span_count() as u64, Ordering::Relaxed);
+                config.queued_bytes.fetch_sub(trace.bytes as u64, Ordering::AcqRel);
             }
             break;
         }
@@ -344,9 +285,7 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
         while let Some((_, span_bytes, _)) = queue.front() {
             let span_bytes = *span_bytes;
             if !batch.is_empty()
-                && (batch.len() >= BATCH_SPANS || bytes.saturating_add(span_bytes) > BATCH_BYTES)
-            {
-                break;
+                && (batch.len() >= BATCH_SPANS || bytes.saturating_add(span_bytes) > BATCH_BYTES) { break;
             }
             bytes = bytes.saturating_add(span_bytes);
             let item = queue.pop_front().unwrap();
@@ -354,19 +293,12 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
             batch.push(item);
         }
         let batch_len = batch.len();
-        let spans = batch
-            .into_iter()
-            .map(|(span, _, _)| span)
-            .collect::<Vec<_>>();
+        let spans = batch.into_iter().map(|(span, _, _)| span).collect::<Vec<_>>();
         let payload = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"konae-kernel"}}]},"scopeSpans":[{"scope":{"name":"konae.functions"},"spans":spans}]}]});
         let post_deadline = shutdown_deadline
-            .unwrap_or_else(|| tokio::time::Instant::now() + POST_TIMEOUT)
-            .min(tokio::time::Instant::now() + POST_TIMEOUT);
+.unwrap_or_else(|| tokio::time::Instant::now() + POST_TIMEOUT).min(tokio::time::Instant::now() + POST_TIMEOUT);
         let post = async {
-            let mut request = config
-                .client
-                .post(config.endpoint.clone())
-                .header(CONTENT_TYPE, "application/json");
+            let mut request = config.client.post(config.endpoint.clone()).header(CONTENT_TYPE, "application/json");
             for (name, value) in &config.headers {
                 request = request.header(name, value);
             }
@@ -378,10 +310,7 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
             if body.len() > RESPONSE_BYTES {
                 return Err(());
             }
-            Ok(Some(
-                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
-            ))
-        };
+            Ok(Some(serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null))) };
         tokio::pin!(post);
         let response = tokio::select! {
             biased;
@@ -396,49 +325,28 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()))
                 .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(1));
-                tokio::time::timeout_at(deadline, &mut post).await
-            }
-        };
+                tokio::time::timeout_at(deadline, &mut post).await } };
         let lost = match response {
             Ok(Ok(Some(value))) => {
-                let rejected = value
-                    .pointer("/partialSuccess/rejectedSpans")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let rejected = value.pointer("/partialSuccess/rejectedSpans").and_then(Value::as_u64).unwrap_or(0);
                 if rejected > 0 {
-                    config
-                        .losses
-                        .partial_success
-                        .fetch_add(rejected, Ordering::Relaxed);
+                    config.losses.partial_success.fetch_add(rejected, Ordering::Relaxed);
                 }
                 rejected
             }
             _ => {
                 if config.shutdown_requested.load(Ordering::Acquire) {
-                    config
-                        .losses
-                        .shutdown
-                        .fetch_add(batch_len as u64, Ordering::Relaxed);
+                    config.losses.shutdown.fetch_add(batch_len as u64, Ordering::Relaxed);
                 } else {
-                    config
-                        .losses
-                        .export_failed
-                        .fetch_add(batch_len as u64, Ordering::Relaxed);
+                    config.losses.export_failed.fetch_add(batch_len as u64, Ordering::Relaxed);
                 }
-                batch_len as u64
-            }
-        };
+                batch_len as u64 } };
         let _ = lost;
-        config
-            .queued_bytes
-            .fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
+        config.queued_bytes.fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
         log_losses(&config.losses);
     }
     if !queue.is_empty() {
-        config
-            .losses
-            .shutdown
-            .fetch_add(queue.len() as u64, Ordering::Relaxed);
+        config.losses.shutdown.fetch_add(queue.len() as u64, Ordering::Relaxed);
     }
     log_losses(&config.losses);
 }
@@ -454,32 +362,18 @@ async fn add_trace(
         let spans = trace.trace.otlp_spans();
         let span_count = spans.len();
         let lengths = spans
-            .iter()
-            .map(|span| serde_json::to_vec(span).map_or(usize::MAX, |bytes| bytes.len()))
-            .collect::<Vec<_>>();
+.iter().map(|span| serde_json::to_vec(span).map_or(usize::MAX, |bytes| bytes.len())).collect::<Vec<_>>();
         let total = serde_json::to_vec(&spans).map_or(usize::MAX, |bytes| bytes.len());
-        (spans, lengths, total, span_count)
-    })
-    .await;
+        (spans, lengths, total, span_count) }).await;
     let Ok((spans, lengths, total, span_count)) = encoded else {
-        config
-            .losses
-            .trace_too_large
-            .fetch_add(source_span_count as u64, Ordering::Relaxed);
-        config
-            .queued_bytes
-            .fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
+        config.losses.trace_too_large.fetch_add(source_span_count as u64, Ordering::Relaxed);
+        config.queued_bytes.fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
         log_losses(&config.losses);
         return;
     };
     if total > TRACE_BYTES {
-        config
-            .losses
-            .trace_too_large
-            .fetch_add(span_count as u64, Ordering::Relaxed);
-        config
-            .queued_bytes
-            .fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
+        config.losses.trace_too_large.fetch_add(span_count as u64, Ordering::Relaxed);
+        config.queued_bytes.fetch_sub(reserved_bytes as u64, Ordering::AcqRel);
         log_losses(&config.losses);
         return;
     }
@@ -504,27 +398,18 @@ fn log_losses(losses: &Losses) {
     if counts.iter().all(|count| *count == 0) {
         return;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let last = losses.last_log.load(Ordering::Relaxed);
     if last != 0 && now.saturating_sub(last) < 60 {
         return;
     }
     if losses
-        .last_log
-        .compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
-        .is_err()
-    {
-        return;
+.last_log.compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed).is_err() { return;
     }
     eprintln!(
         "OTLP trace losses queue_full={} trace_too_large={} export_failed={} partial_success={} shutdown={}",
-        counts[0], counts[1], counts[2], counts[3], counts[4]
-    );
+        counts[0], counts[1], counts[2], counts[3], counts[4]);
 }
-
 #[cfg(test)]
 mod tests {
     use super::super::trace::{CompletedTrace, TraceBuffer, TraceContext, TraceRecord};

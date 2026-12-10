@@ -51,10 +51,7 @@ pub(crate) async fn start(state: &mut AppState) -> Result<Option<SmtpRuntime>> {
     .await
     .context("Checking Python for email intake timed out.")?
     .context("Email intake requires python3 with the ssl and imaplib modules.")?;
-    ensure!(
-        status.success(),
-        "Python could not load ssl and imaplib for email intake."
-    );
+    ensure!(status.success(), "Python could not load ssl and imaplib for email intake.");
     let staging = state.data_root.join("transfers");
     tokio::fs::create_dir_all(&staging).await?;
     clear_stale_staging(&staging).await?;
@@ -84,10 +81,7 @@ fn python() -> Command {
     let mut command = Command::new("python3");
     command
         .args(["-I", "-B", "-c"])
-        .env_remove("SSLKEYLOGFILE")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+.env_remove("SSLKEYLOGFILE").stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     command
 }
 
@@ -107,12 +101,8 @@ impl Binding<'_> {
         state.app_recovery.ensure_available(app)?;
         ensure!(
             crate::maintenance::pause(&state.data_root, app).is_none(),
-            "Email intake is paused while the app is in maintenance."
-        );
-        declared_source(
-            &current_deployment(state, self.deployment).await?,
-            self.source_id,
-        )?;
+            "Email intake is paused while the app is in maintenance.");
+        declared_source(&current_deployment(state, self.deployment).await?, self.source_id)?;
         Ok(())
     }
 }
@@ -149,8 +139,7 @@ impl Attachment {
     fn name(&self) -> Result<&str> {
         ensure!(
             !self.name.is_empty() && self.name.len() <= 180 && !self.name.contains(['/', '\\']),
-            "The email intake helper returned an invalid attachment name."
-        );
+            "The email intake helper returned an invalid attachment name.");
         Ok(&self.name)
     }
 }
@@ -214,32 +203,20 @@ async fn poll_account(state: &AppState, account: &Account, staging: &Path) -> Re
 
 async fn run_helper(command: Command, input: &[u8]) -> Result<Batch> {
     let output = helper_output(command, input, POLL_TIMEOUT)
-        .await
-        .context("The email intake IMAP helper failed.")?;
+.await.context("The email intake IMAP helper failed.")?;
     serde_json::from_slice(&output)
         .map_err(|_| anyhow::anyhow!("The email intake helper returned an invalid batch."))
 }
 
 async fn helper_output(mut command: Command, input: &[u8], deadline: Duration) -> Result<Vec<u8>> {
     let output = timeout(deadline, async {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .context("Email intake helper stdin is unavailable.")?;
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut stdin = child.stdin.take().context("Email intake helper stdin is unavailable.")?;
         stdin.write_all(input).await?;
         drop(stdin);
         Ok::<_, anyhow::Error>(child.wait_with_output().await?)
-    })
-    .await
-    .context("The email intake helper timed out.")??;
-    ensure!(
-        output.status.success(),
-        "The email intake helper exited unsuccessfully."
-    );
+    }).await.context("The email intake helper timed out.")??;
+    ensure!(output.status.success(), "The email intake helper exited unsuccessfully.");
     Ok(output.stdout)
 }
 
@@ -251,9 +228,7 @@ async fn accept_batch(
     batch: Batch,
 ) -> Result<()> {
     let epoch = batch.epoch.unwrap_or_default();
-    let start = cursor
-        .filter(|cursor| cursor.epoch == epoch)
-        .map_or(0, |cursor| cursor.uid);
+    let start = cursor.filter(|cursor| cursor.epoch == epoch).map_or(0, |cursor| cursor.uid);
     ensure!(
         (epoch != 0 || batch.messages.is_empty())
             && batch.messages.len() <= 4
@@ -262,26 +237,16 @@ async fn accept_batch(
                 .first()
                 .is_none_or(|message| message.uid > start)
             && batch
-                .messages
-                .windows(2)
-                .all(|pair| pair[0].uid < pair[1].uid),
-        "The email intake helper returned out-of-order UIDs."
-    );
+.messages.windows(2).all(|pair| pair[0].uid < pair[1].uid), "The email intake helper returned out-of-order UIDs.");
     for message in batch.messages {
         let uid = message.uid;
         accept_message(state, binding, staging, cursor, epoch, message)
-            .await
-            .with_context(|| {
-                format!("Could not accept attachments for IMAP UIDVALIDITY {epoch}, UID {uid}.")
-            })?;
+.await.with_context(|| { format!("Could not accept attachments for IMAP UIDVALIDITY {epoch}, UID {uid}.") })?;
         cursor = Some(Cursor { epoch, uid });
     }
     if let Some(failure) = batch.failure {
         if let Some(uid) = failure.uid {
-            anyhow::bail!(
-                "IMAP UIDVALIDITY {epoch}, UID {uid}. {}",
-                failure.kind.reason()
-            );
+            anyhow::bail!("IMAP UIDVALIDITY {epoch}, UID {uid}. {}", failure.kind.reason());
         }
         anyhow::bail!("{}", failure.kind.reason());
     }
@@ -299,10 +264,7 @@ async fn accept_message(
     let (deployment, source_id) = binding.target();
     let uid = message.uid;
     let mailbox = &binding.mailbox_key;
-    ensure!(
-        message.attachments.len() <= 64,
-        "The email intake helper returned too many attachments."
-    );
+    ensure!(message.attachments.len() <= 64, "The email intake helper returned too many attachments.");
     let mut versions = Vec::with_capacity(message.attachments.len());
     for (offset, attachment) in message.attachments.iter().enumerate() {
         let part = offset + 1;
@@ -318,8 +280,7 @@ async fn accept_message(
             &path,
             Some(&key),
             || Ok(()),
-        )
-        .await?;
+).await?;
         versions.push(outcome.version_id);
     }
     checkpoint::advance(state, binding, expected, Cursor { epoch, uid }, versions).await
@@ -351,9 +312,7 @@ async fn clear_stale_staging(root: &Path) -> Result<()> {
             .to_str()
             .and_then(|name| name.strip_prefix(STAGE_PREFIX))
             && Uuid::parse_str(id).is_ok()
-            && entry.file_type().await?.is_dir()
-        {
-            tokio::fs::remove_dir_all(entry.path()).await?;
+            && entry.file_type().await?.is_dir() { tokio::fs::remove_dir_all(entry.path()).await?;
         }
     }
     Ok(())

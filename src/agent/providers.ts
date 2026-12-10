@@ -21,16 +21,11 @@ export type AgentAuth = {
 };
 
 const providerFactories: Record<ProviderId, () => Provider> = {
-  anthropic: anthropicProvider,
-  openai: openaiProvider,
-  openrouter: openrouterProvider,
-};
+  anthropic: anthropicProvider, openai: openaiProvider, openrouter: openrouterProvider };
 
 const providerHeaders: Record<ProviderId, ProviderHeaders> = {
   anthropic: { "anthropic-dangerous-direct-browser-access": "true" },
-  openai: {},
-  openrouter: { "x-title": "Konae" },
-};
+  openai: {}, openrouter: { "x-title": "Konae" } };
 
 let sharedModels: MutableModels | null = null;
 
@@ -66,16 +61,13 @@ export function buildModel(config: AgentSessionConfig, models: Models = agentMod
 export function buildAuth(
   provider: ProviderId,
   keyStore: AgentKeyStore,
-  options: { cacheRetention?: CacheRetention } = {},
-): AgentAuth {
-  const config = providerConfig(provider);
+  options: { cacheRetention?: CacheRetention } = {}): AgentAuth { const config = providerConfig(provider);
   const cacheRetention = options.cacheRetention ?? "short";
   const readKey = () => keyStore.getKey(provider) ?? undefined;
   return {
     provider,
     getApiKey: (requested) => (requested === provider ? readKey() : undefined),
-    requestOptions: () => ({ apiKey: readKey(), headers: providerHeaders[provider], cacheRetention }),
-  };
+    requestOptions: () => ({ apiKey: readKey(), headers: providerHeaders[provider], cacheRetention }) };
 }
 
 export function createStreamFn(auth: AgentAuth, models: Models = agentModels()): StreamFn {
@@ -85,8 +77,7 @@ export function createStreamFn(auth: AgentAuth, models: Models = agentModels()):
       ...options,
       apiKey: options?.apiKey ?? resolved.apiKey,
       headers: { ...resolved.headers, ...options?.headers },
-      cacheRetention: options?.cacheRetention ?? resolved.cacheRetention,
-    });
+      cacheRetention: options?.cacheRetention ?? resolved.cacheRetention });
   };
 }
 

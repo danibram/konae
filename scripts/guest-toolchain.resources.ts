@@ -39,9 +39,6 @@ export async function bundleGuestRecipe(root: string, resources?: Awaited<Return
       setup(build) {
         build.onLoad({ filter: /[/\\]src[/\\]lib[/\\]app-build-support\.ts$/ }, () => ({ contents: appBuildSupportModule() }));
         build.onResolve({ filter: /^(bun:.*|\.\/guest-(build-cli|build-job|toolchain))$/ }, ({ path }) => ({ path, external: true, sideEffects: false }));
-      },
-    }],
-    treeShaking: true,
-  });
+      } }], treeShaking: true });
   return result.outputFiles[0].contents;
 }

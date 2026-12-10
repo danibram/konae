@@ -26,25 +26,16 @@ export type DeploymentRecord = {
 
 export const editorCapabilities = [
   "database:query",
-  "database:migrate",
-  "database:backup",
-  "database:export",
-  "files:admin",
-  "deployments:manage",
-] as const;
+  "database:migrate", "database:backup", "database:export", "files:admin", "deployments:manage"] as const;
 
 export function createDefaultManifest(): CapsuleManifest {
   return {
-    version: 1,
-    visibility: "private",
-  };
+    version: 1, visibility: "private" };
 }
 
 export function withVisibility(manifest: CapsuleManifest, visibility: DeploymentVisibility): CapsuleManifest {
   return {
-    ...manifest,
-    visibility,
-  };
+...manifest, visibility };
 }
 
 export function normalizeManifest(value: unknown): CapsuleManifest {
@@ -56,6 +47,5 @@ export function normalizeManifest(value: unknown): CapsuleManifest {
     version: 1,
     visibility,
     ...(candidate.routing === "pages" || candidate.routing === "spa" ? { routing: candidate.routing } : {}),
-    ...(connects ? { connects } : {}),
-  };
+...(connects ? { connects } : {}) };
 }

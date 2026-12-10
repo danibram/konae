@@ -209,12 +209,7 @@ function moduleDefaults() {
     switch: true,
     options: [],
     permission: "publish",
-    agentRule: "after-owner-confirms" as const,
-    requires: [],
-    calls: [],
-    declarations: [],
-    notes: [],
-  };
+    agentRule: "after-owner-confirms" as const, requires: [], calls: [], declarations: [], notes: [] };
 }
 
 function actionDeclaration<const Definition extends Omit<SdkDeclaration, "file">>(definition: Definition) {
@@ -815,6 +810,4 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       },
       declarations: [{ file: "file-intake.json", key: "sources", summary: "Declare the sources the app accepts and optional Action or Function consumers. Each consumer receives version metadata." }],
       notes: ["Read docs/file-intake.md for intake acceptance and docs/ftps.md for FTPS destinations and listener setup."],
-    },
-  ],
-} as const satisfies SdkContract))();
+    }] } as const satisfies SdkContract))();

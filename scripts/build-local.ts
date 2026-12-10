@@ -22,18 +22,14 @@ import { readJson, resolveBuildRecipe } from "./build-recipe";
 import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candidate";
 import {
   buildDirectoryExists, buildPageEntries, buildServerEntries, prepareBuildTypes,
-  stageBuildSources, writeBuildEntries, writeBuildTypes,
-} from "./standard-build";
+  stageBuildSources, writeBuildEntries, writeBuildTypes } from "./standard-build";
 
 export type LocalBuildOptions = {
   development?: boolean;
   settings?: AppSettings;
   managed?: boolean;
   source?: Awaited<ReturnType<typeof readSourceTree>>;
-} & (
-  | { recipe: "standard"; customBuild?: never }
-  | { recipe?: never; customBuild?: boolean }
-);
+} & (| { recipe: "standard"; customBuild?: never } | { recipe?: never; customBuild?: boolean });
 
 type BuildHost = {
   resources(): Promise<Parameters<typeof generatedBuilderFiles>[0]>;
@@ -45,8 +41,7 @@ const tools = { buildStandardPages, bundleFunctions, appEntry, assembleStaticArt
 async function runRecipe(root: string, development: boolean | undefined) {
   await new Promise<void>((resolve, reject) => {
     const child = spawn("npm", ["run", "build", ...(development ? ["--", "--dev"] : [])], {
-      cwd: root, stdio: "inherit", env: { ...process.env, KONAE_PRIVATE_BUILD_OUTPUT: "1" },
-    });
+      cwd: root, stdio: "inherit", env: {...process.env, KONAE_PRIVATE_BUILD_OUTPUT: "1" } });
     child.once("error", reject);
     child.once("close", (code, signal) => {
       if (code === 0) resolve();
@@ -62,8 +57,7 @@ async function generatedHelpers(root: string, authored: Set<string>, host: Build
 
 const linkedLegacyPaths = new Set([".git", ".konae", DATA_FOLDER]);
 const stagedLegacyPaths = new Set([
-  SOURCES_FOLDER, SETTINGS_FILE, DIST_FOLDER, SERVER_FOLDER, "node_modules", ...linkedLegacyPaths,
-]);
+  SOURCES_FOLDER, SETTINGS_FILE, DIST_FOLDER, SERVER_FOLDER, "node_modules",...linkedLegacyPaths]);
 async function stageLegacyLink(root: string, work: string, source: string, target: string) {
   const link = path.resolve(path.dirname(source), await readlink(source));
   const relative = path.relative(root, link);
@@ -152,8 +146,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
   const files = textFiles(source);
   const paths = Object.keys(source.files);
   const recipe = await resolveBuildRecipe(root, source, {
-    standard: options.recipe === "standard", snapshot: options.managed === true, allowLegacy: !options.managed,
-  });
+    standard: options.recipe === "standard", snapshot: options.managed === true, allowLegacy: !options.managed });
   const { kind, producers, projection: project } = recipe;
   const declared = kind === "declared";
   const legacyDev = kind === "legacy" && options.development;
@@ -161,8 +154,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
   const usesScript = producers.pages === "recipe";
   const provenance: BuildProvenance | undefined = options.managed ? undefined : {
     candidateDigest: (await folderBuildCandidate(root, source, settings)).candidateDigest,
-    mode: options.development ? "development" : "production",
-  };
+    mode: options.development ? "development" : "production" };
   const released = settings?.released;
   if (!options.managed && (kind === "legacy" || (declared && options.customBuild !== false && recipe.nativeInstall))
       && !await buildDirectoryExists(path.join(root, "node_modules"))) {
@@ -181,8 +173,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
   }
   const read = async (target: string, appSource = source, appSettings = settings) => ({
     ...await collectBuildOutputs(target, appSource, appSettings),
-    source: appSource, files: textFiles(appSource), settings: appSettings,
-  });
+    source: appSource, files: textFiles(appSource), settings: appSettings });
 
   if (usesScript && options.customBuild === false) {
     const prepared = await withBuildGeneration(root, "production", async (generation, hasProjection) => {
@@ -218,15 +209,13 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
     const onExternalInput = folder ? () => { externalInputs = true; } : undefined;
     const checksTypes = producers.types === "konae";
     let { configDigest, tsconfig } = checksTypes && !legacyDev
-      ? await prepareBuildTypes(work, source, functions, tools, host.typeScriptLibs, folder)
-      : {};
+      ? await prepareBuildTypes(work, source, functions, tools, host.typeScriptLibs, folder) : {};
     if (checksTypes && legacyDev) await writeBuildTypes(work, files, manifest);
     if (producers.pages === "konae") {
       const entries = await buildPageEntries({
         root: work, source, development: options.development,
         runtime: sdk ? renderFunctionClientRuntime((await host.resources()).runtime, functions) : "", sdk,
-        routing: settings?.manifest?.routing, tools, onExternalInput, tsconfig,
-      });
+        routing: settings?.manifest?.routing, tools, onExternalInput, tsconfig });
       await writeBuildEntries(output, entries);
     } else {
       await runRecipe(work, options.development);
@@ -262,8 +251,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
   if (kind === "generated") await generatedHelpers(root, authored, host);
   if (kind === "legacy" && !legacyDev) {
     return commitLegacyBuild(root, async () => (await execute(root, root)).result, provenance && {
-      ...provenance, externalInputs: true,
-    }, released);
+...provenance, externalInputs: true }, released);
   }
   const legacy = kind === "legacy";
   return withScratchDirectory(legacy ? scratchForLegacyDev(root) : mkdtemp(path.join(tmpdir(), "konae-native-build-")), async (scratch) => {
@@ -281,8 +269,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
     if (!declared) await writeBuildTypes(root, files, functions);
     await commitBuildGeneration(root, result.entries, provenance && {
       ...provenance, ...(configDigest ? { configDigest } : {}),
-      ...(externalInputs || legacy ? { externalInputs: true } : {}),
-    }, released);
+...(externalInputs || legacy ? { externalInputs: true } : {}) }, released);
     return result;
   });
 }

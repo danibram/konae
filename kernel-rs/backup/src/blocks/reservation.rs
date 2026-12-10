@@ -36,9 +36,7 @@ impl Reservation {
                 if exclusive {
                     file.try_lock()
                 } else {
-                    file.try_lock_shared()
-                }
-                .context("The repository is busy or cannot lock its directory.")?;
+                    file.try_lock_shared() }.context("The repository is busy or cannot lock its directory.")?;
                 Ok(Self::new(Lock::Directory(file), access))
             }
             #[cfg(feature = "s3")]
@@ -51,8 +49,7 @@ impl Reservation {
                 let name = uuid::Uuid::new_v4().to_string();
                 anyhow::ensure!(
                     store::put(source, group, &name, b"1").await?,
-                    "S3 reservation name already exists."
-                );
+                    "S3 reservation name already exists.");
                 let key = format!("{prefix}{group}/{name}");
                 let reservation = Self::new(Lock::Remote {
                     client: client.clone(),
@@ -60,28 +57,18 @@ impl Reservation {
                     key: key.clone(),
                 }, access);
                 let check = async {
-                    let collectors =
-                        crate::list_s3_keys(client, bucket, &format!("{prefix}collectors/"))
-                            .await?;
+                    let collectors = crate::list_s3_keys(client, bucket, &format!("{prefix}collectors/")).await?;
                     anyhow::ensure!(
                         collectors.iter().all(|k| exclusive && k == &key),
-                        "The repository has a collector reservation."
-                    );
+                        "The repository has a collector reservation.");
                     if exclusive {
-                        anyhow::ensure!(
-                            collectors.contains(&key),
-                            "S3 omitted the collector's reservation."
-                        );
-                        let users =
-                            crate::list_s3_keys(client, bucket, &format!("{prefix}users/")).await?;
+                        anyhow::ensure!(collectors.contains(&key), "S3 omitted the collector's reservation.");
+                        let users = crate::list_s3_keys(client, bucket, &format!("{prefix}users/")).await?;
                         anyhow::ensure!(
                             users.is_empty(),
-                            "The repository has active reader or writer reservations."
-                        );
+                            "The repository has active reader or writer reservations.");
                     }
-                    Ok(())
-                }
-                .await;
+                    Ok(()) }.await;
                 if let Err(e) = check {
                     reservation.release().await?;
                     return Err(e);
@@ -115,11 +102,7 @@ impl Lock {
             } => {
                 client
                     .delete_object()
-                    .bucket(bucket)
-                    .key(&key)
-                    .send()
-                    .await
-                    .with_context(|| format!("Could not release reservation {key}"))?;
+.bucket(bucket).key(&key).send().await.with_context(|| format!("Could not release reservation {key}"))?;
             }
         }
         Ok(())

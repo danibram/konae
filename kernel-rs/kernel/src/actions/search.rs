@@ -50,26 +50,19 @@ pub(super) fn read(
             format!(
                 "Action {name} search must name an app table, one to eight distinct text columns, and one non-null string input binding."
             ),
-        )
-    };
+) };
     let search: Search = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
     if !crate::lower_sql_identifier(&search.table, 63)
         || search.table.starts_with("sqlite_")
         || !(1..=8).contains(&search.columns.len())
         || search.columns.iter().any(|column| !crate::lower_sql_identifier(column, 63))
-        || search.columns.iter().collect::<BTreeSet<_>>().len() != search.columns.len()
-    {
-        return Err(invalid());
+        || search.columns.iter().collect::<BTreeSet<_>>().len() != search.columns.len() { return Err(invalid());
     }
     let mut bindings = action.bindings.iter().enumerate().filter(|(_, binding)| {
-        binding.source == "input" && binding.key.as_ref() == Some(&search.input)
-    });
+        binding.source == "input" && binding.key.as_ref() == Some(&search.input) });
     let (index, binding) = bindings.next().ok_or_else(invalid)?;
     if bindings.next().is_some()
-        || binding.nullable
-        || binding.value_type.as_deref() != Some("string")
-    {
-        return Err(invalid());
+        || binding.nullable || binding.value_type.as_deref() != Some("string") { return Err(invalid());
     }
     let position = index + 1;
     if !matches_search_predicate(&action.statement, position) {
@@ -92,12 +85,8 @@ pub(crate) fn check_schema(db: &Connection, action: &ActionDefinition, name: &st
         [&search.table], |row| row.get(0),
     )?;
     let columns = crate::query_rows(db, "SELECT name, type, pk FROM pragma_table_info(?1)", [&search.table], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
-    })?;
-    let primary_key = columns
-        .iter()
-        .filter(|(_, _, pk)| *pk != 0)
-        .collect::<Vec<_>>();
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)) })?;
+    let primary_key = columns.iter().filter(|(_, _, pk)| *pk != 0).collect::<Vec<_>>();
     if !table
         || !matches!(primary_key.as_slice(), [(key, kind, _)] if key.eq_ignore_ascii_case("id") && kind.eq_ignore_ascii_case("INTEGER"))
         || search.columns.iter().any(|column| {
@@ -135,8 +124,7 @@ fn cache_slot(generation: uuid::Uuid) -> IndexSlot {
     let entry = indexes
         .iter()
         .position(|(id, _)| *id == generation)
-        .and_then(|position| indexes.remove(position))
-        .unwrap_or_else(|| (generation, Arc::default()));
+.and_then(|position| indexes.remove(position)).unwrap_or_else(|| (generation, Arc::default()));
     let index = entry.1.clone();
     indexes.push_back(entry);
     if indexes.len() > MAX_INDEXES_RETAINED {
@@ -148,10 +136,7 @@ fn cache_slot(generation: uuid::Uuid) -> IndexSlot {
 unsafe extern "C" fn drop_connection_key(pointer: *mut c_void) {
     // SQLite passes back the boxed key when it drops the connection's client data.
     let key = unsafe { Box::from_raw(pointer.cast::<uuid::Uuid>()) };
-    INDEXES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .retain(|(id, _)| id != key.as_ref());
+    INDEXES.lock().unwrap_or_else(|error| error.into_inner()).retain(|(id, _)| id != key.as_ref());
 }
 
 fn connection_key(connection: &Connection) -> Result<uuid::Uuid> {
@@ -163,8 +148,7 @@ fn connection_key(connection: &Connection) -> Result<uuid::Uuid> {
     if pointer.is_null() {
         pointer = Box::into_raw(Box::new(uuid::Uuid::new_v4())).cast();
         let status = unsafe {
-            ffi::sqlite3_set_clientdata(db, name.as_ptr(), pointer, Some(drop_connection_key))
-        };
+            ffi::sqlite3_set_clientdata(db, name.as_ptr(), pointer, Some(drop_connection_key)) };
         if status != ffi::SQLITE_OK {
             return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(status), None).into());
         }
@@ -220,10 +204,7 @@ fn search_phrase(params: &[Value], input: usize) -> Result<String> {
     let Some(Value::Text(terms)) = params.get(input) else {
         anyhow::bail!("Search needs a string input.");
     };
-    ensure!(
-        terms.len() <= MAX_TERMS_BYTES,
-        "Search exceeds 1024 UTF-8 bytes."
-    );
+    ensure!(terms.len() <= MAX_TERMS_BYTES, "Search exceeds 1024 UTF-8 bytes.");
     Ok(format!("\"{}\"", terms.replace('"', "\"\"")))
 }
 
@@ -237,16 +218,11 @@ fn cached_matches(
 ) -> Result<String> {
     let index = cache_slot(generation);
     let mut cache = index.lock().unwrap_or_else(|error| error.into_inner());
-    ensure!(
-        Instant::now() <= deadline,
-        "Search index exceeded its time limit."
-    );
+    ensure!(Instant::now() <= deadline, "Search index exceeded its time limit.");
     if let Some(entry) = cache.as_ref().filter(|entry| {
         entry.revision == revision
             && entry.search.table == search.table
-            && entry.search.columns == search.columns
-    }) {
-        return matching_ids(&entry.index, phrase, deadline);
+            && entry.search.columns == search.columns }) { return matching_ids(&entry.index, phrase, deadline);
     }
     *cache = None;
     let index = build_index(source, &search, deadline)?;
@@ -262,54 +238,32 @@ fn build_index(source: &Connection, search: &Search, deadline: Instant) -> Resul
     let index = Connection::open_in_memory()?;
     crate::limit_database_size(&index, MAX_INDEX_BYTES)?;
     index.progress_handler(1_000, Some(move || Instant::now() > deadline))?;
-    let fields = (0..search.columns.len())
-        .map(|index| format!("text{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    index.execute_batch(&format!(
-        "CREATE VIRTUAL TABLE documents USING fts5({fields}, content=''); BEGIN"
-    ))?;
+    let fields = (0..search.columns.len()).map(|index| format!("text{index}")).collect::<Vec<_>>().join(", ");
+    index.execute_batch(&format!("CREATE VIRTUAL TABLE documents USING fts5({fields}, content=''); BEGIN"))?;
     {
         let selected = search
             .columns
             .iter()
-            .map(|name| format!("CASE WHEN typeof(\"{name}\") = 'text' THEN \"{name}\" END"))
-            .collect::<Vec<_>>()
-            .join(", ");
+.map(|name| format!("CASE WHEN typeof(\"{name}\") = 'text' THEN \"{name}\" END")).collect::<Vec<_>>().join(", ");
         let mut rows = source.prepare(&format!(
             "SELECT id, {selected} FROM main.\"{}\" WHERE typeof(id) = 'integer'",
-            search.table
-        ))?;
+            search.table))?;
         let mut rows = rows.query([])?;
         let bindings = vec!["?"; search.columns.len() + 1].join(", ");
-        let mut insert = index.prepare(&format!(
-            "INSERT INTO documents(rowid, {fields}) VALUES({bindings})"
-        ))?;
+        let mut insert = index.prepare(&format!("INSERT INTO documents(rowid, {fields}) VALUES({bindings})"))?;
         let mut count = 0;
         let mut bytes = 0;
         while let Some(row) = rows.next()? {
             count += 1;
             let values = (0..=search.columns.len())
-                .map(|index| row.get_ref(index))
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+.map(|index| row.get_ref(index)).collect::<rusqlite::Result<Vec<_>>>()?;
             bytes += values
-                .iter()
-                .map(|value| match value {
-                    ValueRef::Text(text) => text.len(),
-                    _ => 0,
-                })
-                .sum::<usize>();
+.iter().map(|value| match value { ValueRef::Text(text) => text.len(), _ => 0, }).sum::<usize>();
             ensure!(
                 count <= MAX_ROWS && bytes <= MAX_TEXT_BYTES,
-                "Search index exceeds 50000 rows or 8 MiB of text."
-            );
-            ensure!(
-                Instant::now() <= deadline,
-                "Search index exceeded its time limit."
-            );
-            insert.execute(params_from_iter(
-                values.into_iter().map(ToSqlOutput::Borrowed),
-            ))?;
+                "Search index exceeds 50000 rows or 8 MiB of text.");
+            ensure!(Instant::now() <= deadline, "Search index exceeded its time limit.");
+            insert.execute(params_from_iter(values.into_iter().map(ToSqlOutput::Borrowed)))?;
         }
     }
     index.execute_batch("COMMIT")?;
@@ -318,14 +272,10 @@ fn build_index(source: &Connection, search: &Search, deadline: Instant) -> Resul
 
 fn matching_ids(index: &Connection, phrase: &str, deadline: Instant) -> Result<String> {
     index.progress_handler(1_000, Some(move || Instant::now() > deadline))?;
-    let mut statement =
-        index.prepare_cached("SELECT rowid FROM documents WHERE documents MATCH ?1")?;
-    let ids = statement
-        .query_map([phrase], |row| row.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut statement = index.prepare_cached("SELECT rowid FROM documents WHERE documents MATCH ?1")?;
+    let ids = statement.query_map([phrase], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(serde_json::to_string(&ids)?)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

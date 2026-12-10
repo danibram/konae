@@ -138,8 +138,7 @@ export async function planReviewedProject(client: ReviewClient, { projectId, rev
   if (!buildRef?.trim() || !isDigest(candidateDigest) || !isDigest(artifactDigest)) throw new Error("Publishing requires the reviewed build reference, candidate digest and artifact digest.");
   const observedSourcesRevision = await currentRevision(readCurrent, candidateDigest);
   const plan = await client.call<ReviewedReleasePlan>("release_plan", {
-    projectId, buildRef, candidateDigest, reviewedArtifactDigest: artifactDigest, observedSourcesRevision,
-  });
+    projectId, buildRef, candidateDigest, reviewedArtifactDigest: artifactDigest, observedSourcesRevision });
   requireReview(plan, review);
   if (plan.projectId !== projectId || typeof plan.planId !== "string" || !plan.planId.trim() || plan.expectedSourcesRevision !== observedSourcesRevision ||
     !Number.isSafeInteger(plan.expiresAt)) throw new Error("The release plan returned a different project, source revision or invalid expiry.");
@@ -217,8 +216,7 @@ async function withReleasePlan<T>(client: ReleaseClient, contents: ReleaseConten
   const sources: SourceFiles & { directories: string[] } = {
     files: source.files,
     ...(source.encodings && Object.keys(source.encodings).length ? { encodings: source.encodings } : {}),
-    directories: source.directories ?? [],
-  };
+    directories: source.directories ?? [] };
   checkSourceFiles(sources);
   buildProjectEntries(source);
   checkArtifact(artifact);

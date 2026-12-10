@@ -26,8 +26,7 @@ pub(crate) async fn inspect_draft_candidate(state: &Konae, owner: &Owner, projec
     materialize(state, project).await?;
     let modules = crate::builds::modules(state, project).await?;
     let digest = crate::sources::read(&state.data_root, project).await?
-        .map(|source| super::build_identity::candidate_digest(&owner.id, &source, &modules))
-        .transpose()?;
+.map(|source| super::build_identity::candidate_digest(&owner.id, &source, &modules)).transpose()?;
     Ok((revision, digest))
 }
 
@@ -61,26 +60,20 @@ pub(crate) fn validate_sources(source: &Value, id: &str) -> Result<crate::source
     );
     anyhow::ensure!(
         source["files"].is_object(),
-        "Invalid project files. Send files as an object of each path inside app/ and its contents."
-    );
+        "Invalid project files. Send files as an object of each path inside app/ and its contents.");
     let files = crate::sources::decode_document(source)?;
     crate::sources::check_files(&files)?;
     let directories = source["directories"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("Invalid project directories."))?;
+.as_array().ok_or_else(|| anyhow::anyhow!("Invalid project directories."))?;
     anyhow::ensure!(
         directories.len() <= crate::sources::MAX_FILES
             && directories
-                .iter()
-                .all(|entry| entry.as_str().is_some_and(crate::sources::holds)),
-        "Invalid project directories."
-    );
+.iter().all(|entry| entry.as_str().is_some_and(crate::sources::holds)), "Invalid project directories.");
     let manifest = &source["manifest"];
     anyhow::ensure!(
         manifest["version"] == 1
             && ["public", "private"].contains(&manifest["visibility"].as_str().unwrap_or("")),
-        "Invalid project manifest. Send version 1 and visibility \"public\" or \"private\"."
-    );
+        "Invalid project manifest. Send version 1 and visibility \"public\" or \"private\".");
     Ok(files)
 }
 
@@ -93,17 +86,14 @@ pub(crate) fn merge_source_delta(current: &Value, delta: &Value, id: &str) -> Re
     };
     let files = merged.get_mut("files").and_then(Value::as_object_mut)
         .ok_or_else(|| anyhow::anyhow!("Saved project files are unavailable."))?;
-    let changed = delta["files"]
-        .as_object()
-        .ok_or_else(|| anyhow::anyhow!("Invalid changed project files."))?;
+    let changed = delta["files"].as_object().ok_or_else(|| anyhow::anyhow!("Invalid changed project files."))?;
     let changed_encodings = delta["encodings"].as_object();
     if let Some(encodings) = changed_encodings {
         anyhow::ensure!(
             encodings
                 .iter()
                 .all(|(path, encoding)| changed.contains_key(path) && encoding == "base64"),
-            "Invalid changed project file encoding."
-        );
+            "Invalid changed project file encoding.");
     }
     for (path, contents) in changed {
         anyhow::ensure!(contents.is_string(), "Invalid changed project file.");
@@ -115,12 +105,9 @@ pub(crate) fn merge_source_delta(current: &Value, delta: &Value, id: &str) -> Re
         }
     }
     let removals = delta["removedPaths"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("Invalid removed project paths."))?;
+.as_array().ok_or_else(|| anyhow::anyhow!("Invalid removed project paths."))?;
     for path in removals {
-        let path = path
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Invalid removed project path."))?;
+        let path = path.as_str().ok_or_else(|| anyhow::anyhow!("Invalid removed project path."))?;
         files.remove(path);
         encodings.remove(path);
     }
@@ -130,12 +117,9 @@ pub(crate) fn merge_source_delta(current: &Value, delta: &Value, id: &str) -> Re
         merged["encodings"] = Value::Object(encodings);
     }
     let metadata = delta["metadata"]
-        .as_object()
-        .ok_or_else(|| anyhow::anyhow!("Invalid project metadata update."))?;
+.as_object().ok_or_else(|| anyhow::anyhow!("Invalid project metadata update."))?;
     for key in ["name", "slug", "directories", "manifest", "updatedAt"] {
-        let value = metadata
-            .get(key)
-            .ok_or_else(|| anyhow::anyhow!("Source metadata is missing {key}."))?;
+        let value = metadata.get(key).ok_or_else(|| anyhow::anyhow!("Source metadata is missing {key}."))?;
         merged[key] = value.clone();
     }
     if let Some(initial) = metadata.get("initialSettings") {
@@ -155,8 +139,7 @@ pub(crate) async fn read_project_upload(
     let upload = transfers::transfer(state, principal, &json!({"transferId": transfer_id}))?;
     anyhow::ensure!(
         upload["complete"] == true && upload["direction"] == "upload" && upload["projectId"] == project,
-        "{refusal}"
-    );
+        "{refusal}");
     ensure_no_component(&upload)?;
     Ok(tokio::fs::read(transfers::transfer_path(state, transfer_id)?).await?)
 }
@@ -188,19 +171,13 @@ pub(crate) async fn read(
     mcp::owned_project(state, owner, id, "read")?;
     let request_id = a["requestId"].as_str();
     let cancel_request_id = a["cancelRequestId"].as_str();
-    anyhow::ensure!(
-        request_id.is_none() || cancel_request_id.is_none(),
-        "Choose requestId or cancelRequestId."
-    );
+    anyhow::ensure!(request_id.is_none() || cancel_request_id.is_none(), "Choose requestId or cancelRequestId.");
     for request_id in request_id.into_iter().chain(cancel_request_id) {
         anyhow::ensure!(
             !request_id.is_empty()
                 && request_id.len() <= 64
                 && request_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-            "Invalid source read request ID."
-        );
+.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'), "Invalid source read request ID.");
     }
     let owner_principal = format!("owner:{}", owner.id);
     if let Some(request_id) = cancel_request_id {
@@ -212,14 +189,9 @@ pub(crate) async fn read(
                         "SELECT project,transfer FROM source_read_requests WHERE owner=?1 AND request_id=?2",
                         params![owner.id, request_id],
                         |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()?
-        };
+).optional()? };
         if let Some((project, transfer_id)) = existing {
-            anyhow::ensure!(
-                project == id,
-                "Source read request ID belongs to another project."
-            );
+            anyhow::ensure!(project == id, "Source read request ID belongs to another project.");
             if let Some(transfer_id) = transfer_id {
                 let _ = transfers::transfer_call(
                     state,
@@ -227,8 +199,7 @@ pub(crate) async fn read(
                     "transfer_cancel",
                     &json!({"transferId":transfer_id}),
                     false,
-                )
-                .await;
+).await;
             }
         }
         store(state)?.execute(
@@ -253,13 +224,9 @@ pub(crate) async fn read(
                         "SELECT project,cancelled FROM source_read_requests WHERE owner=?1 AND request_id=?2",
                         params![owner.id, request_id],
                         |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()?;
+).optional()?;
         if let Some((project, cancelled)) = existing {
-            anyhow::ensure!(
-                project == id,
-                "Source read request ID belongs to another project."
-            );
+            anyhow::ensure!(project == id, "Source read request ID belongs to another project.");
             if cancelled {
                 return Ok(json!({"revision":revision,"transfer":null,"cancelled":true}));
             }
@@ -268,9 +235,7 @@ pub(crate) async fn read(
     }
     match crate::sources::read(&state.data_root, id).await? {
         Some(source) => {
-            let transfer =
-                transfers::download(state, principal, &serde_json::to_vec(&source)?, Some(id))
-                    .await?;
+            let transfer = transfers::download(state, principal, &serde_json::to_vec(&source)?, Some(id)).await?;
             if let Some(request_id) = request_id {
                 store(state)?.execute(
                             "INSERT INTO source_read_requests(owner,request_id,project,transfer,cancelled,expires) VALUES(?1,?2,?3,?4,0,?5)",
@@ -317,25 +282,15 @@ pub(crate) async fn save(
     let current = super::catalog::sources_revision(&store(state)?, id)?;
     anyhow::ensure!(
         current == a["expectedRevision"].as_u64().unwrap(),
-        "Source revision conflict. Reload the saved project before writing."
-    );
+        "Source revision conflict. Reload the saved project before writing.");
     materialize(state, id).await?;
     let previous = crate::sources::read(&state.data_root, id).await?;
     let source = if update["format"] == "delta" {
-        let saved = previous.as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Saved project sources are unavailable."))?;
-        merge_source_delta(saved, &update, id)?
-    } else {
-        update
-    };
-    anyhow::ensure!(
-        current == 0 || previous.is_some(),
-        "Saved project sources are unavailable."
-    );
+        let saved = previous.as_ref().ok_or_else(|| anyhow::anyhow!("Saved project sources are unavailable."))?;
+        merge_source_delta(saved, &update, id)? } else { update };
+    anyhow::ensure!(current == 0 || previous.is_some(), "Saved project sources are unavailable.");
     validate_sources(&source, id)?;
-    let revision = current
-        .checked_add(1)
-        .ok_or_else(|| anyhow::anyhow!("Source revision exhausted."))?;
+    let revision = current.checked_add(1).ok_or_else(|| anyhow::anyhow!("Source revision exhausted."))?;
     crate::sources::write_with_confirmation(&state.data_root, id, &source, async {
         let reference = source_objects::capture(&state.data_root, id).await?;
         let candidate = if crate::builds::managed() {
@@ -345,18 +300,13 @@ pub(crate) async fn save(
                 saved["initialSettings"] = initial.clone();
             }
             let modules = crate::builds::modules(state, id).await?;
-            Some(super::build_identity::candidate_digest(&owner.id, &saved, &modules)?)
-        } else {
-            None
-        };
+            Some(super::build_identity::candidate_digest(&owner.id, &saved, &modules)?) } else { None };
         super::catalog::confirm_captured_draft(state, reference.as_ref(), |tx| {
             let changed = tx.execute(
                 "UPDATE projects SET sources=?2, candidate_revision=?2, saved_candidate=?4 WHERE id=?1 AND sources=?3",
                 params![id, revision, current, candidate],
             )?;
             anyhow::ensure!(changed == 1, "Source revision conflict. Reload the saved project before writing.");
-            Ok(())
-        })
-    }).await?;
+            Ok(()) }) }).await?;
     Ok(json!({"revision":revision}))
 }

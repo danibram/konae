@@ -95,8 +95,7 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
     if !rules.suffix.is_empty() && (hostname == rules.suffix || hostname.ends_with(&format!(".{}", rules.suffix))) {
         return Err(refuse("domain.app-suffix", format!(
             "{hostname} is under this installation's app suffix {}, where Konae names apps itself. Move the app's generated hostname there with hostname_set, or name a hostname outside the suffix.",
-            rules.suffix
-        )));
+            rules.suffix)));
     }
     if hostname == "localhost" || hostname.ends_with(".localhost") {
         return Err(refuse("domain.local", format!("{hostname} is a local name. Name a hostname under a domain you control.")));
@@ -321,10 +320,7 @@ async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str,
             let mut value = view(state, &deployment, read_record(state, &deployment.id).as_ref(), None);
             let rules = Rules::of(state);
             value["rules"] = json!({"suffix": rules.suffix, "installationHosts": rules.installation_hosts});
-            Ok(value)
-        }
-        "domain_clear" => {
-            let _domains = database_lock(state, "domains").await;
+            Ok(value) } "domain_clear" => { let _domains = database_lock(state, "domains").await;
             let previous = read_record(state, &deployment.id);
             RECORDS.write(state, &deployment.id, None).await?;
             Ok(json!({"deploymentId": deployment.id, "cleared": previous.map(|record| record.hostname), "status": "none", "generatedUrl": deployment.url}))
@@ -349,8 +345,7 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
             _ => (Record::pending(hostname, token), true),
         };
         RECORDS.write(state, &deployment.id, Some(&record)).await?;
-        (record, fresh)
-    };
+        (record, fresh) };
     let name = record.txt_name();
     let found = match server {
         Ok(server) => lookup_txt(server, &name).await,
@@ -412,7 +407,6 @@ pub async fn arrive(state: &AppState, id: &str, hostname: Option<&str>) -> Resul
     let record = Record::pending(hostname, new_token());
     RECORDS.write(state, &id, Some(&record)).await
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

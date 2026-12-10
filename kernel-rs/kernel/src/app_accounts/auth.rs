@@ -276,14 +276,12 @@ impl AuthService {
                id TEXT PRIMARY KEY,
                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
                password_hash TEXT NOT NULL,
-               created_at INTEGER NOT NULL
-             );
+               created_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS app_sessions (
                token_hash TEXT PRIMARY KEY,
                user_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
                expires_at INTEGER NOT NULL,
-               entered_by TEXT
-             );
+               entered_by TEXT);
              CREATE INDEX IF NOT EXISTS app_sessions_expiry ON app_sessions(expires_at);
              CREATE TABLE IF NOT EXISTS entry_links (
                token_hash TEXT PRIMARY KEY,
@@ -387,9 +385,7 @@ impl AuthService {
             ).optional()? else {
                 return Ok(Err(AuthError::InvalidChallenge));
             };
-            if let Err(refusal) = require_active(&state) {
-                return Ok(Err(refusal));
-            }
+            if let Err(refusal) = require_active(&state) { return Ok(Err(refusal)); }
             issue_session(tx, AuthUser { user_id, name, entered_by: Some(entered_by) }).map(Ok)
         })?
     }
@@ -412,19 +408,12 @@ impl AuthService {
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, Option<String>>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
+)) }).optional()?;
         let Some((user_id, email, expires_at, entered_by)) = record else {
             return Ok(None);
         };
         if expires_at <= now_seconds() {
-            connection
-                .execute(
-                    "DELETE FROM app_sessions WHERE token_hash = ?1",
-                    [&token_hash],
-                )?;
+            connection.execute("DELETE FROM app_sessions WHERE token_hash = ?1", [&token_hash])?;
             return Ok(None);
         }
         Ok(Some(AuthUser {
@@ -438,11 +427,7 @@ impl AuthService {
         let Some(token) = token.filter(|value| value.len() <= 128 && !value.is_empty()) else {
             return Ok(());
         };
-        self.connection()?
-            .execute(
-                "DELETE FROM app_sessions WHERE token_hash = ?1",
-                [hash_token(token)],
-            )?;
+        self.connection()?.execute("DELETE FROM app_sessions WHERE token_hash = ?1", [hash_token(token)])?;
         Ok(())
     }
 
@@ -627,11 +612,8 @@ impl AuthService {
                     "SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE",
                     [&email],
                     |row| row.get(0),
-                )
-                .optional()?
-                .ok_or(AuthError::InvalidCredentials)?;
-            transaction
-                .execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])?;
+).optional()?.ok_or(AuthError::InvalidCredentials)?;
+            transaction.execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])?;
             delete_user_sessions(transaction, &user_id)?;
             delete_pending_challenges(transaction, &user_id)?;
             record(transaction, &user_id)?;
@@ -647,9 +629,7 @@ impl AuthService {
                     "SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE AND state = 'suspended'",
                     [&email],
                     |row| row.get(0),
-                )
-                .optional()?
-                .ok_or(AuthError::InvalidCredentials)?;
+).optional()?.ok_or(AuthError::InvalidCredentials)?;
             transaction
                 .execute(
                     "UPDATE app_users SET state = CASE
@@ -708,8 +688,7 @@ impl AuthService {
                             "SELECT id, email, state, verified_at FROM app_users WHERE email = ?1 COLLATE NOCASE",
                             [&email],
                             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                        )
-                        .optional()?;
+).optional()?;
                     match existing {
                         Some((user_id, account_email, state, verified_at)) => {
                             match state.as_str() {
@@ -818,8 +797,7 @@ impl AuthService {
 
     fn connection(&self) -> Result<crate::installation::database::ProtectedConnection, AuthError> {
         let connection = crate::installation::database::open_path(&self.path)?;
-        connection
-            .execute_batch("PRAGMA foreign_keys = ON;")?;
+        connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         if self.path.file_name().is_some_and(|name| name == crate::installation::database::FILE) {
             return Ok(connection);
         }
@@ -879,8 +857,7 @@ fn issue_session_after_challenge(db: &Connection, user_id: String, email: String
 fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let now = now_seconds();
-    connection
-        .execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])?;
+    connection.execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])?;
     let expires_at = now + SESSION_TTL_SECONDS;
     connection
         .execute(
@@ -934,8 +911,7 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
                scope TEXT NOT NULL,
                created_at INTEGER NOT NULL,
                expires_at INTEGER NOT NULL,
-               consumed_at INTEGER
-             );
+               consumed_at INTEGER);
              CREATE INDEX IF NOT EXISTS account_challenges_user ON account_challenges(user_id, purpose);
              CREATE INDEX IF NOT EXISTS account_challenges_expiry ON account_challenges(expires_at);
              CREATE TABLE IF NOT EXISTS account_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
@@ -944,20 +920,13 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
         return transaction.commit().map_err(AuthError::Storage);
     };
     let recorded: Option<String> = transaction
-        .query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0))
-        .optional()?;
+.query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0)).optional()?;
     if recorded.as_deref() != Some(verification.as_str()) {
         if verification == Verification::Required {
             transaction
-                .execute(
-                    "UPDATE app_users SET state = 'pending' WHERE state = 'active' AND verified_at IS NULL",
-                    [],
-                )?;
+.execute("UPDATE app_users SET state = 'pending' WHERE state = 'active' AND verified_at IS NULL", [])?;
             transaction
-                .execute(
-                    "DELETE FROM app_sessions WHERE user_id IN (SELECT id FROM app_users WHERE state <> 'active')",
-                    [],
-                )?;
+.execute("DELETE FROM app_sessions WHERE user_id IN (SELECT id FROM app_users WHERE state <> 'active')", [])?;
         }
         transaction
             .execute(
@@ -1021,9 +990,7 @@ fn immediate(connection: &mut Connection) -> Result<rusqlite::Transaction<'_>, A
 
 fn random_token() -> Result<String, AuthError> {
     let mut bytes = [0_u8; 32];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| AuthError::PasswordHash)?;
+    SystemRandom::new().fill(&mut bytes).map_err(|_| AuthError::PasswordHash)?;
     Ok(hex::encode(bytes))
 }
 
@@ -1052,7 +1019,6 @@ pub fn hash_token(token: &str) -> String {
 pub fn now_seconds() -> i64 {
     crate::duration_since_unix_epoch().as_secs() as i64
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

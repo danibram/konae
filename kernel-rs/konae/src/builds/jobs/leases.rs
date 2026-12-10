@@ -83,8 +83,7 @@ pub(crate) fn claim(db: &Connection) -> Result<Option<Lease>> {
                        base_revision, snapshot, modules, operation, recovery",
             params![now_ms() + LEASE_MS, RUNNING_INSTALLATION],
             Lease::from_row,
-        )
-        .optional()?;
+).optional()?;
     if let Some(lease) = &lease {
         events::insert(
             &tx,
@@ -103,10 +102,7 @@ pub(crate) fn recover(db: &Connection) -> Result<Option<Lease>> {
 }
 
 pub(crate) fn recover_except(db: &Connection, active_ids: &[&str]) -> Result<Option<Lease>> {
-    ensure!(
-        active_ids.len() <= RUNNING_INSTALLATION,
-        "Too many active build IDs for recovery."
-    );
+    ensure!(active_ids.len() <= RUNNING_INSTALLATION, "Too many active build IDs for recovery.");
     let tx = write(db)?;
     let now = now_ms();
     let lease = tx
@@ -121,8 +117,7 @@ pub(crate) fn recover_except(db: &Connection, active_ids: &[&str]) -> Result<Opt
                        base_revision, snapshot, modules, operation, recovery",
             params![now, now + LEASE_MS, active_ids.first(), active_ids.get(1)],
             Lease::from_row,
-        )
-        .optional()?;
+).optional()?;
     tx.commit()?;
     Ok(lease)
 }
@@ -137,9 +132,7 @@ pub(crate) fn renew(db: &Connection, lease: &Lease) -> Result<bool> {
          RETURNING cancel_requested",
             params![lease.build_id, lease.generation, now, now + LEASE_MS],
             |row| row.get(0),
-        )
-        .optional()?
-        .context(LeaseLost)?;
+).optional()?.context(LeaseLost)?;
     tx.commit()?;
     Ok(cancel_requested)
 }
@@ -181,28 +174,14 @@ pub(crate) fn finish(
     complete(db, lease, status, cause, |_| {
         let mut result = result_fields(details)?;
         let diff = if status == "succeeded" {
-            ensure!(
-                lease.operation["kind"] == "dependencies",
-                "Successful builds require verified artifacts."
-            );
-            let files = details["dependencyDiff"]["files"]
-                .as_object()
-                .context("Missing dependency diff.")?;
-            ensure!(
-                files.values().all(Value::is_string),
-                "Expected dependency file contents."
-            );
+            ensure!(lease.operation["kind"] == "dependencies", "Successful builds require verified artifacts.");
+            let files = details["dependencyDiff"]["files"].as_object().context("Missing dependency diff.")?;
+            ensure!(files.values().all(Value::is_string), "Expected dependency file contents.");
             let value = json!({"files": files});
             let bytes = serde_json::to_vec(&value)?;
-            ensure!(
-                bytes.len() <= MAX_DIFF_BYTES,
-                "Dependency diff exceeds the transfer limit."
-            );
+            ensure!(bytes.len() <= MAX_DIFF_BYTES, "Dependency diff exceeds the transfer limit.");
             result["dependencyDiff"] = value;
-            Some(bytes)
-        } else {
-            None
-        };
+            Some(bytes) } else { None };
         Ok((result, diff))
     })
 }
@@ -213,27 +192,20 @@ pub(crate) fn finish_verified(
     register: impl FnOnce(&Transaction<'_>) -> Result<Value>,
 ) -> Result<()> {
     complete(db, lease, "succeeded", "completed", |tx| {
-        ensure!(
-            lease.operation["kind"] == "build",
-            "Expected a production build."
-        );
+        ensure!(lease.operation["kind"] == "build", "Expected a production build.");
         let result = register(tx)?;
         ensure!(
             ["buildRef", "artifactDigest"]
                 .iter()
                 .all(|field| { result[*field].as_str().is_some_and(|text| !text.is_empty()) }),
-            "Missing verified build result."
-        );
+            "Missing verified build result.");
         current(tx, lease)?;
         Ok((result, None))
     })
 }
 
 fn result_fields(details: &Value) -> Result<Value> {
-    ensure!(
-        details.is_object() || details.is_null(),
-        "Expected build result details."
-    );
+    ensure!(details.is_object() || details.is_null(), "Expected build result details.");
     let mut result = json!({});
     for field in ["exitCode", "signal", "diagnostics"] {
         if let Some(value) = details.get(field) {
@@ -261,13 +233,9 @@ fn complete(
     } else if recovery {
         ("failed", "worker_lost", json!({}), None)
     } else {
-        ensure!(
-            matches!(status, "succeeded" | "failed" | "cancelled"),
-            "Invalid terminal build status."
-        );
+        ensure!(matches!(status, "succeeded" | "failed" | "cancelled"), "Invalid terminal build status.");
         let (details, diff) = prepare(&tx)?;
-        (status, cause, details, diff)
-    };
+        (status, cause, details, diff) };
     if details.get("diagnostics").is_none() {
         let stored: String = tx.query_row(
             "SELECT diagnostics FROM build_jobs WHERE id=?1",

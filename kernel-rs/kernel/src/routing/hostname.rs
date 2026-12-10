@@ -157,8 +157,7 @@ pub async fn choose(state: &AppState, slug: &str, id: &str) -> (String, Taking) 
     loop {
         let name = names.next().unwrap_or_else(|| {
             let code = Uuid::new_v4().simple().to_string();
-            format!("{}-{}.{}", stem(slug), &code[..6], state.host_suffix)
-        });
+            format!("{}-{}.{}", stem(slug), &code[..6], state.host_suffix) });
         let Some(taking) = take(state, &name) else { continue };
         if free_for(state, &name, id).await {
             return (name, taking);
@@ -244,7 +243,6 @@ pub async fn redirect(State(state): State<AppState>, request: Request, next: Nex
     }
     response
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -180,5 +180,4 @@ function FunctionsStatus({ current }: { current: unknown }): ReactNode {
 
 const statusByModule: Record<string, (current: unknown) => ReactNode> = {
   seo: (current) => <SeoStatus current={current} />,
-  functions: (current) => <FunctionsStatus current={current} />,
-};
+  functions: (current) => <FunctionsStatus current={current} /> };

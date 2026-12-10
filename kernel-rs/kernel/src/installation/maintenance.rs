@@ -105,9 +105,7 @@ pub fn pause_for_test(data_root: &Path, id: &str, paused: bool) {
 }
 
 pub fn pause(data_root: &Path, id: &str) -> Option<String> {
-    if let Some(message) = crate::recovery::hold(data_root) {
-        return Some(message);
-    }
+    if let Some(message) = crate::recovery::hold(data_root) { return Some(message); }
     marker(data_root, id)
         .map(|marker| marker.message().to_owned())
         .or_else(|| crate::import::local_import_in_progress(data_root, id).then(|| MESSAGE.to_owned()))
@@ -151,9 +149,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
         return next.run(request).await;
     }
     let Some(deployment) = deployment_for(&state, request.headers()).await else {
-        if let Some(message) = crate::recovery::hold(&state.data_root) {
-            return refusal(&message);
-        }
+        if let Some(message) = crate::recovery::hold(&state.data_root) { return refusal(&message); }
         return next.run(request).await;
     };
     let Some(message) = pause(&state.data_root, &deployment.id) else {
@@ -161,16 +157,13 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     };
     let wants_page = request
         .headers()
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/html"));
+.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
     if matches!(*request.method(), Method::GET | Method::HEAD) && (!path.starts_with("/_konae/") || wants_page) {
         maintenance_page(&deployment.project_name, &message)
     } else {
         refusal(&message)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

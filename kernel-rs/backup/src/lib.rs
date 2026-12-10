@@ -158,15 +158,13 @@ fn check_manifest_paths(scope: &dyn PathScope, copy: &str, manifest: &Manifest) 
         ensure!(
             safe_relative_path(&file.path) && allowed,
             "The copy's manifest names a path outside a data directory: {}",
-            file.path
-        );
+            file.path);
     }
     for file in &manifest.files {
         let home = file.home_copy.as_deref().unwrap_or(copy);
         ensure!(
             parse_copy_id(home).is_some(),
-            "Copy {copy} has an invalid object reference. Nothing was installed."
-        );
+            "Copy {copy} has an invalid object reference. Nothing was installed.");
     }
     Ok(())
 }
@@ -185,8 +183,7 @@ pub fn sealed_manifest(manifest: &Manifest, key: &CopyKey) -> Manifest {
     let mut sealed = Manifest {
         encryption: Some(Encryption { algorithm: ENCRYPTION.into(), key_check: key.fingerprint().to_owned() }),
         mac: None,
-        ..manifest.clone()
-    };
+..manifest.clone() };
     sealed.mac = Some(key.sign_manifest(&manifest.copy_id, &sealed));
     sealed
 }

@@ -13,9 +13,7 @@ export async function requireTestKernel(binary: string, timeoutMs = 15_000): Pro
       KONAE_BIND: "127.0.0.1",
       KONAE_KERNEL_PORT: "0",
       KONAE_PUBLIC_ORIGIN: "http://localhost",
-      KONAE_HOST_SUFFIX: "localhost",
-      KONAE_MAIL_TRANSPORT: "development",
-    };
+      KONAE_HOST_SUFFIX: "localhost", KONAE_MAIL_TRANSPORT: "development" };
     const child = Bun.spawn([binary, "capabilities"], { cwd: directory, env, stdout: "pipe", stderr: "ignore" });
     const timer = setTimeout(() => child.kill(), timeoutMs);
     try {

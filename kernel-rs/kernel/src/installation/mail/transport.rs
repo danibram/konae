@@ -106,9 +106,7 @@ pub struct ResendTransport {
 impl ResendTransport {
     pub fn new(api_url: &str, api_key: &str, domains_key: Option<String>, webhook_secret: Option<Vec<u8>>) -> Result<Self> {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+.timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build()?;
         Ok(Self {
             client,
             api_url: api_url.trim_end_matches('/').to_owned(),
@@ -184,8 +182,7 @@ impl Transport for ResendTransport {
                 Err(error_value) => {
                     return PreflightResult::Refused(format!(
                         "Resend could not be reached to check the sender domain: {}",
-                        error_value.without_url()
-                    ));
+                        error_value.without_url()));
                 }
             };
             let status = response.status().as_u16();
@@ -201,9 +198,7 @@ impl Transport for ResendTransport {
             let listed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let found = listed["data"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&domain)));
+.into_iter().flatten().find(|item| item["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&domain)));
             match found.and_then(|item| item["status"].as_str()) {
                 Some("verified") => PreflightResult::Ready,
                 Some(status) => PreflightResult::Refused(format!(
@@ -235,11 +230,8 @@ impl SmtpTransport {
             SmtpTls::None => {
                 anyhow::ensure!(
                     host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
-                    "KONAE_SMTP_TLS=none is only accepted for a loopback host."
-                );
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
-            }
-        };
+                    "KONAE_SMTP_TLS=none is only accepted for a loopback host.");
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host) } };
         builder = builder.port(port).timeout(Some(Duration::from_secs(30)));
         if let Some((user, password)) = credentials {
             builder = builder.credentials(Credentials::new(user, password));
@@ -312,9 +304,7 @@ pub(super) fn transport_from_env(data_root: &Path, force_local: bool) -> Result<
     let required = |name: &str| -> Result<String> {
         std::env::var(name)
             .ok()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("{name} is required for this mail transport."))
-    };
+.filter(|value| !value.is_empty()).ok_or_else(|| anyhow::anyhow!("{name} is required for this mail transport.")) };
     let optional = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     if force_local {
         let transport: Arc<dyn Transport> = Arc::new(DevelopmentTransport(DevelopmentMailbox::new(data_root.join(TEST_MAILBOX_FILE))));
@@ -363,8 +353,7 @@ pub(super) fn transport_from_env(data_root: &Path, force_local: bool) -> Result<
     };
     anyhow::ensure!(
         sender_domain(&from).is_some() && !from.contains(['\r', '\n']),
-        "KONAE_MAIL_FROM must be an address such as 'Konae <no-reply@example.com>'."
-    );
+        "KONAE_MAIL_FROM must be an address such as 'Konae <no-reply@example.com>'.");
     Ok(Some((transport, from)))
 }
 

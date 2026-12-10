@@ -25,8 +25,7 @@ export function LocalHistoryAttachmentDialog({ attachment, projects, sources, ow
       const observed = await sources.observeSaved(project.id);
       if (!observed.project) throw new Error("The selected owned Project’s saved sources could not be read. Nothing was attached.");
       const result = await attachLocalHistory({
-        project: { ...observed.project, revision: observed.revision }, ownerId, attachment: value,
-      });
+        project: {...observed.project, revision: observed.revision }, ownerId, attachment: value });
       if (result.copiedEntries !== value.records.length) throw new Error("The owner read-back did not confirm every copied entry. Keep this local handoff and reconcile before retrying.");
       onAttached(result.conversation.id);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }

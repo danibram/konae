@@ -46,17 +46,14 @@ pub fn transfer(state: &AppState, principal: &str, a: &Value) -> Result<Value> {
 }
 
 pub fn owned_transfer(state: &AppState, principal: &str, a: &Value) -> Result<Option<Value>> {
-    let id = a["transferId"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Transfer ID required."))?;
+    let id = a["transferId"].as_str().ok_or_else(|| anyhow::anyhow!("Transfer ID required."))?;
     transfer_path(state, id)?;
     let body: Option<String> = store(state)?
         .query_row(
             "SELECT body FROM transfers WHERE id=?1 AND principal=?2 AND expires>?3",
             params![id, principal, now_ms()],
             |r| r.get(0),
-        )
-        .optional()?;
+).optional()?;
     body.map(|value| serde_json::from_str(&value).map_err(Into::into)).transpose()
 }
 
@@ -65,14 +62,10 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
     let ids = {
         let db = store(state)?;
         crate::query_rows(&db, "SELECT id,principal,body FROM transfers WHERE expires<=?1", [now_ms()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-        })?
-    };
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)) })? };
     for (id, principal, body) in ids {
         if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(&format!("transfer:{id}"))
-        {
-            continue;
+.contains_key(&format!("transfer:{id}")) { continue;
         }
         let _ = tokio::fs::remove_file(transfer_path(state, &id)?).await;
         if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true) {
@@ -87,10 +80,7 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
                 }
             }
         }
-        store(state)?.execute(
-            "DELETE FROM transfers WHERE id=?1 AND expires<=?2",
-            params![id, now_ms()],
-        )?;
+        store(state)?.execute("DELETE FROM transfers WHERE id=?1 AND expires<=?2", params![id, now_ms()])?;
     }
     Ok(())
 }
@@ -143,22 +133,15 @@ async fn publish_transfer(state: &AppState, principal: &str, value: Value, paylo
     )?;
     anyhow::ensure!(
         count < per_principal && total < limit,
-        "Too many active transfers. Cancel completed transfers before starting another."
-    );
+        "Too many active transfers. Cancel completed transfers before starting another.");
     let id = Uuid::new_v4().to_string();
     let expires = now_ms() + ttl;
     let path = transfer_path(state, &id)?;
     let materialized = match payload {
         Payload::Empty => {
             std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-            true
-        }
-        Payload::Download(source) => {
-            std::fs::rename(source, &path)?;
-            true
-        }
-        Payload::DirectUpload => false,
-    };
+            true } Payload::Download(source) => { std::fs::rename(source, &path)?;
+            true } Payload::DirectUpload => false, };
     if let Err(failure) = db.execute(
         "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
         params![id, principal, value.to_string(), expires],
@@ -188,10 +171,7 @@ pub async fn build_download(state: &AppState, principal: &str, bytes: &[u8], pro
 async fn download_bytes(
     state: &AppState, principal: &str, bytes: &[u8], project: Option<&str>, build: bool,
 ) -> Result<Value> {
-    anyhow::ensure!(
-        bytes.len() <= MAX_TRANSFER,
-        "Download exceeds transfer limit."
-    );
+    anyhow::ensure!(bytes.len() <= MAX_TRANSFER, "Download exceeds transfer limit.");
     let (scratch, mut file) = stage_download(&state.data_root).await?;
     file.write_all(bytes).await?;
     file.flush().await?;
@@ -226,8 +206,7 @@ pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Bod
     let transfer = transfer(state, principal, &json!({"transferId": id}))?;
     anyhow::ensure!(
         transfer["direction"] == "upload" && transfer["complete"] != true && transfer["directUpload"] != true,
-        "Transfer is immutable."
-    );
+        "Transfer is immutable.");
     let size = transfer["size"].as_u64().unwrap_or(0);
     let mut file = tokio::io::BufWriter::with_capacity(CHUNK, tokio::fs::File::create(&path).await?);
     let (written, sha256) = crate::body_file::write(body, &mut file, size).await?;
@@ -239,8 +218,7 @@ pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Bod
 fn complete_upload(state: &AppState, id: &str, mut transfer: Value, size: u64, sha256: String) -> Result<Value> {
     anyhow::ensure!(
         transfer["size"].as_u64() == Some(size) && transfer["sha256"] == sha256,
-        "Upload size or SHA-256 mismatch."
-    );
+        "Upload size or SHA-256 mismatch.");
     transfer["complete"] = json!(true);
     let updated = store(state)?.execute(
         "UPDATE transfers SET body=?1 WHERE id=?2 AND expires>?3",
@@ -266,8 +244,7 @@ pub async fn transfer_call(
                 let limit = crate::package::component_limit(component, &state.files.limits)?;
                 anyhow::ensure!(
                     (1..=limit).contains(&size),
-                    "Transfer size is outside the limit of {limit} bytes for the {component} component."
-                );
+                    "Transfer size is outside the limit of {limit} bytes for the {component} component.");
             }
             None if runtime => anyhow::ensure!(
                 (1..=state.files.limits.max_file_bytes).contains(&size),
@@ -275,10 +252,7 @@ pub async fn transfer_call(
             ),
             None => crate::size::check_owner_upload_bytes(size).map_err(anyhow::Error::msg)?,
         }
-        anyhow::ensure!(
-            crate::is_lower_sha256(hash),
-            "Invalid SHA-256 checksum."
-        );
+        anyhow::ensure!(crate::is_lower_sha256(hash), "Invalid SHA-256 checksum.");
         let direct = runtime && a["name"].is_string();
         let mut body = json!({"direction":"upload","size":size,"sha256":hash,"complete":false,"projectId":a["projectId"]});
         if !runtime && let Some(conversation) = a["agentBuildConversation"].as_str() {
@@ -309,12 +283,8 @@ pub async fn transfer_call(
     let _guard = database_lock(state, &format!("transfer:{id}")).await;
     if name == "transfer_cancel" {
         let delete_record = || -> Result<()> {
-            store(state)?.execute(
-                "DELETE FROM transfers WHERE id=?1 AND principal=?2",
-                params![id, principal],
-            )?;
-            Ok(())
-        };
+            store(state)?.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", params![id, principal])?;
+            Ok(()) };
         if principal.starts_with("runtime:") {
             transfer(state, principal, a)?;
             delete_record()?;
@@ -345,34 +315,22 @@ pub async fn transfer_call(
             )
         }
         "transfer_write" => {
-            anyhow::ensure!(
-                t["direction"] == "upload" && t["complete"] != true,
-                "Transfer is immutable."
-            );
+            anyhow::ensure!(t["direction"] == "upload" && t["complete"] != true, "Transfer is immutable.");
             let encoded = a["data"].as_str().unwrap();
             let bytes = decode_base64(encoded)?;
             anyhow::ensure!(
                 !bytes.is_empty() && bytes.len() <= chunk_bytes(principal) && encode_base64(&bytes) == encoded,
-                "Invalid base64 block."
-            );
+                "Invalid base64 block.");
             let offset = a["offset"].as_u64().unwrap();
             let size = t["size"].as_u64().unwrap();
-            let mut file = tokio::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)
-                .await?;
+            let mut file = tokio::fs::OpenOptions::new().read(true).write(true).open(path).await?;
             let length = file.metadata().await?.len();
             anyhow::ensure!(
                 offset <= length && offset + bytes.len() as u64 <= size,
-                "Invalid block offset or size."
-            );
+                "Invalid block offset or size.");
             file.seek(std::io::SeekFrom::Start(offset)).await?;
             if offset < length {
-                anyhow::ensure!(
-                    offset + bytes.len() as u64 <= length,
-                    "Retry overlaps the upload head."
-                );
+                anyhow::ensure!(offset + bytes.len() as u64 <= length, "Retry overlaps the upload head.");
                 let mut previous = vec![0; bytes.len()];
                 file.read_exact(&mut previous).await?;
                 anyhow::ensure!(previous == bytes, "Retry does not match the stored block.");
@@ -384,14 +342,12 @@ pub async fn transfer_call(
         }
         "transfer_complete" => {
             anyhow::ensure!(t["direction"] == "upload", "Not an upload.");
-            let (size, sha256) =
-                tokio::task::spawn_blocking(move || crate::copies::checksum_file(&path)).await??;
+            let (size, sha256) = tokio::task::spawn_blocking(move || crate::copies::checksum_file(&path)).await??;
             complete_upload(state, id, t, size, sha256)
         }
         _ => anyhow::bail!("Unknown transfer tool."),
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -1,8 +1,7 @@
 import { templateCatalog } from "./catalog";
 import {
   kernelNow, queryWithActor, staffAction, staffList, staffListScript, staffSchema,
-  templateFiles, templatePage, templateStatus,
-} from "./shared";
+  templateFiles, templatePage, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS messages (
@@ -35,9 +34,7 @@ const actions = {
       },
     },
     "messages.list": queryWithActor("SELECT id, name, email, body, received_at FROM messages WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100"),
-    "admins.me": staffAction,
-  },
-};
+    "admins.me": staffAction } };
 
 const html = templatePage({
   title: "Write to us",
@@ -73,6 +70,4 @@ const script = staffListScript({
 });`);
 
 export const formTemplate: TemplateSource = {
-  ...templateCatalog.form,
-  files: templateFiles(html, script, schema, actions),
-};
+...templateCatalog.form, files: templateFiles(html, script, schema, actions) };

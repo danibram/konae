@@ -9,8 +9,7 @@ export async function readFolderAssets(read: (file: string) => Promise<string>) 
     nodeCompat: await read("src/lib/node-compat.js"),
     nodeCompatProviders: await read("src/lib/node-compat-providers.js"),
     parserSource: await read("node_modules/@babel/parser/lib/index.js"),
-    parserLicense: await read("node_modules/@babel/parser/LICENSE"),
-  };
+    parserLicense: await read("node_modules/@babel/parser/LICENSE") };
 }
 
 export type EmbeddedResources = Awaited<ReturnType<typeof readFolderAssets>> & { templates: string; typeScriptLibs: Record<string, string> };

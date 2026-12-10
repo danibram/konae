@@ -88,10 +88,7 @@ impl Limits {
                 Ok(value) => value
                     .parse::<u32>()
                     .ok()
-                    .filter(|value| *value > 0)
-                    .ok_or_else(|| anyhow::anyhow!("{name}={value} is not a positive whole number.")),
-            }
-        };
+.filter(|value| *value > 0).ok_or_else(|| anyhow::anyhow!("{name}={value} is not a positive whole number.")), } };
         Ok(Self {
             recipient_per_minute: read("KONAE_MAIL_LIMIT_RECIPIENT_PER_MINUTE", defaults.recipient_per_minute)?,
             recipient_per_day: read("KONAE_MAIL_LIMIT_RECIPIENT_PER_DAY", defaults.recipient_per_day)?,
@@ -328,9 +325,7 @@ impl MailQueue {
         };
         let secret = mail_secret(key, transport.name() == "development")?;
         let interval = std::env::var("KONAE_MAIL_WORKER_INTERVAL_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(5000);
+.ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(5000);
         let queue_path = if force_local { TEST_MAIL_DATABASE } else { MAIL_DATABASE };
         let mut queue = Self::open_at(
             data_root,
@@ -435,9 +430,7 @@ impl MailQueue {
         self.insert_notice_job(&transaction, notice, &id, at, error_kind)?;
         transaction.commit()?;
         if let Some(kind) = error_kind {
-            Ok(NoticeOutcome::Refused(kind))
-        } else {
-            self.wake();
+            Ok(NoticeOutcome::Refused(kind)) } else { self.wake();
             Ok(NoticeOutcome::Queued)
         }
     }
@@ -453,10 +446,7 @@ impl MailQueue {
         })?;
         let (state, nonce, sealed) = if error_kind.is_none() {
             let (nonce, sealed) = self.key.seal(id, &sealed).map_err(|_| anyhow::anyhow!("The notice could not be sealed."))?;
-            ("pending", Some(nonce), Some(sealed))
-        } else {
-            ("failed", None, None)
-        };
+            ("pending", Some(nonce), Some(sealed)) } else { ("failed", None, None) };
         transaction.execute(
             "INSERT INTO jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce, link_sealed,
                link_expires_at, state, attempts, next_attempt_at, error_kind, created_at, updated_at, action)
@@ -485,8 +475,7 @@ impl MailQueue {
             (NoticeOutcome::Refused(kind), None, kind)
         } else {
             self.insert_notice_job(&transaction, notice, &job_id, at, None)?;
-            (NoticeOutcome::Queued, Some(job_id.as_str()), "queued")
-        };
+            (NoticeOutcome::Queued, Some(job_id.as_str()), "queued") };
         transaction.execute(
             "INSERT INTO notice_receipts (intent_id, recipient, job_id, account_id, outcome, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -521,8 +510,7 @@ impl MailQueue {
             ));
         }
         let mut connection = self.connection()?;
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let at = now();
         transaction.execute("DELETE FROM requests WHERE at <= ?1", [at - DAY_MS])?;
         let recipient = hashed("recipient", admission.recipient);
@@ -534,9 +522,7 @@ impl MailQueue {
                     "SELECT COUNT(*) FROM requests WHERE dimension = ?1 AND key = ?2 AND at > ?3",
                     params![dimension, key, since],
                     |row| row.get(0),
-                )
-                .map_err(Into::into)
-        };
+).map_err(Into::into) };
         let limits = &self.limits;
         if requests("recipient", &recipient, at - 60_000)? >= limits.recipient_per_minute {
             return Err(AuthError::MailLimit("Too many emails to this address. Wait a minute and try again.".into()));
@@ -607,8 +593,7 @@ impl MailQueue {
                       AND scope NOT IN (SELECT value FROM json_each(?2))
                      RETURNING id",
                     params![at, protected_scopes], |row| row.get::<_, String>(0),
-                )?
-            };
+)? };
             for id in uncertain { self.sync_notice_result(&id, "uncertain")?; }
         }
         let connection = self.connection()?;
@@ -710,8 +695,7 @@ impl MailQueue {
                 to: job.recipient.clone(), purpose, scope: job.scope.clone(),
                 link: opened, expires_at: job.link_expires_at,
             };
-            (MailBody { subject, text, html }, Some(account))
-        };
+            (MailBody { subject, text, html }, Some(account)) };
         let email = OutgoingEmail {
             id: job.id.clone(), from: self.from.clone(), to: job.recipient.clone(), scope: job.scope.clone(),
             subject: body.subject, text: body.text, html: body.html,
@@ -739,10 +723,7 @@ impl MailQueue {
         let delivered: Result<bool> = match self.transport.send(&email).await {
             SendOutcome::Accepted { provider_id, delivered } => {
                 self.record_accepted(&job.id, provider_id.as_deref(), delivered)?;
-                Ok(true)
-            }
-            SendOutcome::Retry(reason) => {
-                eprintln!("Email job {} will retry: {reason}", job.id);
+                Ok(true) } SendOutcome::Retry(reason) => { eprintln!("Email job {} will retry: {reason}", job.id);
                 if job.attempts >= MAX_ATTEMPTS {
                     self.finish_failed(&job.id, "provider-unavailable")?;
                 } else {
@@ -763,9 +744,7 @@ impl MailQueue {
             SendOutcome::SenderRefused(reason) => {
                 self.release(&job.id, 0, false, Some("sender-refused"))?;
                 self.set_preflight(PreflightResult::Refused(reason));
-                Ok(false)
-            }
-        };
+                Ok(false) } };
         let delivered = delivered?;
         pending.finish()?;
         Ok(delivered)
@@ -935,8 +914,7 @@ impl MailQueue {
                 "SELECT error_kind, updated_at, purpose FROM jobs WHERE error_kind IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
+).optional()?;
         Ok(json!({
             "depth": counts["pending"],
             "jobs": counts,
@@ -1047,8 +1025,7 @@ fn check_job_budget(
             Some(value) => connection.query_row(&sql, params![since, value], |row| row.get(0)),
             None => connection.query_row(&sql, params![since], |row| row.get(0)),
         }
-        .map_err(Into::into)
-    };
+.map_err(Into::into) };
     if count("", None)? >= limits.installation_per_day {
         return Err(AuthError::MailLimit(
             "This installation has sent its daily allowance of account emails. Try again tomorrow.".into(),
@@ -1087,9 +1064,7 @@ fn check_notice_budget(connection: &Connection, limits: &Limits, notice: &Notice
         return Ok(Some("app-limit"));
     }
     if count("AND purpose = 'notify' AND scope = ?2 AND recipient = ?3", &[notice.scope, notice.recipient])?
-        >= limits.notify_recipient_per_day
-    {
-        return Ok(Some("recipient-limit"));
+        >= limits.notify_recipient_per_day { return Ok(Some("recipient-limit"));
     }
     Ok(None)
 }
@@ -1161,8 +1136,7 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
            created_at INTEGER NOT NULL,
            reflected_result TEXT,
            sync_after INTEGER NOT NULL DEFAULT 0,
-           PRIMARY KEY (intent_id, recipient)
-         ) WITHOUT ROWID;
+           PRIMARY KEY (intent_id, recipient)) WITHOUT ROWID;
          CREATE UNIQUE INDEX IF NOT EXISTS notice_receipts_job ON notice_receipts(job_id) WHERE job_id IS NOT NULL;",
     )?;
     for (column, definition) in [
@@ -1181,15 +1155,13 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
         "CREATE TABLE IF NOT EXISTS requests (
            dimension TEXT NOT NULL,
            key TEXT NOT NULL,
-           at INTEGER NOT NULL
-         );
+           at INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS requests_window ON requests(dimension, key, at);
          CREATE TABLE IF NOT EXISTS provider_events (
            id TEXT PRIMARY KEY,
            type TEXT NOT NULL,
            email_id TEXT,
-           received_at INTEGER NOT NULL
-         );
+           received_at INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS provider_events_email ON provider_events(email_id);",
     )?;
     if !crate::table_has_column(connection, "jobs", "inviter")? {
@@ -1217,8 +1189,7 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
         "CREATE TRIGGER IF NOT EXISTS notice_receipt_invalidate_reflection
            AFTER UPDATE OF state,error_kind ON jobs
            WHEN OLD.state <> NEW.state OR OLD.error_kind IS NOT NEW.error_kind
-           BEGIN
-             UPDATE notice_receipts SET reflected_result=NULL,sync_after=0 WHERE job_id=NEW.id;
+           BEGIN UPDATE notice_receipts SET reflected_result=NULL,sync_after=0 WHERE job_id=NEW.id;
            END;",
     )?;
     Ok(())
@@ -1303,8 +1274,7 @@ pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatu
         loop {
             let protected_scopes = state.deployments.read().await.values()
                 .filter(|deployment| state.app_recovery.allow_store_change(&deployment.id, "deliver app email").is_err())
-                .map(|deployment| auth::deployment_scope(&deployment.id))
-                .collect::<Vec<_>>();
+.map(|deployment| auth::deployment_scope(&deployment.id)).collect::<Vec<_>>();
             if let Err(error_value) = queue.run_once_excluding(&protected_scopes).await {
                 eprintln!("Email worker pass failed: {error_value}");
             }
@@ -1381,10 +1351,7 @@ async fn resend_events(State(state): State<AppState>, headers: HeaderMap, body: 
     if !verify_svix(secret, &id, header("svix-timestamp"), header("svix-signature"), &body, now() / 1000) {
         return error(StatusCode::UNAUTHORIZED, "Email event signature rejected.");
     }
-    let event: Value = match serde_json::from_slice(&body) {
-        Ok(event) => event,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "Email event is not JSON."),
-    };
+    let event: Value = match serde_json::from_slice(&body) { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "Email event is not JSON.") };
     let kind = event["type"].as_str().unwrap_or("").to_owned();
     let email_id = event["data"]["email_id"].as_str().map(str::to_owned);
     let result = tokio::task::spawn_blocking(move || -> Result<bool> {
@@ -1400,15 +1367,12 @@ async fn resend_events(State(state): State<AppState>, headers: HeaderMap, body: 
             }
         }
         transaction.commit()?;
-        Ok(inserted == 1)
-    })
-    .await;
+        Ok(inserted == 1) }).await;
     match result {
         Ok(Ok(fresh)) => Json(json!({"ok": true, "duplicate": !fresh})).into_response(),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Email event could not be stored."),
     }
 }
-
 
 #[cfg(test)]
 mod tests {

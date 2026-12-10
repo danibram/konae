@@ -18,10 +18,8 @@ pub async fn retain_recovered_build(previous: &Path, recovered: &Path, id: &str)
         return Ok(false);
     }
     let record_path = Path::new(".konae/deployment.json");
-    let mut installed: Installed =
-        serde_json::from_slice(&std::fs::read(recovered.join(record_path))?)?;
-    let mut settings: Settings =
-        serde_json::from_slice(&std::fs::read(recovered.join(layout::SETTINGS_FILE))?)?;
+    let mut installed: Installed = serde_json::from_slice(&std::fs::read(recovered.join(record_path))?)?;
+    let mut settings: Settings = serde_json::from_slice(&std::fs::read(recovered.join(layout::SETTINGS_FILE))?)?;
     let Some((metadata, build)) = reusable_build(previous, id, &installed, &settings).ok() else {
         return Ok(false);
     };
@@ -31,9 +29,7 @@ pub async fn retain_recovered_build(previous: &Path, recovered: &Path, id: &str)
         crate::write_atomic(&path, &bytes).await?;
     }
     functions::stage(&recovered.join("server"), build.server.as_ref()).await?;
-    metadata
-        .write(recovered, &mut installed, &mut settings)
-        .await?;
+    metadata.write(recovered, &mut installed, &mut settings).await?;
     if recovered.join(&pending).exists() {
         tokio::fs::remove_file(recovered.join(&pending)).await?;
     }
@@ -69,26 +65,16 @@ impl BuildMetadata {
     ) -> Result<()> {
         installed.artifact_version.clone_from(&self.version);
         for released in [&mut installed.released, &mut settings.released]
-            .into_iter()
-            .flatten()
-        {
-            released.artifact_digest = Some(self.digest.clone());
+.into_iter().flatten() { released.artifact_digest = Some(self.digest.clone());
             if let Some((server, hashes)) =
-                released.server.as_mut().zip(self.function_hashes.as_ref())
-            {
-                server.hashes.clone_from(hashes);
+                released.server.as_mut().zip(self.function_hashes.as_ref()) { server.hashes.clone_from(hashes);
             }
         }
-        crate::write_atomic(
-            &folder.join(layout::SETTINGS_FILE),
-            &settings.folder_bytes()?,
-        )
-        .await?;
+        crate::write_atomic(&folder.join(layout::SETTINGS_FILE), &settings.folder_bytes()?).await?;
         crate::write_atomic(
             &folder.join(".konae/deployment.json"),
             &serde_json::to_vec_pretty(installed)?,
-        )
-        .await?;
+).await?;
         Ok(())
     }
 }
@@ -101,64 +87,33 @@ fn reusable_build(
 ) -> Result<(BuildMetadata, BuildFiles)> {
     let record_path = Path::new(".konae/deployment.json");
     let old: Installed = serde_json::from_slice(&std::fs::read(previous.join(record_path))?)?;
-    let old_settings: Settings =
-        serde_json::from_slice(&std::fs::read(previous.join(layout::SETTINGS_FILE))?)?;
-    ensure!(
-        settings.id == id && old_settings.id == id,
-        "Build cache belongs to another app."
-    );
-    ensure!(
-        old.source_digest.is_some(),
-        "Build cache has no published source digest."
-    );
+    let old_settings: Settings = serde_json::from_slice(&std::fs::read(previous.join(layout::SETTINGS_FILE))?)?;
+    ensure!(settings.id == id && old_settings.id == id, "Build cache belongs to another app.");
+    ensure!(old.source_digest.is_some(), "Build cache has no published source digest.");
     let without_build = |record: &Installed| -> Result<serde_json::Value> {
         let mut value = serde_json::to_value(record)?;
         value.as_object_mut().unwrap().remove("artifactVersion");
         if let Some(released) = value
-            .get_mut("released")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            released.remove("artifactDigest");
+.get_mut("released").and_then(serde_json::Value::as_object_mut) { released.remove("artifactDigest");
             if let Some(server) = released
-                .get_mut("server")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                server.remove("hashes");
+.get_mut("server").and_then(serde_json::Value::as_object_mut) { server.remove("hashes");
             }
         }
-        Ok(value)
-    };
+        Ok(value) };
     ensure!(
         without_build(&old)? == without_build(installed)?
             && crate::modules::same_recovered_state(&old_settings.modules, &settings.modules),
-        "Build cache belongs to a different publication."
-    );
-    let released = old
-        .released
-        .as_ref()
-        .context("Build cache has no released metadata.")?;
-    let digest = released
-        .artifact_digest
-        .as_ref()
-        .context("Build cache has no digest.")?;
+        "Build cache belongs to a different publication.");
+    let released = old.released.as_ref().context("Build cache has no released metadata.")?;
+    let digest = released.artifact_digest.as_ref().context("Build cache has no digest.")?;
     let (files, encodings) = read_build_tree(&previous.join("dist"), None)?;
-    let files = artifact::decode(&crate::BuildArtifact::new(files, encodings))
-    .map_err(anyhow::Error::msg)?;
+    let files = artifact::decode(&crate::BuildArtifact::new(files, encodings)).map_err(anyhow::Error::msg)?;
     ensure!(
         files.contains_key("index.html") && crate::folder::version_of(&files) == *digest,
-        "Build cache files differ from their digest."
-    );
-    let server =
-        functions::read_artifact_with_metadata(&previous.join("server"), released.server.as_ref())?;
-    ensure!(
-        server.is_some() == released.server.is_some(),
-        "Build cache functions are missing."
-    );
-    let metadata = BuildMetadata::new(
-        old.artifact_version,
-        digest.clone(),
-        released.server.as_ref(),
-    );
+        "Build cache files differ from their digest.");
+    let server = functions::read_artifact_with_metadata(&previous.join("server"), released.server.as_ref())?;
+    ensure!(server.is_some() == released.server.is_some(), "Build cache functions are missing.");
+    let metadata = BuildMetadata::new(old.artifact_version, digest.clone(), released.server.as_ref());
     Ok((
         metadata,
         BuildFiles {
@@ -171,32 +126,21 @@ fn reusable_build(
 pub async fn rebuild_deployment(state: &AppState, id: &str, input: DeployInput) -> Result<()> {
     ensure!(
         crate::runtime::valid_app_id(id) && input.project.id == id,
-        "Rebuild requires the published app's ID."
-    );
+        "Rebuild requires the published app's ID.");
     let _generation = state.copies.generations.read().await;
     let _publication = crate::AppLock::lock_project_publication(state, id, id, true).await;
     state.app_recovery.verify_available(id).await?;
 
-    let marker = layout::private(&state.data_root, id)
-        .join(crate::installation::source_objects::REBUILD_PENDING);
-    ensure!(
-        marker.is_file(),
-        "The app is not waiting for its published build to be rebuilt."
-    );
+    let marker = layout::private(&state.data_root, id).join(crate::installation::source_objects::REBUILD_PENDING);
+    ensure!(marker.is_file(), "The app is not waiting for its published build to be rebuilt.");
     let installed: Installed = serde_json::from_slice(&tokio::fs::read(layout::record(&state.data_root, id)).await?)
         .context("The recovered publication record is invalid.")?;
     let settings = Settings::read(&state.data_root, id)?;
-    ensure!(
-        settings.id == id,
-        "Recovered settings belong to another app."
-    );
+    ensure!(settings.id == id, "Recovered settings belong to another app.");
     ensure!(
         installed.released.is_some() || settings.released.is_some(),
-        "The recovered publication has no released settings."
-    );
-    let mut deployment = settings
-        .clone()
-        .deployment(installed.clone(), &state.public_origin);
+        "The recovered publication has no released settings.");
+    let mut deployment = settings.clone().deployment(installed.clone(), &state.public_origin);
     let (files, server) = checked_build(&deployment, &input)?;
     let artifact_digest = crate::folder::version_of(&files);
     deployment.artifact_version = format!("v{}", uuid::Uuid::new_v4().simple());
@@ -207,8 +151,7 @@ pub async fn rebuild_deployment(state: &AppState, id: &str, input: DeployInput) 
         let expected = sources::decode_document(&released_source)?;
         ensure!(
             expected == input.project.sources().map_err(anyhow::Error::msg)?,
-            "Rebuild sources differ from the saved published sources. The draft was not changed."
-        );
+            "Rebuild sources differ from the saved published sources. The draft was not changed.");
     }
     let metadata = BuildMetadata::new(
         deployment.artifact_version.clone(),
@@ -240,39 +183,23 @@ async fn install_rebuilt_build(
         stage_local_artifact(state, id, version, &build.files).await?;
         functions::stage(&staged_server(state, id, version), build.server.as_ref()).await?;
         super::release::switch_release_artifacts(state, id, version).await?;
-        Ok::<(), anyhow::Error>(())
-    }
-    .await;
+        Ok::<(), anyhow::Error>(()) }.await;
     if let Err(error) = staged {
         remove_staged_dist(state, id, version).await;
-        return Err(error)
-            .context("The published build could not be restored; the app remains unavailable.");
+        return Err(error).context("The published build could not be restored; the app remains unavailable.");
     }
     ensure!(
         crate::folder::version_of(&crate::folder::read_dist(&layout::dist(
             &state.data_root,
-            id
-        ))?) == metadata.digest,
-        "The installed build differs from the submitted build."
-    );
+            id))?) == metadata.digest, "The installed build differs from the submitted build.");
     let rebuilt_server = functions::read_artifact_with_metadata(
         &layout::server(&state.data_root, id),
         deployment.server.as_ref(),
     )?;
-    ensure!(
-        rebuilt_server.is_some() == deployment.server.is_some(),
-        "The restored functions are missing."
-    );
+    ensure!(rebuilt_server.is_some() == deployment.server.is_some(), "The restored functions are missing.");
     state.app_recovery.verify_available(id).await?;
-    metadata
-        .write(
-            &layout::folder(&state.data_root, id),
-            &mut installed,
-            &mut settings,
-        )
-        .await?;
-    let marker = layout::private(&state.data_root, id)
-        .join(crate::installation::source_objects::REBUILD_PENDING);
+    metadata.write(&layout::folder(&state.data_root, id), &mut installed, &mut settings).await?;
+    let marker = layout::private(&state.data_root, id).join(crate::installation::source_objects::REBUILD_PENDING);
     tokio::fs::remove_file(&marker).await?;
     std::fs::File::open(layout::private(&state.data_root, id))?.sync_all()?;
     activate_recovered_build(state, deployment, prepared).await;
@@ -302,26 +229,17 @@ fn checked_build(
             && input.initial_sign_in_methods.is_none()
             && input.initial_modules.is_none()
             && input.schema_confirmation.is_none(),
-        "Rebuild accepts a build of the published sources, without imports or schema changes."
-    );
+        "Rebuild accepts a build of the published sources, without imports or schema changes.");
     let source_files = input.project.sources().map_err(anyhow::Error::msg)?;
     sources::check_files(&source_files)?;
-    let digest = sources::digest(
-        source_files
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-    );
+    let digest = sources::digest(source_files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())));
     ensure!(
         deployment.source_digest.as_deref() == Some(digest.as_str()),
-        "Rebuild sources differ from the published source digest. The draft was not changed."
-    );
+        "Rebuild sources differ from the published source digest. The draft was not changed.");
     ensure!(
         input.visibility
             == deployment.manifest["visibility"]
-                .as_str()
-                .unwrap_or("private"),
-        "Rebuild cannot change the published visibility."
-    );
+.as_str().unwrap_or("private"), "Rebuild cannot change the published visibility.");
     artifact::check_entry(&input.artifact)?;
     artifact::check_paths(&input.artifact, &input.project.files, artifact::kernel_path)?;
     artifact::check_routing(&deployment.manifest).map_err(anyhow::Error::msg)?;
@@ -330,17 +248,12 @@ fn checked_build(
     let manifest = functions::read_sources(
         input
             .project
-            .files
-            .get("functions.json")
-            .map(String::as_str),
-        input.project.files.get("crons.json").map(String::as_str),
-    )?;
+.files.get("functions.json").map(String::as_str), input.project.files.get("crons.json").map(String::as_str))?;
     let server = functions::validate_artifact(manifest.as_ref(), input.server_artifact.as_ref())?;
     ensure!(
         server.as_ref().map(|value| &value.manifest)
             == deployment.server.as_ref().map(|value| &value.manifest),
-        "Rebuild cannot change the published function declarations."
-    );
+        "Rebuild cannot change the published function declarations.");
     let actions: serde_json::Value = serde_json::from_str(&deployment.actions)?;
     if let Some(manifest) = manifest.as_ref() {
         functions::validate_published(
@@ -356,12 +269,8 @@ fn checked_build(
 }
 
 pub async fn rebuild_from_folder(state: &AppState, id: &str, folder: &Path) -> Result<()> {
-    let settings: Settings =
-        serde_json::from_slice(&tokio::fs::read(folder.join("konae.json")).await?)?;
-    ensure!(
-        settings.id == id,
-        "The build folder belongs to another app."
-    );
+    let settings: Settings = serde_json::from_slice(&tokio::fs::read(folder.join("konae.json")).await?)?;
+    ensure!(settings.id == id, "The build folder belongs to another app.");
     let (files, encodings) = read_build_tree(&folder.join("app"), Some(&settings.source_encodings))?;
     let (artifacts, artifact_encodings) = read_build_tree(&folder.join("dist"), None)?;
     let input = DeployInput {
@@ -392,48 +301,30 @@ fn read_build_tree(
     root: &Path,
     source: Option<&sources::SourceEncodings>,
 ) -> Result<(HashMap<String, String>, HashMap<String, String>)> {
-    ensure!(
-        std::fs::symlink_metadata(root)?.is_dir(),
-        "The build tree must be a directory."
-    );
+    ensure!(std::fs::symlink_metadata(root)?.is_dir(), "The build tree must be a directory.");
     let mut files = HashMap::new();
     let mut encodings = HashMap::new();
     let mut total = 0u64;
     let limit = if source.is_some() {
-        sources::MAX_BYTES
-    } else {
-        crate::size::MAX_DECODED_ARTIFACT_BYTES
-    } as u64;
+        sources::MAX_BYTES } else { crate::size::MAX_DECODED_ARTIFACT_BYTES } as u64;
     let include = |name: &std::ffi::OsStr| {
-        source.is_none() || name.to_str().is_none_or(sources::source_entry)
-    };
+        source.is_none() || name.to_str().is_none_or(sources::source_entry) };
     crate::app_folders::tree::visit_entries(root, include, |entry, kind| {
         ensure!(!kind.is_symlink(), "Build trees must not contain symlinks.");
         ensure!(kind.is_file(), "Build trees must contain regular files.");
         let full_path = entry.path();
-        let path = full_path
-            .strip_prefix(root)?
-            .to_str()
-            .context("Build paths must be UTF-8.")?
-            .to_owned();
-        total = total
-            .checked_add(entry.metadata()?.len())
-            .context("Build size overflow.")?;
-        ensure!(
-            total <= limit && files.len() < 1000,
-            "The build tree exceeds its file or byte limit."
-        );
+        let path = full_path.strip_prefix(root)?.to_str().context("Build paths must be UTF-8.")?.to_owned();
+        total = total.checked_add(entry.metadata()?.len()).context("Build size overflow.")?;
+        ensure!(total <= limit && files.len() < 1000, "The build tree exceeds its file or byte limit.");
         let bytes = std::fs::read(full_path)?;
         let (text, binary) = sources::encode_file(bytes, source.is_some_and(|map| map.contains_key(&path)));
         if binary {
             encodings.insert(path.clone(), "base64".into());
         }
         files.insert(path, text);
-        Ok(())
-    })?;
+        Ok(()) })?;
     Ok((files, encodings))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

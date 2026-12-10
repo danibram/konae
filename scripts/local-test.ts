@@ -190,6 +190,5 @@ export function testControls(kernel: LocalTestRunner, localState?: () => Promise
     },
     calls: () => testCalls(kernel),
     reply: (callId: string, body: string) => testReply(kernel, callId, body),
-    schedule: (action: string) => testSchedule(kernel, action),
-  };
+    schedule: (action: string) => testSchedule(kernel, action) };
 }

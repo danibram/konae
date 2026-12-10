@@ -34,7 +34,6 @@ export async function observeBuildEffect(projectId: string, conversationId: stri
       const readback = await platformMcp.callForAgent(name, args, observeAgentCall({ ...effect, projectId, conversationId }), signal);
       observed = true;
       return readback;
-    },
-  };
+    } };
   return lookupProjectBuild(client, buildId ? { projectId, buildId } : { projectId, requestId: requestId! });
 }

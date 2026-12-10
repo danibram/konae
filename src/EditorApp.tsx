@@ -26,12 +26,7 @@ import {
   RotateCcw,
   Settings2,
   ShieldCheck,
-  Smartphone,
-  Sparkles,
-  Trash2,
-  UserRound,
-  Wifi,
-} from "lucide-react";
+  Smartphone, Sparkles, Trash2, UserRound, Wifi } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PROVIDERS, defaultSessionConfig } from "./agent/catalog";
@@ -110,8 +105,7 @@ function stagedCheckpointDiff(base: SourceFiles, scratch: SourceFiles) {
   return changedSourcePaths(base, scratch).sort().map((path) => ({
     path,
     ...(Object.hasOwn(base.files, path) ? { base: base.files[path] } : {}),
-    ...(Object.hasOwn(scratch.files, path) ? { candidate: scratch.files[path] } : {}),
-  }));
+...(Object.hasOwn(scratch.files, path) ? { candidate: scratch.files[path] } : {}) }));
 }
 
 const knownFileMeta: Record<string, { label: string; icon: typeof FileText; language: string }> = {
@@ -119,8 +113,7 @@ const knownFileMeta: Record<string, { label: string; icon: typeof FileText; lang
   "styles.css": { label: "styles.css", icon: FileText, language: "CSS" },
   "app.js": { label: "app.js", icon: FileJson2, language: "JAVASCRIPT" },
   "schema.sql": { label: "SQL", icon: Database, language: "SQL" },
-  "actions.json": { label: "actions.json", icon: ShieldCheck, language: "SERVER ACTIONS" },
-};
+  "actions.json": { label: "actions.json", icon: ShieldCheck, language: "SERVER ACTIONS" } };
 
 type PublicationReadback = {
   observed: { receipt: DeploymentReceipt; sourcesRevision: number } | null;
@@ -234,8 +227,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   if (hostLifecycleRef.current?.projectId !== project.id) {
     hostLifecycleRef.current = {
       projectId: project.id,
-      lifecycle: new ProposalHostLifecycle(project.id, previewHostSource(project, previewSearchSource(project))),
-    };
+      lifecycle: new ProposalHostLifecycle(project.id, previewHostSource(project, previewSearchSource(project))) };
   }
   const hostLifecycle = hostLifecycleRef.current.lifecycle;
   useEffect(() => hostLifecycle.retain(), [hostLifecycle]);
@@ -536,10 +528,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         current: (step) => (step !== "verify" || sameGeneration()) && selected() && JSON.stringify(projectRef.current) === baseline,
         onDraftChange: (revision, step) => {
           if (step === "compile" || selected() && (step === "read" || sameGeneration())) showReloadConflict(revision, true);
-        },
-        onRevisionChange: () => setSourceConflict(true),
-        cancelOnFailure: true,
-      });
+        }, onRevisionChange: () => setSourceConflict(true), cancelOnFailure: true });
     } catch (error) {
       setSaveError(`Could not reload saved sources: ${errorText(error)}`);
     }
@@ -561,11 +550,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const action = shortcutFor({
-        key: event.key,
-        metaKey: event.metaKey,
-        ctrlKey: event.ctrlKey,
-        inTextEntry: inTextEntry(event.target),
-      });
+        key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, inTextEntry: inTextEntry(event.target) });
       if (!action) return;
       event.preventDefault();
       if (action.kind === "run") {
@@ -607,10 +592,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const updateFile = (value: string) => {
     if (contractOpen) return;
     setProject((current) => isEncoded(current, activeFile) ? current : {
-      ...current,
-      updatedAt: Date.now(),
-      files: { ...current.files, [activeFile]: value },
-    });
+...current, updatedAt: Date.now(), files: {...current.files, [activeFile]: value } });
   };
 
   const startNewEntry = (kind: "file" | "folder") => {
@@ -652,8 +634,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setProject({
       ...current,
       ...removePath({ files: current.files, directories: current.directories, encodings: current.encodings }, path),
-      updatedAt: Date.now(),
-    });
+      updatedAt: Date.now() });
     if (pathContains(path, activeFile)) setActiveFile("app.js");
     setSelectedPath("app.js");
     setPendingDelete(null);
@@ -677,8 +658,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const isCurrentProjectSelection = (projectId: string, version: number) =>
     version === projectSelectionVersion.current
-    && routeRef.current.screen === "editor"
-    && routeRef.current.projectId === projectId;
+    && routeRef.current.screen === "editor" && routeRef.current.projectId === projectId;
 
   const invalidateProjectSelection = () => {
     projectSelectionVersion.current++;
@@ -776,8 +756,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setProject(next);
       agentRef.current?.reseed(next.files, next.encodings);
       toast("Dependency changes saved.");
-    },
-  });
+    } });
 
   const durableRecoveryStaging = (import.meta.env.DEV || import.meta.env.VITE_KONAE_DURABLE_STAGING === "true")
     && new URLSearchParams(window.location.search).get("agent") === "durable-recovery";
@@ -885,8 +864,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                   if (recovered.readable) setRestoredProposalReview({
                     sourceRevision: recovered.sourcesRevision,
                     files: stagedCheckpointDiff(recovered.base, recovered.scratch),
-                    provenance: restoreProvenance,
-                  });
+                    provenance: restoreProvenance });
                 }
                 historicalGate = recovered.historicalGate as import("./agent/contracts").ValidationResult | undefined;
                 candidateId = recovered.candidateId;
@@ -1009,9 +987,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               if (lease.unresolvedEffects) throw new Error("An admitted or ambiguous write needs read-back and reconciliation before this project can continue.");
               const storage = await openDurableStorage({
                 projectId, conversationId, ownerId: ownerSession.ownerId, executorId,
-                nativeSnapshot: inspectedNativeSnapshot,
-                onLeaseLost: (error) => {
-                  leaseLost = true;
+                nativeSnapshot: inspectedNativeSnapshot, onLeaseLost: (error) => { leaseLost = true;
                   setOperationError(`Shared execution is stopping. ${errorText(error)}`);
                   agentRef.current?.interrupt();
                 },
@@ -1029,12 +1005,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                     validationSettings: { modules: selectedProject.modules ?? {} },
                     historicalGate, ...(candidateId ? { candidateId } : {}),
                     status: checkpointStatus, ...(parentCheckpointId ? { parentCheckpointId } : {}),
-                    ...(parentConversationId ? { parentConversationId } : {}),
-                    ...(restoreProvenance ? { restoreProvenance } : {}),
-                  });
+...(parentConversationId ? { parentConversationId } : {}),...(restoreProvenance ? { restoreProvenance } : {}) });
                   return input;
-                },
-              });
+                } });
               const replayedSequence = (storage as any).hydratedSequence as number;
               const nativeSequence = await (storage as any).lastSequence();
               if (replayedSequence !== expectedSequence || nativeSequence !== expectedSequence) throw new Error("Conversation history changed while opening its checkpoint. Reload recovery before continuing.");
@@ -1055,9 +1028,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 : null,
               onMutation(files: Record<string, string>, encodings?: MiniAppProject["encodings"]) {
                 pendingScratch = snapshot({ files, encodings });
-              },
-              onValidation(result: import("./agent/contracts").ValidationResult) {
-                historicalGate = result;
+              }, onValidation(result: import("./agent/contracts").ValidationResult) { historicalGate = result;
                 checkpointStatus = result.ok ? "proposal" : "working";
                 if (result.ok) candidateId ??= crypto.randomUUID();
               },
@@ -1074,14 +1045,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 durableSourceRevisionRef.current = revision;
                 base = snapshot(saved);
                 committedScratch = pendingScratch;
-              },
-            };
+              } };
           }
           const freezeScratch = (candidate: MiniAppProject) => freezeEditorCandidate(candidate, {
             ownerId: ownerSession.ownerId,
             baseRevision: sources.revision(candidate.id) ?? 0,
-            deploymentId: deploymentsRef.current[candidate.id]?.id,
-          });
+            deploymentId: deploymentsRef.current[candidate.id]?.id });
           const commonOptions: Omit<KonaeAgentOptions, "platform" | "releaseFacts"> & { isCurrent: () => boolean } = {
             isCurrent: current,
             liveDatabase: () => hostLifecycleRef.current!.lifecycle.appliedHost.exportDatabase(),
@@ -1112,12 +1081,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               const frozen = await freezeScratch(candidate);
               const report = await runPreviewTest(frozen.project, hostLifecycleRef.current!.lifecycle.appliedHost, test, signal);
               return { ...report, revision: frozen.candidateDigest };
-            },
-          };
+            } };
           const options: KonaeAgentOptions = {
-            ...commonOptions,
-            releaseFacts: async () => {
-              const current = projectRef.current;
+...commonOptions, releaseFacts: async () => { const current = projectRef.current;
               const deploymentId = deploymentsRef.current[current.id]?.id;
               const facts = await readReleaseFacts(current.id, deploymentId);
               const modules = deploymentId ? await readModuleStates(deploymentId) : current.modules;
@@ -1162,10 +1128,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                   settlePlatformConfirmation(false);
                   showDeployDialog();
                 });
-              },
-              onChanged: () => setDomainVersion((version) => version + 1),
-            },
-          };
+              }, onChanged: () => setDomainVersion((version) => version + 1) } };
           const handle = stagingRecovery
             ? createDurableKonaeAgent(selectedProject, selectedConfig, keyStore, { ...options, ...durableRecoveryOptions, isCurrent: current })
             : stagingDurable
@@ -1453,8 +1416,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         candidate: { ...recovered.scratch.files },
         encodings: recovered.scratch.encodings,
         sourceRevision: rechecked.revision,
-        provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence },
-      };
+        provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence } };
       const key = `konae:durable-recovery:${expectedOwnerId}:${expectedProjectId}`;
       localStorage.setItem(key, created.id);
       showRecoveryConversation(created.id);
@@ -1530,8 +1492,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const { reconcileInterruptedApply } = await import("./agent/durable-checkpoints");
       const reconciled = await reconcileInterruptedApply(
         { sourcesRevision: expectedRevision, base: { files: project.files, encodings: project.encodings }, scratch: { files: next.files, encodings: next.encodings } },
-        observed?.project ? { revision: observed.revision, files: observed.project } : null,
-      );
+        observed?.project ? { revision: observed.revision, files: observed.project } : null);
       if (reconciled !== "saved" || !observed?.project || (revision !== null && observed.revision !== revision)) {
         const disposition = reconciled === "unchanged" ? "proposal" : reconciled === "conflict" ? "stale" : "apply-unknown";
         let dispositionError: unknown;
@@ -1595,9 +1556,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     keyStore,
     threadResetToken,
     keyVersion,
-    onApply: applyAgentProposal,
-    onDiscard: async () => {
-      const proposal = agentRef.current?.proposal();
+    onApply: applyAgentProposal, onDiscard: async () => { const proposal = agentRef.current?.proposal();
       try {
         if (proposal && agentRef.current?.recordDisposition) await agentRef.current.recordDisposition("discarded", proposal.files);
         else agentRef.current?.discard();
@@ -1609,11 +1568,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       await hostLifecycle.discardProposal(proposalPreview?.id);
       setProposalPreview(null);
       setProposalPreparation(null);
-    },
-    providers: PROVIDERS,
-    draftKey: project.id,
-    draftStorage: workspaceStorage,
-  });
+    }, providers: PROVIDERS, draftKey: project.id, draftStorage: workspaceStorage });
 
   useEffect(() => {
     const proposal = agentThread.state.proposal;
@@ -1662,9 +1617,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const activeProposalPreview = proposalPreview?.project.id === project.id
     && proposalPreview.proposal === agentThread.state.proposal
-    && hostLifecycle.isProposalReady(proposalPreview.id)
-    ? proposalPreview
-    : null;
+    && hostLifecycle.isProposalReady(proposalPreview.id) ? proposalPreview : null;
   const activePreviewProject = activeProposalPreview?.project ?? appliedPreview;
   const activeRuntimeHost = activeProposalPreview ? hostLifecycle.proposalHost ?? hostLifecycle.appliedHost : hostLifecycle.appliedHost;
   const hostRef = useRuntimeBridge(previewFrame, activeRuntimeHost);
@@ -1705,8 +1658,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const exportDatabase = async () => {
     const bytes = databaseTarget === "deployed" && deployedDatabase
-      ? await deployedDatabase.exportDatabase()
-      : await hostRef.current.exportDatabase();
+      ? await deployedDatabase.exportDatabase() : await hostRef.current.exportDatabase();
     const suffix = databaseTarget === "deployed" ? ".deployed" : "";
     downloadBlob(new Blob([bytes as BlobPart], { type: "application/vnd.sqlite3" }), `${project.slug}${suffix}.sqlite`);
   };
@@ -1816,9 +1768,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           }
           return platformMcp.call<T>(name, args, signal);
         },
-        upload: platformMcp.upload.bind(platformMcp),
-        cancel: platformMcp.cancel.bind(platformMcp),
-      } : undefined;
+        upload: platformMcp.upload.bind(platformMcp), cancel: platformMcp.cancel.bind(platformMcp) } : undefined;
       const publish = async (): Promise<PublishedRelease<DeploymentReceipt>> => {
         if (reviewed) {
           return publishReviewedProject(fencedClient ?? platformMcp, {
@@ -1855,8 +1805,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               if (effect.state !== "observed" && fencedClient) client = fencedClient;
             }
             const observed = isReviewedReleasePlan(plan)
-              ? await readReviewedRelease(client, plan)
-              : await readRelease<DeploymentReceipt>(client, plan);
+              ? await readReviewedRelease(client, plan) : await readRelease<DeploymentReceipt>(client, plan);
             if (!observed) throw new ReleaseOutcomeUnknown(plan, "Konae has no confirmed receipt for this plan yet.");
             if (receipt && !matchesDeploymentReceipt(receipt, observed.receipt)) {
               throw new Error("Published deployment did not match the release receipt.");
@@ -1897,8 +1846,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           setProjects((current) => current.map((item) => item.id === project.id && JSON.stringify(item) === original ? releasedProject : item));
           if (projectRef.current.id === project.id) setExportAhead(false);
           pendingPublications.current.delete(project.id);
-        },
-      };
+        } };
       publication = readback;
       await readback.readBack(true);
       const record = readback.observed?.receipt;
@@ -2012,10 +1960,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       return;
     }
     const next = {
-      ...project,
-      files: { ...project.files, "actions.json": source },
-      updatedAt: Date.now(),
-    };
+...project, files: {...project.files, "actions.json": source }, updatedAt: Date.now() };
     setProject(next);
     setPreviewProject(next);
   };
@@ -2053,19 +1998,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     { id: "data", label: "Data", icon: Database },
     { id: "auth", label: "Access", icon: UserRound },
     { id: "files", label: "Uploads", icon: FolderOpen },
-    { id: "activity", label: "What happened", icon: Activity },
-  ];
+    { id: "activity", label: "What happened", icon: Activity }];
   const navItems: TabBarItem<PanelId>[] = sections
-    .filter((section) => !(section.id === "agent" && wide))
-    .map((section) => {
-      const Icon = section.icon;
+.filter((section) => !(section.id === "agent" && wide)).map((section) => { const Icon = section.icon;
       return {
         id: section.id,
         label: section.label,
         icon: <Icon size={14} aria-hidden="true" />,
         tabId: `section-${section.id}`,
-        badge: section.id === "code" && actionsRefusal ? "refused" : undefined,
-      };
+        badge: section.id === "code" && actionsRefusal ? "refused" : undefined };
     });
   const usageHref = activeDeployment ? `/usage?deployment=${encodeURIComponent(activeDeployment.id)}` : "/usage";
 
@@ -2255,8 +2196,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           )}
         </div>
       </div>
-    ),
-  };
+) };
 
   const capabilityPanel = (id: "data" | "files" | "auth", label: string, icon: ReactNode): PanelRender => ({
     id,
@@ -2286,8 +2226,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           accessUndeployed={accessNotDeployed(project, activeDeployment)}
           onDeploy={showDeployDialog}
         />
-    ),
-  });
+) });
 
   const activityPanel: PanelRender = {
     id: "activity",
@@ -2303,8 +2242,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             reveal("auth");
           }}
         />
-    ),
-  };
+) };
 
   const previewTools = (
     <div className="preview-tools" role="group" aria-label="Preview">
@@ -2352,17 +2290,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             : <div className="studio-empty" role="status">{failedPreviewProjectId === project.id ? "Preview is unavailable until the build succeeds." : "Preparing preview…"}</div>}
         </div>
       </div>
-    ),
-  };
+) };
 
   const durableHistoryAvailable = Boolean(ownerSession.ownerId && project.id);
   const agentBody = <AgentPanel thread={agentThread} sessionConfig={agentSession} onOpenSettings={() => setSettingsOpen(true)} suggestions={suggestedChanges(project)} proposalReady={proposalReady} proposalError={proposalError} recoverAvailable={durableRecoveryStaging && durableKeyReady} historyAvailable={durableHistoryAvailable} staleRecovery={staleRecoveryReview} restoredProposal={restoredProposalReview} onRedoRestore={() => void redoRestoredProposal()} applyBlocked={durableApplyBlocked} onStartLinkedAttempt={() => void startLinkedRecoveryAttempt()} onOpenHistory={() => setDurableHistoryOpen(true)} />;
   const agentPanel: PanelRender = {
-    id: "agent",
-    title: "Describe",
-    icon: <Sparkles size={12} />,
-    body: agentBody,
-  };
+    id: "agent", title: "Describe", icon: <Sparkles size={12} />, body: agentBody };
   const describedRefusal = agentThread.footer.kind === "blocked" && !(rail || shownSection === "agent");
   const openDeploy = () => {
     showDeployDialog();
@@ -2374,8 +2307,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => void exportProject() },
     { label: "App settings", icon: <Settings2 size={14} />, onSelect: () => { setAppSettingsSection("addresses"); setAppSettingsOpen(true); } },
     { label: ownerSession.state === "signed-in" ? "Owner account" : "Owner sign-in", icon: <UserRound size={14} />, onSelect: () => { window.location.href = signInHref; } },
-    { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) },
-  ];
+    { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
   const crumbProjects = switcherProjects(projects, missing, deployments);
 
   return (
@@ -2547,10 +2479,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
 const problemLabels: Record<string, string> = {
   actions: "actions.json",
-  schema: "schema.sql",
-  error: "Runtime error",
-  unhandledrejection: "Unhandled rejection",
-};
+  schema: "schema.sql", error: "Runtime error", unhandledrejection: "Unhandled rejection" };
 
 const workbenchPanels: PanelId[] = panelIds.filter((id) => id !== "explorer");
 
@@ -2667,8 +2596,7 @@ function fileMetaFor(file: string): { label: string; icon: typeof FileText; lang
   const language = extension === "ts" || extension === "tsx" ? "TYPESCRIPT"
     : extension === "css" ? "CSS"
       : extension === "json" ? "JSON"
-        : extension === "html" ? "HTML"
-          : extension === "js" || extension === "jsx" ? "JAVASCRIPT" : "TEXT";
+        : extension === "html" ? "HTML" : extension === "js" || extension === "jsx" ? "JAVASCRIPT" : "TEXT";
   return { label: file, icon: extension === "json" ? FileJson2 : extension === "html" ? FileCode2 : FileText, language };
 }
 

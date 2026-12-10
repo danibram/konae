@@ -50,9 +50,7 @@ export async function devSnapshots(root: string, appId: string) {
         await createSourceDirectories(directory, build.source.directories);
         await writeBuildEntries(directory, [
           { path: SETTINGS_FILE, contents: JSON.stringify(settings, null, 2) },
-          ...folderFileEntries(build.source),
-          ...build.entries,
-        ]);
+...folderFileEntries(build.source),...build.entries]);
         await symlink(path.join(root, DATA_FOLDER), path.join(directory, DATA_FOLDER), "dir");
         await symlink(privateRoot, path.join(directory, ".konae"), "dir");
         return directory;
@@ -60,9 +58,7 @@ export async function devSnapshots(root: string, appId: string) {
         await rm(directory, { recursive: true, force: true });
         throw error;
       }
-    },
-    async activate(directory?: string) {
-      await pointAt(directory ?? root);
+    }, async activate(directory?: string) { await pointAt(directory ?? root);
       active = directory;
     },
     async discard(directory: string) {
@@ -70,10 +66,7 @@ export async function devSnapshots(root: string, appId: string) {
       await rm(directory, { recursive: true, force: true }).catch(error => {
         console.warn(`Could not remove the inactive development snapshot ${directory}.`, error);
       });
-    },
-    async close() {
-      if (active) await pointAt(root);
+    }, async close() { if (active) await pointAt(root);
       await rm(snapshots, { recursive: true, force: true });
-    },
-  };
+    } };
 }

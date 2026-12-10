@@ -57,15 +57,11 @@ export function durableOwnerMessage(text: string, declaredAt: number, knownCrede
   const firstLine = safe.split(/\r?\n/, 1)[0];
   const declaration = /^Objective:[ \t]*(.+)$/.exec(firstLine)?.[1];
   const intent = declaration
-    ? declaredIntent("owner-message", DURABLE_SELF_ENTRY, declaration, declaredAt)
-    : undefined;
+    ? declaredIntent("owner-message", DURABLE_SELF_ENTRY, declaration, declaredAt) : undefined;
   return {
     content: intent ? redactCredentialAssignments(firstLine) + safe.slice(firstLine.length) : safe,
     entry: {
-      kind: "konae.owner-message",
-      ...(intent ? { data: { intent } } : {}),
-    },
-  };
+      kind: "konae.owner-message",...(intent ? { data: { intent } } : {}) } };
 }
 
 function redactUrl(value: string) {
@@ -103,6 +99,5 @@ function isSecretAlias(key: string) {
 function redactCredentialAssignments(value: string) {
   return value.replace(
     /(^|\s)(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|authorization|cookie|client[_ -]?secret|secret|password|invitation[_ -]?code|verification[_ -]?token)\b([ \t]*[:=][ \t]*)(?:\[redacted(?: credential)?\]|Bearer[ \t]+[^\s,;]+|"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-    "$1$2$3[redacted]",
-  );
+    "$1$2$3[redacted]");
 }

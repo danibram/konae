@@ -14,9 +14,7 @@ pub const PACKAGE_VERSION: u64 = 1;
 pub fn component_names() -> Vec<String> { crate::modules::export_components() }
 fn registered_component(name: &'static str) -> Result<&'static str> {
     ensure!(component_names().iter().any(|component| component == name), "Module data inventory does not register package component {name}.");
-    Ok(name)
-}
-const FOLDER_DOWNLOAD: &str = "folder";
+    Ok(name) } const FOLDER_DOWNLOAD: &str = "folder";
 const MIB: u64 = 1024 * 1024;
 pub const MAX_COMPONENT_BYTES: u64 = MAX_APP_DATABASE_BYTES;
 const MAX_FILE_INDEX_BYTES: u64 = 32 * MIB;
@@ -89,8 +87,7 @@ impl Content {
     fn check_bytes(&self, (size, sha256): (u64, String)) -> Result<()> {
         ensure!(
             size == self.size && sha256 == self.sha256,
-            "The {} component does not match the SHA-256 in the manifest.", self.name
-        );
+            "The {} component does not match the SHA-256 in the manifest.", self.name);
         Ok(())
     }
 }
@@ -115,39 +112,28 @@ pub fn component_limit(name: &str, files: &file_store::FileLimits) -> Result<u64
 }
 
 pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Result<()> {
-    ensure!(
-        manifest.format == PACKAGE_FORMAT,
-        "This is not a Konae package manifest."
-    );
+    ensure!(manifest.format == PACKAGE_FORMAT, "This is not a Konae package manifest.");
     ensure!(
         manifest.version == PACKAGE_VERSION,
         "Package version {} is not supported. This Kernel reads version {PACKAGE_VERSION}.",
-        manifest.version
-    );
+        manifest.version);
     crate::modules::check_data_versions(&manifest.data_versions)?;
     ensure!(
         ["public", "private"].contains(&manifest.visibility.as_str()),
-        "The package manifest has no valid visibility."
-    );
+        "The package manifest has no valid visibility.");
     let mut seen = HashSet::new();
     for content in &manifest.contents {
         let limit = component_limit(&content.name, files)?;
-        ensure!(
-            seen.insert(content.name.as_str()),
-            "The manifest lists the {} component twice.",
-            content.name
-        );
+        ensure!(seen.insert(content.name.as_str()), "The manifest lists the {} component twice.", content.name);
         ensure!(
             content.size > 0 && content.size <= limit,
             "The {} component is {} bytes; its limit is {limit} bytes.",
             content.name,
-            content.size
-        );
+            content.size);
         ensure!(
             crate::is_lower_sha256(&content.sha256),
             "The {} component has no valid SHA-256 in the manifest.",
-            content.name
-        );
+            content.name);
     }
     ensure!(
         seen.contains("database") || !manifest.actions_enabled(),
@@ -167,8 +153,7 @@ pub fn ensure_space(free: u64, needed: u64, operation: &str) -> Result<()> {
         free >= needed,
         "Not enough free space on the Kernel volume to {operation}: {} MiB needed, {} MiB free.",
         needed.div_ceil(MIB),
-        free / MIB
-    );
+        free / MIB);
     Ok(())
 }
 
@@ -186,10 +171,7 @@ pub fn free_bytes(path: &Path) -> Result<u64> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     let status = unsafe { libc::statvfs(path.as_ptr(), &mut stat) };
-    ensure!(
-        status == 0,
-        "Could not read the free space on the Kernel volume."
-    );
+    ensure!(status == 0, "Could not read the free space on the Kernel volume.");
     #[allow(clippy::unnecessary_cast)]
     Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
 }
@@ -221,17 +203,12 @@ pub async fn export(
     ensure!(
         held + component_names.len() < MAX_ADMIN_PRINCIPAL_TRANSFERS,
         "An export needs {} free transfers. Cancel completed transfers first.",
-        component_names.len() + 1
-    );
+        component_names.len() + 1);
     let folder = crate::layout::data(&state.data_root, &deployment.id);
-    let scratch = state
-        .data_root
-        .join("transfers")
-        .join(format!(".package-{}", Uuid::new_v4()));
+    let scratch = state.data_root.join("transfers").join(format!(".package-{}", Uuid::new_v4()));
     let captured = {
         let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, &id, false).await;
-        let deployment = crate::deployment_by_id(state, &id).await
-            .unwrap_or(deployment);
+        let deployment = crate::deployment_by_id(state, &id).await.unwrap_or(deployment);
         let Revisions {
             published: published_revision,
             sources: sources_revision,
@@ -246,23 +223,15 @@ pub async fn export(
         let elsewhere: u64 = match state.files.store.kind() {
             "local" => 0,
             _ => file_store::indexed_files(&state.data_root, &deployment.id)
-                .await?
-                .unwrap_or_default()
-                .iter()
-                .map(|(_, size)| size)
-                .sum(),
-        };
+.await?.unwrap_or_default().iter().map(|(_, size)| size).sum(), };
         require_volume_space(&state.data_root, folder_size(&folder)? + elsewhere, "capture this app")?;
         let (source, target) = (folder.clone(), scratch.clone());
         let app_folder = crate::layout::folder(&state.data_root, &deployment.id);
-        let export_settings =
-            crate::sources::settings_for_export(&state.data_root, &deployment.id).await?;
+        let export_settings = crate::sources::settings_for_export(&state.data_root, &deployment.id).await?;
         let published_snapshot = export_settings.released.clone();
         let export_settings = serde_json::to_vec_pretty(&export_settings)?;
         let app_sources = crate::layout::sources(&state.data_root, &deployment.id);
-        let saved_actions = tokio::fs::read_to_string(app_sources.join("actions.json"))
-            .await
-            .ok();
+        let saved_actions = tokio::fs::read_to_string(app_sources.join("actions.json")).await.ok();
         let mut sources_ahead = saved_actions.is_some_and(|saved| saved != deployment.actions);
         if let Some(released) = deployment.source_digest.as_deref() {
             let saved = crate::sources::digest_folder(&app_sources).await?;
@@ -272,9 +241,7 @@ pub async fn export(
         let components = file_store::BlockingFiles::run(state.files.store.clone(), &deployment.id, move |blobs| {
             let components = capture(&source, &target, &blobs, &modules)?;
             write_folder_tar(&app_folder, &target.join("folder.tar"), &export_settings)?;
-            Ok::<_, anyhow::Error>(components)
-        })
-        .await?;
+            Ok::<_, anyhow::Error>(components) }).await?;
         components.map(|components| {
             (
                 components,
@@ -283,9 +250,7 @@ pub async fn export(
                 sources_revision,
                 sources_ahead,
                 published_snapshot,
-            )
-        })
-    };
+) }) };
     let (
         components,
         deployment,
@@ -338,8 +303,7 @@ pub async fn export(
     let folder_download = {
         let folder_tar = scratch.join("folder.tar");
         let (size, sha256) = copies::checksum_file(&folder_tar)?;
-        (FOLDER_DOWNLOAD.to_owned(), folder_tar, size, sha256)
-    };
+        (FOLDER_DOWNLOAD.to_owned(), folder_tar, size, sha256) };
     for (name, path, size, sha256) in components.iter().chain(std::iter::once(&folder_download)) {
         let body = json!({"size":size,"sha256":sha256,"projectId":deployment.project_id,
             "exportData":true,"deploymentId":deployment.id,"component":name});
@@ -374,9 +338,7 @@ pub async fn export(
 pub fn folder_size(folder: &Path) -> Result<u64> {
     let mut total = 0;
     for name in ["database.sqlite", "identity.sqlite", usage::USAGE_DATABASE] {
-        total += std::fs::metadata(folder.join(name))
-            .map(|m| m.len())
-            .unwrap_or(0);
+        total += std::fs::metadata(folder.join(name)).map(|m| m.len()).unwrap_or(0);
     }
     if let Ok(entries) = std::fs::read_dir(folder.join("files")) {
         for entry in entries {
@@ -396,10 +358,7 @@ fn capture(
     if let Some((_, identity)) = components.iter().find(|(name, _)| *name == "identity") {
         revoke_access(identity)?;
     }
-    components
-        .into_iter()
-        .map(|(name, path)| {
-            let (size, sha256) = copies::checksum_file(&path)?;
+    components.into_iter().map(|(name, path)| { let (size, sha256) = copies::checksum_file(&path)?;
             Ok((name.to_owned(), path, size, sha256))
         })
         .collect()
@@ -460,10 +419,7 @@ fn snapshot_data(
         usage::snapshot_for_export(&live_usage, &usage).context("usage")?
     } else if live_usage.try_exists()? {
         copies::vacuum_into(&live_usage, &usage).context("usage")?;
-        true
-    } else {
-        false
-    };
+        true } else { false };
     if has_usage {
         components.push((registered_component("usage")?, usage));
     }
@@ -513,15 +469,11 @@ fn write_files_tar_with_references<R: Read>(
                     if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".blob")) {
                         ensure!(
                             inventory.contains_key(id),
-                            "The Files directory has blobs but no readable index. Export stopped."
-                        );
+                            "The Files directory has blobs but no readable index. Export stopped.");
                     }
                 }
             }
-            b"[]".to_vec()
-        },
-        Err(error_value) => return Err(error_value.into()),
-    };
+            b"[]".to_vec() }, Err(error_value) => return Err(error_value.into()), };
     let index: Vec<Value> = serde_json::from_slice(&index_bytes)?;
     let mut live_files = Vec::with_capacity(references.len());
     for file in &index {
@@ -542,14 +494,10 @@ fn write_files_tar_with_references<R: Read>(
     output.write_all(&[0; 512][..tar_padding(index_bytes.len() as u64)])?;
     for (id, expected_size) in live_files {
         let name = format!("{id}.blob");
-        let (size, mut blob) =
-            open(id)?.with_context(|| format!("Stored file {id} has no data."))?;
+        let (size, mut blob) = open(id)?.with_context(|| format!("Stored file {id} has no data."))?;
         output.write_all(&tar_header(&name, size))?;
         let copied = std::io::copy(&mut blob, &mut output)?;
-        ensure!(
-            copied == size && size == expected_size,
-            "Stored file {id} changed during the capture."
-        );
+        ensure!(copied == size && size == expected_size, "Stored file {id} changed during the capture.");
         output.write_all(&[0; 512][..tar_padding(size)])?;
     }
     finish_tar(output)
@@ -590,10 +538,7 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
                     let relative = entry
                         .path()
                         .strip_prefix(folder)?
-                        .components()
-                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join("/");
+.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
                     entries.push(relative);
                 }
             }
@@ -610,8 +555,7 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
             let file = std::fs::File::open(folder.join(&relative))
                 .with_context(|| format!("{relative} is not readable."))?;
             let size = file.metadata()?.len();
-            (Box::new(file), size)
-        };
+            (Box::new(file), size) };
         write_path_header(&mut output, &relative, size)?;
         let copied = std::io::copy(&mut input, &mut output)?;
         ensure!(copied == size, "{relative} changed during the export.");
@@ -622,10 +566,7 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
 
 fn finish_tar(mut output: std::io::BufWriter<std::fs::File>) -> Result<()> {
     output.write_all(&[0; 1024])?;
-    output
-        .into_inner()
-        .map_err(|error_value| error_value.into_error())?
-        .sync_all()?;
+    output.into_inner().map_err(|error_value| error_value.into_error())?.sync_all()?;
     Ok(())
 }
 
@@ -694,32 +635,17 @@ fn tar_checksum(header: &mut [u8; 512]) -> u64 {
 
 fn read_tar_header(input: &mut impl Read) -> Result<Option<(String, u64)>> {
     let mut header = [0u8; 512];
-    input
-        .read_exact(&mut header)
-        .context("The files component ends early.")?;
+    input.read_exact(&mut header).context("The files component ends early.")?;
     if header.iter().all(|byte| *byte == 0) {
         return Ok(None);
     }
     let stored = parse_octal(&header[148..156])?;
-    ensure!(
-        stored == tar_checksum(&mut header),
-        "The files component has a damaged header."
-    );
-    ensure!(
-        header[156] == b'0' || header[156] == 0,
-        "The files component holds an entry that is not a file."
-    );
-    ensure!(
-        header[345..500].iter().all(|byte| *byte == 0),
-        "The files component holds an unexpected path."
-    );
-    let end = header[..100]
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(100);
+    ensure!(stored == tar_checksum(&mut header), "The files component has a damaged header.");
+    ensure!(header[156] == b'0' || header[156] == 0, "The files component holds an entry that is not a file.");
+    ensure!(header[345..500].iter().all(|byte| *byte == 0), "The files component holds an unexpected path.");
+    let end = header[..100].iter().position(|byte| *byte == 0).unwrap_or(100);
     let name = std::str::from_utf8(&header[..end])
-        .context("The files component holds an unexpected path.")?
-        .to_owned();
+.context("The files component holds an unexpected path.")?.to_owned();
     Ok(Some((name, parse_octal(&header[124..136])?)))
 }
 
@@ -748,8 +674,7 @@ pub(crate) fn references_for_archive(archive: &Path, database: Option<&Path>, sc
             std::fs::copy(database, scratch.join("database.sqlite"))?;
         }
         std::fs::write(scratch.join("files/index.json"), files_index_from_archive(archive)?)?;
-        crate::modules::blob_references_in_data_dir(&scratch)
-    })();
+        crate::modules::blob_references_in_data_dir(&scratch) })();
     let _ = std::fs::remove_dir_all(scratch);
     result
 }
@@ -826,11 +751,7 @@ impl ImportFiles<'_> {
             ensure!(accepted_owner_id(owner), "File {id} names an invalid owner.");
             let known = match self.accounts {
                 Some(db) => db
-                    .query_row("SELECT 1 FROM app_users WHERE id=?1", [owner], |_| Ok(()))
-                    .optional()?
-                    .is_some(),
-                None => false,
-            };
+.query_row("SELECT 1 FROM app_users WHERE id=?1", [owner], |_| Ok(())).optional()?.is_some(), None => false, };
             ensure!(known, "File {id} belongs to an account the export does not contain.");
             restored["ownerId"] = json!(owner);
         }
@@ -857,8 +778,7 @@ impl ImportFiles<'_> {
                 restored["ownerOnly"] == true
                     && restored["visibility"] == "private"
                     && files::valid_destination_reference(destination),
-                "File {id} has an invalid destination binding."
-            );
+                "File {id} has an invalid destination binding.");
             restored[files::FILE_DESTINATION] = destination.clone();
         }
         Ok(restored)
@@ -874,26 +794,20 @@ fn materialize_files(
     let mut input = std::io::BufReader::new(std::fs::File::open(archive)?);
     let index_bytes = read_file_index(&mut input)?;
     skip(&mut input, tar_padding(index_bytes.len() as u64) as u64)?;
-    let index: Vec<Value> =
-        serde_json::from_slice(&index_bytes).context("The file index is not valid JSON.")?;
+    let index: Vec<Value> = serde_json::from_slice(&index_bytes).context("The file index is not valid JSON.")?;
     let mut expected = HashMap::new();
     let mut total = 0u64;
     let mut normalized = Vec::new();
     for (position, file) in index.iter().enumerate() {
         let id = file["id"]
-            .as_str()
-            .filter(|id| files::valid_file_id(id))
-            .context("The file index has an invalid file id.")?;
-        let declared = file["size"]
-            .as_u64()
-            .context("The file index has a file without a size.")?;
+.as_str().filter(|id| files::valid_file_id(id)).context("The file index has an invalid file id.")?;
+        let declared = file["size"].as_u64().context("The file index has a file without a size.")?;
         if let Some(policy) = &policy {
             policy.admit(id, declared, &mut total)?;
         }
         ensure!(
             expected.insert(id.to_owned(), (position, declared)).is_none(),
-            "The file index lists file {id} twice."
-        );
+            "The file index lists file {id} twice.");
         if let Some(policy) = &policy {
             normalized.push(policy.entry(file, id, declared)?);
         }
@@ -916,33 +830,21 @@ fn materialize_files(
     }
     let mut seen = 0;
     while let Some((name, size)) = read_tar_header(&mut input)? {
-        let id = name
-            .strip_suffix(".blob")
-            .context("The files component holds an unexpected entry.")?;
+        let id = name.strip_suffix(".blob").context("The files component holds an unexpected entry.")?;
         let declared = if seen < index.len() {
             let (position, declared) = expected.remove(id).with_context(|| format!("The files component holds data for {id}, which the index does not list."))?;
             ensure!(position == seen, "The files component is out of index order.");
-            declared
-        } else {
-            let in_order = additional.first_key_value().is_some_and(|(next, _)| next == id);
+            declared } else { let in_order = additional.first_key_value().is_some_and(|(next, _)| next == id);
             let declared = additional.remove(id).with_context(|| format!("The files component holds data for {id}, which the index or any module inventory does not list."))?;
             ensure!(in_order, "The files component is out of module inventory order.");
-            declared
-        };
-        ensure!(
-            size == declared,
-            "The data of file {id} does not match its indexed size."
-        );
+            declared };
+        ensure!(size == declared, "The data of file {id} does not match its indexed size.");
         let mut body = (&mut input).take(size);
         let verify_digest = |digest: &str| -> Result<()> {
             if let Some(expected) = index.get(seen).and_then(|file| file.get("sha256")) {
-                ensure!(
-                    expected.as_str() == Some(digest),
-                    "File {id} does not match its indexed SHA-256."
-                );
+                ensure!(expected.as_str() == Some(digest), "File {id} does not match its indexed SHA-256.");
             }
-            Ok(())
-        };
+            Ok(()) };
         let copied = match destination {
             Some((directory, blobs)) => {
                 let temp = directory.join(format!(".{id}.import-{}", Uuid::new_v4()));
@@ -953,8 +855,7 @@ fn materialize_files(
                     verify_digest(&digest)?;
                     if seen < normalized.len() { normalized[seen]["sha256"] = json!(digest); }
                     blobs.put(id, &temp)?;
-                    Ok(copied)
-                })();
+                    Ok(copied) })();
                 let _ = std::fs::remove_file(&temp);
                 stored?
             }
@@ -962,10 +863,7 @@ fn materialize_files(
                 let mut hasher = sha2::Sha256::default();
                 let length = std::io::copy(&mut body, &mut hasher)?;
                 verify_digest(&hex::encode(sha2::Digest::finalize(hasher)))?;
-                length
-            }
-            None => std::io::copy(&mut body, &mut std::io::sink())?,
-        };
+                length } None => std::io::copy(&mut body, &mut std::io::sink())?, };
         ensure!(copied == size, "The files component ends early.");
         skip(&mut input, tar_padding(size) as u64)?;
         seen += 1;
@@ -973,8 +871,7 @@ fn materialize_files(
     ensure!(
         expected.is_empty() && additional.is_empty(),
         "The files component is missing {} indexed or module-owned blobs.",
-        expected.len() + additional.len()
-    );
+        expected.len() + additional.len());
     if let Some((directory, _)) = destination {
         let bytes = if policy.is_some() { serde_json::to_vec_pretty(&normalized)? } else { index_bytes };
         let temp = directory.join(format!(".index.json.tmp-{}", Uuid::new_v4()));
@@ -1014,18 +911,13 @@ fn component_uploads(
             package
                 .manifest
                 .contents
-                .iter()
-                .any(|content| &content.name == name),
-            "The payload names a {name} component the manifest does not list."
-        );
+.iter().any(|content| &content.name == name), "The payload names a {name} component the manifest does not list.");
     }
     let mut uploads = Vec::new();
     for content in &package.manifest.contents {
         let name = &content.name;
         let id = package
-            .components
-            .get(name)
-            .with_context(|| format!("The {name} component has not been uploaded."))?;
+.components.get(name).with_context(|| format!("The {name} component has not been uploaded."))?;
         let upload = match principal {
             Some(principal) => transfer(state, principal, &json!({"transferId": id}))?,
             None => {
@@ -1034,29 +926,16 @@ fn component_uploads(
                         "SELECT body FROM transfers WHERE id=?1 AND expires>?2",
                         params![id, now_ms()],
                         |r| r.get(0),
-                    )
-                    .optional()?;
-                serde_json::from_str(
-                    &body.with_context(|| format!("The {name} upload has expired."))?,
-                )?
-            }
-        };
+).optional()?;
+                serde_json::from_str(&body.with_context(|| format!("The {name} upload has expired."))?)? } };
         ensure!(
             upload["direction"] == "upload" && upload["complete"] == true,
-            "The {name} upload is not complete."
-        );
-        ensure!(
-            upload["component"] == name.as_str(),
-            "Transfer {id} was not started for the {name} component."
-        );
-        ensure!(
-            upload["projectId"] == project_id,
-            "The {name} upload belongs to another project."
-        );
+            "The {name} upload is not complete.");
+        ensure!(upload["component"] == name.as_str(), "Transfer {id} was not started for the {name} component.");
+        ensure!(upload["projectId"] == project_id, "The {name} upload belongs to another project.");
         ensure!(
             upload["size"] == content.size && upload["sha256"] == content.sha256.as_str(),
-            "The {name} component does not match the size and SHA-256 in the manifest."
-        );
+            "The {name} component does not match the size and SHA-256 in the manifest.");
         uploads.push((content.clone(), transfer_path(state, id)?));
     }
     Ok(uploads)
@@ -1084,8 +963,7 @@ impl VerifiedPackage<'_> {
     ) -> Result<Vec<(Content, PathBuf)>> {
         ensure!(
             self.state.data_root == state.data_root && self.project_id == project_id,
-            "The package belongs to another project."
-        );
+            "The package belongs to another project.");
         component_uploads(self.state, None, project_id, self.package)
     }
 }
@@ -1097,11 +975,7 @@ pub async fn verify<'a>(
     package: &'a InitialPackage,
 ) -> Result<VerifiedPackage<'a>> {
     let uploads = component_uploads(state, Some(principal), project_id, package)?;
-    let database = uploads
-        .iter()
-        .find(|(c, _)| c.name == "database")
-        .map(|(c, _)| c.size)
-        .unwrap_or(0);
+    let database = uploads.iter().find(|(c, _)| c.name == "database").map(|(c, _)| c.size).unwrap_or(0);
     let total: u64 = uploads.iter().map(|(c, _)| c.size).sum();
     require_volume_space(&state.data_root, total + database, "import this app")?;
     let file_limits = state.files.limits;
@@ -1110,13 +984,8 @@ pub async fn verify<'a>(
         for (content, path) in &uploads {
             content.check_bytes(copies::checksum_file(path)?)?;
         }
-        let components = uploads
-            .into_iter()
-            .map(|(content, path)| (content.name, path))
-            .collect::<Vec<_>>();
-        check_components_for_modules(&components, &file_limits, actions_on)
-    })
-    .await??;
+        let components = uploads.into_iter().map(|(content, path)| (content.name, path)).collect::<Vec<_>>();
+        check_components_for_modules(&components, &file_limits, actions_on) }).await??;
     Ok(VerifiedPackage {
         package,
         project_id,
@@ -1137,16 +1006,11 @@ pub fn check_components_for_modules(
     actions_on: bool,
 ) -> Result<()> {
     let path = |name: &str| {
-        components
-            .iter()
-            .find(|(component, _)| component == name)
-            .map(|(_, p)| p.clone())
-    };
+        components.iter().find(|(component, _)| component == name).map(|(_, p)| p.clone()) };
     let database = path("database");
     ensure!(
         database.is_some() || !actions_on,
-        "The package has no database. This Kernel requires a database component for apps with actions on."
-    );
+        "The package has no database. This Kernel requires a database component for apps with actions on.");
     if let Some(database) = &database {
         no_trigger_or_view(database, "database", "database")?;
         integrity(database, "database")?;
@@ -1162,8 +1026,7 @@ pub fn check_components_for_modules(
     let accounts = match path("identity") {
         Some(identity) => {
             integrity(&identity, "accounts")?;
-            let db =
-                Connection::open_with_flags(&identity, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let db = Connection::open_with_flags(&identity, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let has_users: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE lower(type)='table' AND lower(name)='app_users')",
                 [],
@@ -1172,14 +1035,10 @@ pub fn check_components_for_modules(
             ensure!(has_users, "The accounts component has no app_users table.");
             match db.prepare("SELECT password_hash FROM app_users") {
                 Ok(mut hashes) => {
-                    let rows =
-                        hashes.query_map([], |row| row.get::<_, rusqlite::types::Value>(0))?;
+                    let rows = hashes.query_map([], |row| row.get::<_, rusqlite::types::Value>(0))?;
                     for hash in rows {
                         let known = matches!(hash?, rusqlite::types::Value::Text(hash) if auth::is_stored_password_hash(&hash));
-                        ensure!(
-                            known,
-                            "The accounts component holds a password hash this Kernel did not write."
-                        );
+                        ensure!(known, "The accounts component holds a password hash this Kernel did not write.");
                     }
                 }
                 Err(
@@ -1188,10 +1047,7 @@ pub fn check_components_for_modules(
                 ) if msg.starts_with("no such column") => {}
                 Err(error) => return Err(error.into()),
             }
-            Some(db)
-        }
-        None => None,
-    };
+            Some(db) } None => None, };
     if let Some(files) = path("files") {
         let staging = files.parent().context("The files component has no staging directory.")?;
         materialize_archive(&files, database.as_deref(), staging, None, Some(ImportFiles { accounts: accounts.as_ref(), limits: file_limits }))?;
@@ -1225,18 +1081,12 @@ fn no_trigger_or_view(path: &Path, label: &str, what: &str) -> Result<()> {
 
 fn integrity(path: &Path, label: &str) -> Result<()> {
     let result = inspect_component(path, label, konae_backup::sqlite_files::integrity_check)?;
-    ensure!(
-        result == "ok",
-        "The {label} component failed SQLite's integrity check."
-    );
+    ensure!(result == "ok", "The {label} component failed SQLite's integrity check.");
     Ok(())
 }
 
 pub fn copy_database(state: &AppState, package: &InitialPackage, target: &Path) -> Result<()> {
-    let id = package
-        .components
-        .get("database")
-        .context("The package has no database.")?;
+    let id = package.components.get("database").context("The package has no database.")?;
     std::fs::copy(transfer_path(state, id)?, target)?;
     Ok(())
 }
@@ -1271,16 +1121,13 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
         if let Some((content, source)) = find("usage") {
             copy_verified(source, &directory.join(usage::USAGE_DATABASE), content)?;
         }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
+        Ok::<_, anyhow::Error>(()) }).await??;
     crate::domain::arrive(state, id, package.manifest.domain.as_deref()).await
 }
 
 fn copy_verified(source: &Path, target: &Path, content: &Content) -> Result<()> {
     content.check_bytes(konae_backup::copy_file_with_checksum(source, target)?)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

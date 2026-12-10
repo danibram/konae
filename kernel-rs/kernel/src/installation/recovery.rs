@@ -106,16 +106,10 @@ pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entr
                     Some(key) => {
                         let mut value = serde_json::to_value(entry)?;
                         value["mac"] = Value::String(key.sign_entry(&entry.file_name(), entry)?);
-                        serde_json::to_vec(&value)?
-                    }
-                    None => bytes.clone(),
-                };
+                        serde_json::to_vec(&value)? } None => bytes.clone(), };
                 s3.put_object()
                     .bucket(bucket)
-                    .key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name()))
-                    .body(ByteStream::from(bytes))
-                    .send()
-                    .await?;
+.key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name())).body(ByteStream::from(bytes)).send().await?;
             }
         }
     }
@@ -154,8 +148,7 @@ pub fn record_offline(data_root: &Path, entry: Entry) -> Result<()> {
         let s3 = crate::copy_bucket_from_env()?;
         let Some(config) = copies::CopyConfig::from_env(data_root, s3.is_some())? else { return Ok(()) };
         let (client, bucket) = s3.map_or((None, String::new()), |(client, bucket)| (Some(client), bucket));
-        write(&config.targets, client.as_ref(), &bucket, &entry, copies::CopyKey::from_env()?.as_ref()).await
-    };
+        write(&config.targets, client.as_ref(), &bucket, &entry, copies::CopyKey::from_env()?.as_ref()).await };
     let result = match tokio::runtime::Handle::try_current() {
         Ok(handle) => tokio::task::block_in_place(|| handle.block_on(run)),
         Err(_) => tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(run),
@@ -173,8 +166,7 @@ async fn append_record(target: &Target, s3: Option<&S3Client>, bucket: &str, key
 
 pub async fn start(target: &Target, s3: Option<&S3Client>, bucket: &str) -> Result<()> {
     let key = if matches!(target, Target::BlocksDirectory(_) | Target::BlocksS3 { .. }) {
-        CopyKey::from_env()?
-    } else { None };
+        CopyKey::from_env()? } else { None };
     start_with_key(target, s3, bucket, key.as_ref()).await
 }
 
@@ -191,11 +183,7 @@ pub(crate) async fn start_with_key(target: &Target, s3: Option<&S3Client>, bucke
         Target::S3 { prefix } => {
             s3.context("S3 is not configured.")?
                 .put_object()
-                .bucket(bucket)
-                .key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}"))
-                .body(ByteStream::from(bytes))
-                .send()
-                .await?;
+.bucket(bucket).key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}")).body(ByteStream::from(bytes)).send().await?;
             Ok(())
         }
     }
@@ -226,9 +214,7 @@ pub fn check_signed(key: &CopyKey, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 fn identity_path(root: &Path, installation: &Installation, entry: &Entry) -> Option<PathBuf> {
-    if let Some(account) = installation.account_for_kind(&entry.kind) {
-        return Some(root.join(account.file));
-    }
+    if let Some(account) = installation.account_for_kind(&entry.kind) { return Some(root.join(account.file)); }
     let app = entry.deployment_id.as_deref()?;
     (!app.is_empty() && !app.contains(['/', '\\', '.'])).then(|| layout::identity(root, app))
 }
@@ -357,8 +343,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             clear_hold(&root)?;
             println!(
                 "Reopened {} without the revocation record. Accounts suspended and API keys revoked after the restored copy may be active again; check them in each app's Users view and revoke again. Start the Kernel again.",
-                root.display()
-            );
+                root.display());
         }
         Some("--from") if args.len() == 3 => {
             #[derive(Deserialize)]
@@ -366,8 +351,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             struct Hold { key_check: Option<String> }
             let path = root.join(HOLD_FILE);
             let key_check = if path.try_exists()? {
-                serde_json::from_slice::<Hold>(&std::fs::read(path)?)?.key_check
-            } else { None };
+                serde_json::from_slice::<Hold>(&std::fs::read(path)?)?.key_check } else { None };
             let key = copies::CopyKey::from_env()?;
             let record = match copies::record_source(&args[2]).await {
                 Err(error) => Err(error),
@@ -381,16 +365,13 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
                         };
                         ensure!(actual.as_ref() == Some(required), "{reason}");
                     }
-                    copies::read_source_record(&source, key.as_ref()).await
-                }
-            };
+                    copies::read_source_record(&source, key.as_ref()).await } };
             match apply_or_hold_for_key(&root, installation, record, key_check.as_deref())? {
                 Ok(changed) => {
                     clear_hold(&root)?;
                     println!(
                         "Applied the revocation record to {}: {changed} rows changed. Start the Kernel again.",
-                        root.display()
-                    );
+                        root.display());
                 }
                 Err(reason) => bail!("The installation stays in maintenance. {reason}"),
             }
@@ -399,7 +380,6 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     }
     Ok(true)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

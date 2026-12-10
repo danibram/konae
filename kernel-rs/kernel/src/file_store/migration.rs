@@ -34,9 +34,7 @@ pub(crate) async fn convert_files(
     settings: &S3Settings,
 ) -> Result<()> {
     let desired = describe(Some(settings));
-    let recorded = read_marker(data_root)
-        .await?
-        .unwrap_or_else(|| describe(None));
+    let recorded = read_marker(data_root).await?.unwrap_or_else(|| describe(None));
     if root_marker_matches(&recorded, &desired) {
         if recorded != desired {
             write_marker(data_root, &desired).await?;
@@ -63,8 +61,7 @@ async fn migrate_files(
         let Some(files) = indexed_files(data_root, &deployment).await? else {
             ensure!(
                 source.list(&deployment).await?.is_empty(),
-                "Deployment {deployment} has stored files but no readable Files index. Nothing was switched."
-            );
+                "Deployment {deployment} has stored files but no readable Files index. Nothing was switched.");
             continue;
         };
         summary.deployments += 1;
@@ -84,8 +81,7 @@ async fn migrate_files(
             ensure!(
                 stored_length == length && stored_sha256 == sha256,
                 "File {id} of Deployment {deployment} reads back from {} with another SHA-256. Nothing was switched.",
-                target.kind()
-            );
+                target.kind());
             summary.bytes += length;
             summary.files += 1;
             if matches!(source_files, SourceFiles::DeleteAfterSwitch) {
@@ -98,8 +94,7 @@ async fn migrate_files(
         if let Err(error) = source.delete(&deployment, &id).await {
             eprintln!(
                 "konae: file {id} of Deployment {deployment} is in {} now; removing the old copy failed: {error:#}",
-                target.kind()
-            );
+                target.kind());
         }
     }
     Ok(summary)

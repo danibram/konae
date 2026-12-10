@@ -63,9 +63,7 @@ export async function createCheckpointDraft(input: CheckpointInput): Promise<Dur
   const blobs: Array<{ key: string; bytes: Uint8Array }> = [];
   const fileSets = await Promise.all([
     encodeFiles("base", input.base, blobs),
-    encodeFiles("scratch", input.scratch, blobs),
-    encodeFiles("modelView", input.modelView, blobs),
-  ]);
+    encodeFiles("scratch", input.scratch, blobs), encodeFiles("modelView", input.modelView, blobs)]);
   const payload = {
     formatVersion: DURABLE_CHECKPOINT_FORMAT,
     projectId: input.projectId,
@@ -79,9 +77,7 @@ export async function createCheckpointDraft(input: CheckpointInput): Promise<Dur
     ...(input.parentCheckpointId ? { parentCheckpointId: input.parentCheckpointId } : {}),
     ...(input.restoreProvenance ? { restoreProvenance: input.restoreProvenance } : {}),
     ...(input.candidateId ? { candidateId: input.candidateId } : {}),
-    ...(input.lifecycle ? { lifecycle: input.lifecycle } : {}),
-    blobs: [] as string[],
-  };
+...(input.lifecycle ? { lifecycle: input.lifecycle } : {}), blobs: [] as string[] };
   return { payload, blobs };
 }
 

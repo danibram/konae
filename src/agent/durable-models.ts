@@ -25,12 +25,9 @@ export function createDurableModels(keyStore: AgentKeyStore) {
       if (value?.type === "api_key" && value.key) keyStore.setKey(provider, value.key);
       else keyStore.clearKey(provider);
       return value;
-    },
-    async delete(providerId: string) {
-      const provider = providerId as ProviderId;
+    }, async delete(providerId: string) { const provider = providerId as ProviderId;
       if (PROVIDERS.some((item) => item.id === provider)) keyStore.clearKey(provider);
-    },
-  };
+    } };
   const models = createModels({ credentials });
   for (const provider of providers) models.setProvider(provider);
   return models;
@@ -74,8 +71,7 @@ export function modelsWithConfiguredModel(models: Models, config: AgentSessionCo
       };
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
+    } });
 }
 
 export async function forwardSanitizedStream(source: ReturnType<Models["streamSimple"]>, output: ReturnType<typeof createAssistantMessageEventStream>, credentials: string[], onEvent?: (event: any) => void) {

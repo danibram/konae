@@ -42,8 +42,7 @@ pub fn contact_view(deployment: &Deployment) -> Value {
 
 pub async fn set_contact_email(state: &AppState, deployment: &Deployment, email: Option<&str>) -> anyhow::Result<Value> {
     let email = email
-        .map(|email| super::auth::normalize_email(email).map_err(|_| anyhow::anyhow!(CONTACT_EMAIL_INVALID)))
-        .transpose()?;
+.map(|email| super::auth::normalize_email(email).map_err(|_| anyhow::anyhow!(CONTACT_EMAIL_INVALID))).transpose()?;
     let updated = Deployment { contact_email: email, ..deployment.clone() };
     super::persist_deployment(state, &updated).await?;
     crate::deployments::register_deployment(state, &updated).await;
@@ -94,9 +93,7 @@ fn listed(fill: &Fill<'_>) -> String {
         .take(MAX_LISTED_ROWS)
         .map(|row| {
             let values: Vec<String> = fill.columns.iter().map(|column| value_text(row.get(column))).collect();
-            format!("- {}", values.join(" · "))
-        })
-        .collect();
+            format!("- {}", values.join(" · ")) }).collect();
     let more = fill.count.saturating_sub(lines.len() as u64);
     if more > 0 {
         lines.push(format!("- and {more} more"));
@@ -166,8 +163,7 @@ pub async fn record(
         let outcomes = queue_notices(&state, &deployment, &name, &declared, &input, account.as_deref(), actor_id.as_deref(), &run)
             .unwrap_or_else(|error_value| {
                 eprintln!("Notice of {name} on {} could not be recorded: {error_value}", deployment.id);
-                vec![NoticeOutcome::Refused("storage-error")]
-            });
+                vec![NoticeOutcome::Refused("storage-error")] });
         for outcome in outcomes {
             let reason = match outcome {
                 NoticeOutcome::Queued => "queued",
@@ -175,8 +171,7 @@ pub async fn record(
             };
             super::usage::count(&state.data_root, &deployment.id, super::usage::Operation::Notify(format!("{name}: {reason}")));
         }
-    })
-    .await;
+    }).await;
     if let Err(error_value) = outcome {
         eprintln!("Notice task failed: {error_value}");
     }
@@ -222,8 +217,7 @@ fn queue_notices(
             html: &html,
             account_id,
             intent_id: None,
-        })
-    };
+        }) };
     let all: Vec<&Map<String, Value>> = changed.rows.iter().collect();
     match &declared.to {
         Recipient::Owner => match deployment.contact_email.as_deref() {
@@ -267,7 +261,6 @@ fn verified_email(state: &AppState, deployment_id: &str, account: &str) -> anyho
         )
         .optional()?)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

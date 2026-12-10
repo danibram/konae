@@ -52,10 +52,7 @@ pub fn describe_three_largest_files<'a>(
     let mut sorted: Vec<(&str, usize)> = files.into_iter().collect();
     sorted.sort_by_key(|&(path, bytes)| (Reverse(bytes), path));
     let named: Vec<String> = sorted
-        .into_iter()
-        .take(3)
-        .map(|(path, bytes)| format!("{path} ({})", bytes_rounded_up(bytes as u64)))
-        .collect();
+.into_iter().take(3).map(|(path, bytes)| format!("{path} ({})", bytes_rounded_up(bytes as u64))).collect();
     match named.as_slice() {
         [] => String::new(),
         [one] => format!("The largest file is {one}."),
@@ -70,9 +67,7 @@ pub(crate) fn check_decoded_artifact(files: &HashMap<String, Vec<u8>>) -> Result
     if total <= MAX_DECODED_ARTIFACT_BYTES {
         return Ok(());
     }
-    let sizes = files
-        .iter()
-        .map(|(path, bytes)| (path.as_str(), bytes.len()));
+    let sizes = files.iter().map(|(path, bytes)| (path.as_str(), bytes.len()));
     Err(artifact_refusal(total, sizes))
 }
 
@@ -116,7 +111,6 @@ fn owner_upload_refusal(bytes: u64) -> String {
         MAX_OWNER_UPLOAD_BYTES / MIB
     )
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

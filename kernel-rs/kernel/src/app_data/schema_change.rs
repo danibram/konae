@@ -218,8 +218,7 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
     } else {
         let plan = super::schema_transform::plan(&transaction, &definition).map_err(anyhow::Error::new)?;
         (super::schema_transform::apply_in_transaction(&transaction, &plan, schema)
-            .map_err(anyhow::Error::new)?, plan.requires_confirmation)
-    };
+.map_err(anyhow::Error::new)?, plan.requires_confirmation) };
     transaction.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
     let change = Change {
         transformations: Some(applied.transitions.iter().filter_map(|applied_transition| {
@@ -233,12 +232,7 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
                 max_rows: transition.max_rows,
                 affected_rows: applied_transition.affected_rows,
                 baseline_skipped: applied_transition.baseline_skipped,
-            })
-        }).collect()),
-        transformation_confirmation,
-        search_indexes_rebuilt,
-        ..Change::default()
-    };
+            }) }).collect()), transformation_confirmation, search_indexes_rebuilt,..Change::default() };
     let final_fingerprint = super::schema_transform::fingerprint(&transaction).map_err(anyhow::Error::new)?;
     anyhow::ensure!(final_fingerprint == super::schema_transform::fingerprint_schema(schema).map_err(anyhow::Error::new)?, "schema transformation chain did not produce schema.sql");
     install_search_and_check_actions(&transaction, search, program)?;
@@ -386,9 +380,7 @@ fn rebuild(transaction: &Connection, scratch: &Scratch, current: &Table, wanted:
         .iter()
         .filter(|column| column.stored)
         .filter(|column| current.stored_column(&column.name).is_some())
-        .map(|column| quote(&column.name))
-        .collect::<Vec<_>>()
-        .join(", ");
+.map(|column| quote(&column.name)).collect::<Vec<_>>().join(", ");
     run(transaction, change, create)?;
     if !copied.is_empty() {
         let copy = format!("INSERT INTO {} ({copied}) SELECT {copied} FROM {}", quote(&temporary), quote(&current.name));
@@ -399,8 +391,7 @@ fn rebuild(transaction: &Connection, scratch: &Scratch, current: &Table, wanted:
     }
     let counter: Option<i64> = transaction
         .query_row("SELECT seq FROM sqlite_sequence WHERE name = ?1", [&current.name], |row| row.get(0))
-        .optional()
-        .unwrap_or(None);
+.optional().unwrap_or(None);
     run(transaction, change, format!("DROP TABLE {}", quote(&current.name)))?;
     run(transaction, change, format!("ALTER TABLE {} RENAME TO {}", quote(&temporary), quote(&wanted.name)))?;
     if let Some(counter) = counter {
@@ -411,8 +402,7 @@ fn rebuild(transaction: &Connection, scratch: &Scratch, current: &Table, wanted:
 
 fn run(transaction: &Connection, change: &mut Change, statement: String) -> Result<()> {
     transaction
-        .execute_batch(&statement)
-        .map_err(|error| anyhow::anyhow!("schema change failed at {statement}: {error}"))?;
+.execute_batch(&statement).map_err(|error| anyhow::anyhow!("schema change failed at {statement}: {error}"))?;
     change.statements.push(statement);
     Ok(())
 }
@@ -452,9 +442,7 @@ impl Scratch {
             .and_then(|()| {
                 self.connection
                     .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", [to], |row| row.get::<_, String>(0))
-                    .optional()?
-                    .ok_or_else(|| anyhow::anyhow!("SQLite did not rename table {name}."))
-            });
+.optional()?.ok_or_else(|| anyhow::anyhow!("SQLite did not rename table {name}.")) });
         self.connection.execute_batch("ROLLBACK TO konae_rename; RELEASE konae_rename")?;
         renamed
     }
@@ -474,8 +462,7 @@ fn schema_connection(schema: &str) -> Result<Connection> {
             _ => Authorization::Deny,
         }))?;
         connection
-            .execute_batch(schema)
-            .map_err(|error| anyhow::anyhow!("schema may only create tables and indexes: {error}"))?;
+.execute_batch(schema).map_err(|error| anyhow::anyhow!("schema may only create tables and indexes: {error}"))?;
         connection
             .execute_batch(schema)
             .map_err(|error| anyhow::anyhow!("schema.sql is not idempotent: it fails when it is run a second time. {error}"))?;
@@ -543,8 +530,7 @@ impl Schema {
             }
             let columns = super::database::table_xinfo(connection, &name, |row| {
                 let hidden: i64 = row.get(6)?;
-                Ok(Column { name: row.get(1)?, declared: row.get(2)?, stored: !matches!(hidden, 2 | 3) })
-            })?;
+                Ok(Column { name: row.get(1)?, declared: row.get(2)?, stored: !matches!(hidden, 2 | 3) }) })?;
             schema.tables.push(Table { name, sql, columns });
         }
         Ok(schema)
@@ -639,7 +625,6 @@ fn column_definition(sql: &str, column: &str) -> Option<String> {
     }
     None
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

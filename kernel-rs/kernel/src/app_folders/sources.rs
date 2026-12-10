@@ -58,8 +58,7 @@ pub fn check<'a>(files: impl IntoIterator<Item = (&'a str, usize)>) -> Result<()
     if let Some((path, _)) = files.iter().find(|(path, _)| !holds(path)) {
         return Err(refuse("sources.path-invalid", format!(
             "The sources cannot hold the path {}. A path inside app/ is at most {MAX_PATH_BYTES} bytes, with no control character, no space at either end, no backslash, no empty part, and no part that starts with a dot or is node_modules.",
-            serde_json::to_string(path).unwrap_or_default()
-        )));
+            serde_json::to_string(path).unwrap_or_default())));
     }
     let total: usize = files.iter().map(|(_, bytes)| bytes).sum();
     if total > MAX_BYTES {
@@ -119,8 +118,7 @@ impl PendingWrite {
             Err(error) => {
                 if let Err(restore) = self.rollback().await {
                     anyhow::bail!(
-                        "Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}"
-                    );
+                        "Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}");
                 }
                 Err(error)
             }
@@ -179,8 +177,7 @@ pub async fn write_with_confirmation(
             crate::write_atomic(&pending.record_path, &record).await?;
         }
         settings.write(root).await?;
-        confirm.await
-    }.await;
+        confirm.await }.await;
     pending.confirm(result).await
 }
 
@@ -205,8 +202,7 @@ pub async fn materialize_version(
         for directory in &directories {
             anyhow::ensure!(holds(directory), "Invalid source directory.");
         }
-        Some(stage_release(root, id, &files, directories.iter().map(String::as_str)).await?)
-    } else { None };
+        Some(stage_release(root, id, &files, directories.iter().map(String::as_str)).await?) } else { None };
     tokio::fs::create_dir_all(layout::private(root, id)).await?;
     if let Some(staged) = staged {
         staged.swap().await?.finish().await;
@@ -566,8 +562,7 @@ pub(crate) async fn settings_and_record_for_export(root: &Path, id: &str) -> Res
         settings.source_encodings = present;
     }
     let installed = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
-        .map(|bytes| serde_json::from_slice(&bytes).context("The installed Deployment record is malformed."))
-        .transpose()?;
+.map(|bytes| serde_json::from_slice(&bytes).context("The installed Deployment record is malformed.")).transpose()?;
     if let Some(record) = &installed {
         settings.released = Some(capture_released_state(root, id, &settings, record)?);
     }

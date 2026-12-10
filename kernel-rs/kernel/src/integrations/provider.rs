@@ -136,8 +136,7 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
     let header = if scheme == "svix" {
         Some("svix-signature")
     } else {
-        record.get("header").and_then(Value::as_str).filter(|header| valid_signature_header(header))
-    };
+        record.get("header").and_then(Value::as_str).filter(|header| valid_signature_header(header)) };
     if header.is_none() {
         problems.push(refuse("signature.header-invalid", format!("Action {name} has an invalid signature header.")));
     }
@@ -209,12 +208,9 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
         "svix" => Some(Scheme::Svix),
         _ => Some(Scheme::Konae),
     };
-    if let Some(refusal) = Refusal::join(problems) {
-        return Err(refusal);
-    }
+    if let Some(refusal) = Refusal::join(problems) { return Err(refusal); }
     let (Some(header), Some(secret), Some(scheme)) = (header, secret, parsed) else {
-        unreachable!("Incomplete signature bindings have a refusal")
-    };
+        unreachable!("Incomplete signature bindings have a refusal") };
     Ok(SignatureBinding { header: header.to_owned(), secret: secret.to_owned(), scheme })
 }
 
@@ -440,7 +436,6 @@ pub fn release(db: &Connection, path: &str, key: &str) -> Result<()> {
     db.execute("DELETE FROM route_deliveries WHERE path=?1 AND key=?2", rusqlite::params![path, key])?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

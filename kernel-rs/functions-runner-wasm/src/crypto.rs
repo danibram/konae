@@ -18,26 +18,19 @@ fn request<T>(
 pub(crate) fn link(linker: &mut Linker<Bridge>) -> Result<()> {
     let mut host = linker.instance("konae:worker/crypto")?;
     host.func_wrap("digest", |mut store, (name, data): (String, Vec<u8>)| {
-        request(&mut store, |_| webcrypto::digest(&name, &data))
-    })?;
+        request(&mut store, |_| webcrypto::digest(&name, &data)) })?;
     host.func_wrap("random-bytes", |mut store, (length,): (u32,)| {
-        request(&mut store, |_| webcrypto::random_bytes(length))
-    })?;
+        request(&mut store, |_| webcrypto::random_bytes(length)) })?;
     host.func_wrap(
         "import-key",
         |mut store, (options, bytes): (String, Vec<u8>)| {
-            request(&mut store, |keys| keys.import(&options, bytes))
-        },
-    )?;
+            request(&mut store, |keys| keys.import(&options, bytes)) })?;
     host.func_wrap("export-key", |mut store, (id, format): (u32, String)| {
-        request(&mut store, |keys| keys.export(id, &format))
-    })?;
+        request(&mut store, |keys| keys.export(id, &format)) })?;
     host.func_wrap(
         "sign",
         |mut store, (id, algorithm, hash, salt, data): (u32, String, String, u32, Vec<u8>)| {
-            request(&mut store, |keys| keys.sign(id, &algorithm, &hash, salt, &data))
-        },
-    )?;
+            request(&mut store, |keys| keys.sign(id, &algorithm, &hash, salt, &data)) })?;
     host.func_wrap(
         "verify",
         |mut store,
@@ -50,9 +43,6 @@ pub(crate) fn link(linker: &mut Linker<Bridge>) -> Result<()> {
             Vec<u8>,
         )| {
             request(&mut store, |keys| {
-                keys.verify(id, &algorithm, &hash, salt, &data, &signature)
-            })
-        },
-    )?;
+                keys.verify(id, &algorithm, &hash, salt, &data, &signature) }) })?;
     Ok(())
 }

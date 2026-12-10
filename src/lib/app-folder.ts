@@ -58,8 +58,7 @@ export function defaultModuleStates(existing: AppSettings["modules"] = {}): AppS
   return Object.fromEntries(sdkContract.modules.filter((module) => module.switch && existing?.[module.name] !== undefined).map((module) => [module.name, Object.assign(
     { on: false },
     Object.fromEntries(module.options.map((option) => [option.key, option.default])),
-    existing[module.name] ?? {},
-  )]));
+    existing[module.name] ?? {})]));
 }
 
 export function settingsForFolder(settings: AppSettings): AppSettings {
@@ -79,10 +78,7 @@ export function settingsForFolder(settings: AppSettings): AppSettings {
 
 export const dataPaths: Record<PackageComponentName, string> = {
   database: "data/database.sqlite",
-  identity: "data/identity.sqlite",
-  files: "data/files",
-  usage: "data/usage.sqlite",
-};
+  identity: "data/identity.sqlite", files: "data/files", usage: "data/usage.sqlite" };
 
 
 export function dataEntries(name: PackageComponentName, bytes: Uint8Array): FolderEntry[] {
@@ -127,9 +123,7 @@ export function generatedFiles(input: BuildResources & { settings: AppSettings; 
     ...(functions ? [{ path: FUNCTION_CLIENT_TYPES_FILE, contents: renderFunctionClientTypes(functions) }] : []),
     ...(functions ? [{ path: "functions.d.ts", contents: renderFunctionContextTypes(contract, functions) }] : []),
     { path: "package.json", contents: packageManifest(settings) },
-    { path: "tsconfig.json", contents: tsconfig },
-    ...generatedBuilderFiles(input),
-  ];
+    { path: "tsconfig.json", contents: tsconfig },...generatedBuilderFiles(input)];
 }
 
 export function generatedBuilderFiles(input: BuildResources): FolderEntry[] {
@@ -142,8 +136,7 @@ export function generatedBuilderFiles(input: BuildResources): FolderEntry[] {
     { path: "scripts/node-compat-providers.js", contents: input.nodeCompatProviders },
     { path: "scripts/babel-parser.cjs", contents: input.parserSource },
     { path: "scripts/BABEL-PARSER-LICENSE", contents: input.parserLicense },
-    { path: "scripts/runtime.js", contents: input.runtime },
-  ];
+    { path: "scripts/runtime.js", contents: input.runtime }];
 }
 
 export const gitignore = `data/
@@ -157,9 +150,7 @@ const functionRunnerEnv = {
   KONAE_FUNCTIONS_RUNNER_KIND: "wasm",
   KONAE_FUNCTIONS_PREPARER: "/usr/local/lib/konae/functions-prepare",
   KONAE_FUNCTIONS_WASM_CACHE: "/kernel/.konae/wasm-cache",
-  KONAE_FUNCTIONS_UID: "10002",
-  KONAE_FUNCTIONS_GID: "10002",
-};
+  KONAE_FUNCTIONS_UID: "10002", KONAE_FUNCTIONS_GID: "10002" };
 
 function envExample(settings: AppSettings, hasFunctions: boolean) {
   return `KONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:${settings.kernel}

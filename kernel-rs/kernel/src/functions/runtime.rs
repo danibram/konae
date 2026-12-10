@@ -65,8 +65,7 @@ impl State {
     fn remove_oldest_idle(&mut self, includes: impl Fn(&str) -> bool) -> Option<Arc<Slot>> {
         let oldest = self.slots.iter()
             .filter(|(key, slot)| includes(key) && slot.pins.load(Ordering::SeqCst) == 0)
-            .min_by_key(|(_, slot)| *slot.last_used.lock().unwrap())
-            .map(|(key, _)| key.clone())?;
+.min_by_key(|(_, slot)| *slot.last_used.lock().unwrap()).map(|(key, _)| key.clone())?;
         self.slots.remove(&oldest)
     }
 }
@@ -205,17 +204,11 @@ impl Runtime {
     }
 
     pub(crate) fn retain_prepared(&self, reference: &str, pin: PreparedPin) {
-        self.prepared_pins
-            .lock()
-            .unwrap()
-            .insert(reference.to_owned(), Some(Arc::new(Mutex::new(pin))));
+        self.prepared_pins.lock().unwrap().insert(reference.to_owned(), Some(Arc::new(Mutex::new(pin))));
     }
 
     pub(crate) fn block_preparation(&self, reference: &str) {
-        self.prepared_pins
-            .lock()
-            .unwrap()
-            .insert(reference.to_owned(), None);
+        self.prepared_pins.lock().unwrap().insert(reference.to_owned(), None);
     }
 
     #[cfg(test)]
@@ -234,14 +227,8 @@ impl Runtime {
                                 "worker pid={:?} synchronized={}",
                                 worker.pid(),
                                 worker.is_synchronized()
-                            )
-                        })
-                        .unwrap_or_else(|| "no worker".into()),
-                    Err(_) => "worker mutex held".into(),
-                };
-                format!("{key}: pins={} {worker}", slot.pins.load(Ordering::SeqCst))
-            })
-            .collect::<Vec<_>>();
+) }).unwrap_or_else(|| "no worker".into()), Err(_) => "worker mutex held".into(), };
+                format!("{key}: pins={} {worker}", slot.pins.load(Ordering::SeqCst)) }).collect::<Vec<_>>();
         format!(
             "slots={slots:?} admission={} active={} allocations={}",
             self.admission.available_permits(),
@@ -269,10 +256,7 @@ impl Runtime {
 
     pub(crate) fn admit(&self, deployment: &str, budget: &Budget) -> Result<Admission, String> {
         self.checked_config(budget)?;
-        let global = self.admission
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| "queue_full".to_owned())?;
+        let global = self.admission.clone().try_acquire_owned().map_err(|_| "queue_full".to_owned())?;
         let capacity = {
             let mut limits = self.deployment_capacity.lock().unwrap();
             limits.retain(|_, limit| limit.strong_count() > 0);
@@ -287,13 +271,8 @@ impl Runtime {
                     workers: Arc::new(Semaphore::new(self.app_slots)),
                 });
                 limits.insert(deployment.to_owned(), Arc::downgrade(&limit));
-                limit
-            }
-        };
-        let deployment = match capacity.admission.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => return Err("queue_full".into()),
-        };
+                limit } };
+        let Ok(deployment) = capacity.admission.clone().try_acquire_owned() else { return Err("queue_full".into()); };
         Ok(Admission { _global: global, _deployment: deployment, capacity })
     }
 
@@ -318,8 +297,7 @@ impl Runtime {
         };
         let capacity = admission.capacity.clone();
         let app_worker = wait(budget, capacity.workers.clone().acquire_owned())
-            .await?
-            .map_err(|_| "worker_failed")?;
+.await?.map_err(|_| "worker_failed")?;
         let reservation = self.reserve(key, budget).await?;
         self.start_reaper();
         let allocation = wait(budget, reservation.0.allocation.clone().lock_owned()).await?;
@@ -343,8 +321,7 @@ impl Runtime {
         let retired = self.state.lock().unwrap().slots.extract_if(|key, _| {
             key.strip_prefix(app).and_then(|tail| tail.strip_prefix(':'))
                 .and_then(|key| key.split_once(':').map(|(version, _)| version))
-                .is_some_and(|installed| installed != version)
-        }).map(|(_, slot)| slot).collect();
+.is_some_and(|installed| installed != version) }).map(|(_, slot)| slot).collect();
         retire_slots(retired).await;
     }
 
@@ -360,22 +337,16 @@ impl Runtime {
                 check(budget)?;
                 if let Some((_, slot)) = state.slots.iter().find(|(candidate, slot)| {
                     (candidate.as_str() == key || candidate.starts_with(&same_function))
-                        && slot.pins.load(Ordering::SeqCst) == 0
-                }) {
-                    slot.pins.fetch_add(1, Ordering::SeqCst);
+                        && slot.pins.load(Ordering::SeqCst) == 0 }) { slot.pins.fetch_add(1, Ordering::SeqCst);
                     return Ok(Reservation(slot.clone(), self.slots_changed.clone()));
                 }
                 let app_slots = state.slots.keys().filter(|candidate| app_slot(candidate)).count();
                 let app_full = app_slots >= self.app_slots;
                 if !app_full && let Ok(allocation) = self.allocations.clone().try_acquire_owned() {
                     let index = (0..self.app_slots)
-                        .find(|index| !state.slots.contains_key(&format!("{key}#{index}")))
-                        .unwrap_or(app_slots);
+.find(|index| !state.slots.contains_key(&format!("{key}#{index}"))).unwrap_or(app_slots);
                     let slot_key = if index == 0 && !state.slots.contains_key(&key) {
-                        key.clone()
-                    } else {
-                        format!("{key}#{index}")
-                    };
+                        key.clone() } else { format!("{key}#{index}") };
                     let slot = Arc::new(Slot {
                         allocation: Arc::new(AsyncMutex::new(WorkerAllocation {
                             worker: None,
@@ -388,15 +359,13 @@ impl Runtime {
                     state.slots.insert(slot_key, slot.clone());
                     return Ok(Reservation(slot, self.slots_changed.clone()));
                 }
-                state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate))
-            };
+                state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate)) };
             let Some(retired) = retired else {
                 wait(budget, changed).await?;
                 continue;
             };
             wait(budget, tokio::task::spawn_blocking(move || retire(retired)))
-                .await?
-                .map_err(|_| "worker_failed")?;
+.await?.map_err(|_| "worker_failed")?;
         }
     }
 
@@ -407,9 +376,7 @@ impl Runtime {
         }
         state.reaper_running = true;
         let weak = Arc::downgrade(self);
-        let interval = self
-            .idle
-            .clamp(Duration::from_millis(1), Duration::from_millis(100));
+        let interval = self.idle.clamp(Duration::from_millis(1), Duration::from_millis(100));
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
@@ -426,8 +393,7 @@ impl Runtime {
                     if empty {
                         state.reaper_running = false;
                     }
-                    (retired, empty)
-                };
+                    (retired, empty) };
                 drop(runtime);
                 retire_slots(retired).await;
                 if empty {
@@ -470,10 +436,7 @@ impl Lease {
     ) -> RunResult {
         let primary = bundle_dir.join(format!("{function}.mjs"));
         let source_path = if primary.exists() {
-            primary
-        } else {
-            bundle_dir.join(format!("{function}.js"))
-        };
+            primary } else { bundle_dir.join(format!("{function}.js")) };
         let source = std::fs::read_to_string(source_path).unwrap_or_default();
         let bundles = BTreeMap::from([(function.to_owned(), source)]);
         self.run_inner(function, &bundles, input, None, budget, callback)
@@ -547,16 +510,13 @@ impl Lease {
                         budget,
                         WorkerLimits::default(),
                         self.config.policy.clone(),
-                    )
-                };
+) };
                 initialization = started.elapsed();
                 match spawned {
                     Ok(worker) => self.allocation.worker = Some(worker),
                     Err(error) => {
                         if konae_functions_executor::error_code(&error)
-                            == "worker_protocol_mismatch"
-                        {
-                            self.protocol_failure.store(true, Ordering::SeqCst);
+                            == "worker_protocol_mismatch" { self.protocol_failure.store(true, Ordering::SeqCst);
                         }
                         return Err(error);
                     }
@@ -578,8 +538,7 @@ impl Lease {
             execution = started.elapsed();
             let output = result?;
             check(budget).map_err(WorkerError::new)?;
-            Ok(output)
-        })();
+            Ok(output) })();
         self.progress.lock().unwrap().finished = Some(Instant::now());
         let reusable_failure = output.as_ref().is_err_and(|error| {
             let code = konae_functions_executor::error_code(error);
@@ -594,12 +553,8 @@ impl Lease {
                     | "worker_pipe_failed"
                     | "sandbox_unavailable"
                     | "containment_unavailable"
-                    | "containment_cleanup_failed"
-                    | "invalid_response"
-                    | "pending_work"
-            );
-            worker_is_synchronized && !terminal
-        });
+                    | "containment_cleanup_failed" | "invalid_response" | "pending_work");
+            worker_is_synchronized && !terminal });
         if output.is_err() && !reusable_failure {
             if let Some(mut worker) = self.allocation.worker.take() {
                 let _ = worker.shutdown();
@@ -624,10 +579,7 @@ fn env_capacity_result(name: &str, default: usize) -> anyhow::Result<usize> {
             .map_err(|_| anyhow::anyhow!("{name} must be an integer from 1 to 4096"))?,
         None => default,
     };
-    anyhow::ensure!(
-        (1..=4096).contains(&value),
-        "{name} must be an integer from 1 to 4096"
-    );
+    anyhow::ensure!((1..=4096).contains(&value), "{name} must be an integer from 1 to 4096");
     Ok(value)
 }
 
@@ -671,10 +623,7 @@ pub(super) fn wasm_selected() -> bool {
 
 pub(super) fn runner_path(wasm: bool) -> Option<PathBuf> {
     let packaged = PathBuf::from(if wasm {
-        "/usr/local/lib/konae/functions-runner-wasm"
-    } else {
-        "/usr/local/lib/konae/functions-runner-deno"
-    });
+        "/usr/local/lib/konae/functions-runner-wasm" } else { "/usr/local/lib/konae/functions-runner-deno" });
     std::env::var_os("KONAE_FUNCTIONS_RUNNER")
         .map(PathBuf::from)
         .or_else(|| packaged.is_file().then_some(packaged))
@@ -702,15 +651,13 @@ mod kernel_environment {
         if !wasm {
             anyhow::ensure!(
                 executable.is_absolute() && executable.is_file(),
-                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file"
-            );
+                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file");
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 anyhow::ensure!(
                     executable.metadata()?.permissions().mode() & 0o111 != 0,
-                    "KONAE_FUNCTIONS_RUNNER must be executable"
-                );
+                    "KONAE_FUNCTIONS_RUNNER must be executable");
             }
         }
         let development = match crate::optional_env("KONAE_FUNCTIONS_DEVELOPMENT")?.as_deref() {
@@ -722,8 +669,7 @@ mod kernel_environment {
             let bind = std::env::var("KONAE_BIND").unwrap_or_else(|_| "127.0.0.1".into());
             anyhow::ensure!(
                 matches!(bind.as_str(), "127.0.0.1" | "localhost" | "::1"),
-                "KONAE_FUNCTIONS_DEVELOPMENT=1 requires a loopback KONAE_BIND"
-            );
+                "KONAE_FUNCTIONS_DEVELOPMENT=1 requires a loopback KONAE_BIND");
         }
         let policy = if wasm {
             if development {
@@ -737,18 +683,14 @@ mod kernel_environment {
             konae_functions_executor::validate_linux_worker_identity()
                 .map_err(|_| anyhow::anyhow!("KONAE_FUNCTIONS_UID and KONAE_FUNCTIONS_GID must name a separate worker identity, and the Kernel must hold CAP_KILL, CAP_SETUID and CAP_SETGID"))?;
             let delegated_root = PathBuf::from(root);
-            anyhow::ensure!(
-                delegated_root.is_absolute(),
-                "KONAE_FUNCTIONS_CGROUP must be absolute"
-            );
+            anyhow::ensure!(delegated_root.is_absolute(), "KONAE_FUNCTIONS_CGROUP must be absolute");
             konae_functions_executor::validate_linux_worker_containment(&delegated_root)
                 .map_err(|error| anyhow::anyhow!("KONAE_FUNCTIONS_CGROUP must be a writable cgroup v2 subtree with memory, pids and cgroup.kill enabled: {error}"))?;
             MemoryPolicy::LinuxCgroup { delegated_root }
         } else {
             anyhow::bail!(
                 "KONAE_FUNCTIONS_CGROUP is required when KONAE_FUNCTIONS_RUNNER is set, unless KONAE_FUNCTIONS_DEVELOPMENT=1"
-            )
-        };
+) };
         let deadline = env_duration("KONAE_FUNCTIONS_TIMEOUT_MS", 1000)?;
         let idle = env_duration("KONAE_FUNCTIONS_IDLE_MS", 60_000)?;
         let mut runtime = Runtime::new(
@@ -770,14 +712,10 @@ mod kernel_environment {
                 .map_err(|_| anyhow::anyhow!("{name} must be a positive millisecond count"))?,
             None => default,
         };
-        anyhow::ensure!(
-            milliseconds > 0 && milliseconds <= 86_400_000,
-            "{name} must be between 1 and 86400000"
-        );
+        anyhow::ensure!(milliseconds > 0 && milliseconds <= 86_400_000, "{name} must be between 1 and 86400000");
         Ok(Duration::from_millis(milliseconds))
     }
 }
-
 #[cfg(test)]
 mod environment_tests {
     use super::kernel_environment::runner_kind;

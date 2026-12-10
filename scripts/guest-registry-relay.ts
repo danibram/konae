@@ -23,12 +23,7 @@ export function registryRelay(path: string): Pick<NetBackend, "connect" | "close
         end() { socket.end(); },
         destroy() { destroyed = true; socket.destroy(); },
         pause() { socket.pause(); },
-        resume() { socket.resume(); },
-        get buffered() { return socket.writableLength; },
-      };
-    },
-    close() {
-      for (const socket of sockets) socket.destroy();
-    },
-  };
+        resume() { socket.resume(); }, get buffered() { return socket.writableLength; } };
+    }, close() { for (const socket of sockets) socket.destroy();
+    } };
 }

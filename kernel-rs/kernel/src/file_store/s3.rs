@@ -81,8 +81,7 @@ impl S3Settings {
     pub(crate) fn durability(get: Vars<'_>, prefix: &str, purpose: &str) -> Result<Self> {
         let required = |name: &str| {
             get(name).filter(|value| !value.trim().is_empty())
-                .with_context(|| format!("{name} is required for {purpose}."))
-        };
+.with_context(|| format!("{name} is required for {purpose}.")) };
         let bucket = required(&format!("{prefix}_BUCKET"))?;
         Self::read_fields(get, prefix, bucket, required)
     }
@@ -135,9 +134,7 @@ impl S3Store {
         deployment: &str,
         file: &str,
     ) -> Result<Option<aws_sdk_s3::operation::head_object::HeadObjectOutput>> {
-        let result = self.head_request(deployment, file)
-            .send()
-            .await;
+        let result = self.head_request(deployment, file).send().await;
         match result {
             Ok(object) => {
                 ensure!(file_id_matches(object.metadata(), file), "The object at the configured S3 path belongs to a different file.");
@@ -191,20 +188,10 @@ impl S3Store {
         if let Some(range) = &range {
             ensure!(range.start <= range.end, "The range lies outside the file.");
             if range.start == range.end {
-                return Ok(Some((
-                    Blob {
-                        length: 0,
-                        reader: Box::pin(tokio::io::empty()),
-                    },
-                    None,
-                )));
+                return Ok(Some((Blob { length: 0, reader: Box::pin(tokio::io::empty()), }, None)));
             }
         }
-        let mut request = self
-            .client
-            .get_object()
-            .bucket(&self.settings.bucket)
-            .key(self.key(deployment, file));
+        let mut request = self.client.get_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
         if let Some(range) = &range {
             request = request.range(format!("bytes={}-{}", range.start, range.end - 1));
         }
@@ -214,20 +201,17 @@ impl S3Store {
             Err(error) => {
                 return Err(anyhow::Error::new(error).context(format!(
                     "Reading file {file} from s3://{} failed",
-                    self.settings.bucket
-                )));
+                    self.settings.bucket)));
             }
         };
         ensure!(self.matches_path_binding(deployment, file, object.metadata()), "The object at the configured S3 path belongs to a different file.");
         let length = object
             .content_length()
-            .and_then(|length| u64::try_from(length).ok())
-            .context("The store did not say how long the file is.")?;
+.and_then(|length| u64::try_from(length).ok()).context("The store did not say how long the file is.")?;
         if let Some(range) = &range {
             ensure!(
                 length == range.end - range.start,
-                "The store answered a different range than the one asked for."
-            );
+                "The store answered a different range than the one asked for.");
         }
         let version = self.version_proof(deployment, file, object.version_id());
         Ok(Some((
@@ -259,23 +243,14 @@ impl S3Store {
             for object in page.contents() {
                 if let Some(key) = object.key() {
                     let modified = object
-                        .last_modified()
-                        .and_then(|time| u64::try_from(time.to_millis().ok()?).ok());
+.last_modified().and_then(|time| u64::try_from(time.to_millis().ok()?).ok());
                     keys.push((
                         key.to_owned(),
                         modified,
-                        object
-                            .size()
-                            .and_then(|size| u64::try_from(size).ok())
-                            .unwrap_or_default(),
-                    ));
+                        object.size().and_then(|size| u64::try_from(size).ok()).unwrap_or_default()));
                 }
             }
-            folders.extend(
-                page.common_prefixes()
-                    .iter()
-                    .filter_map(|folder| folder.prefix().map(str::to_owned)),
-            );
+            folders.extend(page.common_prefixes().iter().filter_map(|folder| folder.prefix().map(str::to_owned)));
             match page.next_continuation_token() {
                 Some(token) if page.is_truncated() == Some(true) => {
                     continuation = Some(token.to_owned())
@@ -302,8 +277,7 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
         .endpoint_url(&settings.endpoint)
         .force_path_style(settings.path_style)
         .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
-        .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired)
-        .build();
+.response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired).build();
     S3Client::from_conf(config)
 }
 
@@ -342,10 +316,7 @@ impl FileStore for S3Store {
                 .client
                 .put_object()
                 .bucket(&self.settings.bucket)
-                .key(self.key(deployment, file))
-                .metadata(OWNER_METADATA, OWNER_VERSION)
-                .content_length(length as i64)
-                .body(body);
+.key(self.key(deployment, file)).metadata(OWNER_METADATA, OWNER_VERSION).content_length(length as i64).body(body);
             if self.loaded_layout().path(deployment, file).is_some() {
                 request = request.metadata(FILE_ID, file);
                 let head = self.mapped_head(deployment, file).await?;
@@ -355,9 +326,7 @@ impl FileStore for S3Store {
             request.send().await.with_context(|| {
                 format!(
                     "Storing file {file} in s3://{} failed",
-                    self.settings.bucket
-                )
-            })?;
+                    self.settings.bucket) })?;
             Ok(())
         }
 
@@ -399,24 +368,18 @@ impl FileStore for S3Store {
         async fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<()> {
             self.load_layout().await?;
             let mut request = self
-                .client
-                .delete_object()
-                .bucket(&self.settings.bucket)
-                .key(self.key(deployment, file));
+.client.delete_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
             if self.loaded_layout().path(deployment, file).is_some() {
                 let head = self.mapped_head(deployment, file).await?;
                 self.client
                     .delete_object()
                     .bucket(&self.settings.bucket)
                     .key(format!("{}{file}", self.deployment_prefix(deployment)))
-                    .send()
-                    .await
-                    .context("Removing the original S3 file key failed.")?;
+.send().await.context("Removing the original S3 file key failed.")?;
                 let Some(head) = head else {
                     return Ok(());
                 };
-                request =
-                    request.if_match(head.e_tag().context("Mapped S3 object lacks an ETag.")?);
+                request = request.if_match(head.e_tag().context("Mapped S3 object lacks an ETag.")?);
             }
             match request.send().await {
                 Ok(_) => Ok(()),
@@ -433,18 +396,14 @@ impl FileStore for S3Store {
             let folder = self.deployment_prefix(deployment);
             let (keys, _) = self.keys(&folder).await?;
             let mut objects: Vec<StoredObject> = keys
-                .into_iter()
-                .filter_map(|(key, modified_ms, size)| {
-                    let id = key.strip_prefix(&folder)?;
+.into_iter().filter_map(|(key, modified_ms, size)| { let id = key.strip_prefix(&folder)?;
                     (crate::files::valid_file_id(id)
                         && self.loaded_layout().path(deployment, id).is_none())
                     .then(|| StoredObject {
                         id: id.to_owned(),
                         size,
                         modified_ms,
-                    })
-                })
-                .collect();
+                    }) }).collect();
             if let Some(paths) = self.loaded_layout().app(deployment) {
                 let ids: Vec<_> = paths.keys().cloned().collect();
                 let mapped = stream::iter(ids)
@@ -461,11 +420,7 @@ impl FileStore for S3Store {
                                     .last_modified()
                                     .and_then(|time| u64::try_from(time.to_millis().ok()?).ok()),
                             }
-                        }))
-                    })
-                    .buffer_unordered(8)
-                    .try_collect::<Vec<_>>()
-                    .await?;
+                        })) }).buffer_unordered(8).try_collect::<Vec<_>>().await?;
                 objects.extend(mapped.into_iter().flatten());
             }
             objects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -500,9 +455,7 @@ impl FileStore for S3Store {
                 Ok(head) => head,
                 Err(error) if not_found(&error) => return Ok(false),
                 Err(error) => {
-                    return Err(
-                        anyhow::Error::new(error).context("Checking file ownership in S3 failed.")
-                    );
+                    return Err(anyhow::Error::new(error).context("Checking file ownership in S3 failed."));
                 }
             };
             if !self.matches_path_binding(deployment, file, head.metadata()) {

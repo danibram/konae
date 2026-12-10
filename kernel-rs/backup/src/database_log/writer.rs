@@ -72,10 +72,7 @@ impl ExternalState {
     }
 
     pub(super) fn set_read_margin_for_test(&self, margin: Duration) {
-        self.read_margin_ms.store(
-            u64::try_from(margin.as_millis()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
+        self.read_margin_ms.store(u64::try_from(margin.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
     fn deadline_instant(&self) -> Option<tokio::time::Instant> {
@@ -209,10 +206,7 @@ impl Writer {
         path: &Path,
         external: Arc<ExternalState>,
     ) -> Result<Self> {
-        ensure!(
-            lease.recovered(),
-            "Durable database recovery is incomplete."
-        );
+        ensure!(lease.recovered(), "Durable database recovery is incomplete.");
         repository.verify_lease(&mut lease).await?;
         external.update_deadline(lease.deadline());
         let connection = open_writer_connection(path)?;
@@ -277,10 +271,8 @@ impl Writer {
         self.require_ready()?;
         ensure!(
             !self.external.active.load(Ordering::Acquire),
-            "Cannot read while an external SQLite transaction is guarded."
-        );
-        let read =
-            Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            "Cannot read while an external SQLite transaction is guarded.");
+        let read = Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         read.execute_batch("PRAGMA query_only=ON;")?;
         work(&read)
     }
@@ -366,16 +358,12 @@ impl Writer {
         let transaction = self
             .connection
             .as_mut()
-            .context("Durable SQLite connection is closed.")?
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+.context("Durable SQLite connection is closed.")?.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = match work(&transaction) {
             Ok(value) => value,
             Err(failure) => {
                 transaction.rollback()?;
-                ensure!(
-                    COMMITTED_FRAMES.get() == 0,
-                    "A rejected transaction wrote to the WAL."
-                );
+                ensure!(COMMITTED_FRAMES.get() == 0, "A rejected transaction wrote to the WAL.");
                 self.usable = true;
                 guard.disarm();
                 return Err(failure);
@@ -422,8 +410,7 @@ impl Writer {
         self.require_ready()?;
         ensure!(
             self.external.active.load(Ordering::Acquire),
-            "External SQLite commit has no active database guard."
-        );
+            "External SQLite commit has no active database guard.");
         Ok(())
     }
 
@@ -456,29 +443,18 @@ impl Writer {
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
         let segment = if frames == 0 {
-            None
-        } else {
-            let (mut input, mut cursor) = self.open_wal()?;
+            None } else { let (mut input, mut cursor) = self.open_wal()?;
             let segment = cursor.capture(&mut input, frames)?;
             self.wal = Some(cursor);
-            segment
-        };
+            segment };
         let sequence = match segment {
             Some(segment) => {
                 self.repository
                     .append_with_app_cut(&mut self.lease, &segment, app_cut)
-                    .await?
-            }
-            None => {
-                if let Some(cut) = app_cut {
-                    self.repository
-                        .publish_app_cut(&mut self.lease, cut)
-                        .await?;
+.await? } None => { if let Some(cut) = app_cut { self.repository.publish_app_cut(&mut self.lease, cut).await?;
                 }
                 self.repository.require_writer(&self.lease)?;
-                self.lease.sequence()
-            }
-        };
+                self.lease.sequence() } };
         self.repository.require_writer(&self.lease)?;
         self.external.update_deadline(self.lease.deadline());
         Ok(sequence)
@@ -501,8 +477,7 @@ impl Writer {
         self.after_lease(result)?;
         ensure!(
             !self.external.uncertain.load(Ordering::Acquire),
-            "An external SQLite transaction ended without a confirmed outcome."
-        );
+            "An external SQLite transaction ended without a confirmed outcome.");
         Ok(())
     }
 
@@ -526,17 +501,11 @@ impl Writer {
         self.require_ready()?;
         ensure!(
             !self.external.active.load(Ordering::Acquire),
-            "Cannot snapshot during an external SQLite transaction."
-        );
-        let path = self
-            .path
-            .with_extension(format!("snapshot-{}", uuid::Uuid::new_v4()));
+            "Cannot snapshot during an external SQLite transaction.");
+        let path = self.path.with_extension(format!("snapshot-{}", uuid::Uuid::new_v4()));
         let image = TemporaryFile(path);
         SqliteSnapshot::pin(&self.path)?.materialize(&image.0, || Ok(()))?;
-        let result = self
-            .repository
-            .checkpoint_with_app_cut(&mut self.lease, &image.0, app_cut)
-            .await;
+        let result = self.repository.checkpoint_with_app_cut(&mut self.lease, &image.0, app_cut).await;
         self.after_lease(result)?;
 
         let guard = self.begin_unusable();
@@ -561,10 +530,7 @@ impl Writer {
     }
 
     pub async fn replace_image(&mut self, image: &Path) -> Result<()> {
-        ensure!(
-            self.lease.app_cut_ref().is_none(),
-            "An app database replacement requires its matching app cut."
-        );
+        ensure!(self.lease.app_cut_ref().is_none(), "An app database replacement requires its matching app cut.");
         self.replace_image_inner(image, None).await
     }
 
@@ -577,20 +543,15 @@ impl Writer {
         let _access = self.external.access.clone().try_write_owned()?;
         ensure!(
             !self.external.active.load(Ordering::Acquire),
-            "Cannot replace SQLite during an external transaction."
-        );
-        let replacement = self
-            .path
-            .with_extension(format!("replace-{}", uuid::Uuid::new_v4()));
+            "Cannot replace SQLite during an external transaction.");
+        let replacement = self.path.with_extension(format!("replace-{}", uuid::Uuid::new_v4()));
         let staged = TemporaryFile(replacement);
         std::fs::copy(image, &staged.0)?;
         File::open(&staged.0)?.sync_all()?;
         validate_closed_image(&staged.0)?;
 
         let guard = self.begin_unusable();
-        self.repository
-            .checkpoint_with_app_cut(&mut self.lease, &staged.0, app_cut)
-            .await?;
+        self.repository.checkpoint_with_app_cut(&mut self.lease, &staged.0, app_cut).await?;
         self.connection.take();
         for sidecar in crate::sqlite_files::sidecars(&self.path) {
             crate::sqlite_files::remove_if_present(&sidecar)?;
@@ -614,8 +575,7 @@ impl Writer {
         self.after_lease(result)?;
         ensure!(
             !self.external.active.swap(true, Ordering::AcqRel),
-            "An external SQLite transaction is already guarded."
-        );
+            "An external SQLite transaction is already guarded.");
         Ok(())
     }
 
@@ -623,8 +583,7 @@ impl Writer {
         self.require_ready()?;
         ensure!(
             self.external.active.swap(false, Ordering::AcqRel),
-            "External SQLite commit has no active database guard."
-        );
+            "External SQLite commit has no active database guard.");
         Ok(())
     }
 
@@ -636,8 +595,7 @@ impl Writer {
         }
         ensure!(
             !self.external.uncertain.load(Ordering::Acquire),
-            "An external SQLite transaction ended without a confirmed outcome."
-        );
+            "An external SQLite transaction ended without a confirmed outcome.");
         self.repository.require_writer(&self.lease)
     }
 }
@@ -655,8 +613,7 @@ fn open_writer_connection(path: &Path) -> Result<Connection> {
     connection.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
     connection.wal_hook(Some(|_, frames| {
         COMMITTED_FRAMES.set(frames as u32);
-        Ok(())
-    }));
+        Ok(()) }));
     Ok(connection)
 }
 
@@ -664,9 +621,6 @@ fn validate_closed_image(path: &Path) -> Result<()> {
     for sidecar in crate::sqlite_files::sidecars(path) {
         ensure!(!sidecar.try_exists()?, "Replacement SQLite image must be closed.");
     }
-    ensure!(
-        crate::sqlite_files::check_image(path)?,
-        "Replacement SQLite image failed its integrity check."
-    );
+    ensure!(crate::sqlite_files::check_image(path)?, "Replacement SQLite image failed its integrity check.");
     Ok(())
 }

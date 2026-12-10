@@ -108,9 +108,7 @@ deno_core::extension!(
         op_crypto_export_key,
         op_crypto_sign,
         op_crypto_verify,
-        op_crypto_clear
-    ]
-);
+        op_crypto_clear ]);
 
 fn main() {
     println!("cargo:rerun-if-changed=../functions-runner-wasm/guest/starling-crypto.js");
@@ -137,38 +135,28 @@ fn main() {
             extension_transpiler: None,
             with_runtime_cb: Some(Box::new(|runtime: &mut JsRuntimeForSnapshot| {
                 let bootstrap_source = include_str!("src/bootstrap.js")
-                    .replace("delete globalThis.Deno;", "")
-                    .replace("delete globalThis.__bootstrap;", "");
+.replace("delete globalThis.Deno;", "").replace("delete globalThis.__bootstrap;", "");
                 let guest_runtime = include_str!("../functions-guest/runtime.cjs");
                 let starling_crypto = include_str!("../functions-runner-wasm/guest/starling-crypto.js")
-                    .lines()
-                    .skip(2)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .replace("export function installCrypto", "function installCrypto");
+.lines().skip(2).collect::<Vec<_>>().join("\n").replace("export function installCrypto", "function installCrypto");
                 let bootstrap_source = format!(
                     "(() => {{ const module = {{ exports: {{}} }}; {{ {guest_runtime} }} const {{ actionContext, attachModuleClients, cryptoHashes, installDate, keyFormat, responseHeaders, uint32 }} = module.exports; const createInstallCrypto = ({{ digest, importKey, exportKey, sign, verify, randomBytes }}) => {{ {starling_crypto}; return installCrypto; }}; return {bootstrap_source}; }})()"
                 );
                 let bootstrap = runtime
-                    .execute_script("worker:bootstrap", bootstrap_source)
-                    .expect("execute runner bootstrap");
+.execute_script("worker:bootstrap", bootstrap_source).expect("execute runner bootstrap");
                 deno_core::scope!(scope, runtime);
                 let global = scope.get_current_context().global(scope);
-                let key = v8::String::new(scope, "__functions_bootstrap")
-                    .expect("allocate bootstrap global name");
+                let key = v8::String::new(scope, "__functions_bootstrap").expect("allocate bootstrap global name");
                 global
-                    .set(scope, key.into(), v8::Local::new(scope, bootstrap))
-                    .expect("save runner bootstrap callbacks");
+.set(scope, key.into(), v8::Local::new(scope, bootstrap)).expect("save runner bootstrap callbacks");
             })),
         },
         None,
-    )
-    .expect("create runner startup snapshot");
+).expect("create runner startup snapshot");
     for path in snapshot.files_loaded_during_snapshot {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    fs::write(out.join("startup_snapshot.bin"), snapshot.output)
-        .expect("write runner startup snapshot");
+    fs::write(out.join("startup_snapshot.bin"), snapshot.output).expect("write runner startup snapshot");
     println!("cargo:rerun-if-changed=src/bootstrap.js");
     println!("cargo:rerun-if-changed=../functions-guest/runtime.cjs");
 }

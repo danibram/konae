@@ -168,11 +168,6 @@ function callerWords(callers: RouteCaller[]): string {
   return words.length === 1 ? words[0] : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
 }
 
-export function topLevelLimit(statement: string): number | null {
-  const { tokens, index } = locateTopLevelLimit(statement);
-  return displayLimit(tokens, index);
-}
-
 function displayLimit(top: SqlToken[], index: number) {
   const value = index === -1 ? undefined : top[index + 1];
   return value && value.kind !== "string" && /^\d+$/.test(value.text) ? Number(value.text) : null;

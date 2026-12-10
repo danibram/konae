@@ -27,11 +27,8 @@ pub(crate) fn spawn_worker(state: AppState) {
                         connection.execute("UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE action<>'' AND state IN ('leased','pending')", [crate::now_ms() as i64])?;
                     }
                 }
-                Ok(())
-            }).await;
-            state
-                .dispatcher
-                .wake(crate::execution::WorkResource::FileIntake, id);
+                Ok(()) }).await;
+            state.dispatcher.wake(crate::execution::WorkResource::FileIntake, id);
         }
         serve_serial_work(&state, WorkResource::FileIntake, TimerOnWake::Keep, async |state, app| {
             if !crate::deployments::deployment_exists(state, app).await {
@@ -44,24 +41,18 @@ pub(crate) fn spawn_worker(state: AppState) {
                 Err(error) => {
                     eprintln!("File intake consumer pass failed for {app}: {error:#}");
                     defer_retry(state, app).await;
-                    NextTurn::RetryAt(std::time::Instant::now() + std::time::Duration::from_secs(5))
-                }
-            }
-        }).await;
+                    NextTurn::RetryAt(std::time::Instant::now() + std::time::Duration::from_secs(5)) } } }).await;
     });
 }
 
 pub(super) async fn run_one(state: &AppState, app: &str) -> Result<bool> {
     state.app_recovery.ensure_available(app)?;
-    let operation = Operation(std::sync::Arc::new(
-        state.copies.operations.clone().read_owned().await,
-    ));
+    let operation = Operation(std::sync::Arc::new(state.copies.operations.clone().read_owned().await));
     if crate::maintenance::pause(&state.data_root, app).is_some() {
         return Ok(false);
     }
     if let Some(job) = claim_function(state, app).await? {
-        let result =
-            crate::functions::intake::run_intake(state, app, operation.clone(), &job).await;
+        let result = crate::functions::intake::run_intake(state, app, operation.clone(), &job).await;
         finish_function(state, app, job.job_id, result).await?;
         return Ok(true);
     }
@@ -93,8 +84,7 @@ pub(super) async fn claim_function(state: &AppState, app: &str) -> Result<Option
             "SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE action='' AND state IN ('pending','leased'))",
             [],
             |row| row.get(0),
-        )?)
-    }).await??;
+)?) }).await??;
     if !needs_work {
         return Ok(None);
     }
@@ -189,9 +179,7 @@ pub(super) async fn write_intake<T: Send + 'static>(
     local_guards: impl Send + 'static,
     write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    if let Some(database) = state.app_recovery.database(app) {
-        return database.write(write).await;
-    }
+    if let Some(database) = state.app_recovery.database(app) { return database.write(write).await; }
     let path = crate::layout::database(&state.data_root, app);
     tokio::task::spawn_blocking(move || {
         let _guards = local_guards;
@@ -217,8 +205,7 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
     let internal = connection.kernel_effect_token();
     let transaction = connection.unchecked_transaction()?;
     crate::app_data::with_kernel_effect_access(&internal, || {
-        super::accept::ensure_schema(&transaction)
-    })?;
+        super::accept::ensure_schema(&transaction) })?;
     let now = crate::now_ms() as i64;
     let job: Option<(String, String, String, String, String, String)> =
         crate::app_data::with_kernel_effect_access(
@@ -227,9 +214,7 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
                 transaction.query_row(
             "SELECT j.id,j.version_id,j.consumer_id,j.action,j.input,j.action_json FROM __konae_intake_jobs j WHERE j.action<>'' AND j.state IN ('pending','leased') AND j.next_attempt_at<=?1 AND (j.leased_until IS NULL OR j.leased_until<?1) ORDER BY j.created_at,j.id LIMIT 1",
             [now], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
-        ).optional()
-            },
-        )?;
+).optional() })?;
     let Some((job_id, version_id, consumer_id, action_name, saved_input, saved_action)) = job
     else {
         return Ok(false);
@@ -246,12 +231,9 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
                 "SELECT path,sha256,size,source_id FROM __konae_intake_versions WHERE id=?1",
                 [&version_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-        })?;
+) })?;
     let mut input: Value = serde_json::from_str(&saved_input)?;
-    let object = input
-        .as_object_mut()
-        .context("File intake consumer input must be an object.")?;
+    let object = input.as_object_mut().context("File intake consumer input must be an object.")?;
     object.insert("versionId".into(), json!(version_id));
     object.insert("sourceId".into(), json!(details.3));
     object.insert("path".into(), json!(details.0));
@@ -261,10 +243,7 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
         .context("The accepted file intake action cannot be read.")?;
     super::accept::validate_consumer_action(&consumer_id, &action_name, &action)?;
     let accepted = action.input_keys().collect::<std::collections::HashSet<_>>();
-    input
-        .as_object_mut()
-        .expect("validated object")
-        .retain(|key, _| accepted.contains(key.as_str()));
+    input.as_object_mut().expect("validated object").retain(|key, _| accepted.contains(key.as_str()));
     let bindings = crate::resolve_bindings(&action, &input, None).map_err(anyhow::Error::msg)?;
     crate::run_mutation_on_connection(&transaction, &action, bindings)?;
     crate::app_data::with_kernel_effect_access(&internal, || -> rusqlite::Result<()> {
@@ -276,8 +255,7 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
             "UPDATE __konae_intake_jobs SET state='done',leased_until=NULL WHERE id=?1",
             [&job_id],
         )?;
-        Ok(())
-    })?;
+        Ok(()) })?;
     transaction.commit()?;
     Ok(true)
 }
@@ -299,16 +277,12 @@ pub(crate) fn check_pending(connection: &Connection) -> Result<()> {
     }
     let mut statement = connection.prepare("SELECT consumer_id,action_json FROM __konae_intake_jobs WHERE action<>'' AND state IN ('pending','leased')")?;
     let jobs = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) })?;
     for job in jobs {
         let (consumer, raw) = job?;
         let action: crate::actions::ActionDefinition = serde_json::from_str(&raw)?;
         connection.prepare(&action.statement).with_context(|| {
-            format!(
-                "Pending file intake consumer {consumer} no longer prepares against schema.sql."
-            )
-        })?;
+            format!("Pending file intake consumer {consumer} no longer prepares against schema.sql.") })?;
     }
     Ok(())
 }
@@ -324,8 +298,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
         let active: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE state='leased' AND (action='' OR leased_until>?1))", [crate::now_ms() as i64], |row| row.get(0))?;
         anyhow::ensure!(
             !active,
-            "File intake has an active consumer lease; try the transfer again after it finishes."
-        );
+            "File intake has an active consumer lease; try the transfer again after it finishes.");
     }
     Ok(())
 }

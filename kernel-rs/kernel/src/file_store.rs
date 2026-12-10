@@ -56,8 +56,7 @@ pub trait FileStore: Send + Sync {
     ) -> BoxFuture<'a, Result<(), UploadStreamError>> {
         Box::pin(async move {
             let (staged, mut output) = receive_stream(staging, file, stream)
-                .await
-                .map_err(UploadStreamError::Receive)?;
+.await.map_err(UploadStreamError::Receive)?;
             output.flush().await.map_err(UploadStreamError::Flush)?;
             drop(output);
             self.put(deployment, file, staged.path()).await.map_err(UploadStreamError::Store)
@@ -127,8 +126,7 @@ async fn commit_blob(staged: TemporaryFile, file: tokio::fs::File, target: &Path
         if let Some(parent) = directory.parent() {
             std::fs::File::open(parent)?.sync_all()?;
         }
-        Ok::<_, std::io::Error>(())
-    }).await??;
+        Ok::<_, std::io::Error>(()) }).await??;
     Ok(())
 }
 
@@ -141,10 +139,7 @@ async fn receive_stream(
     let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
     let (staged, mut output) = TemporaryFile::create_async(path).await?;
     let (size, sha256) = crate::body_file::write(upload.body, &mut output, upload.size).await?;
-    ensure!(
-        size == upload.size && sha256 == upload.sha256,
-        "Upload size or SHA-256 mismatch."
-    );
+    ensure!(size == upload.size && sha256 == upload.sha256, "Upload size or SHA-256 mismatch.");
     Ok((staged, output))
 }
 
@@ -207,9 +202,7 @@ impl FileStore for LocalFolder {
                         let metadata = entry.metadata().await?;
                         let modified_ms = metadata
                             .modified()
-                            .ok()
-                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|elapsed| elapsed.as_millis() as u64);
+.ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|elapsed| elapsed.as_millis() as u64);
                         objects.push(StoredObject { id: id.to_owned(), size: metadata.len(), modified_ms });
                     }
                 }
@@ -280,8 +273,7 @@ impl FileLimits {
             limits.max_file_bytes <= limits.quota_bytes,
             "KONAE_FILE_MAX_BYTES ({}) is larger than KONAE_FILES_QUOTA_BYTES ({}), so no file that size could be stored.",
             human_bytes(limits.max_file_bytes),
-            human_bytes(limits.quota_bytes)
-        );
+            human_bytes(limits.quota_bytes));
         Ok(limits)
     }
 
@@ -455,10 +447,7 @@ impl Files {
         let recorded = read_marker(data_root).await?.unwrap_or_else(|| describe(None));
         let wanted = describe(Some(target));
         let settings = if root_marker_matches(&recorded, &wanted) {
-            Some(target.clone())
-        } else {
-            S3Settings::from_env()?
-        };
+            Some(target.clone()) } else { S3Settings::from_env()? };
         Self::open(data_root, limits, settings).await
     }
 
@@ -533,8 +522,7 @@ pub(crate) fn file_index_references_in(directory: &Path) -> Result<Vec<(String, 
 pub(crate) fn file_references_with_pending_uploads(directory: &Path, database: &Path) -> Result<Vec<(String, u64)>> {
     let connection = crate::app_db::database_entry_present(database)?
         .then(|| rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY))
-        .transpose()
-        .with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
+.transpose().with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
     file_references_from_view(directory, connection.as_ref())
 }
 
@@ -641,9 +629,7 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
             anyhow::bail!("Deployment {deployment} has no readable Files index. Nothing was deleted.");
         }
         let indexed: std::collections::HashSet<String> = indexed_files.unwrap_or_default()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+.into_iter().map(|(id, _)| id).collect();
         let mut unreferenced = Vec::new();
         for object in store.objects(&deployment).await? {
             if indexed.contains(&object.id) {
@@ -681,10 +667,7 @@ fn lock_kernel_file(data_root: &Path, blocked: impl FnOnce() -> String) -> Resul
     let path = data_root.join(KERNEL_LOCK_FILE);
     let file = std::fs::OpenOptions::new()
         .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("Could not open {}.", path.display()))?;
+.truncate(false).write(true).open(&path).with_context(|| format!("Could not open {}.", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => bail!(blocked()),
@@ -764,15 +747,11 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
             let recovery = if storage.as_ref().is_some_and(|config| !config.bootstrap) {
-                Some(recover_files_command(&data_root, installation).await?)
-            } else { None };
+                Some(recover_files_command(&data_root, installation).await?) } else { None };
             let local = LocalFolder::new(&data_root);
             let s3 = S3Store::open(settings);
             let recorded = if recovery.is_some() {
-                read_marker(&data_root).await?.unwrap_or(recorded)
-            } else {
-                recorded
-            };
+                read_marker(&data_root).await?.unwrap_or(recorded) } else { recorded };
             let (source, target, marker): (&dyn FileStore, &dyn FileStore, serde_json::Value) = match to {
                 "s3" if root_marker_matches(&recorded, &bucket) => {
                     if recorded != bucket { write_marker(&data_root, &bucket).await?; }
@@ -807,8 +786,7 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let _stopped = hold_while_stopped(&data_root, "files-reconcile")?;
             let storage = crate::app_recovery::StorageConfig::from_env()?;
             let _state = if storage.is_some() {
-                Some(recover_files_command(&data_root, installation).await?)
-            } else { None };
+                Some(recover_files_command(&data_root, installation).await?) } else { None };
             let files = Files::from_env(&data_root).await?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
             let summary = reconcile(&data_root, files.store.as_ref(), now, dry_run).await?;
@@ -818,8 +796,7 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
                 summary.removed,
                 files.store.kind(),
                 summary.kept_recent,
-                summary.kept_unowned
-            );
+                summary.kept_unowned);
             Ok(true)
         }
         _ => Ok(false),

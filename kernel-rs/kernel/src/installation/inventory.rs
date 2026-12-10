@@ -28,14 +28,8 @@ fn policies(profile: &str) -> Result<Vec<Policy>> {
         let [binary, scope, component, kind, presence, writer, capture, restore, test] = fields[..] else {
             bail!("Invalid inventory row: {line}");
         };
-        ensure!(
-            fields.iter().all(|field| !field.is_empty()),
-            "Incomplete inventory row: {line}"
-        );
-        ensure!(
-            matches!(binary, "both" | "kernel" | "konae"),
-            "Unknown inventory profile: {binary}"
-        );
+        ensure!(fields.iter().all(|field| !field.is_empty()), "Incomplete inventory row: {line}");
+        ensure!(matches!(binary, "both" | "kernel" | "konae"), "Unknown inventory profile: {binary}");
         if binary == "both" || binary == profile {
             rows.push(Policy {
                 binary,
@@ -54,11 +48,7 @@ fn policies(profile: &str) -> Result<Vec<Policy>> {
 }
 
 fn check_declarations(rows: &[Policy], kind: &str, declared: BTreeSet<&str>) -> Result<()> {
-    let covered = rows
-        .iter()
-        .filter(|row| row.kind == kind)
-        .map(|row| row.component)
-        .collect();
+    let covered = rows.iter().filter(|row| row.kind == kind).map(|row| row.component).collect();
     if let Some(name) = declared.difference(&covered).next() {
         bail!("No inventory policy for declared {kind} {name}.");
     }
@@ -73,19 +63,10 @@ fn check_registry(rows: &[Policy], installation: &Installation) -> Result<()> {
         ensure!(
             installation.holds(account.file),
             "No installation snapshot declared for account store {}.",
-            account.file
-        );
+            account.file);
     }
-    check_declarations(
-        rows,
-        "root-db",
-        installation.databases.iter().map(|db| db.file).collect(),
-    )?;
-    check_declarations(
-        rows,
-        "app-db",
-        crate::layout::DEPLOYMENT_DATABASES.into_iter().collect(),
-    )?;
+    check_declarations(rows, "root-db", installation.databases.iter().map(|db| db.file).collect())?;
+    check_declarations(rows, "app-db", crate::layout::DEPLOYMENT_DATABASES.into_iter().collect())?;
     check_declarations(
         rows,
         "module",
@@ -157,17 +138,14 @@ impl Scan<'_> {
         for entry in fs::read_dir(root.join(relative))? {
             let entry = entry?;
             let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|name| anyhow::anyhow!("Invalid inventory name: {name:?}"))?;
+.file_name().into_string().map_err(|name| anyhow::anyhow!("Invalid inventory name: {name:?}"))?;
             entries.insert(name, entry.file_type()?);
         }
         for row in policies.iter().filter(|row| row.presence == "required") {
             ensure!(
                 entries.contains_key(row.component),
                 "Missing required component {:?}",
-                relative.join(row.component)
-            );
+                relative.join(row.component));
         }
         for (name, ty) in &entries {
             let path = relative.join(name);
@@ -178,9 +156,7 @@ impl Scan<'_> {
                 continue;
             }
             let (row, pattern) = policies
-                .iter()
-                .find_map(|row| {
-                    let directory = row.kind == "tree" || row.kind.starts_with("dir:");
+.iter().find_map(|row| { let directory = row.kind == "tree" || row.kind.starts_with("dir:");
                     if (directory && ty.is_dir()) || (!directory && ty.is_file()) {
                         row.component
                             .split('|')
@@ -189,23 +165,17 @@ impl Scan<'_> {
                     } else {
                         None
                     }
-                })
-                .with_context(|| format!("No inventory policy for {path:?} with this file type"))?;
+                }).with_context(|| format!("No inventory policy for {path:?} with this file type"))?;
             if scope == "backups" {
                 let id = if ty.is_dir() {
-                    name
-                } else {
-                    name.rsplit_once('.').unwrap().0
-                };
+                    name } else { name.rsplit_once('.').unwrap().0 };
                 ensure!(
                     entries.get(&format!("{id}.json")).is_some_and(|t| t.is_file()),
-                    "Missing internal backup record for {path:?}"
-                );
+                    "Missing internal backup record for {path:?}");
                 ensure!(
                     entries.get(id).is_some_and(|t| t.is_dir())
                         || entries.get(&format!("{id}.sqlite")).is_some_and(|t| t.is_file()),
-                    "Missing internal backup payload for {path:?}"
-                );
+                    "Missing internal backup payload for {path:?}");
             }
             *self.counts.entry(format!("{scope}/{pattern}")).or_default() += 1;
             if let Some(child) = row.kind.strip_prefix("dir:") {
@@ -217,10 +187,7 @@ impl Scan<'_> {
 }
 
 fn inspect(rows: &[Policy], root: &Path) -> Result<BTreeMap<String, usize>> {
-    ensure!(
-        fs::symlink_metadata(root)?.is_dir(),
-        "Expected an installation data directory"
-    );
+    ensure!(fs::symlink_metadata(root)?.is_dir(), "Expected an installation data directory");
     let mut scan = Scan {
         rows,
         counts: BTreeMap::new(),
@@ -258,7 +225,6 @@ pub fn command(profile: &str, installation: &Installation) -> Result<bool> {
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(true)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

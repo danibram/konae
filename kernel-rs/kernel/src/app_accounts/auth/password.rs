@@ -78,9 +78,7 @@ pub fn validate_password(password: &str) -> Result<(), AuthError> {
 
 pub(super) fn hash_password(password: &str) -> Result<String, AuthError> {
     let mut salt = [0_u8; PASSWORD_SALT_BYTES];
-    SystemRandom::new()
-        .fill(&mut salt)
-        .map_err(|_| AuthError::PasswordHash)?;
+    SystemRandom::new().fill(&mut salt).map_err(|_| AuthError::PasswordHash)?;
     let mut hash = [0_u8; PASSWORD_HASH_BYTES];
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
@@ -104,9 +102,7 @@ pub(super) struct PasswordHash {
 
 pub(super) fn parse_password_hash(encoded: &str) -> Option<PasswordHash> {
     if encoded.len()
-        > "pbkdf2-sha256".len() + 3 + 10 + PASSWORD_SALT_BYTES * 2 + PASSWORD_HASH_BYTES * 2
-    {
-        return None;
+        > "pbkdf2-sha256".len() + 3 + 10 + PASSWORD_SALT_BYTES * 2 + PASSWORD_HASH_BYTES * 2 { return None;
     }
     let mut parts = encoded.split('$');
     if parts.next() != Some("pbkdf2-sha256") {
@@ -115,8 +111,7 @@ pub(super) fn parse_password_hash(encoded: &str) -> Option<PasswordHash> {
     let iterations = parts
         .next()
         .and_then(|value| value.parse::<u32>().ok())
-        .filter(|value| WRITTEN_HASH_ITERATIONS.contains(value))
-        .and_then(std::num::NonZeroU32::new)?;
+.filter(|value| WRITTEN_HASH_ITERATIONS.contains(value)).and_then(std::num::NonZeroU32::new)?;
     let mut salt = [0; PASSWORD_SALT_BYTES];
     let mut expected = [0; PASSWORD_HASH_BYTES];
     hex::decode_to_slice(parts.next()?, &mut salt).ok()?;
@@ -142,7 +137,6 @@ pub(super) fn verify_password(password: &str, encoded: &str) -> Result<(), AuthE
         &hash.salt,
         password.as_bytes(),
         &hash.expected,
-    )
-    .map_err(|_| AuthError::InvalidCredentials);
+).map_err(|_| AuthError::InvalidCredentials);
     if recognized { checked } else { Err(AuthError::InvalidCredentials) }
 }

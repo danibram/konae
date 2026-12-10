@@ -8,9 +8,7 @@ pub fn resolve_bindings(
     input: &Value,
     actor_id: Option<&str>,
 ) -> std::result::Result<Vec<SqlValue>, String> {
-    let object = input
-        .as_object()
-        .ok_or_else(|| "Action input must be an object.".to_string())?;
+    let object = input.as_object().ok_or_else(|| "Action input must be an object.".to_string())?;
     let accepted = action.input_keys().collect::<Vec<_>>();
     if let Some(key) = object.keys().find(|key| !accepted.contains(&key.as_str())) {
         return Err(format!("Unexpected action input: {key}"));
@@ -27,21 +25,14 @@ pub fn resolve_bindings(
             }
             "literal" => json_sql(binding.value.as_ref().unwrap_or(&Value::Null)),
             "input" => {
-                let key = binding
-                    .key
-                    .as_ref()
-                    .ok_or_else(|| "Input binding has no key.".to_string())?;
+                let key = binding.key.as_ref().ok_or_else(|| "Input binding has no key.".to_string())?;
                 if binding.nullable && object.get(key).is_none_or(Value::is_null) {
                     return Ok(SqlValue::Null);
                 }
-                let value = object
-                    .get(key)
-                    .ok_or_else(|| format!("Missing action input: {key}"))?;
+                let value = object.get(key).ok_or_else(|| format!("Missing action input: {key}"))?;
                 if binding.value_type.as_deref() == Some("string") {
                     let text = value
-                        .as_str()
-                        .filter(|value| !value.trim().is_empty())
-                        .ok_or_else(|| format!("{key} must be a non-empty string."))?;
+.as_str().filter(|value| !value.trim().is_empty()).ok_or_else(|| format!("{key} must be a non-empty string."))?;
 
                     if text.encode_utf16().count() > binding.max_length.unwrap_or(10_000) {
                         return Err(format!("{key} is too long."));

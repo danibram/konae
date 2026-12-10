@@ -14,13 +14,9 @@ pub(crate) struct DurableBackup {
 fn decode((app, id, json, package): BackupFields) -> Result<DurableBackup> {
     ensure!(
         crate::runtime::valid_app_id(&app) && uuid::Uuid::parse_str(&id).is_ok(),
-        "Invalid durable app backup identity."
-    );
+        "Invalid durable app backup identity.");
     let record: DatabaseBackup = serde_json::from_str(&json)?;
-    ensure!(
-        record.id == id && record.key == id,
-        "Backup reference belongs to another backup."
-    );
+    ensure!(record.id == id && record.key == id, "Backup reference belongs to another backup.");
     Ok(DurableBackup {
         app,
         record,
@@ -43,10 +39,7 @@ fn read_backups<T: Default>(
     read: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<T> {
     let result = if crate::table_exists(&db, "installation_app_import_backups")? {
-        read(&db)?
-    } else {
-        T::default()
-    };
+        read(&db)? } else { T::default() };
     db.verified_read(result)
 }
 
@@ -80,14 +73,11 @@ pub(crate) async fn prepare_for_copy(
     mut reserve: impl FnMut(u64) -> Result<()>,
 ) -> Result<Vec<DurableBackup>> {
     let entries = catalogue(&state.data_root)?
-        .into_iter()
-        .filter(|entry| state.app_recovery.protects(&entry.app))
-        .collect::<Vec<_>>();
+.into_iter().filter(|entry| state.app_recovery.protects(&entry.app)).collect::<Vec<_>>();
     if entries.is_empty() {
         return Ok(entries);
     }
-    let config =
-        StorageConfig::from_env()?.context("Backup references require installation storage.")?;
+    let config = StorageConfig::from_env()?.context("Backup references require installation storage.")?;
     let repository = config.repository("installation")?;
     for entry in &entries {
         reserve(entry.record.size_bytes)?;
@@ -104,15 +94,8 @@ pub(crate) async fn prepare_for_copy(
             )
             .await
             .with_context(|| {
-                format!(
-                    "Cannot prepare backup {} of app {} for the copy.",
-                    entry.record.id, entry.app
-                )
-            })?;
-        fs::write(
-            directory.join(format!("{}.json", entry.record.id)),
-            serde_json::to_vec(&entry.record)?,
-        )?;
+                format!("Cannot prepare backup {} of app {} for the copy.", entry.record.id, entry.app) })?;
+        fs::write(directory.join(format!("{}.json", entry.record.id)), serde_json::to_vec(&entry.record)?)?;
         crate::copies::history::add_empty_copy_marker(&directory, &entry.record.id)?;
         crate::copies::history::checked_record(&directory, &entry.record.id)?;
     }
@@ -121,12 +104,9 @@ pub(crate) async fn prepare_for_copy(
 
 pub(crate) fn references_match(state: &AppState, expected: &[DurableBackup]) -> Result<bool> {
     let current = read_catalogue(&state.data_root, crate::app_recovery::open_read_for_copy)?
-        .into_iter()
-        .filter(|entry| state.app_recovery.protects(&entry.app))
-        .collect::<Vec<_>>();
+.into_iter().filter(|entry| state.app_recovery.protects(&entry.app)).collect::<Vec<_>>();
     Ok(current == expected)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

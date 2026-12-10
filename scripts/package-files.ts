@@ -37,9 +37,7 @@ async function readFileChunks(
   size: number,
   block: Uint8Array | number,
   consume: (bytes: Uint8Array, offset: number) => void | Promise<void>,
-  shortMessage?: string,
-) {
-  const input = await open(file, "r");
+  shortMessage?: string) { const input = await open(file, "r");
   try {
     const buffer = typeof block === "number" ? new Uint8Array(block) : block;
     let offset = 0;

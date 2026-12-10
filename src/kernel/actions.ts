@@ -132,11 +132,7 @@ export type ResolveContext = { actorId: string | null; now?: number };
 
 export function resolveServerAction(
   program: ServerActionProgram,
-  name: string,
-  input: unknown,
-  context: ResolveContext,
-) {
-  const action = program.actions[name];
+  name: string, input: unknown, context: ResolveContext) { const action = program.actions[name];
   if (!action) throw new Error("Server action not declared.");
   const inputRecord = input === undefined ? {} : input;
   if (!isRecord(inputRecord)) throw new Error("Action input must be an object.");
@@ -153,8 +149,7 @@ const ACTION_KEYS: Record<ServerActionDefinition["kind"], readonly string[]> = {
   query: ["kind", "access", "statement", "bindings", "http", "page", "mcp", "search"],
   mutation: ["kind", "access", "statement", "bindings", "http", "page", "signal", "guard", "notify", "schedule", "issue"],
   signal: ["kind", "access", "statement", "bindings", "signal", "page"],
-  call: ["kind", "access", "statement", "bindings", "url", "method", "body", "headers", "auth", "then", "page"],
-};
+  call: ["kind", "access", "statement", "bindings", "url", "method", "body", "headers", "auth", "then", "page"] };
 
 function parseAction(name: string, value: unknown): ServerActionDefinition {
   if (name.length > MAX_ACTION_NAME || !DOTTED_NAME.test(name)) throw refusal("action.name-invalid", `Invalid server action name: ${name}`);

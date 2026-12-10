@@ -37,9 +37,7 @@ impl ExecutionWatchdog {
         let (stop, signal) = mpsc::channel();
         let thread = thread::spawn(move || {
             if signal.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                == Err(mpsc::RecvTimeoutError::Timeout)
-            {
-                isolate.terminate_execution();
+                == Err(mpsc::RecvTimeoutError::Timeout) { isolate.terminate_execution();
             }
         });
         Self {
@@ -63,10 +61,7 @@ impl Watchdog {
         let Self::Registered(isolate) = self else {
             return;
         };
-        *self = Self::Armed(ExecutionWatchdog::arm_at(
-            isolate.clone(),
-            Instant::now() + CANCEL_GRACE,
-        ));
+        *self = Self::Armed(ExecutionWatchdog::arm_at(isolate.clone(), Instant::now() + CANCEL_GRACE));
     }
 
     fn disarm(&mut self) {
@@ -118,9 +113,7 @@ impl ChildBridge {
 
     pub(crate) fn register_isolate(&self, isolate: v8::IsolateHandle) -> Capability {
         let mut active = self.active.lock().unwrap();
-        let invocation = active
-            .as_mut()
-            .expect("isolate requires an active invocation");
+        let invocation = active.as_mut().expect("isolate requires an active invocation");
         assert!(matches!(invocation.watchdog, Watchdog::Empty));
         invocation.watchdog = Watchdog::Registered(isolate);
         if self.cancelled() {
@@ -132,10 +125,7 @@ impl ChildBridge {
     pub(crate) fn unregister_isolate(&self, capability: &Capability) {
         let mut active = self.active.lock().unwrap();
         if let Some(invocation) = active
-            .as_mut()
-            .filter(|invocation| &invocation.capability == capability)
-        {
-            invocation.watchdog.disarm();
+.as_mut().filter(|invocation| &invocation.capability == capability) { invocation.watchdog.disarm();
         }
     }
 
@@ -152,10 +142,7 @@ impl ChildBridge {
     }
 
     pub(crate) fn record_error(&self, code: &str) {
-        self.error
-            .lock()
-            .unwrap()
-            .get_or_insert_with(|| code.into());
+        self.error.lock().unwrap().get_or_insert_with(|| code.into());
     }
 
     fn cancel(&self, capability: &Capability) {
@@ -218,9 +205,7 @@ impl ChildBridge {
         args: Value,
     ) -> std::result::Result<Value, String> {
         self.require_active(&capability)?;
-        if let Some(error) = self.error() {
-            return Err(error);
-        }
+        if let Some(error) = self.error() { return Err(error); }
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         if sequence > self.operation_limit as u64 {
             return Err(self.reject("operation_limit"));
@@ -233,8 +218,7 @@ impl ChildBridge {
             sequence,
             operation,
             args,
-        })
-        .map_err(|_| self.reject("worker_protocol_error"))?;
+        }).map_err(|_| self.reject("worker_protocol_error"))?;
         let result = self.receive()?.operation_result(&capability, sequence)
             .ok_or_else(|| self.reject("worker_protocol_error"))?;
         if self.cancelled() {
@@ -260,8 +244,7 @@ impl ChildBridge {
             capability: capability.clone(),
             sequence,
             maximum,
-        })
-        .map_err(|_| self.reject("worker_failed"))?;
+        }).map_err(|_| self.reject("worker_failed"))?;
         self.receive()?.body_reply(&capability, sequence, maximum)
             .filter(|(length, chunk)| *length == chunk.bytes.len())
             .map(|(_, chunk)| chunk)
@@ -276,9 +259,7 @@ impl ChildBridge {
         bytes: Vec<u8>,
     ) -> std::result::Result<protocol::BodyChunk, String> {
         self.require_active(&capability)?;
-        if let Some(error) = self.error() {
-            return Err(error);
-        }
+        if let Some(error) = self.error() { return Err(error); }
         let sequence = self.resource_sequence.fetch_add(1, Ordering::SeqCst) + 1;
         self.send(&ChildMessage::Resource {
             capability: capability.clone(),
@@ -286,13 +267,11 @@ impl ChildBridge {
             handle,
             request,
             bytes,
-        })
-        .map_err(|_| self.reject("worker_failed"))?;
+        }).map_err(|_| self.reject("worker_failed"))?;
         self.receive()?.resource_reply(&capability, sequence, handle, request)
             .ok_or_else(|| self.reject("worker_protocol_error"))
     }
 }
-
 #[cfg(test)]
 mod watchdog_tests {
     use super::*;

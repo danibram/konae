@@ -16,8 +16,7 @@ export function ownerStorage(ownerId: string, storage?: Storage) {
       try { return store().getItem(key(name)); } catch { return null; }
     },
     setItem: (name: string, value: string) => store().setItem(key(name), value),
-    removeItem: (name: string) => store().removeItem(key(name)),
-  };
+    removeItem: (name: string) => store().removeItem(key(name)) };
 }
 
 export function accessNotDeployed(project: Pick<MiniAppProject, "files" | "manifest">, deployment: Compared | null | undefined): boolean {

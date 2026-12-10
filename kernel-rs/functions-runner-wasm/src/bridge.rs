@@ -117,9 +117,7 @@ impl Bridge {
     pub(crate) fn add_pollable(&mut self, deadline: Instant) -> Result<u32> {
         let id = self.next_pollable;
         self.next_pollable = self
-            .next_pollable
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("pollable id overflow"))?;
+.next_pollable.checked_add(1).ok_or_else(|| anyhow::anyhow!("pollable id overflow"))?;
         self.pollables.insert(id, deadline);
         Ok(id)
     }
@@ -172,9 +170,7 @@ impl Bridge {
                         return Ok(message);
                     }
                     if received.generation != capability.generation
-                        || received.request >= capability.request
-                    {
-                        bail!("worker_protocol_error");
+                        || received.request >= capability.request { bail!("worker_protocol_error");
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -195,9 +191,7 @@ impl Bridge {
         if !protocol::operation_fits(operation, &args) {
             self.failure("operation_too_large");
         }
-        if let Some(code) = &self.failure {
-            return Ok(serde_json::to_vec(&Err::<Value, _>(code))?);
-        }
+        if let Some(code) = &self.failure { return Ok(serde_json::to_vec(&Err::<Value, _>(code))?); }
         let message = ChildMessage::Operation {
             capability: capability.clone(),
             sequence,

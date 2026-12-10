@@ -150,28 +150,15 @@ fn operation(name: &str, args: &Value) -> Result<Value> {
     let part = |part: &str| {
         !part.is_empty()
             && !part.starts_with(['.', '_', '-'])
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-    };
+            && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)) };
     let valid = match package.strip_prefix('@') {
         Some(scoped) => scoped
-            .split_once('/')
-            .is_some_and(|(scope, name)| part(scope) && part(name)),
-        None => part(package),
-    };
-    ensure!(
-        valid && package.len() <= 214,
-        "Invalid public npm package name."
-    );
+.split_once('/').is_some_and(|(scope, name)| part(scope) && part(name)), None => part(package), };
+    ensure!(valid && package.len() <= 214, "Invalid public npm package name.");
     ensure!(
         version.len() <= 128 && semver::Version::parse(version).is_ok(),
-        "An exact npm package version is required."
-    );
-    ensure!(
-        matches!(args["root"].as_str(), Some("app" | "app/build")),
-        "Unknown dependency root."
-    );
+        "An exact npm package version is required.");
+    ensure!(matches!(args["root"].as_str(), Some("app" | "app/build")), "Unknown dependency root.");
     Ok(json!({"kind":"dependencies","root":args["root"],"package":package,"version":version}))
 }
 
@@ -187,42 +174,32 @@ async fn uploaded_project(
         receipt["projectId"] == project
             && receipt["direction"] == "upload"
             && receipt["complete"] == true,
-        "Upload the complete source document for this project."
-    );
+        "Upload the complete source document for this project.");
     ensure!(
         receipt["size"].as_u64().unwrap_or(u64::MAX) <= kernel::size::MAX_OWNER_UPLOAD_BYTES as u64,
-        "Source upload exceeds the owner upload limit."
-    );
+        "Source upload exceeds the owner upload limit.");
     let bytes = tokio::fs::read(transfers::transfer_path(state, transfer_id)?).await?;
     ensure!(
         receipt["size"] == bytes.len() && receipt["sha256"] == digest(&bytes),
-        "Source transfer size or checksum changed."
-    );
+        "Source transfer size or checksum changed.");
     Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn validate_candidate(project: &Value, id: &str, modules: &Value) -> Result<()> {
     validate_sources(project, id)?;
     if let Some(initial) = project.get("initialSettings") {
-        ensure!(
-            modules == &json!({}),
-            "Initial settings require an unpublished project."
-        );
+        ensure!(modules == &json!({}), "Initial settings require an unpublished project.");
         let object = initial.as_object().context("Invalid initial settings.")?;
         ensure!(
             object.keys().all(|k| matches!(
                 k.as_str(),
-                "modules" | "signupPolicy" | "signInMethods" | "contactEmail"
-            )),
-            "Unknown initial setting."
-        );
+                "modules" | "signupPolicy" | "signInMethods" | "contactEmail")), "Unknown initial setting.");
         if let Some(modules) = initial.get("modules") {
             kernel::modules::validate_state(&serde_json::from_value(modules.clone())?)?;
         }
         if let Some(value) = initial.get("signupPolicy") {
             let policy: kernel::SignupPolicy = serde_json::from_value(value.clone())?;
-            kernel::SignupPolicy::from_input(policy.mode, &policy.allowlist)
-                .map_err(anyhow::Error::msg)?;
+            kernel::SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
         }
         if let Some(value) = initial.get("signInMethods") {
             let methods: Vec<kernel::SignInMethod> = serde_json::from_value(value.clone())?;
@@ -233,16 +210,11 @@ fn validate_candidate(project: &Value, id: &str, modules: &Value) -> Result<()> 
                 email
                     .as_str()
                     .context("Expected a contact email address.")?,
-            )
-            .map_err(|_| anyhow::anyhow!("Invalid contact email address."))?;
+).map_err(|_| anyhow::anyhow!("Invalid contact email address."))?;
         }
     }
-    let files = project["files"]
-        .as_object()
-        .context("Missing project files.")?;
-    let directories = project["directories"]
-        .as_array()
-        .context("Missing directories.")?;
+    let files = project["files"].as_object().context("Missing project files.")?;
+    let directories = project["directories"].as_array().context("Missing directories.")?;
     for path in files
         .keys()
         .map(String::as_str)
@@ -251,16 +223,11 @@ fn validate_candidate(project: &Value, id: &str, modules: &Value) -> Result<()> 
         let mut parents = path.match_indices('/').map(|(n, _)| &path[..n]);
         ensure!(
             !parents.any(|parent| files.contains_key(parent)),
-            "A source file is also a directory in app/{path}."
-        );
+            "A source file is also a directory in app/{path}.");
     }
     ensure!(
         !directories
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|p| files.contains_key(p)),
-        "A source file is also a declared directory."
-    );
+.iter().filter_map(Value::as_str).any(|p| files.contains_key(p)), "A source file is also a declared directory.");
     Ok(())
 }
 
@@ -274,9 +241,7 @@ async fn admit(
 ) -> Result<Value> {
     let mut op = operation(name, args)?;
     let request_id = field(args, "requestId")?;
-    let base_revision = args["baseRevision"]
-        .as_u64()
-        .context("Missing base revision.")?;
+    let base_revision = args["baseRevision"].as_u64().context("Missing base revision.")?;
     let transfer = args["sourcesTransferId"].as_str();
     let signature = digest(&serde_json::to_vec(&json!({
         "operation":op,"baseRevision":base_revision,"candidateDigest":args["candidateDigest"],"uploaded":transfer.is_some()
@@ -294,17 +259,11 @@ async fn admit(
             let build_id = field(&previous, "buildId")?;
             if previous["operation"]["sourcesTransferId"] != id {
                 let replacement = uploaded_project(state, principal, project, id).await?;
-                let frozen = jobs::snapshot(
-                    &builds::open(&state.data_root)?,
-                    &owner.id,
-                    project,
-                    build_id,
-                )?;
+                let frozen = jobs::snapshot(&builds::open(&state.data_root)?, &owner.id, project, build_id)?;
                 ensure!(
                     build_identity::candidate_digest(&owner.id, &replacement, &json!({}))?
                         == build_identity::candidate_digest(&owner.id, &frozen, &json!({}))?,
-                    "Request ID already belongs to different build inputs."
-                );
+                    "Request ID already belongs to different build inputs.");
             }
         }
         return Ok(previous);
@@ -317,18 +276,14 @@ async fn admit(
     )?;
     ensure!(
         base_revision == current,
-        "Sources changed since revision {base_revision}. Current revision is {current}."
-    );
+        "Sources changed since revision {base_revision}. Current revision is {current}.");
     let profile = builds::job_profile(&builds::admission_profile(state)?, &op);
     let mut snapshot = match transfer {
         Some(id) => uploaded_project(state, principal, project, id).await?,
         None => {
             materialize(state, project).await?;
             sources::read(&state.data_root, project)
-                .await?
-                .context("Save this project's sources or upload a complete candidate.")?
-        }
-    };
+.await?.context("Save this project's sources or upload a complete candidate.")? } };
     snapshot
         .as_object_mut()
         .context("Expected a complete source document.")?
@@ -338,26 +293,16 @@ async fn admit(
                 "id" | "name"
                     | "slug"
                     | "files"
-                    | "encodings"
-                    | "directories"
-                    | "manifest"
-                    | "updatedAt"
-                    | "initialSettings"
-            )
-        });
+                    | "encodings" | "directories" | "manifest" | "updatedAt" | "initialSettings") });
     let modules = builds::modules(state, project).await?;
     validate_candidate(&snapshot, project, &modules)?;
     let candidate = build_identity::candidate_digest(&owner.id, &snapshot, &modules)?;
     if name == "project_build" {
         ensure!(
             args["candidateDigest"] == candidate,
-            "Candidate digest does not match the frozen sources and module settings."
-        );
+            "Candidate digest does not match the frozen sources and module settings.");
     } else if args["root"] == "app/build" {
-        ensure!(
-            snapshot["files"]["build.json"].is_string(),
-            "This project has no declared build root."
-        );
+        ensure!(snapshot["files"]["build.json"].is_string(), "This project has no declared build root.");
     }
     let input = build_identity::input_digest(&candidate, &snapshot, &profile)?;
     op["profile"] = profile;
@@ -402,42 +347,24 @@ async fn read(
     let wait = Duration::from_millis(args["waitMs"].as_u64().unwrap_or(0).min(15_000));
     let deadline = tokio::time::Instant::now() + wait;
     let mut page = loop {
-        let page = jobs::read(
-            &builds::open(&state.data_root)?,
-            &owner.id,
-            project,
-            &id,
-            after,
-        )?;
+        let page = jobs::read(&builds::open(&state.data_root)?, &owner.id, project, &id, after)?;
         if page["events"].as_array().is_some_and(|v| !v.is_empty())
-            || !page["result"].is_null()
-            || tokio::time::Instant::now() >= deadline
-        {
-            break page;
+            || !page["result"].is_null() || tokio::time::Instant::now() >= deadline { break page;
         }
-        tokio::time::sleep_until(
-            deadline.min(tokio::time::Instant::now() + Duration::from_millis(150)),
-        )
-        .await;
+        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + Duration::from_millis(150))).await;
     };
     if args["artifacts"] == true {
-        let reference = page["result"]["buildRef"]
-            .as_str()
-            .context("This job has no verified build artifacts.")?;
-        page["transfer"] =
-            artifacts::download(state, principal, &owner.id, project, reference).await?;
+        let reference = page["result"]["buildRef"].as_str().context("This job has no verified build artifacts.")?;
+        page["transfer"] = artifacts::download(state, principal, &owner.id, project, reference).await?;
     }
     if args["dependencyDiff"] == true {
-        let bytes =
-            jobs::dependency_diff(&builds::open(&state.data_root)?, &owner.id, project, &id)?;
-        page["dependencyDiffTransfer"] =
-            transfers::build_download(state, principal, &bytes, project).await?;
+        let bytes = jobs::dependency_diff(&builds::open(&state.data_root)?, &owner.id, project, &id)?;
+        page["dependencyDiffTransfer"] = transfers::build_download(state, principal, &bytes, project).await?;
     }
     if args["sources"] == true {
         let snapshot = jobs::snapshot(&builds::open(&state.data_root)?, &owner.id, project, &id)?;
         page["sourcesTransfer"] =
-            transfers::build_download(state, principal, &serde_json::to_vec(&snapshot)?, project)
-                .await?;
+            transfers::build_download(state, principal, &serde_json::to_vec(&snapshot)?, project).await?;
     }
     Ok(page)
 }

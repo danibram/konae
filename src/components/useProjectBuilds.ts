@@ -53,9 +53,7 @@ export function inspectedCandidate(project: MiniAppProject, deploymentId: string
 export async function freezeEditorCandidate(project: MiniAppProject, scope: { ownerId: string; baseRevision: number; deploymentId?: string }) {
   const { deploymentId, ownerId, baseRevision } = scope;
   return freezeCandidate(inspectedCandidate(project, deploymentId), {
-    ownerId, baseRevision,
-    modules: deploymentId ? await readModuleStates(deploymentId) : {},
-  });
+    ownerId, baseRevision, modules: deploymentId ? await readModuleStates(deploymentId) : {} });
 }
 
 function requirePermission(session: BuildSession, permission: keyof NonNullable<BuildSession["can"]>) {
@@ -244,14 +242,10 @@ export function useProjectBuilds(scope: BuildScope) {
   return {
     managed: permissions?.managedBuilds === true,
     enabled: permissions?.managedBuilds === true || canRead && entries.length > 0,
-    open,
-    openConsole() {
-      setError(undefined);
+    open, openConsole() { setError(undefined);
       history.setOpen(true);
       setDialogs(current => new Map(current).set(history, true));
-    },
-    closeConsole() {
-      history.setOpen(false);
+    }, closeConsole() { history.setOpen(false);
       setDialogs(current => new Map(current).set(history, false));
     },
     agentBuild,
@@ -285,10 +279,7 @@ export function useProjectBuilds(scope: BuildScope) {
         const file = Object.hasOwn(snapshot.files, path) ? path : path.replace(/^app\//, "");
         if (!Object.hasOwn(snapshot.files, file) || isEncoded(snapshot, file)) throw new Error("This build does not contain a text file at that path.");
         return snapshot.files[file];
-      },
-      onReview(buildId: string) {
-        perform(async () => {
-          const { run } = history.get(buildId);
+      }, onReview(buildId: string) { perform(async () => { const { run } = history.get(buildId);
           const { result } = run;
           const { candidateDigest } = await readCurrent();
           if (!result?.buildRef || candidateDigest !== run.candidateDigest) throw new Error("Build the current candidate before opening its review.");
@@ -308,9 +299,7 @@ export function useProjectBuilds(scope: BuildScope) {
         setDestination(value => value?.history === history && value.buildId === buildId
           ? { ...value, review: { ...value.review, visited: true } }
           : value);
-      },
-      onEditDependencies(edit: DependencyEdit) {
-        const currentScope = scopeRef.current;
+      }, onEditDependencies(edit: DependencyEdit) { const currentScope = scopeRef.current;
         const project = currentScope.project();
         const baseRevision = currentScope.sources.revision(project.id);
         const selection = history.beginSelection();
@@ -336,8 +325,7 @@ export function useProjectBuilds(scope: BuildScope) {
           const next = {
             ...project, files, updatedAt: Date.now(),
             directories: [...new Set([...project.directories, ...directoriesForFiles(files)])].sort(),
-            encodings: keptEncodings(project.encodings, files, { replaced: Object.keys(changes) }),
-          };
+            encodings: keptEncodings(project.encodings, files, { replaced: Object.keys(changes) }) };
           const beforeWrite = await readCurrent(project);
           if (beforeWrite.candidateDigest !== run.candidateDigest || beforeWrite.observedSourcesRevision !== baseRevision) {
             throw new Error("The candidate changed while reading the dependency diff.");
@@ -355,9 +343,7 @@ export function useProjectBuilds(scope: BuildScope) {
           currentScope.sources.markPublished(project.id, observed.revision, next);
           currentScope.onSaved(project, next, observed.revision);
         });
-      },
-    },
-  };
+      } } };
 }
 
 function errorMessage(error: unknown) {

@@ -14,9 +14,7 @@ export function observeRequest<T>(
 ) {
   let current = true;
   const observed = request.then(
-    value => { if (current) onRead(value); },
-    cause => { if (current) onError(cause); },
-  );
+    value => { if (current) onRead(value); }, cause => { if (current) onError(cause); });
   if (onSettled) void observed.finally(() => { if (current) onSettled(); });
   return () => { current = false; };
 }

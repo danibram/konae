@@ -39,8 +39,7 @@ pub fn routing(manifest: &Value) -> Routing {
 pub(crate) fn check_entry(artifact: &BuildArtifact) -> anyhow::Result<()> {
     anyhow::ensure!(
         artifact.version == 1 && artifact.entrypoint == "index.html" && artifact.files.contains_key("index.html"),
-        "Invalid Build Artifact."
-    );
+        "Invalid Build Artifact.");
     Ok(())
 }
 
@@ -56,8 +55,7 @@ pub(crate) fn check_paths(artifact: &BuildArtifact, sources: &HashMap<String, St
                 && (path != crate::app_data::search::FILE || !sources.contains_key(path))
                 && (path != "crons.json" || !sources.contains_key(path))
                 && (path != crate::files::DECLARATION_FILE || !sources.contains_key(path)),
-            "Invalid or reserved artifact path."
-        );
+            "Invalid or reserved artifact path.");
     }
     Ok(())
 }
@@ -67,8 +65,7 @@ pub(crate) fn check_page_files<T>(program: &ActionProgram, files: &HashMap<Strin
         let Some(file) = action.page.as_ref().and_then(|page| page.get("file")).and_then(Value::as_str) else { continue };
         if !files.contains_key(file) {
             return Err(refuse("page.file-missing", format!(
-                "Action {name} names {file} as its page file, but the Build Artifact does not contain it."
-            )));
+                "Action {name} names {file} as its page file, but the Build Artifact does not contain it.")));
         }
     }
     Ok(())
@@ -117,7 +114,6 @@ pub fn not_found_page() -> Response {
     response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

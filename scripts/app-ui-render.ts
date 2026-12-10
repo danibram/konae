@@ -88,9 +88,7 @@ export function renderBundles() {
   const clean = read("src/components/ui/variant-clean.css");
   const common = [
     filter(section(system, ":root {", ".ui-button {")),
-    filter(section(system, "@keyframes ui-skeleton-shimmer", ".boot-gap")),
-    filter(ui),
-  ].join("\n");
+    filter(section(system, "@keyframes ui-skeleton-shimmer", ".boot-gap")), filter(ui)].join("\n");
   const cleanOnly = filter([section(clean, "[data-ds=\"clean\"] {", '[data-ds="clean"] .account-home'), section(clean, '[data-ds="clean"] .ui-title')].join("\n").replaceAll('[data-ds="clean"]', ":root"));
   const brutalFonts = ":root { --ds-font: \"Bricolage Grotesque\", ui-sans-serif, system-ui, sans-serif; --ds-mono: \"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, monospace; }";
   const header = (fonts: string) => `@import url('https://fonts.googleapis.com/css2?${fonts}&display=swap');\n`;
@@ -117,11 +115,6 @@ export async function renderSqlDemo(): Promise<string> {
       sourcefile: "sql-demo",
     },
     banner: { js: fingerprint },
-    bundle: true,
-    minify: true,
-    platform: "browser",
-    format: "esm",
-    write: false,
-  });
+    bundle: true, minify: true, platform: "browser", format: "esm", write: false });
   return bundle.text;
 }

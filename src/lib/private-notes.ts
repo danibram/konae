@@ -27,12 +27,7 @@ const privateNotesActions = {
       access: "authenticated",
       statement: "DELETE FROM notes WHERE id = ? AND owner_id = ?",
       bindings: [
-        { source: "input", key: "id", type: "number" },
-        actorId,
-      ],
-    },
-  },
-};
+        { source: "input", key: "id", type: "number" }, actorId] } } };
 
 const privateNotesIndex = `
 <title>Private notes</title>
@@ -164,9 +159,5 @@ export function withPrivateNotes(project: MiniAppProject): MiniAppProject {
       "styles.css": privateNotesStyles,
       "app.js": privateNotesApp,
       "schema.sql": privateNotesSchema,
-      "actions.json": JSON.stringify(privateNotesActions, null, 2),
-    },
-    manifest,
-    updatedAt: Date.now(),
-  };
+      "actions.json": JSON.stringify(privateNotesActions, null, 2) }, manifest, updatedAt: Date.now() };
 }

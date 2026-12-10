@@ -34,9 +34,7 @@ const SCHEMES: readonly SignatureScheme[] = ["konae", "hmac-body", "timestamped"
 const SCHEME_KEYS: Record<SignatureScheme, readonly string[]> = {
   konae: ["scheme", "header", "secret"],
   "hmac-body": ["scheme", "header", "secret", "algorithm", "encoding", "prefix"],
-  timestamped: ["scheme", "header", "secret", "prefix", "tag", "window"],
-  svix: ["scheme", "secret"],
-};
+  timestamped: ["scheme", "header", "secret", "prefix", "tag", "window"], svix: ["scheme", "secret"] };
 const BODY_PREFIX = /^[A-Za-z0-9=\-_.:]{1,32}$/;
 const FIELD_PREFIX = /^[A-Za-z0-9_-]{1,15}=$/;
 const MAX_WINDOW = 3600;
@@ -83,11 +81,7 @@ function parseLongForm(name: string, method: "GET" | "POST", record: Record<stri
     throw joinRefusals(problems);
   }
   const header =
-    scheme === "svix"
-      ? "svix-signature"
-      : isSignatureHeader(record.header)
-        ? record.header
-        : undefined;
+    scheme === "svix" ? "svix-signature" : isSignatureHeader(record.header) ? record.header : undefined;
   if (header === undefined) problems.push(refusal("signature.header-invalid", `Action ${name} has an invalid signature header.`));
   const secret = isSecretName(record.secret) ? record.secret : undefined;
   if (secret === undefined) problems.push(refusal("signature.secret-invalid", `Action ${name} names an invalid signature secret. Use lowercase letters, digits and "_", starting with a letter.`));

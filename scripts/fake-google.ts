@@ -38,10 +38,7 @@ function authorizePage(params: URLSearchParams) {
 }
 
 Bun.serve({
-  port,
-  hostname: "127.0.0.1",
-  async fetch(request) {
-    const url = new URL(request.url);
+  port, hostname: "127.0.0.1", async fetch(request) { const url = new URL(request.url);
     if (url.pathname === "/jwks") return new Response(jwks, { headers: { "content-type": "application/json", "cache-control": "public, max-age=300" } });
     if (url.pathname === "/authorize" && request.method === "GET") {
       return new Response(authorizePage(url.searchParams), { headers: { "content-type": "text/html; charset=utf-8" } });
@@ -73,6 +70,5 @@ Bun.serve({
       return Response.json({ id_token: idToken(grant), token_type: "Bearer", expires_in: 3600 });
     }
     return new Response("Not found", { status: 404 });
-  },
-});
+  } });
 console.log(`Fake Google listening on ${issuer}`);

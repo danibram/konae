@@ -7,22 +7,12 @@ import { applyTemplate, templateChoices, type TemplateId } from "../lib/template
 import { directoriesForFiles, existingDirectory, existingFile, fileAncestor, normalizeProjectPath, reservedPathConflict } from "../lib/project-files";
 import type {
   CapsuleFiles,
-  CapsuleMutation,
-  CapsuleSnapshot,
-  CapsuleWorkspace,
-  ExecutionEnv,
-  Result,
-} from "./contracts";
+  CapsuleMutation, CapsuleSnapshot, CapsuleWorkspace, ExecutionEnv, Result } from "./contracts";
 
 export const capsuleRoot = "/workspace";
 
 export const capsuleFileNames: readonly ProjectFile[] = [
-  "index.html",
-  "styles.css",
-  "app.js",
-  "schema.sql",
-  "actions.json",
-];
+  "index.html", "styles.css", "app.js", "schema.sql", "actions.json"];
 
 export function capsulePathFor(file: ProjectFile): string {
   return `${capsuleRoot}/${file}`;
@@ -148,9 +138,7 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       name: file.split("/").at(-1) ?? file,
       path: capsulePathFor(file),
       kind: "file",
-      size: encoder.encode(this.current[file] ?? "").byteLength,
-      mtimeMs: this.mtimes.get(file) ?? 0,
-    };
+      size: encoder.encode(this.current[file] ?? "").byteLength, mtimeMs: this.mtimes.get(file) ?? 0 };
   }
 
   private createEnv(): ExecutionEnv {
@@ -275,11 +263,7 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
           if (located.kind === "directory") {
             return ok<FileInfo, FileError>({
               name: located.path === "/" ? "/" : located.path.slice(1),
-              path: located.path,
-              kind: "directory",
-              size: 0,
-              mtimeMs: 0,
-            });
+              path: located.path, kind: "directory", size: 0, mtimeMs: 0 });
           }
           return missing<FileInfo>(located.path);
         });
@@ -294,8 +278,7 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
           }
           if (located.path === "/") {
             return ok<FileInfo[], FileError>([
-              { name: capsuleRoot.slice(1), path: capsuleRoot, kind: "directory", size: 0, mtimeMs: 0 },
-            ]);
+              { name: capsuleRoot.slice(1), path: capsuleRoot, kind: "directory", size: 0, mtimeMs: 0 }]);
           }
           if (located.path === capsuleRoot) {
             return ok<FileInfo[], FileError>(workspace.listEntries(""));
@@ -357,19 +340,15 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       async exec(_command: string, options?: ShellExecOptions) {
         if (options?.abortSignal?.aborted) {
           return err<{ stdout: string; stderr: string; exitCode: number }, ExecutionError>(
-            new ExecutionError("aborted", "The command was aborted."),
-          );
+            new ExecutionError("aborted", "The command was aborted."));
         }
         return err<{ stdout: string; stderr: string; exitCode: number }, ExecutionError>(
           new ExecutionError(
             "shell_unavailable",
-            "There is no shell in Konae. Edit the Capsule files and run validate_capsule instead.",
-          ),
-        );
+            "There is no shell in Konae. Edit the Capsule files and run validate_capsule instead."));
       },
 
-      async cleanup() {},
-    };
+      async cleanup() {} };
   }
 
   private listEntries(directory: string): FileInfo[] {
@@ -383,12 +362,7 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       const childPath = `${prefix}${child}`;
       if (rest.length === 0) children.set(child, this.info(childPath));
       else if (!children.has(child)) children.set(child, {
-        name: child,
-        path: capsulePathFor(childPath),
-        kind: "directory",
-        size: 0,
-        mtimeMs: 0,
-      });
+        name: child, path: capsulePathFor(childPath), kind: "directory", size: 0, mtimeMs: 0 });
     }
     return [...children.values()].sort((left, right) => left.name.localeCompare(right.name));
   }

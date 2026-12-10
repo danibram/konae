@@ -54,8 +54,7 @@ const previousManagedWrappers = new Set([
   "81abfcf17ce291c704d5aac67c6bfa3d9aa4ed515b0055d6ca0af6f69c68d2e1",
   "5c88f1d8d392e80549ca3aab88dcfcb0d8d761531c7d6a8d5e9ac63e108ef48b",
   "bda7f5435dad546ec2e73313490d6faa022b358f6d6a0be5c0697abc8be83008",
-  "e20e85bfe7d954b043543d01e23cf2647de7505ae7f5abb1e5f0ceca23e3bbd0",
-]);
+  "e20e85bfe7d954b043543d01e23cf2647de7505ae7f5abb1e5f0ceca23e3bbd0"]);
 
 function isGeneratedWrapper(source: FolderEntry["contents"] | undefined, includeLegacy = false) {
   if (typeof source !== "string") return false;
@@ -93,8 +92,7 @@ export async function resolveBuildRecipe(root: string, source: SourceFiles, opti
     return {
       kind,
       producers: { pages: kind === "legacy" ? "recipe" : "konae", server: wrapper ? "recipe" : "konae", types: wrapper ? "recipe" : "konae" },
-      projection: [],
-    };
+      projection: [] };
   }
   const projection = buildProjectEntries(source, declaration);
   const pkg: RootPackage = JSON.parse(source.files["build/package.json"]);
@@ -114,8 +112,7 @@ export function buildDependencyRoots(source: SourceFiles, projection: readonly F
   const root = (path: string) => projection.find(entry => entry.path === path)?.contents;
   const inputs = [
     { dir: "app" as const, manifest: app("package.json"), lock: app("package-lock.json") },
-    { dir: "." as const, manifest: root("package.json"), lock: root("package-lock.json") },
-  ];
+    { dir: "." as const, manifest: root("package.json"), lock: root("package-lock.json") }];
   return inputs.flatMap(({ dir, manifest, lock }) => {
     if (manifest === undefined && lock === undefined) return [];
     if (typeof manifest !== "string" || (lock !== undefined && typeof lock !== "string")) {

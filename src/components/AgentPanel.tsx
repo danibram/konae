@@ -8,12 +8,7 @@ import {
   PenLine,
   Send,
   Settings2,
-  ShieldCheck,
-  Sparkles,
-  Square,
-  Wrench,
-  X,
-} from "lucide-react";
+  ShieldCheck, Sparkles, Square, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AgentSessionConfig } from "../agent/contracts";
 import { validationSummary, type ToolChip } from "./agent-thread-state";

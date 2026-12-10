@@ -21,23 +21,16 @@ impl Console {
         loop {
             let buffer = reader.fill_buf().await?;
             if buffer.is_empty() {
-                ensure!(
-                    self.buffered.is_empty(),
-                    "The CLI ended during a JSONL record."
-                );
+                ensure!(self.buffered.is_empty(), "The CLI ended during a JSONL record.");
                 return Ok(None);
             }
             let newline = buffer.iter().position(|byte| *byte == b'\n');
             let count = newline.unwrap_or(buffer.len());
-            ensure!(
-                self.buffered.len() + count <= MAX_LINE,
-                "The CLI JSONL record exceeded its byte limit."
-            );
+            ensure!(self.buffered.len() + count <= MAX_LINE, "The CLI JSONL record exceeded its byte limit.");
             self.buffered.extend_from_slice(&buffer[..count]);
             reader.consume(count + usize::from(newline.is_some()));
             if newline.is_some() {
-                let message = serde_json::from_slice(&self.buffered)
-                    .context("The CLI emitted invalid JSONL.")?;
+                let message = serde_json::from_slice(&self.buffered).context("The CLI emitted invalid JSONL.")?;
                 self.buffered.clear();
                 return Ok(Some(message));
             }
@@ -48,21 +41,14 @@ impl Console {
         self.seq += 1;
         ensure!(
             message["v"] == 1 && message["seq"] == self.seq && self.result.is_none(),
-            "The CLI JSONL sequence is invalid."
-        );
+            "The CLI JSONL sequence is invalid.");
         let id = string(&message, "buildId", 128)?;
-        ensure!(
-            self.id.get_or_insert_with(|| id.to_owned()) == id,
-            "The CLI changed its build ID."
-        );
+        ensure!(self.id.get_or_insert_with(|| id.to_owned()) == id, "The CLI changed its build ID.");
         let event = match message["kind"].as_str() {
             Some("phase") => json!({ "kind":"phase", "phase":string(&message, "phase", 64)? }),
             Some("output") => {
                 let stream = string(&message, "stream", 6)?;
-                ensure!(
-                    matches!(stream, "stdout" | "stderr"),
-                    "Unknown CLI output stream."
-                );
+                ensure!(matches!(stream, "stdout" | "stderr"), "Unknown CLI output stream.");
                 json!({ "kind":"output", "stream":stream, "text":string(&message, "text", MAX_OUTPUT)? })
             }
             Some("diagnostic") => {
@@ -74,10 +60,7 @@ impl Console {
                     "message":string(&message, "message", 4096)?,
                 });
                 if let Some(path) = message["path"]
-                    .as_str()
-                    .filter(|path| crate::sources::holds(path))
-                {
-                    event["path"] = json!(path);
+.as_str().filter(|path| crate::sources::holds(path)) { event["path"] = json!(path);
                     for field in ["line", "column"] {
                         if let Some(value) = message[field].as_u64().filter(|value| *value > 0) {
                             event[field] = json!(value);
@@ -87,10 +70,7 @@ impl Console {
                 event
             }
             Some("result") => {
-                ensure!(
-                    message["lastSeq"] == self.seq,
-                    "The CLI reported a different terminal sequence."
-                );
+                ensure!(message["lastSeq"] == self.seq, "The CLI reported a different terminal sequence.");
                 self.result = Some(message);
                 return Ok(None);
             }
@@ -100,19 +80,14 @@ impl Console {
     }
 
     pub(super) fn finish(self, status: std::process::ExitStatus) -> Result<Value> {
-        let result = self
-            .result
-            .context("The CLI did not emit a terminal record.")?;
+        let result = self.result.context("The CLI did not emit a terminal record.")?;
         let expected = match result["status"].as_str() {
             Some("succeeded") => 0,
             Some("failed") => 1,
             Some("cancelled") => 130,
             _ => anyhow::bail!("Unknown CLI terminal status."),
         };
-        ensure!(
-            status.code() == Some(expected),
-            "The CLI terminal status differs from its exit code."
-        );
+        ensure!(status.code() == Some(expected), "The CLI terminal status differs from its exit code.");
         Ok(result)
     }
 }
@@ -123,7 +98,6 @@ pub(super) fn string<'a>(message: &'a Value, field: &str, max: usize) -> Result<
         .filter(|value| value.len() <= max)
         .with_context(|| format!("Invalid CLI field {field}."))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

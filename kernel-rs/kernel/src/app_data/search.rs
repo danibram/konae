@@ -78,14 +78,11 @@ impl Search {
             if !tables.insert(&index.table) {
                 return Err(invalid(format!(
                     "search.json declares more than one index for table {}.",
-                    index.table
-                )));
+                    index.table)));
             }
             if reserved_suffix(name)
             {
-                return Err(invalid(format!(
-                    "Search index {name} uses a reserved suffix."
-                )));
+                return Err(invalid(format!("Search index {name} uses a reserved suffix.")));
             }
         }
         Ok(Self {
@@ -116,8 +113,7 @@ impl Search {
                 if !self.indexes.contains_key(&object[PREFIX.len()..]) {
                     return Err(invalid(format!(
                         "Action {name} names search index {}, which search.json does not declare.",
-                        &object[PREFIX.len()..]
-                    )));
+                        &object[PREFIX.len()..])));
                 }
                 if !self.enabled {
                     return Err(crate::modules::require_on(&BTreeMap::new(), "search").unwrap_err());
@@ -200,9 +196,7 @@ impl Index {
         if !primary_key {
             return Err(invalid(format!(
                 "Search index {name} needs {}.{} to be an INTEGER PRIMARY KEY in a rowid table.",
-                self.table, self.key
-            ))
-            .into());
+                self.table, self.key)).into());
         }
         for column in &self.columns {
             let exists: bool = db.query_row(
@@ -212,9 +206,7 @@ impl Index {
             if !exists {
                 return Err(invalid(format!(
                     "Search index {name} names missing column {}.{column}.",
-                    self.table
-                ))
-                .into());
+                    self.table)).into());
             }
         }
         Ok(())
@@ -241,9 +233,7 @@ pub(crate) fn check_statement(name: &str, action: &crate::ActionDefinition) -> R
             || index.contains("__")
             || reserved_suffix(index)
     }) {
-        return Err(invalid(format!(
-            "Action {name} can only read a declared search index from a query."
-        )));
+        return Err(invalid(format!("Action {name} can only read a declared search index from a query.")));
     }
     Ok(())
 }
@@ -260,12 +250,7 @@ pub(crate) fn used(actions: &str) -> bool {
 fn matches_definitions(db: &Connection, objects: &[(String, String)]) -> Result<bool> {
     for (name, expected) in objects {
         let stored: Option<String> = db
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE",
-                [name],
-                |row| row.get(0),
-            )
-            .optional()?;
+.query_row("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE", [name], |row| row.get(0)).optional()?;
         if stored.as_deref() != Some(expected) {
             return Ok(false);
         }
@@ -275,10 +260,7 @@ fn matches_definitions(db: &Connection, objects: &[(String, String)]) -> Result<
 
 fn drop_index(db: &Connection, name: &str) -> Result<()> {
     for event in ["insert", "delete", "update"] {
-        db.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS {}",
-            quote(&format!("{name}__{event}"))
-        ))?;
+        db.execute_batch(&format!("DROP TRIGGER IF EXISTS {}", quote(&format!("{name}__{event}"))))?;
     }
     db.execute_batch(&format!("DROP TABLE {}", quote(name)))?;
     Ok(())
@@ -360,7 +342,6 @@ pub(crate) fn configure(db: &Connection) -> rusqlite::Result<()> {
     db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

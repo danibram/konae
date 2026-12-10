@@ -87,8 +87,7 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Sched
     }
     let refused = |error: ScheduleError, text| {
         let (code, message) = error.diagnostic(name, text);
-        refuse(code, message)
-    };
+        refuse(code, message) };
     let invalid = || refused(ScheduleError::Invalid, "");
     let record = value.as_object().filter(|record| record.len() == 1).ok_or_else(invalid)?;
     let (key, text) = record.iter().next().map(|(key, text)| (key.as_str(), text.as_str())).ok_or_else(invalid)?;
@@ -107,8 +106,7 @@ pub fn spawn(state: AppState, clock: Clock) {
         let mut test_ticker = clock.test_seconds.map(|_| {
             let mut ticker = tokio::time::interval(clock.tick());
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            ticker
-        });
+            ticker });
         let mut last_cron_slot = None;
         loop {
             if let Some(ticker) = &mut test_ticker { ticker.tick().await; }
@@ -128,8 +126,7 @@ pub fn spawn(state: AppState, clock: Clock) {
 pub fn paused_schedules(deployment: &super::Deployment) -> Vec<Value> {
     let Some(work) = declared_schedules(&deployment.actions) else { return Vec::new() };
     let mut schedules = work.into_iter().map(|(name, _, schedule)| {
-        json!({"action": name, "schedule": schedule.key(), "paused": true})
-    }).collect::<Vec<_>>();
+        json!({"action": name, "schedule": schedule.key(), "paused": true}) }).collect::<Vec<_>>();
     if let Some(crons) = cron::declarations(deployment) {
         schedules.extend(crons.iter().map(|(id, cron)| {
             json!({"action": crate::functions::cron::run_name(id), "cron": id, "function": cron.function, "schedule": cron.cron.text(), "paused": true})
@@ -271,8 +268,7 @@ async fn run_due(
         let (slot, key) = clock.place(schedule, at);
         let due = blocking(&folder, {
             let (name, key) = (name.clone(), key.clone());
-            move |folder| usage::prepare_schedule_slot(folder, &name, &key, slot)
-        }).await?;
+            move |folder| usage::prepare_schedule_slot(folder, &name, &key, slot) }).await?;
         if !due { continue; }
         let permit = match state.guards.statement_permit(id).await {
             Ok(permit) => permit,
@@ -287,13 +283,11 @@ async fn run_due(
         let changes = outcome.as_ref().ok().map(|ran| ran.answer["changes"].as_u64().unwrap_or(0));
         let error = outcome.err().map(|error| {
             eprintln!("Scheduled run of {name} on deployment {id} failed; the next tick tries again: {error}");
-            error.to_string()
-        });
+            error.to_string() });
         let action_name = name.clone();
         blocking(&folder, move |folder| {
             usage::record_run(folder, &usage::Run { action: &action_name, at, changes, error }, &key, slot)
-        })
-        .await?;
+        }).await?;
         if changes.is_some_and(|changes| changes > 0) {
             usage::confirmed_signals(async {
                 usage::signal(&state.data_root, id, name, action, &json!({}), None);
@@ -356,7 +350,6 @@ async fn blocking<T: Send + 'static>(
     let folder = folder.to_path_buf();
     tokio::task::spawn_blocking(move || work(&folder)).await?
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

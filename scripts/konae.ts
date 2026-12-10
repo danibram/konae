@@ -272,8 +272,7 @@ export async function waitForMailbox<T>(file: string, pick: (mailbox: string) =>
 async function verifyFromMailbox(url: string, file: string, email: string, password: string, seen: number) {
   const token = await waitForMailbox(file, (mailbox) => creatorVerificationToken(mailbox, email, seen));
   if (token) return fetch(new URL("/_konae/owner/verify", url), {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, password }),
-  });
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, password }) });
   throw Error(`No verification link for ${email} reached ${file} within 15 seconds. Check that this is the mailbox of the Kernel at ${url}, which writes one when KONAE_MAIL_TRANSPORT=development.`);
 }
 
@@ -303,8 +302,7 @@ export async function inviteTestAccount(kernel: Pick<LocalKernel, "run">, mailbo
 async function login(url: string, email: string, password: string, admission: { code?: string; setupKey?: string } = {}, scopes = ["read", "write", "publish"], verifyFrom?: string): Promise<string> {
   if (verifyFrom && !isLoopbackUrl(url)) throw Error(`--verify-from reads a development mailbox on this machine, so it works only with a Kernel on localhost or 127.0.0.1, not ${new URL(url).host}.`);
   let response = await fetch(new URL("/_konae/owner/login", url), {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }),
-  });
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
   const seen = verifyFrom ? await mailboxLines(verifyFrom) : 0;
   if (!response.ok && (admission.code || admission.setupKey)) response = await fetch(new URL("/_konae/owner/signup", url), {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, ...admission }),
@@ -349,9 +347,7 @@ export async function browserLogin(url: string, scopes: string[], options: { ope
   const answered = new Promise<string>((resolve, reject) => { settle = { resolve, reject }; });
   const page = (status: number, text: string) => new Response(`<!doctype html><meta charset=utf-8><title>konae login</title><p>${text}</p>`, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   const listener = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch(request) {
-      const callback = new URL(request.url);
+    hostname: "127.0.0.1", port: 0, fetch(request) { const callback = new URL(request.url);
       if (callback.pathname !== "/callback") return page(404, "Nothing here.");
       if (callback.searchParams.get("state") !== state) return page(400, "This sign-in does not belong to the konae login waiting in the terminal. Start the sign-in from the address that login printed.");
       const iss = callback.searchParams.get("iss");
@@ -364,8 +360,7 @@ export async function browserLogin(url: string, scopes: string[], options: { ope
       }
       settle.resolve(code);
       return page(200, "Signed in. Close this tab and go back to the terminal.");
-    },
-  });
+    } });
   const redirectUri = `http://127.0.0.1:${listener.port}/callback`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -450,9 +445,7 @@ export function configOf(settings: AppSettings, url?: string): Config {
 
 export async function buildLocal(root: string, options: LocalBuildOptions = {}) {
   return executeLocalBuild(root, options, {
-    resources: folderResources,
-    typeScriptLibs: embeddedResources?.typeScriptLibs,
-  });
+    resources: folderResources, typeScriptLibs: embeddedResources?.typeScriptLibs });
 }
 
 async function productionRequirements(root: string, confirmation?: string | null) {
@@ -507,8 +500,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
     onCancelFailed: (error: unknown) => warn(`Could not release the upload: ${errorMessage(error)}`),
     onPlan: (plan: ReleasePlan) => {
       if (plan.firstRelease && plan.url) warn(firstReleaseAddress(plan.url, project.id));
-    },
-  };
+    } };
   if (planOnly) {
     const report = {
       target: { projectId: project.id, projectName: project.name, installation },
@@ -531,17 +523,13 @@ export async function publishLocal(root: string, config: Config, token: string, 
       sourceRevision: { observed: observedSourcesRevision ?? null, planned: plan.expectedSourcesRevision },
       plan,
       expiresAt: new Date(plan.expiresAt).toISOString(),
-      productionRequirements: await productionRequirements(root, plan.schema?.confirmation),
-    };
+      productionRequirements: await productionRequirements(root, plan.schema?.confirmation) };
   }
   const stateDir = path.join(root, ".konae");
   const published = await publishProject<{ id: string; url: string }>(client, {
-    ...request, confirm,
-    async onApplying(plan) {
-      await mkdir(stateDir, { recursive: true });
+...request, confirm, async onApplying(plan) { await mkdir(stateDir, { recursive: true });
       await writeFile(path.join(stateDir, "release-plan.json"), JSON.stringify(plan, null, 2), { mode: 0o600 });
-    },
-  });
+    } });
   const { plan } = published;
   const observed = published.sourcesRevision === null
     ? await readRelease<{ id: string; url: string }>(client, plan)
@@ -553,8 +541,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
     await mkdir(stateDir, { recursive: true });
     const marker = {
       ...sourceRevisionScope(installation, project.id), sourcesRevision, ...fingerprint,
-      settingsDigest: publishedSettingsDigest,
-    };
+      settingsDigest: publishedSettingsDigest };
     await writeFile(path.join(stateDir, "source-revision.json"), JSON.stringify(marker, null, 2), { mode: 0o600 });
     await writeFile(path.join(stateDir, "published.json"), JSON.stringify(receipt, null, 2));
   } catch (error) {
@@ -671,9 +658,7 @@ async function folderFiles(root: string, settings: AppSettings) {
   }
   return generatedFiles({
     settings, actionsSource: await read("actions.json") || '{"version":1,"actions":{}}', schemaSource: await read("schema.sql"), functionsSource: await read("functions.json") || undefined,
-    hasFunctions,
-    ...await folderResources(),
-  });
+    hasFunctions,...await folderResources() });
 }
 
 const folderResources = async () => embeddedResources ?? readFolderAssets((file) => readFile(path.join(toolRoot!, file), "utf8"));
@@ -721,9 +706,7 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
   const exportSettings = { ...settings, directories, sourceEncodings: source.encodings };
   const inventory = exportProjectInventory([
     { path: SETTINGS_FILE, contents: `${JSON.stringify(exportSettings, null, 2)}\n` },
-    ...folderFileEntries(source),
-    ...artifacts,
-  ], await folderResources());
+...folderFileEntries(source),...artifacts], await folderResources());
   await writeEntries(output, inventory.entries);
   await createSourceDirectories(output, directories);
   return { output, data: false };
@@ -860,8 +843,7 @@ export async function localKernel(root: string, settings: AppSettings, options: 
     ...(process.env.KONAE_FILE_MAX_BYTES ? { KONAE_FILE_MAX_BYTES: process.env.KONAE_FILE_MAX_BYTES } : {}),
 
     ...(process.env.KONAE_SCHEDULE_MIN_SECONDS ? { KONAE_SCHEDULE_MIN_SECONDS: process.env.KONAE_SCHEDULE_MIN_SECONDS } : {}),
-    ...(options.confirmSchema ? { KONAE_CONFIRM_SCHEMA: options.confirmSchema } : {}),
-  };
+...(options.confirmSchema ? { KONAE_CONFIRM_SCHEMA: options.confirmSchema } : {}) };
   const run = async (args: string[], input?: string) => {
     const mutatesTestState = args[0] === "test" && ["reply", "schedule", "intake"].includes(args[1]);
     const release = mutatesTestState ? await acquireLocalControlLock(root) : undefined;
@@ -1037,8 +1019,7 @@ export async function resetData(root: string, kernel: Pick<LocalKernel, "run" | 
 }
 
 const localQueueDatabases = ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"].flatMap((name) =>
-  ["", "-wal", "-shm", "-journal"].map((suffix) => name + suffix)
-);
+  ["", "-wal", "-shm", "-journal"].map((suffix) => name + suffix));
 const IMPORTED_MARKER = ".konae/pull-imported.json";
 const localResetMarkers = [IMPORTED_MARKER, ".konae/local-state.json"];
 
@@ -1143,9 +1124,7 @@ function cliFlags(args: readonly string[]) {
       const value = args[i + 1];
       if (value === undefined || value.startsWith("--")) throw Error(`--${name} needs a value.`);
       return value;
-    },
-    positional: (flags: readonly string[]) => positionalIn(args, flags),
-  };
+    }, positional: (flags: readonly string[]) => positionalIn(args, flags) };
 }
 
 export function toolArguments(text?: string, piped?: { key: string; value: string }): Record<string, unknown> {
@@ -1384,8 +1363,7 @@ export async function main() {
       if (!information?.isFile()) throw Error(`File intake source ${staged} is not a regular file.`);
       result = JSON.parse(await kernel.run([
         "test", "intake", rest[0], "--path", relativePath, "--file", staged,
-        ...(deliveryKey ? ["--delivery-key", deliveryKey] : []),
-      ]));
+...(deliveryKey ? ["--delivery-key", deliveryKey] : [])]));
     }
     else if (action === "reply" && rest.length === 1) {
       const file = option("file");

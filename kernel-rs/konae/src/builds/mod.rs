@@ -29,10 +29,7 @@ pub(crate) fn open(root: &Path) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "foreign_keys", true)?;
     let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    ensure!(
-        (0..=1).contains(&version),
-        "Unsupported build store version {version}."
-    );
+    ensure!((0..=1).contains(&version), "Unsupported build store version {version}.");
     if version == 0 {
         db.pragma_update(None, "journal_mode", "WAL")?;
         initialize(&db)?;
@@ -72,10 +69,7 @@ pub(crate) fn record_profile(db: &Connection, profile: &Value) -> Result<()> {
 }
 
 pub(crate) fn clear_profile(db: &Connection) -> Result<()> {
-    db.execute(
-        "UPDATE build_worker_profile SET observed=0 WHERE singleton=1",
-        [],
-    )?;
+    db.execute("UPDATE build_worker_profile SET observed=0 WHERE singleton=1", [])?;
     Ok(())
 }
 
@@ -85,14 +79,9 @@ fn profile(state: &Konae, require_live: bool) -> Result<Value> {
             "SELECT profile,observed FROM build_worker_profile WHERE singleton=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .context("Build worker unavailable.")?;
+).optional()?.context("Build worker unavailable.")?;
     let now = now_ms();
-    ensure!(
-        !require_live || (observed <= now && now - observed < 30_000),
-        "Build worker unavailable."
-    );
+    ensure!(!require_live || (observed <= now && now - observed < 30_000), "Build worker unavailable.");
     Ok(serde_json::from_str(&serialized)?)
 }
 
@@ -125,8 +114,7 @@ pub(crate) fn check_current_profile(
     let profile = job_profile(&profile(state, false)?, &json!({"kind":"build"}));
     ensure!(
         build_identity::input_digest(candidate_digest, project, &profile)? == input_digest,
-        "Build policy changed. Build and review the current candidate."
-    );
+        "Build policy changed. Build and review the current candidate.");
     Ok(())
 }
 
@@ -136,9 +124,7 @@ pub(crate) async fn modules(state: &Konae, project: &str) -> Result<Value> {
         return Ok(json!({}));
     };
     let description = kernel::modules::read(state, &deployment);
-    let modules = description["modules"]
-        .as_object()
-        .context("Module state is unavailable.")?;
+    let modules = description["modules"].as_object().context("Module state is unavailable.")?;
     Ok(Value::Object(
         modules
             .iter()

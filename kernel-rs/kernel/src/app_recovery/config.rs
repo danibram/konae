@@ -40,14 +40,9 @@ impl Config {
 
         let required = |name: &str| {
             get(name)
-                .filter(|value| !value.trim().is_empty())
-                .with_context(|| format!("{name} is required for app durability."))
-        };
+.filter(|value| !value.trim().is_empty()).with_context(|| format!("{name} is required for app durability.")) };
         let app_id = required(APP_ID)?;
-        ensure!(
-            crate::runtime::valid_app_id(&app_id),
-            "{APP_ID} is not a valid app ID."
-        );
+        ensure!(crate::runtime::valid_app_id(&app_id), "{APP_ID} is not a valid app ID.");
         let secret = required(SECRET)?;
         ensure!(secret.len() >= 32, "{SECRET} must be at least 32 bytes.");
         let s3 = S3Settings::durability(get, S3_PREFIX, "app durability")?;
@@ -70,15 +65,9 @@ pub(crate) fn enrolled_app(data_root: &Path) -> Result<Option<String>> {
 }
 
 pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
-    ensure!(
-        crate::runtime::valid_app_id(app_id),
-        "The S3 app ID is invalid."
-    );
+    ensure!(crate::runtime::valid_app_id(app_id), "The S3 app ID is invalid.");
     if let Some(enrolled) = enrolled_app(data_root)? {
-        ensure!(
-            enrolled == app_id,
-            "This volume is already enrolled for app {enrolled}."
-        );
+        ensure!(enrolled == app_id, "This volume is already enrolled for app {enrolled}.");
         return Ok(());
     }
     let mut marker = fs::File::create_new(data_root.join(ENROLLMENT))?;
@@ -87,7 +76,6 @@ pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
     fs::File::open(data_root)?.sync_all()?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -82,19 +82,12 @@ impl PackedHeader {
                     name: attachment.name.clone(),
                     content_type: attachment.content_type.clone(),
                     size: attachment.size,
-                })
-                .collect(),
-        };
+                }).collect(), };
         let json = serde_json::to_vec(&manifest)?;
         let size = attachments
-            .iter()
-            .try_fold(4 + json.len() as u64, |total, attachment| {
-                total.checked_add(attachment.size)
-            });
+.iter().try_fold(4 + json.len() as u64, |total, attachment| { total.checked_add(attachment.size) });
         if json.len() as u64 > MAX_METADATA
-            || size.is_none_or(|size| size > event_byte_limit(limits))
-        {
-            return Err(EventTooLarge.into());
+            || size.is_none_or(|size| size > event_byte_limit(limits)) { return Err(EventTooLarge.into());
         }
         Ok(Self(json))
     }
@@ -113,8 +106,7 @@ impl PackedHeader {
             let mut file = tokio::fs::File::open(path).await?.take(attachment.size + 1);
             ensure!(
                 tokio::io::copy(&mut file, &mut output).await? == attachment.size,
-                "Email attachment size changed."
-            );
+                "Email attachment size changed.");
         }
         output.flush().await?;
         Ok(path)
@@ -134,34 +126,22 @@ impl EmailIndex {
         expected_digest: [u8; 32],
     ) -> Result<Self> {
         let size = blob.length;
-        ensure!(
-            (4..=MAX_EVENT_BYTES).contains(&size),
-            "Invalid email event size."
-        );
+        ensure!((4..=MAX_EVENT_BYTES).contains(&size), "Invalid email event size.");
         let mut bytes = Vec::with_capacity(size as usize);
         blob.reader.take(size + 1).read_to_end(&mut bytes).await?;
         ensure!(
             bytes.len() as u64 == size && Sha256::digest(&bytes)[..] == expected_digest,
-            "The email event differs from the accepted bytes."
-        );
+            "The email event differs from the accepted bytes.");
         let length = u32::from_be_bytes(bytes[..4].try_into()?) as usize;
         let start = 4 + length;
         ensure!(
             length > 0 && length as u64 <= MAX_METADATA && start <= bytes.len(),
-            "Invalid email event metadata size."
-        );
+            "Invalid email event metadata size.");
         let manifest: Manifest = serde_json::from_slice(&bytes[4..start])?;
         ensure!(manifest.version == 1, "Unsupported email event version.");
         let end = manifest
-            .attachments
-            .iter()
-            .try_fold(start as u64, |position, attachment| {
-                position.checked_add(attachment.size)
-            });
-        ensure!(
-            end == Some(size),
-            "Email attachment lengths differ from the accepted event size."
-        );
+.attachments.iter().try_fold(start as u64, |position, attachment| { position.checked_add(attachment.size) });
+        ensure!(end == Some(size), "Email attachment lengths differ from the accepted event size.");
         Ok(Self {
             manifest,
             version: version.to_owned(),
@@ -179,11 +159,8 @@ impl EmailIndex {
                 serde_json::json!({
                     "id": self.id(index), "name": attachment.name,
                     "contentType": attachment.content_type, "size": attachment.size,
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut email =
-            serde_json::to_value(&self.manifest.metadata).expect("email metadata serializes");
+                }) }).collect::<Vec<_>>();
+        let mut email = serde_json::to_value(&self.manifest.metadata).expect("email metadata serializes");
         email["id"] = serde_json::json!(self.version);
         email["from"] = serde_json::json!(self.manifest.from);
         email["to"] = serde_json::json!([self.manifest.to]);

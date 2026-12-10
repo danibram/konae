@@ -17,11 +17,9 @@ export async function folderBuildCandidate(root: string, source: SourceTree, set
     manifest, updatedAt: 0,
     ...(settings ? { initialSettings: {
       signupPolicy: settings.signupPolicy, signInMethods: settings.signInMethods, contactEmail: settings.contactEmail,
-    } } : {}),
-  }, { ownerId: "local", baseRevision: 0, modules: settings?.modules ?? {} });
+    } } : {}) }, { ownerId: "local", baseRevision: 0, modules: settings?.modules ?? {} });
   return { frozen, directories, manifest, candidateDigest: settingsDigest({
-    candidateDigest: frozen.candidateDigest, kernel: settings?.kernel,
-  }) };
+    candidateDigest: frozen.candidateDigest, kernel: settings?.kernel }) };
 }
 
 export const releasedBuildIdentity = (released: NonNullable<AppSettings["released"]>) => settingsDigest(released);

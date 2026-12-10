@@ -13,8 +13,7 @@ import {
 export { actionContractSchema };
 export type {
   ActionContract, ContractAction, ContractBinding, ContractCall, ContractCaller, ContractColumn, ContractError,
-  ContractHttp, ContractInput, ContractLimits, ContractOutput,
-} from "./action-contract-schema";
+  ContractHttp, ContractInput, ContractLimits, ContractOutput } from "./action-contract-schema";
 export const ACTION_CONTRACT_FILE = "action-contract.json";
 export const ACTION_CONTRACT_MARKDOWN = "action-contract.md";
 export const ACTION_CONTRACT_SCHEMA_FILE = "action-contract.schema.json";
@@ -26,8 +25,7 @@ export type ContractWarning = { action: string; message: string };
 
 const RATE = [
   { caller: "visitor, per client address and Deployment", calls: 30, seconds: 10 },
-  { caller: "signed-in person or API key, each", calls: 120, seconds: 10 },
-];
+  { caller: "signed-in person or API key, each", calls: 120, seconds: 10 }];
 const MAX_ROWS = 1000;
 const MAX_RESULT_BYTES = 2 * 1024 * 1024;
 const STATEMENT_SECONDS = 2;
@@ -48,16 +46,14 @@ function contractSignature(signature: RouteSignature): ContractSignature {
       scheme: "hmac-body", ...base, headers: [signature.header],
       format: `${signature.prefix ?? ""}<${encoding} HMAC-${algorithm.toUpperCase()}, keyed with the secret, of the raw body>`,
       windowSeconds: null, replay: `each MAC is accepted once in 72 hours; ${FAILED_DELIVERY}`,
-      algorithm, encoding, ...(signature.prefix === undefined ? {} : { prefix: signature.prefix }),
-    };
+      algorithm, encoding,...(signature.prefix === undefined ? {} : { prefix: signature.prefix }) };
   }
   if (signature.scheme === "timestamped") {
     return {
       scheme: "timestamped", ...base, headers: [signature.header],
       format: `${signature.prefix}<unix seconds>,${signature.tag}<hex HMAC-SHA256, keyed with the secret, of <t>.<raw body>>`,
       windowSeconds: signature.window ?? SIGNATURE_WINDOW, replay: `each MAC is accepted once while its t is in the window; ${FAILED_DELIVERY}`,
-      prefix: signature.prefix, tag: signature.tag,
-    };
+      prefix: signature.prefix, tag: signature.tag };
   }
   if (signature.scheme === "svix") {
     return {
@@ -118,8 +114,7 @@ export function contractFromProgram(program: ServerActionProgram, schemaSource: 
       "Nullability follows NOT NULL and INTEGER PRIMARY KEY in schema.sql. A column read through the right side of a LEFT JOIN is nullable.",
       "A SQLite error, such as a UNIQUE constraint, is returned with SQLite's own text.",
       "On a private Deployment every runtime call needs a session, including anonymous actions. An HTTP route answers the callers it takes: without a callers list, a signed route takes the signature or an API key, and an unsigned one anyone on a public Deployment and an API key or a session on a private one. An action whose route does not answer anyone answers only there.",
-    ],
-  };
+    ] };
   return { contract, warnings };
 }
 
@@ -137,8 +132,7 @@ function contractCall(call: CallDeclaration): ContractCall {
     method: call.method, url: call.url, body: { ...call.body },
     ...(auth ? { auth } : {}),
     ...(call.then ? { then: { action: call.then.action, inputs: { ...call.then.inputs } } } : {}),
-    answer: CALL_ANSWER,
-  };
+    answer: CALL_ANSWER };
 }
 
 function contractAction(action: ServerActionDefinition, tables: SchemaTables, callOf: string | null = null): ContractAction {
@@ -153,9 +147,7 @@ function contractAction(action: ServerActionDefinition, tables: SchemaTables, ca
         key: binding.key,
         type: binding.type,
         required: !nullable,
-        nullable,
-        ...(binding.type === "string" ? { maxLength: binding.maxLength ?? 10_000 } : {}),
-      });
+        nullable,...(binding.type === "string" ? { maxLength: binding.maxLength ?? 10_000 } : {}) });
     }
     return { source: "input", key: binding.key };
   });
@@ -195,10 +187,7 @@ function contractAction(action: ServerActionDefinition, tables: SchemaTables, ca
     runtime: { ...RUNTIME, callers: http?.onlyDoor === "always" || onlyDoor ? [] : runtimeCallers(access, Boolean(http)) },
     ...(http ? { http } : {}),
     errors: onlyDoor ? [onlyDoor] : actionErrors(action, inputs, actorBound),
-    limits: actionLimits(action),
-    statement: action.statement,
-    bindings,
-  };
+    limits: actionLimits(action), statement: action.statement, bindings };
 }
 
 function runtimeCallers(access: ContractAction["access"], routed: boolean): ContractCaller[] {
@@ -206,8 +195,7 @@ function runtimeCallers(access: ContractAction["access"], routed: boolean): Cont
   const session = "the app session, as a cookie from the app's own origin or Authorization: Bearer <session token>";
   const person: ContractCaller = { kind: "person", proof: routed ? `${session}; a public Deployment only, since on a private one the action answers only on its route` : session, actor: "user id" };
   return access === "anonymous"
-    ? [{ kind: "visitor", proof: "none; a public Deployment only", actor: "none" }, person]
-    : [person];
+    ? [{ kind: "visitor", proof: "none; a public Deployment only", actor: "none" }, person] : [person];
 }
 
 function contractHttp(http: HttpBinding, kind: "query" | "mutation" | "signal" | "call"): ContractHttp {
@@ -228,8 +216,7 @@ function contractHttp(http: HttpBinding, kind: "query" | "mutation" | "signal" |
     ...(http.fields ? { fields: { ...http.fields } } : {}),
     callers,
     ...(declared ? { declaredCallers: [...declared] } : {}),
-    onlyDoor: http.signature || declared ? "always" : "on a private Deployment",
-  };
+    onlyDoor: http.signature || declared ? "always" : "on a private Deployment" };
 }
 
 
@@ -247,10 +234,7 @@ function fromSdk(message: string, via: ContractError["via"], values: Record<stri
   const fill = (text: string) => text.replace(/<(key|name)>/g, (whole, slot: string) => values[slot] ?? whole);
   return {
     message: fill(error.message),
-    when: error.when,
-    via,
-    ...(via !== "runtime" && error.status !== undefined ? { status: error.status } : {}),
-  };
+    when: error.when, via,...(via !== "runtime" && error.status !== undefined ? { status: error.status } : {}) };
 }
 
 function actionErrors(action: ServerActionDefinition, inputs: ContractInput[], actorBound: boolean): ContractError[] {
@@ -325,9 +309,7 @@ function actionLimits(action: ServerActionDefinition): ContractLimits {
     maxRows: MAX_ROWS,
     maxResultBytes: MAX_RESULT_BYTES,
     statementSeconds: STATEMENT_SECONDS,
-    rate: RATE,
-    ...(action.http?.method === "POST" ? { maxRequestBytes: MAX_ROUTE_BODY } : {}),
-  };
+    rate: RATE,...(action.http?.method === "POST" ? { maxRequestBytes: MAX_ROUTE_BODY } : {}) };
 }
 
 function literalLimit(next?: SqlToken, after?: SqlToken): number | null {
@@ -518,8 +500,7 @@ function fromColumn(name: string, column: SchemaColumn, source: Source): Contrac
     name,
     type: column.type,
     nullable: column.nullable || source.nullable,
-    ...(source.table ? { from: { table: source.table, column: column.name } } : {}),
-  };
+...(source.table ? { from: { table: source.table, column: column.name } } : {}) };
 }
 
 function columnReference(tokens: SqlToken[]): { qualifier?: string; column: string } | null {
@@ -790,8 +771,7 @@ export function programFromContract(contract: ActionContract): ServerActionProgr
         key: input.key,
         type: input.type,
         ...(input.maxLength !== undefined ? { maxLength: input.maxLength } : {}),
-        ...(input.nullable ? { nullable: true } : {}),
-      };
+...(input.nullable ? { nullable: true } : {}) };
     }) as ServerActionDefinition["bindings"];
     actions[action.name] = {
       name: action.name,
@@ -811,10 +791,7 @@ export function programFromContract(contract: ActionContract): ServerActionProgr
           path: action.http.path,
           ...(action.http.signature ? { signature: routeSignature(action.http.signature) } : {}),
           ...(action.http.declaredCallers ? { callers: [...action.http.declaredCallers] } : {}),
-          ...(action.http.fields ? { fields: { ...action.http.fields } } : {}),
-        },
-      } : {}),
-    };
+...(action.http.fields ? { fields: {...action.http.fields } } : {}) } } : {}) };
   }
   return { version: 1, actions };
 }

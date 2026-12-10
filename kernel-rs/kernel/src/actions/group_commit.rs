@@ -99,10 +99,7 @@ pub(super) async fn submit(
                     state: state.clone(),
                     app: app.clone(),
                     registered: true,
-                })
-            }
-            Entry::Occupied(mut entry) => {
-                let queue = entry.get_mut();
+                }) } Entry::Occupied(mut entry) => { let queue = entry.get_mut();
                 if queue.len() == MAX_QUEUED {
                     queue.retain(|job| !job.cancelled());
                     if queue.len() == MAX_QUEUED {
@@ -110,10 +107,7 @@ pub(super) async fn submit(
                     }
                 }
                 queue.push_back(job);
-                None
-            }
-        }
-    };
+                None } } };
     if let Some(writer) = writer {
         tokio::spawn(writer.serve());
     }
@@ -168,10 +162,7 @@ impl Writer {
             let state = self.state.clone();
             let app = self.app.clone();
             if tokio::task::spawn_blocking(move || batch.publish(state, &app))
-                .await
-                .is_err()
-            {
-                return;
+.await.is_err() { return;
             }
         }
     }
@@ -230,10 +221,7 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
     let jobs = &mut batch.jobs;
     let runtime = Handle::current();
     state.app_recovery.ensure_available(app)?;
-    let database = state
-        .app_recovery
-        .database(app)
-        .context("The app has no S3 writer.")?;
+    let database = state.app_recovery.database(app).context("The app has no S3 writer.")?;
     let mut connection = None;
     let mut frames = Vec::with_capacity(jobs.len());
     let mut outcomes = Vec::with_capacity(jobs.len());
@@ -264,22 +252,14 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
             Outcome::Cancelled
         } else {
             let (connection, _) = connection.as_mut().expect("group connection is open");
-            Outcome::Sql(connection.transaction(
-                &mut frames,
-                &job.action,
-                std::mem::take(&mut job.params),
-            )?)
-        };
+            Outcome::Sql(connection.transaction(&mut frames, &job.action, std::mem::take(&mut job.params))?) };
         drop(permit);
         outcomes.push(outcome);
     }
 
     if let Some((connection, external)) = connection {
         let confirmation = if frames.is_empty() {
-            Ok(())
-        } else {
-            runtime.block_on(external.confirm_commits(frames)).map(|_| ())
-        };
+            Ok(()) } else { runtime.block_on(external.confirm_commits(frames)).map(|_| ()) };
         drop(connection);
         confirmation?;
         runtime.block_on(database.verify_reader())?;
@@ -319,10 +299,7 @@ impl BatchConnection {
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         connection.pragma_update(None, "wal_autocheckpoint", 0)?;
         let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        ensure!(
-            mode.eq_ignore_ascii_case("wal"),
-            "The app database is outside WAL mode."
-        );
+        ensure!(mode.eq_ignore_ascii_case("wal"), "The app database is outside WAL mode.");
         crate::app_data::restrict_app_database(&connection, Default::default())?;
 
         let capture = Rc::new(WalCapture::default());
@@ -352,24 +329,14 @@ impl BatchConnection {
             let tx = connection.transaction()?;
             let ran = super::run_mutation_on_connection(&tx, action, params)?;
             tx.commit()?;
-            Ok(ran)
-        })();
+            Ok(ran) })();
 
-        ensure!(
-            connection.is_autocommit(),
-            "The action left a transaction open."
-        );
-        ensure!(
-            !self.capture.invalid.get(),
-            "The action emitted an invalid WAL boundary."
-        );
+        ensure!(connection.is_autocommit(), "The action left a transaction open.");
+        ensure!(!self.capture.invalid.get(), "The action emitted an invalid WAL boundary.");
         let frame = self.capture.frame.replace(0);
         if frame != 0 {
             ensure!(result.is_ok(), "A failed action emitted a WAL boundary.");
-            ensure!(
-                frames.last().is_none_or(|last| *last < frame),
-                "WAL boundaries did not increase."
-            );
+            ensure!(frames.last().is_none_or(|last| *last < frame), "WAL boundaries did not increase.");
             frames.push(frame);
         }
         Ok(result)

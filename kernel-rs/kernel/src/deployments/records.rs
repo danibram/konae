@@ -27,8 +27,7 @@ pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &
         let publication = references.map(|references| {
             super::publication::Publication::prepare(
                 &state.data_root, id, Some(references.draft), references.released, None, Value::Null,
-            )
-        }).transpose()?;
+) }).transpose()?;
         if protected {
             state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
         }
@@ -38,8 +37,7 @@ pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &
                 return Err(failure);
             }
         }
-        Ok(())
-    }.await;
+        Ok(()) }.await;
     if result.is_err() { previous.put_back().await; }
     result
 }
@@ -178,8 +176,7 @@ pub(crate) async fn load_deployments_after_recovery(
             let installed = if recovered.is_none() {
                 Some(serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Deployment record.", record.display()))?)
             } else {
-                None
-            };
+                None };
             drop(bytes);
             if let Err(error) = crate::folder::decide_app_modules(root, &id, crate::folder::ModuleSource::Installed).await {
                 eprintln!("konae: skipping apps/{id}: {error:#}");

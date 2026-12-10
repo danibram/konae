@@ -24,8 +24,7 @@ fn confirmed_package_plan(
              WHERE i.package_id=?1 AND i.project=?2 AND p.owner=?3 AND p.receipt IS NOT NULL",
             params![package_id, project, owner.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
+).optional()?;
     replay.map(|(plan, receipt)| Ok(json!({
         "planId": plan,
         "projectId": project,
@@ -54,15 +53,9 @@ async fn release_upload_ids(
 ) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     if let Ok(upload) = transfers::transfer(state, principal, &json!({"transferId": release_id})) {
-        let payload: Value =
-            serde_json::from_slice(&release_bytes(state, &upload, release_id).await?)?;
+        let payload: Value = serde_json::from_slice(&release_bytes(state, &upload, release_id).await?)?;
         if let Some(components) = payload["initialPackage"]["components"].as_object() {
-            ids.extend(
-                components
-                    .values()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned),
-            );
+            ids.extend(components.values().filter_map(Value::as_str).map(str::to_owned));
         }
     }
     if let Some(sources) = sources_id {
@@ -84,8 +77,7 @@ async fn cleanup_release_uploads(
             "SELECT transfer,sources,cleanup_uploads FROM plans WHERE id=?1 AND owner=?2",
             params![plan_id, owner.id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?
-    };
+)? };
 
     if release_id.is_empty() { return Ok(()); }
     let mut ids: Vec<String> = serde_json::from_str(&recorded_ids)?;
@@ -101,8 +93,7 @@ async fn cleanup_release_uploads(
                 "transfer_cancel",
                 &json!({"transferId":transfer_id}),
                 false,
-            )
-            .await?;
+).await?;
         }
     }
     Ok(())
@@ -152,43 +143,30 @@ async fn release_input(
     artifact_id: Option<&str>,
 ) -> Result<DeployInput> {
     let upload = transfers::transfer(state, principal, &json!({"transferId": transfer_id}))?;
-    anyhow::ensure!(
-        upload["complete"] == true && upload["direction"] == "upload",
-        "Upload is not complete."
-    );
-    let mut payload: Value =
-        serde_json::from_slice(&release_bytes(state, &upload, transfer_id).await?)?;
+    anyhow::ensure!(upload["complete"] == true && upload["direction"] == "upload", "Upload is not complete.");
+    let mut payload: Value = serde_json::from_slice(&release_bytes(state, &upload, transfer_id).await?)?;
     if let Some(artifact_id) = artifact_id {
         anyhow::ensure!(
             payload.get("artifact").is_none(),
-            "Send artifact in the release JSON or artifactTransferId, not both."
-        );
+            "Send artifact in the release JSON or artifactTransferId, not both.");
         let project_id = payload["project"]["id"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Release has no project ID."))?;
+.as_str().ok_or_else(|| anyhow::anyhow!("Release has no project ID."))?;
         let bytes = sources::read_project_upload(
             state, principal, artifact_id, project_id, "Completed artifact upload for this project required.",
         ).await?;
         payload["artifact"] = serde_json::from_slice(&bytes)?;
     }
     let mut input: DeployInput = kernel::functions::parse_deploy_input(payload)?;
-    anyhow::ensure!(
-        upload["projectId"] == input.project.id,
-        "Artifact belongs to another project."
-    );
+    anyhow::ensure!(upload["projectId"] == input.project.id, "Artifact belongs to another project.");
     if let Some(sources_id) = sources_id {
         anyhow::ensure!(
             input.project.files.is_empty() && input.project.encodings.is_empty(),
-            "Send the files of app/ in sourcesTransferId or in project.files, not in both."
-        );
+            "Send the files of app/ in sourcesTransferId or in project.files, not in both.");
         let bytes = sources::read_project_upload(
             state, principal, sources_id, &input.project.id, "Completed upload of the sources for this project required.",
         ).await?;
         let sources: ReleaseSources = serde_json::from_slice(&bytes).map_err(|error_value| {
-            anyhow::anyhow!(
-                "The sources upload must be the JSON {{ files, encodings }}: {error_value}"
-            )
-        })?;
+            anyhow::anyhow!("The sources upload must be the JSON {{ files, encodings }}: {error_value}") })?;
         input.project.files = sources.files;
         input.project.encodings = sources.encodings;
         input.project.directories = sources.directories;
@@ -202,19 +180,11 @@ pub(crate) async fn export(
     principal: &str,
     a: &Value,
 ) -> Result<Value> {
-    let deployment = mcp::owned_deployment(
-        state,
-        owner,
-        a["projectId"].as_str().unwrap(),
-        "export_data",
-    )
-    .await?;
+    let deployment = mcp::owned_deployment(state, owner, a["projectId"].as_str().unwrap(), "export_data").await?;
     crate::package::export(state, deployment, principal, |deployment| {
-        let (_, published) =
-            mcp::owned_project(state, owner, &deployment.project_id, "export_data")?;
+        let (_, published) = mcp::owned_project(state, owner, &deployment.project_id, "export_data")?;
         let sources = super::catalog::sources_revision(&store(state)?, &deployment.project_id)
-            .optional()?
-            .filter(|saves: &u64| *saves > 0);
+.optional()?.filter(|saves: &u64| *saves > 0);
         Ok(crate::package::Revisions { published, sources })
     })
     .await
@@ -303,8 +273,7 @@ pub(crate) async fn reviewed_input(
     candidate_digest: &str, artifact_digest: &str,
 ) -> Result<(DeployInput, u64)> {
     let scope = ["read", "write", "publish"].into_iter()
-        .find(|scope| owner.scopes.iter().any(|grant| grant == scope))
-        .context("Permission denied for build review.")?;
+.find(|scope| owner.scopes.iter().any(|grant| grant == scope)).context("Permission denied for build review.")?;
     mcp::owned_project(state, owner, project, scope)?;
     let reviewed = checked_build(state, owner, project, build_ref, candidate_digest, artifact_digest).await?;
     Ok((reviewed.input, reviewed.expires_at))
@@ -327,8 +296,7 @@ pub(crate) async fn plan(
             "A reviewed release needs buildRef.");
         let id = transfer.context("A release needs a buildRef or completed transferId.")?;
         transfers::transfer(state, principal, &json!({"transferId":id}))?["projectId"]
-            .as_str().context("Release upload needs a project.")?.to_owned()
-    };
+.as_str().context("Release upload needs a project.")?.to_owned() };
     mcp::owned_project(state, owner, &project, "publish")?;
     let _guard = kernel::AppLock::Project.acquire(state, &project, true).await;
     let (_, revision) = mcp::owned_project(state, owner, &project, "publish")?;
@@ -344,8 +312,7 @@ pub(crate) async fn plan(
             a["reviewedArtifactDigest"].as_str().context("A reviewed release needs reviewedArtifactDigest.")?,
         ).await?;
         let sha = json!(build.review.artifact_digest);
-        (build.input, Some(build.review), build.expires_at.min(now_ms() + 900_000), sha)
-    };
+        (build.input, Some(build.review), build.expires_at.min(now_ms() + 900_000), sha) };
     let package_id = input.initial_package.as_ref().map(|package| package.manifest.package_id.as_str());
     if let Some(package_id) = package_id
         && let Some(replay) = confirmed_package_plan(state, owner, &input.project.id, package_id)?
@@ -353,8 +320,7 @@ pub(crate) async fn plan(
         return Ok(replay);
     }
     let source_revision = super::catalog::sources_revision(&store(state)?, &input.project.id)?;
-    let has_deployment =
-        find_project_deployment(&*state.deployments.read().await, &input.project.id).is_some();
+    let has_deployment = find_project_deployment(&*state.deployments.read().await, &input.project.id).is_some();
     let observed = a["observedSourcesRevision"].as_u64();
     if (managed || has_deployment || source_revision > 0) && observed != Some(source_revision) {
         return Err(source_revision_refusal(observed.unwrap_or(0)));
@@ -368,14 +334,8 @@ pub(crate) async fn plan(
     let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
     let (hostname, first_release) = match existing {
         Some(deployment) => (Some(deployment.hostname), false),
-        None => (
-            crate::hostname::planned(state, &input.project.slug, &input.project.id).await,
-            true,
-        ),
-    };
-    let url = hostname
-        .as_deref()
-        .map(|hostname| deployment_url(&state.public_origin, hostname));
+        None => (crate::hostname::planned(state, &input.project.slug, &input.project.id).await, true), };
+    let url = hostname.as_deref().map(|hostname| deployment_url(&state.public_origin, hostname));
     let id = Uuid::new_v4().to_string();
     anyhow::ensure!(expires > now_ms(), "Build reference expired.");
     let cleanup_uploads = match transfer {
@@ -466,8 +426,7 @@ async fn apply_plan(
     let _guard = kernel::AppLock::Project.acquire(state, &plan.project, true).await;
     let (mut metadata, revision) = mcp::owned_project(state, owner, &plan.project, "publish")?;
     let receipt: Option<String> =
-        store(state)?
-            .query_row("SELECT receipt FROM plans WHERE id=?1", [id], |r| r.get(0))?;
+        store(state)?.query_row("SELECT receipt FROM plans WHERE id=?1", [id], |r| r.get(0))?;
     let review: Option<Review> = plan.review_json.as_deref().map(serde_json::from_str).transpose()?;
     if let Some(receipt) = receipt {
         let mut receipt = serde_json::from_str(&receipt)?;
@@ -479,10 +438,7 @@ async fn apply_plan(
     }
     anyhow::ensure!(plan.managed_policy == crate::builds::managed(), "Publication policy changed. Create a new release plan.");
     anyhow::ensure!(plan.expires > now_ms(), "Release plan expired.");
-    anyhow::ensure!(
-        revision == plan.revision,
-        "Project revision changed. Create a new release plan."
-    );
+    anyhow::ensure!(revision == plan.revision, "Project revision changed. Create a new release plan.");
     let source_revision = super::catalog::sources_revision(&store(state)?, &plan.project)?;
     if source_revision != plan.source_revision {
         return Err(source_revision_refusal(plan.source_revision));
@@ -495,8 +451,7 @@ async fn apply_plan(
     } else {
         let input = release_input(state, principal, &plan.transfer, plan.sources.as_deref(), None).await?;
         anyhow::ensure!(!crate::builds::managed() || publish_from_folder(&input), NEEDS_REVIEW);
-        input
-    };
+        input };
     anyhow::ensure!(input.project.id == plan.project, "Artifact belongs to another project.");
 
     prepare_publish(state, owner, confirmation, &mut input, &mut metadata).await?;
@@ -561,8 +516,7 @@ async fn import_into_catalogue(
         owner,
         a["projectId"].as_str().unwrap_or_default(),
         "publish",
-    )
-    .await?;
+).await?;
     let replace = a["replace"].as_str().unwrap_or_default();
     let (data, sources) = match replace {
         "sources" => (false, true),
@@ -570,26 +524,18 @@ async fn import_into_catalogue(
         "both" => (true, true),
         _ => anyhow::bail!(IMPORT_REPLACE),
     };
-    anyhow::ensure!(
-        data == a.get("package").is_some(),
-        "Pass package exactly when replace is data or both."
-    );
+    anyhow::ensure!(data == a.get("package").is_some(), "Pass package exactly when replace is data or both.");
     anyhow::ensure!(
         sources == a.get("transferId").is_some(),
-        "Pass transferId exactly when replace is sources or both."
-    );
+        "Pass transferId exactly when replace is sources or both.");
     anyhow::ensure!(
         !a.get("sourcesTransferId").is_some() || sources,
-        "Pass sourcesTransferId only when replace is sources or both."
-    );
+        "Pass sourcesTransferId only when replace is sources or both.");
     anyhow::ensure!(
         !a.get("artifactTransferId").is_some() || sources,
-        "Pass artifactTransferId only when replace is sources or both."
-    );
+        "Pass artifactTransferId only when replace is sources or both.");
     let package: Option<crate::package::InitialPackage> = a
-        .get("package")
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()?;
+.get("package").map(|value| serde_json::from_value(value.clone())).transpose()?;
     let confirmation = a["confirmSchema"].as_str();
     let project = deployment.project_id.clone();
     let locks = kernel::import::ProjectImport::lock(state, &deployment).await?;
@@ -600,32 +546,25 @@ async fn import_into_catalogue(
     };
     let release = match a["transferId"].as_str() {
         Some(transfer_id) => {
-            let upload =
-                transfers::transfer(state, principal, &json!({"transferId": transfer_id}))?;
+            let upload = transfers::transfer(state, principal, &json!({"transferId": transfer_id}))?;
             anyhow::ensure!(
                 upload["complete"] == true
                     && upload["direction"] == "upload"
                     && upload["projectId"] == project.as_str(),
-                "Completed upload for this project required."
-            );
+                "Completed upload for this project required.");
             let input = release_input(
                 state,
                 principal,
                 transfer_id,
                 a["sourcesTransferId"].as_str(),
                 a["artifactTransferId"].as_str(),
-            )
-            .await?;
-            anyhow::ensure!(
-                input.project.id == project,
-                "The release belongs to another project."
-            );
+).await?;
+            anyhow::ensure!(input.project.id == project, "The release belongs to another project.");
             let against = match &package {
                 Some(package) => package.database_path()?,
                 None => None,
             };
-            let change =
-                kernel::deployments::validate_import_release(state, &input, against.as_deref()).await?;
+            let change = kernel::deployments::validate_import_release(state, &input, against.as_deref()).await?;
             anyhow::ensure!(
                 input.initial_package.is_none()
                     && input.initial_signup_policy.is_none()
@@ -641,10 +580,7 @@ async fn import_into_catalogue(
                     json!({"imported": false, "replace": replace, "schema": change.to_json()}),
                 ));
             }
-            Some((input, change))
-        }
-        None => None,
-    };
+            Some((input, change)) } None => None, };
 
     if let Some((mut input, change)) = release {
         prepare_publish(state, owner, confirmation, &mut input, &mut metadata).await?;
@@ -679,14 +615,11 @@ pub(crate) async fn restore_import_after_release_failure(
     if !has_package {
         return Err(error);
     }
-    let id = backup["id"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("The import backup has no id."))?;
+    let id = backup["id"].as_str().ok_or_else(|| anyhow::anyhow!("The import backup has no id."))?;
     locks.restore_before_import(id)
         .await
         .map_err(|restore| {
-            anyhow::anyhow!("Import failed: {error:#}. Restoring its backup failed: {restore:#}")
-        })?;
+            anyhow::anyhow!("Import failed: {error:#}. Restoring its backup failed: {restore:#}") })?;
     Ok(ImportCatalogueOutcome::RestoredAfterRefusal(error))
 }
 
@@ -714,9 +647,7 @@ async fn contact_email(
     let given = given
         .map(|given| {
             crate::auth::normalize_email(given)
-                .map_err(|_| anyhow::anyhow!(crate::notify::CONTACT_EMAIL_INVALID))
-        })
-        .transpose()?;
+.map_err(|_| anyhow::anyhow!(crate::notify::CONTACT_EMAIL_INVALID)) }).transpose()?;
     let deployment = find_project_deployment(&*state.deployments.read().await, project);
     if deployment.is_none() && given.is_some() {
         return Ok(given);
@@ -729,8 +660,7 @@ fn owner_email(state: &Konae, owner: &str) -> Option<String> {
     let db = kernel::installation::database::open_with_flags(
         state.data_root.join("konae.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .ok()?;
+).ok()?;
     db.query_row(
         "SELECT email FROM app_users WHERE id = ?1 AND state = 'active'",
         [owner],
@@ -740,7 +670,6 @@ fn owner_email(state: &Konae, owner: &str) -> Option<String> {
     .ok()
     .flatten()
 }
-
 
 #[cfg(test)]
 mod tests {

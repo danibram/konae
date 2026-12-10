@@ -7,30 +7,18 @@ fn main() -> Result<()> {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let guest = root.join("../functions-runner-wasm/guest");
     let tools = env::var_os("KONAE_STARLING_TOOLS").map(PathBuf::from);
-    let tools =
-        tools.context("Set KONAE_STARLING_TOOLS to the pinned ComponentizeJS 0.21.0 assets")?;
+    let tools = tools.context("Set KONAE_STARLING_TOOLS to the pinned ComponentizeJS 0.21.0 assets")?;
     let package = tools.join("node_modules/@bytecodealliance/componentize-js");
-    let package_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(package.join("package.json"))?)?;
+    let package_json: serde_json::Value = serde_json::from_slice(&fs::read(package.join("package.json"))?)?;
     if package_json["version"].as_str() != Some("0.21.0") {
         bail!("KONAE_STARLING_TOOLS must contain ComponentizeJS 0.21.0");
     }
     let out = PathBuf::from(env::var("OUT_DIR")?);
     let engine = package.join("lib/starlingmonkey_embedding.wasm");
-    let adapter =
-        tools.join("node_modules/@bytecodealliance/jco/lib/wasi_snapshot_preview1.reactor.wasm");
-    ensure_sha(
-        &engine,
-        "b45eb4dda2fed0eaecd4e5581fb26a99e642d001dbf82f3698aba27564a78ea1",
-    )?;
-    ensure_sha(
-        &adapter,
-        "b857310c4753c8fafaa0f890e9ccf978dc3d9dbe8804b1125291a627485041d0",
-    )?;
-    check_package(
-        &tools.join("node_modules/@bytecodealliance/jco/package.json"),
-        "1.42.0",
-    )?;
+    let adapter = tools.join("node_modules/@bytecodealliance/jco/lib/wasi_snapshot_preview1.reactor.wasm");
+    ensure_sha(&engine, "b45eb4dda2fed0eaecd4e5581fb26a99e642d001dbf82f3698aba27564a78ea1")?;
+    ensure_sha(&adapter, "b857310c4753c8fafaa0f890e9ccf978dc3d9dbe8804b1125291a627485041d0")?;
+    check_package(&tools.join("node_modules/@bytecodealliance/jco/package.json"), "1.42.0")?;
     check_package(&tools.join("node_modules/esbuild/package.json"), "0.25.12")?;
     copy(&engine, &out.join("engine.wasm"))?;
     copy(&adapter, &out.join("wasi-reactor.wasm"))?;
@@ -57,9 +45,7 @@ fn main() -> Result<()> {
         ),
         _ => bail!("Unsupported Wizer target {target}"),
     };
-    let wizer = tools.join(format!(
-        "node_modules/@bytecodealliance/{wizer_package}/wizer"
-    ));
+    let wizer = tools.join(format!("node_modules/@bytecodealliance/{wizer_package}/wizer"));
     ensure_sha(&wizer, wizer_sha256)?;
     copy(&wizer, &out.join("wizer"))?;
     println!("cargo:rerun-if-changed=../functions-guest/runtime.cjs");
@@ -75,8 +61,7 @@ fn main() -> Result<()> {
             "--external:konae:worker/host",
             "--external:konae:worker/crypto",
             &outfile,
-        ])
-        .status()?;
+        ]).status()?;
     if !status.success() {
         bail!("Could not bundle the pinned StarlingMonkey adapter");
     }
@@ -84,8 +69,7 @@ fn main() -> Result<()> {
     let mut adapter_js = fs::read_to_string(&adapter_bundle)?;
     anyhow::ensure!(
         adapter_js.contains("__KONAE_BUILD_TIMESTAMP__"),
-        "StarlingMonkey runtime adapter has no build clock"
-    );
+        "StarlingMonkey runtime adapter has no build clock");
     adapter_js = adapter_js.replace("__KONAE_BUILD_TIMESTAMP__", "0");
     let web_bundle = out.join("web.mjs");
     let web_outfile = format!("--outfile={}", web_bundle.display());
@@ -98,8 +82,7 @@ fn main() -> Result<()> {
             "--platform=neutral",
             "--main-fields=module,main",
             &web_outfile,
-        ])
-        .status()?;
+        ]).status()?;
     if !web_status.success() {
         bail!("Could not bundle the pinned Web API adapter");
     }
@@ -117,21 +100,13 @@ fn main() -> Result<()> {
     ] {
         println!("cargo:rerun-if-changed={}", guest.join(name).display());
     }
-    println!(
-        "cargo:rerun-if-changed={}",
-        guest.join("starling.wit").display()
-    );
+    println!("cargo:rerun-if-changed={}", guest.join("starling.wit").display());
     println!("cargo:rerun-if-changed={}", engine.display());
     println!("cargo:rerun-if-changed={}", wizer.display());
     println!("cargo:rustc-env=KONAE_ENGINE_SHA256={}", digest(&engine)?);
     println!(
         "cargo:rustc-env=KONAE_BUILDER_FINGERPRINT={}",
-        fingerprint(
-            &root,
-            &guest,
-            [&engine, &adapter_bundle, &web_bundle, &wizer, &adapter]
-        )?
-    );
+        fingerprint(&root, &guest, [&engine, &adapter_bundle, &web_bundle, &wizer, &adapter])?);
     println!("cargo:rerun-if-changed=src/main.rs");
     println!("cargo:rerun-if-changed=src/streaming.rs");
     println!("cargo:rerun-if-changed={}", adapter.display());
@@ -159,10 +134,7 @@ fn ensure_sha(path: &std::path::Path, expected: &str) -> Result<()> {
 fn check_package(path: &std::path::Path, version: &str) -> Result<()> {
     let package: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     if package["version"].as_str() != Some(version) {
-        bail!(
-            "Expected pinned package version {version} at {}",
-            path.display()
-        );
+        bail!("Expected pinned package version {version} at {}", path.display());
     }
     Ok(())
 }

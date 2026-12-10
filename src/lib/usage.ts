@@ -89,9 +89,7 @@ const noticeReasons: Record<string, string> = {
   "creator-limit": "the owner's daily email budget was used up",
   "recipient-limit": "the recipient's daily email budget was used up",
   "installation-limit": "the installation's daily email budget was used up",
-  "sender-not-ready": "the email sender was not ready",
-  "storage-error": "the email queue could not be written",
-};
+  "sender-not-ready": "the email sender was not ready", "storage-error": "the email queue could not be written" };
 export function noticeOutcomes(summary: UsageSummary) {
   let queued = 0;
   const reasons: { action: string; reason: string; label: string; count: number }[] = [];
@@ -176,8 +174,7 @@ export const storageParts: Record<string, { name: string; description: string }>
   usage: { name: "Usage history", description: "These counts and the app's Signals, usage.sqlite." },
   published: { name: "Published pages", description: "The built files the Kernel serves." },
   sources: { name: "Sources", description: "Pages, actions.json and schema.sql as saved." },
-  backups: { name: "Backups", description: "Copies this installation keeps. An export does not carry them." },
-};
+  backups: { name: "Backups", description: "Copies this installation keeps. An export does not carry them." } };
 export function storageRows(storage: UsageStorage) {
   return storage.parts.filter((part) => part.exported).map((part) => {
     const share = part.limit ? part.bytes / part.limit : null;

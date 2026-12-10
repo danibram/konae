@@ -23,8 +23,7 @@ export function defaultSignupMode(visibility: DeploymentVisibility): SignupMode 
 
 export const visibilityCopy: Record<DeploymentVisibility, { label: string; sentence: string }> = {
   public: { label: "Public", sentence: "Anyone with the link opens the app; actions marked Anyone run without an app account." },
-  private: { label: "Private", sentence: "A person needs an active app account before the app loads." },
-};
+  private: { label: "Private", sentence: "A person needs an active app account before the app loads." } };
 
 export function republishAccessNote(current: { visibility: DeploymentVisibility; mode?: SignupMode }, next: DeploymentVisibility): string {
   if (current.visibility === "public" && next === "private" && current.mode === "open") {
@@ -67,15 +66,11 @@ const statusView: Record<AppInvitation["status"], { label: string; tone: Tone }>
   expired: { label: "Expired", tone: "warning" },
   "needs-resend": { label: "Needs resend", tone: "warning" },
   "already-member": { label: "Has an app account", tone: "success" },
-  accepted: { label: "Accepted", tone: "success" },
-  revoked: { label: "Revoked", tone: "neutral" },
-};
+  accepted: { label: "Accepted", tone: "success" }, revoked: { label: "Revoked", tone: "neutral" } };
 
 export const deliveryView: Record<InvitationDelivery, { label: string; tone: Tone }> = {
   queued: { label: "Handed to mail", tone: "neutral" },
-  failed: { label: "Sending failed", tone: "danger" },
-  "not-sent": { label: "No email sent", tone: "warning" },
-};
+  failed: { label: "Sending failed", tone: "danger" }, "not-sent": { label: "No email sent", tone: "warning" } };
 
 export function invitationView(invitation: Pick<AppInvitation, "status" | "delivery" | "sends">) {
   const status = statusView[invitation.status];
@@ -87,9 +82,7 @@ export function invitationView(invitation: Pick<AppInvitation, "status" | "deliv
     ...status,
     delivery,
     sends: invitation.sends === 1 ? "Sent once" : `Sent ${invitation.sends} times`,
-    canResend: open,
-    canRevoke: open,
-  };
+    canResend: open, canRevoke: open };
 }
 
 export function invitationResultMessage(result: InvitationResult): { label: string; text: string; tone: Tone } {

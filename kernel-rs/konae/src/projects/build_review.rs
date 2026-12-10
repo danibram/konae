@@ -77,14 +77,12 @@ fn configured_domain(state: &kernel::AppState) -> Result<String> {
     let domain = std::env::var("KONAE_REVIEW_DOMAIN")
         .ok()
         .or_else(|| kernel::is_local_host(installed).then(|| "review.localhost".into()))
-        .context("Set KONAE_REVIEW_DOMAIN to a dedicated wildcard review domain.")?
-        .to_ascii_lowercase();
+.context("Set KONAE_REVIEW_DOMAIN to a dedicated wildcard review domain.")?.to_ascii_lowercase();
     ensure!(
         domain.len() < 220
             && domain.contains('.')
             && domain.split('.').all(kernel::routing::is_dns_label),
-        "Invalid review domain."
-    );
+        "Invalid review domain.");
     ensure!(
         !kernel::domain::in_namespace(&domain, state.host_suffix.trim_start_matches('.'))
             && !std::iter::once(&state.public_origin)
@@ -94,27 +92,19 @@ fn configured_domain(state: &kernel::AppState) -> Result<String> {
                 .any(|url| url
                     .host_str()
                     .is_some_and(|host| kernel::domain::in_namespace(&domain, host))),
-        "Use a review domain separate from the owner and published apps."
-    );
+        "Use a review domain separate from the owner and published apps.");
     ensure!(
         owner.scheme() == "https"
             || (owner.scheme() == "http"
                 && kernel::is_local_host(&domain)
                 && kernel::is_local_host(installed)),
-        "Remote build review requires HTTPS."
-    );
+        "Remote build review requires HTTPS.");
     Ok(domain)
 }
 
 fn access_digest(app: Option<&Deployment>) -> String {
     let policy = app.map(|app| {
-        json!([
-            kernel::is_private(app),
-            app.signup_policy,
-            app.sign_in_methods,
-            app.modules
-        ])
-    });
+        json!([ kernel::is_private(app), app.signup_policy, app.sign_in_methods, app.modules ]) });
     kernel::digest(
         serde_json::to_string(&policy)
             .expect("access policy is JSON")
@@ -126,29 +116,18 @@ fn payload(input: DeployInput, published: Option<&Deployment>) -> Value {
     let mut policy = published
         .map(|app| {
             app.signup_policy
-                .for_republish(kernel::is_private(app), &input.visibility)
-        })
-        .or(input.initial_signup_policy);
+.for_republish(kernel::is_private(app), &input.visibility) }).or(input.initial_signup_policy);
     // Membership lists can contain real addresses. Keep their admission mode in the fixture.
     if let Some(policy) = &mut policy {
         policy.allowlist.retain(|entry| entry.ends_with(".invalid"));
     }
-    let mut modules = published
-        .map(|app| app.modules.clone())
-        .or(input.initial_modules);
+    let mut modules = published.map(|app| app.modules.clone()).or(input.initial_modules);
     if let Some(auth) = modules
-        .as_mut()
-        .and_then(|modules| modules.get_mut("auth"))
-        .and_then(Value::as_object_mut)
-    {
-        auth.remove("signupPolicy");
+.as_mut().and_then(|modules| modules.get_mut("auth")).and_then(Value::as_object_mut) { auth.remove("signupPolicy");
         auth.remove("signInMethods");
     }
     let visibility = if published.is_some_and(kernel::is_private) {
-        "private"
-    } else {
-        &input.visibility
-    };
+        "private" } else { &input.visibility };
     let project = input.project;
     let artifact = input.artifact;
     json!({
@@ -191,10 +170,7 @@ fn command(root: &Path) -> Result<tokio::process::Command> {
         .env("KONAE_BIND", "127.0.0.1")
         .env("KONAE_EXECUTION_MODE", "test")
         .env("KONAE_FUNCTIONS_WASM_CACHE", root.join("cache"))
-        .env("TOKIO_WORKER_THREADS", "2")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true);
+.env("TOKIO_WORKER_THREADS", "2").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
     for name in [
         "KONAE_FUNCTIONS_RUNNER",
         "KONAE_FUNCTIONS_RUNNER_KIND",
@@ -228,27 +204,17 @@ pub(crate) fn open<'a>(
 
 async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value> {
     let field = |key: &str| {
-        args[key]
-            .as_str()
-            .with_context(|| format!("{key} is required."))
-    };
+        args[key].as_str().with_context(|| format!("{key} is required.")) };
     let project = field("projectId")?;
     let reference = field("buildRef")?;
     let candidate = field("candidateDigest")?;
     let digest = field("reviewedArtifactDigest")?;
     let scope = ["read", "write", "publish"]
         .into_iter()
-        .find(|scope| owner.scopes.iter().any(|held| held == scope))
-        .context("Permission denied for build review.")?;
+.find(|scope| owner.scopes.iter().any(|held| held == scope)).context("Permission denied for build review.")?;
     owner.require(scope, Some(project))?;
     let suffix = state.reserved_host_namespace.as_deref().with_context(|| {
-        state
-            .reviews
-            .unavailable
-            .as_deref()
-            .unwrap_or("Build review is disabled.")
-            .to_owned()
-    })?;
+        state.reviews.unavailable.as_deref().unwrap_or("Build review is disabled.").to_owned() })?;
     let _guard = AppLock::Project.acquire(state, project, true).await;
     let (input, valid_until) =
         super::release::reviewed_input(state, owner, project, reference, candidate, digest).await?;
@@ -262,15 +228,9 @@ async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value
             && target.expires > now_ms()
             && target.receipt["buildRef"] == reference
             && target.receipt["candidateDigest"] == candidate
-            && target.receipt["reviewedArtifactDigest"] == digest
-    }) {
-        return Ok(target.receipt.clone());
+            && target.receipt["reviewedArtifactDigest"] == digest }) { return Ok(target.receipt.clone());
     }
-    let slot = reviews
-        .slots
-        .clone()
-        .try_acquire_owned()
-        .context("All build review slots are occupied.")?;
+    let slot = reviews.slots.clone().try_acquire_owned().context("All build review slots are occupied.")?;
     let host = format!("{}.{}", Uuid::new_v4().simple(), suffix);
     let mut url = Url::parse(&state.public_origin)?;
     url.set_host(Some(&host))?;
@@ -279,8 +239,7 @@ async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value
     url.set_fragment(None);
     let expires = valid_until.min(now_ms() + LIFETIME_MS);
     let root = Directory::create()?;
-    kernel::private_dir_builder()
-        .create(root.0.join("cache"))?;
+    kernel::private_dir_builder().create(root.0.join("cache"))?;
     let input = payload(input, published.as_ref());
     let path = root.0.join("input.json");
     tokio::fs::write(&path, serde_json::to_vec(&input)?).await?;
@@ -297,26 +256,14 @@ async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value
                 kernel::auth::Verification::Local => "local",
                 kernel::auth::Verification::Required => "required",
             },
-        )
-        .env("KONAE_HOST_SUFFIX", &suffix)
-        .arg(&host)
-        .arg(expires.to_string())
-        .spawn()?;
-    let mut stdout = BufReader::new(
-        child
-            .stdout
-            .take()
-            .context("Missing build review stdout.")?,
-    );
+).env("KONAE_HOST_SUFFIX", &suffix).arg(&host).arg(expires.to_string()).spawn()?;
+    let mut stdout = BufReader::new(child.stdout.take().context("Missing build review stdout.")?);
     let mut ready = String::new();
     tokio::time::timeout(
         Duration::from_millis(expires.saturating_sub(now_ms())).min(Duration::from_secs(90)),
         stdout.read_line(&mut ready),
-    )
-    .await
-    .context("Build review preparation timed out.")??;
-    let status: Value =
-        serde_json::from_str(&ready).context("The review Kernel stopped during preparation.")?;
+).await.context("Build review preparation timed out.")??;
+    let status: Value = serde_json::from_str(&ready).context("The review Kernel stopped during preparation.")?;
     if let Some(error) = status["error"].as_str() {
         if let Some((code, _)) = status["code"]
             .as_str()
@@ -326,20 +273,14 @@ async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value
         }
         anyhow::bail!("{error}");
     }
-    ensure!(
-        status["ready"] == true && expires > now_ms(),
-        "Build review expired during preparation."
-    );
+    ensure!(status["ready"] == true && expires > now_ms(), "Build review expired during preparation.");
     if let Some(password) = status["password"].as_str() {
         url.set_fragment(Some(&format!("reviewPassword={password}")));
     }
     let receipt = json!({"url":url.as_str(),"buildRef":reference,"candidateDigest":candidate,
         "reviewedArtifactDigest":digest,"expiresAt":expires});
     let client = reqwest::Client::builder()
-        .no_proxy()
-        .unix_socket(root.0.join("http.sock"))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+.no_proxy().unix_socket(root.0.join("http.sock")).redirect(reqwest::redirect::Policy::none()).build()?;
     reviews.by_host.lock().unwrap().insert(
         host.clone(),
         Target {
@@ -375,16 +316,10 @@ pub(crate) async fn serve() -> Result<()> {
                 .and_then(|n| n.to_str())
                 .and_then(|n| n.strip_prefix("konae-review-"))
                 .is_some_and(|id| Uuid::parse_str(id).is_ok()),
-        "A private build review directory is required."
-    );
+        "A private build review directory is required.");
     let root = Directory(root);
-    let host = std::env::args()
-        .nth(2)
-        .context("Missing review hostname.")?;
-    let expires: u64 = std::env::args()
-        .nth(3)
-        .context("Missing review expiry.")?
-        .parse()?;
+    let host = std::env::args().nth(2).context("Missing review hostname.")?;
+    let expires: u64 = std::env::args().nth(3).context("Missing review expiry.")?.parse()?;
     let mut shutdown = Box::pin(async move {
         let mut byte = [0; 1];
         let mut stdin = tokio::io::stdin();
@@ -395,8 +330,7 @@ pub(crate) async fn serve() -> Result<()> {
     });
     let installed = tokio::select! {
         result = install(&root.0, &host) => result,
-        _ = &mut shutdown => return Ok(())
-    };
+        _ = &mut shutdown => return Ok(()) };
     let (state, password) = match installed {
         Ok(ready) => ready,
         Err(error) => {
@@ -407,12 +341,9 @@ pub(crate) async fn serve() -> Result<()> {
     };
     let listener = tokio::net::UnixListener::bind(root.0.join("http.sock"))?;
     println!("{}", json!({"ready":true,"password":password}));
-    let service =
-        axum::ServiceExt::<Request>::into_make_service(kernel::stack(state, axum::Router::new()));
+    let service = axum::ServiceExt::<Request>::into_make_service(kernel::stack(state, axum::Router::new()));
     // The parent owns the deadline. Drain active HTTP and Usage writes when the parent goes away.
-    axum::serve(listener, service)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    axum::serve(listener, service).with_graceful_shutdown(shutdown).await?;
     kernel::usage::flush_status();
     Ok(())
 }
@@ -425,45 +356,29 @@ async fn install(root: &Path, host: &str) -> Result<(kernel::AppState, Option<St
     let startup = kernel::Startup::from_env()?;
     ensure!(
         startup.data_root.canonicalize()? == root && startup.execution_mode.is_test(),
-        "Build review requires its own test Kernel directory."
-    );
+        "Build review requires its own test Kernel directory.");
     let (state, _) = kernel::state_from_env(
         &startup,
         kernel::installation::Installation::kernel(),
         &Uuid::new_v4().to_string(),
         Vec::new(),
         None,
-    )
-    .await?;
+).await?;
     let password = install_candidate(&state, input, host).await?;
     Ok((state, password))
 }
 
 fn seed_review_secrets(state: &kernel::AppState, input: &DeployInput) -> Result<()> {
-    ensure!(
-        state.execution_mode.is_test(),
-        "Build review credentials require a test Kernel."
-    );
+    ensure!(state.execution_mode.is_test(), "Build review credentials require a test Kernel.");
     let Some(program) = input
-        .project
-        .files
-        .get("actions.json")
-        .and_then(|source| kernel::action_shape::read(source).ok())
-    else {
-        return Ok(());
+.project.files.get("actions.json").and_then(|source| kernel::action_shape::read(source).ok()) else { return Ok(());
     };
     let mut secrets = BTreeMap::new();
     for (name, action) in &program.actions {
         if let Ok(Some(kernel::http::HttpBinding {
             signature: Some(signature),
-            ..
-        })) = kernel::http::binding(name, action)
-        {
-            let svix = signature.scheme == kernel::provider::Scheme::Svix;
-            secrets
-                .entry(signature.secret)
-                .or_insert(("route", false))
-                .1 |= svix;
+.. })) = kernel::http::binding(name, action) { let svix = signature.scheme == kernel::provider::Scheme::Svix;
+            secrets.entry(signature.secret).or_insert(("route", false)).1 |= svix;
         }
     }
     for (_, name) in kernel::calls::secrets(&program) {
@@ -477,10 +392,7 @@ fn seed_review_secrets(state: &kernel::AppState, input: &DeployInput) -> Result<
     for (name, (usage, svix)) in secrets {
         let nonce = Uuid::new_v4();
         let value = if svix {
-            format!("whsec_{}", STANDARD.encode(nonce.as_bytes()))
-        } else {
-            format!("review-{}", nonce.simple())
-        };
+            format!("whsec_{}", STANDARD.encode(nonce.as_bytes())) } else { format!("review-{}", nonce.simple()) };
         kernel::http::secrets_call(
             &store,
             project,
@@ -504,25 +416,15 @@ async fn install_candidate(
         return Err(refusal.clone().into());
     }
     if !result.status().is_success() {
-        let error: Value =
-            serde_json::from_slice(&axum::body::to_bytes(result.into_body(), 65536).await?)?;
-        anyhow::bail!(
-            "{}",
-            error["error"]
-                .as_str()
-                .unwrap_or("Build review deployment failed.")
-        );
+        let error: Value = serde_json::from_slice(&axum::body::to_bytes(result.into_body(), 65536).await?)?;
+        anyhow::bail!("{}", error["error"].as_str().unwrap_or("Build review deployment failed."));
     }
     kernel::hostname::set(state, &id, host).await?;
-    let app = kernel::deployment_by_id(state, &id)
-        .await
-        .context("Missing review deployment.")?;
+    let app = kernel::deployment_by_id(state, &id).await.context("Missing review deployment.")?;
     let password = if kernel::modules::is_on(&app.modules, "auth") {
         let password = Uuid::new_v4().to_string();
         let store = kernel::accounts::app_store(state, &app)?;
-        let challenge = store
-            .request_signup(TEST_EMAIL)?
-            .context("Could not create a synthetic account.")?;
+        let challenge = store.request_signup(TEST_EMAIL)?.context("Could not create a synthetic account.")?;
         let session = store.complete_challenge(
             kernel::auth::Purpose::Verification,
             &challenge.token,
@@ -530,10 +432,7 @@ async fn install_candidate(
             |email| email == TEST_EMAIL,
         )?;
         store.logout(Some(&session.token))?;
-        Some(password)
-    } else {
-        None
-    };
+        Some(password) } else { None };
     Ok(password)
 }
 
@@ -555,25 +454,14 @@ pub(crate) fn route(state: Konae, next: Stack) -> Stack {
         let registry = state.reviews.by_host.clone();
         let published = state.deployments.clone();
         async move {
-            let target = registry
-                .lock()
-                .unwrap()
-                .get(&host)
-                .cloned()
-                .filter(|target| target.expires > now_ms());
+            let target = registry.lock().unwrap().get(&host).cloned().filter(|target| target.expires > now_ms());
             let target = if let Some(target) = target {
                 let apps = published.read().await;
                 let app = apps.values().find(|app| app.project_id == target.project);
-                (access_digest(app) == target.published_access).then_some(target)
-            } else {
-                None
-            };
+                (access_digest(app) == target.published_access).then_some(target) } else { None };
             let mut response = match target {
                 Some(target) => proxy(target, request)
-                    .await
-                    .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()),
-                None => StatusCode::GONE.into_response(),
-            };
+.await.unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()), None => StatusCode::GONE.into_response(), };
             let headers = response.headers_mut();
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
@@ -612,10 +500,7 @@ async fn proxy(target: Target, request: Request) -> Result<Response> {
     let reply = target
         .client
         .request(parts.method, format!("http://review.invalid{path}"))
-        .headers(headers)
-        .body(reqwest::Body::wrap_stream(body.into_data_stream()))
-        .send()
-        .await?;
+.headers(headers).body(reqwest::Body::wrap_stream(body.into_data_stream())).send().await?;
     let mut response: axum::http::Response<reqwest::Body> = reply.into();
     for name in ["connection", "transfer-encoding", "upgrade"] {
         response.headers_mut().remove(name);

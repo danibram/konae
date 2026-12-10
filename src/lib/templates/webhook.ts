@@ -1,8 +1,7 @@
 import { templateCatalog } from "./catalog";
 import {
   kernelNow, queryWithActor, staffAction, staffList, staffListScript, staffSchema,
-  templateFiles, templatePage, templateStatus,
-} from "./shared";
+  templateFiles, templatePage, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS events (
@@ -37,9 +36,7 @@ const actions = {
       ],
     },
     "events.list": queryWithActor("SELECT id, external_id, title, repo, received_at FROM events WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100"),
-    "admins.me": staffAction,
-  },
-};
+    "admins.me": staffAction } };
 
 const html = templatePage({
   title: "Issue feed",
@@ -57,10 +54,7 @@ const script = staffListScript({
   item: "event",
   titleField: "title",
   detailExpression: "escapeHtml(event.repo || 'GitHub')",
-  empty: "No events yet. They arrive once the webhook is set up.",
-});
+  empty: "No events yet. They arrive once the webhook is set up." });
 
 export const webhookTemplate: TemplateSource = {
-  ...templateCatalog.webhook,
-  files: templateFiles(html, script, schema, actions),
-};
+...templateCatalog.webhook, files: templateFiles(html, script, schema, actions) };

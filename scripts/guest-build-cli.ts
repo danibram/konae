@@ -30,12 +30,10 @@ async function stage(root: string, scratch: string, standard: boolean, output: B
   const settings: AppSettings = {
     id: localSettings.id, name: localSettings.name, slug: localSettings.slug, kernel: localSettings.kernel,
     visibility: localSettings.visibility, modules: localSettings.modules,
-    manifest, sourceEncodings: source.encodings, directories: directories ?? [],
-  };
+    manifest, sourceEncodings: source.encodings, directories: directories ?? [] };
   output.candidateDigest = frozen.candidateDigest;
   const profile: BuildProfile & { dependencyEdit?: GuestJob["edit"] } = {
-    ...buildProfile, mode: edit ? "dependencies" : standard ? "standard" : "production", dependencyEdit: edit,
-  };
+...buildProfile, mode: edit ? "dependencies" : standard ? "standard" : "production", dependencyEdit: edit };
   output.inputDigest = await inputDigest(frozen, profile);
   const recipe = await resolveBuildRecipe(root, source, { standard, allowLegacy: !!edit });
   if (!edit) await requirePortableTypeConfig(root, source);
@@ -68,8 +66,7 @@ function useBuildProcess(scratch: string, output: BuildConsole, cancellation: Ab
     stdin: "inherit", stdout: "pipe", stderr: "pipe",
     ipc(message) {
       if (message?.phase === "dependencies" || message?.phase === "build") output.phase(message.phase);
-    },
-  });
+    } });
   const kill = () => child.kill("SIGKILL");
   cancellation.addEventListener("abort", kill, { once: true });
   if (cancellation.aborted) kill();
@@ -127,8 +124,7 @@ export async function buildCommand(command: string, args: string[], option: Opti
       cancellation.throwIfAborted();
       const prefix = edit.root === "app" ? "" : "build/";
       output.result({ status: "succeeded", cause: "completed", exitCode: 0, dependencyDiff: { files: {
-        [prefix + "package.json"]: manifest, [prefix + "package-lock.json"]: lock,
-      } } });
+        [prefix + "package.json"]: manifest, [prefix + "package-lock.json"]: lock } } });
     } else {
       const artifactRoot = await readOutputs(scratch);
       const { entries } = await collectBuildOutputs(artifactRoot, source, settings);
@@ -145,8 +141,7 @@ export async function buildCommand(command: string, args: string[], option: Opti
       output.diagnostic(deadline.aborted ? "The build exceeded its 300 second deadline." : error instanceof Error ? error.message : String(error));
       output.result({
         status: "failed", cause: deadline.aborted ? "timeout" : guestError?.signal ? "signal" : phase === "admission" || phase === "verification" ? phase : "exit",
-        exitCode: guestError?.exitCode ?? 1, signal: guestError?.signal ?? undefined,
-      });
+        exitCode: guestError?.exitCode ?? 1, signal: guestError?.signal ?? undefined });
       process.exitCode = 1;
     }
   } finally {

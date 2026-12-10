@@ -62,8 +62,7 @@ fn parse_declaration(value: &Value) -> Option<Destinations> {
     if object.len() != 2 || value["version"].as_f64() != Some(1.0) {
         return None;
     }
-    let destinations =
-        serde_json::from_value::<Destinations>(value["destinations"].clone()).ok()?;
+    let destinations = serde_json::from_value::<Destinations>(value["destinations"].clone()).ok()?;
     ((1..=32).contains(&destinations.len()) && destinations.keys().all(|id| crate::valid_component_id(id)))
         .then_some(destinations)
 }
@@ -118,11 +117,7 @@ pub(crate) fn require_destination_modules(
     modules: &BTreeMap<String, Value>,
 ) -> Result<(), Refusal> {
     crate::modules::require_on(modules, "files")?;
-    crate::modules::check_requires(
-        "files",
-        "actions",
-        crate::modules::is_on(modules, "actions"),
-    )?;
+    crate::modules::check_requires("files", "actions", crate::modules::is_on(modules, "actions"))?;
     crate::modules::check_requires("files", "auth", crate::modules::is_on(modules, "auth"))
 }
 
@@ -137,14 +132,10 @@ impl PolicyQueries {
         require_destination_modules(&deployment.modules).ok()?;
         let declarations = parse_declaration(&deployment.manifest[MANIFEST_KEY])?;
         let program = crate::action_shape::read(&deployment.actions).ok()?;
-        let database =
-            crate::app_recovery::open_read_only(&crate::layout::database(root, &deployment.id))
-                .ok()?;
+        let database = crate::app_recovery::open_read_only(&crate::layout::database(root, &deployment.id)).ok()?;
         let deadline = Instant::now() + QUERY_TIME;
         database.busy_timeout(Duration::from_millis(100)).ok()?;
-        database
-            .progress_handler(100, Some(move || Instant::now() >= deadline))
-            .ok()?;
+        database.progress_handler(100, Some(move || Instant::now() >= deadline)).ok()?;
         Some(Self {
             declarations,
             program,
@@ -155,27 +146,17 @@ impl PolicyQueries {
     fn query(&self, actor: &str, reference: &DestinationRef, upload: bool) -> Option<Value> {
         let destination = self.declarations.get(&reference.id)?;
         let name = if upload {
-            &destination.upload
-        } else {
-            &destination.read
-        };
+            &destination.upload } else { &destination.read };
         let action = policy_action(&self.program, name)?;
         let input = if upload {
             json!(reference.input)
         } else {
-            let stored = action
-                .bindings
-                .iter()
-                .filter_map(|binding| {
-                    if binding.source != "input" {
-                        return None;
+            let stored = action.bindings.iter().filter_map(|binding| { if binding.source != "input" { return None;
                     }
                     let key = binding.key.as_ref()?;
                     Some((key.clone(), reference.input.get(key)?.clone()))
-                })
-                .collect::<serde_json::Map<String, Value>>();
-            Value::Object(stored)
-        };
+                }).collect::<serde_json::Map<String, Value>>();
+            Value::Object(stored) };
         let params = crate::resolve_bindings(action, &input, Some(actor)).ok()?;
         let mut rows = crate::run_query_on_connection(&self.database, action, params).ok()?;
         (rows.len() == 1).then(|| rows.remove(0))
@@ -195,9 +176,7 @@ pub(super) async fn upload_folder(
     tokio::task::spawn_blocking(move || {
         let queries = PolicyQueries::new(&root, &deployment)?;
         let row = queries.query(&actor, &reference, true)?;
-        let folder = row["folder"]
-            .as_str()
-            .filter(|folder| super::valid_folder(folder))?;
+        let folder = row["folder"].as_str().filter(|folder| super::valid_folder(folder))?;
         Some(folder.to_owned())
     })
     .await
@@ -233,10 +212,7 @@ pub(super) async fn filter_readable(
     mut files: Vec<Value>,
 ) -> Vec<Value> {
     if files
-        .iter()
-        .all(|file| file.get(FILE_DESTINATION).is_none())
-    {
-        return files;
+.iter().all(|file| file.get(FILE_DESTINATION).is_none()) { return files;
     }
     let Some(actor) = actor else {
         files.retain(|file| file.get(FILE_DESTINATION).is_none());
@@ -251,10 +227,7 @@ pub(super) async fn filter_readable(
         files.retain(|file| {
             file.get(FILE_DESTINATION).is_none_or(|value| {
                 *policies
-                    .entry(value.to_string())
-                    .or_insert_with(|| read_allowed(queries.as_ref(), &actor, value))
-            })
-        });
+.entry(value.to_string()).or_insert_with(|| read_allowed(queries.as_ref(), &actor, value)) }) });
         files
     })
     .await
@@ -267,7 +240,6 @@ fn read_allowed(queries: Option<&PolicyQueries>, actor: &str, value: &Value) -> 
             && queries.is_some_and(|queries| queries.query(actor, &reference, false).is_some())
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

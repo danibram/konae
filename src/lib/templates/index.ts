@@ -44,7 +44,5 @@ export function applyTemplate(base: MiniAppProject, id: TemplateId): MiniAppProj
     directories: [],
     files: { ...source.files },
     modules: applyModules(source.files, source.visibility),
-    manifest: withVisibility(base.manifest, source.visibility),
-    updatedAt: Date.now(),
-  };
+    manifest: withVisibility(base.manifest, source.visibility), updatedAt: Date.now() };
 }

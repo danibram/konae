@@ -13,12 +13,7 @@ import type {
   ApplyGateStatus,
   CapsuleFiles,
   CapsuleMutation,
-  CapsuleValidator,
-  CapsuleWorkspace,
-  KonaeAgent,
-  LiveDatabaseExport,
-  ValidationResult,
-} from "./contracts";
+  CapsuleValidator, CapsuleWorkspace, KonaeAgent, LiveDatabaseExport, ValidationResult } from "./contracts";
 import { createPlatformTools, type AgentPlatformBinding } from "./platform-tools";
 export type { AgentPlatformBinding, PlatformConfirmation, PublishOutcome } from "./platform-tools";
 import { createCapsuleValidator, type ReleaseFacts, type SqlJsLoader } from "./gate";
@@ -92,9 +87,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
     project: MiniAppProject,
     sessionConfig: AgentSessionConfig,
     private readonly keyStore: AgentKeyStore,
-    private readonly options: KonaeAgentOptions,
-  ) {
-    this.project = project;
+    private readonly options: KonaeAgentOptions) { this.project = project;
     this.config = sessionConfig;
     this.thinkingLevel = options.thinkingLevel ?? "low";
     this.riskyThinkingLevel = options.riskyThinkingLevel ?? "medium";
@@ -117,9 +110,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
       afterToolCall: async ({ toolCall, result }) => {
         if (["preview_test", "preview_errors"].includes(toolCall.name) && result.details?.scope === "isolated-candidate" && result.details.ok === false) return { isError: true };
         return undefined;
-      },
-      prepareNextTurn: () => (this.risky ? { thinkingLevel: this.escalated() } : undefined),
-    });
+      }, prepareNextTurn: () => (this.risky ? { thinkingLevel: this.escalated() } : undefined) });
     this.unsubscribes.push(this.agent.subscribe((event) => this.onAgentEvent(event)));
   }
 
@@ -243,8 +234,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
       previewTest: this.options.previewTest,
       releaseFacts: this.options.releaseFacts,
       sourceFiles: this.options.sourceFiles ?? (() => this.project),
-      functionPreparation: this.options.functionPreparation,
-    };
+      functionPreparation: this.options.functionPreparation };
   }
 
   private capsuleTools() {
@@ -258,10 +248,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
     const projectId = this.project.id;
     try {
       return [...tools, ...await createPlatformTools({
-        projectId,
-        isCurrent: () => this.project.id === projectId && this.runToken === token,
-        binding,
-      })];
+        projectId, isCurrent: () => this.project.id === projectId && this.runToken === token, binding })];
     } catch {
       return tools;
     }
@@ -328,11 +315,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
       case "tool_execution_end": {
         this.emit({
           type: "tool-end",
-          id: event.toolCallId,
-          name: event.toolName,
-          ok: !event.isError,
-          detail: resultText(event.result),
-        });
+          id: event.toolCallId, name: event.toolName, ok: !event.isError, detail: resultText(event.result) });
         return;
       }
       case "turn_end": {
@@ -344,8 +327,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
         this.emit({ type: "turn-end" });
         return;
       }
-      default:
-        return;
+      default: return;
     }
   }
 
