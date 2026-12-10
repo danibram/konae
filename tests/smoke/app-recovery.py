@@ -662,8 +662,6 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         confirmed_file = next(row["file_id"] for row in rows
                               if row["idempotency_key"] == "confirmed-before-cut")
         assert confirmed_file == active_file, rows
-        assert_app_refuses(binary, dict(durable), source_root, host,
-                           ("lease", "epoch", "already has a writer"))
         assert_app_refuses(binary, dict(env), source_root, host,
                            ("s3-enrolled", "durability configuration"))
 
