@@ -69,12 +69,30 @@ impl StorageConfig {
     }
 }
 
+fn lease_duration() -> Result<Duration> {
+    let Some(raw) = std::env::var("KONAE_STORAGE_LEASE_SECONDS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return Ok(Duration::from_secs(15));
+    };
+    let seconds: u64 = raw
+        .trim()
+        .parse()
+        .context("KONAE_STORAGE_LEASE_SECONDS must be an integer number of seconds.")?;
+    ensure!(
+        (15..=300).contains(&seconds),
+        "KONAE_STORAGE_LEASE_SECONDS must be between 15 and 300."
+    );
+    Ok(Duration::from_secs(seconds))
+}
+
 pub(super) fn open_repository(
     s3: &S3Settings, key: &Arc<CopyKey>, identity: &str,
 ) -> Result<Repository> {
     Repository::new(
         crate::file_store::s3_client(s3), s3.bucket.clone(), identity,
-        key.clone(), Duration::from_secs(15),
+        key.clone(), lease_duration()?,
     )
 }
 

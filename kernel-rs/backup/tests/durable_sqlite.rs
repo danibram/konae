@@ -935,10 +935,9 @@ async fn transient_head_renewal_failure_recovers_before_lease_expires() -> Resul
     )?;
     let database = Database::create(repository, seed_path, root.0.join("database.sqlite")).await?;
 
-    // Inject a transient outage affecting both head PUT and head GET across half-life.
     fail_put.store(true, Ordering::Release);
     fail_get.store(true, Ordering::Release);
-    tokio::time::sleep(Duration::from_millis(3600)).await;
+    tokio::time::sleep(Duration::from_millis(4200)).await;
     assert!(
         failed_puts.load(Ordering::Relaxed) >= 1,
         "expected heartbeat renewal to hit the injected PUT failure"
@@ -948,7 +947,6 @@ async fn transient_head_renewal_failure_recovers_before_lease_expires() -> Resul
         "transient renewal failure poisoned the database before lease expiry"
     );
 
-    // Clear the transient S3 outage before the 6 s lease expires and verify recovery.
     fail_put.store(false, Ordering::Release);
     fail_get.store(false, Ordering::Release);
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -999,6 +997,7 @@ async fn transient_verify_lease_failure_does_not_poison_external_writer() -> Res
         Duration::from_secs(15),
     )?;
     let database = Database::create(repository, seed_path, root.0.join("database.sqlite")).await?;
+    database.set_read_margin_for_test(Duration::from_secs(15));
 
     fail_get.store(true, Ordering::Release);
     assert!(database.begin_external_commit().await.is_err());
@@ -1037,13 +1036,154 @@ async fn replaced_head_poisons_database_on_next_maintenance() -> Result<()> {
     )
     .await?;
 
-    // Wait past half-life so the holder attempts a renewal and sees the replaced head.
     tokio::time::sleep(Duration::from_millis(3200)).await;
     assert!(
         !holder.is_ready_for_read(),
         "replaced head did not poison the old writer"
     );
+    assert!(
+        holder.is_stopped(),
+        "replaced head did not stop the old writer permanently"
+    );
     assert!(holder.read(|_| Ok(())).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn expired_lease_reclaims_automatically_when_s3_returns_unchanged() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let fail_put = Arc::new(AtomicBool::new(false));
+    let fail_get = Arc::new(AtomicBool::new(false));
+    let failed_puts = Arc::new(AtomicU64::new(0));
+    let failed_gets = Arc::new(AtomicU64::new(0));
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(
+        config
+            .interceptor(FailHeadCalls {
+                fail_put: Arc::clone(&fail_put),
+                fail_get: Arc::clone(&fail_get),
+                failed_puts: Arc::clone(&failed_puts),
+                failed_gets: Arc::clone(&failed_gets),
+            })
+            .build(),
+    );
+    let lease = Duration::from_secs(3);
+    let repository = Repository::new(
+        client,
+        bucket,
+        &id,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        lease,
+    )?;
+    let database = Database::create(repository, seed_path, root.0.join("database.sqlite")).await?;
+
+    fail_put.store(true, Ordering::Release);
+    fail_get.store(true, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(3600)).await;
+    assert!(
+        !database.is_ready_for_read(),
+        "expired lease must refuse reads during S3 outage"
+    );
+    assert!(
+        !database.is_stopped(),
+        "temporary S3 outage must enter safe reclaim mode instead of permanently stopping"
+    );
+    assert!(database.read(|_| Ok(())).await.is_err());
+
+    fail_put.store(false, Ordering::Release);
+    fail_get.store(false, Ordering::Release);
+    for _ in 0..30 {
+        if database.is_ready_for_read() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        database.is_ready_for_read(),
+        "database did not reclaim its unchanged S3 writer lease after outage ended"
+    );
+    database
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (77)", [])?;
+            Ok(())
+        })
+        .await?;
+    let seen: i64 = database
+        .read(|connection| Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?))
+        .await?;
+    assert_eq!(seen, 77);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn expired_lease_stops_permanently_when_another_kernel_took_over() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let fail_put = Arc::new(AtomicBool::new(false));
+    let fail_get = Arc::new(AtomicBool::new(false));
+    let failed_puts = Arc::new(AtomicU64::new(0));
+    let failed_gets = Arc::new(AtomicU64::new(0));
+    let (config, bucket) = s3_config()?;
+    let partitioned_client = Client::from_conf(
+        config
+            .interceptor(FailHeadCalls {
+                fail_put: Arc::clone(&fail_put),
+                fail_get: Arc::clone(&fail_get),
+                failed_puts: Arc::clone(&failed_puts),
+                failed_gets: Arc::clone(&failed_gets),
+            })
+            .build(),
+    );
+    let lease = Duration::from_secs(3);
+    let key = Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret"));
+    let holder = Database::create(
+        Repository::new(partitioned_client, bucket.clone(), &id, Arc::clone(&key), lease)?,
+        seed_path,
+        root.0.join("holder.sqlite"),
+    )
+    .await?;
+
+    fail_put.store(true, Ordering::Release);
+    fail_get.store(true, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(3400)).await;
+    assert!(!holder.is_ready_for_read());
+
+    let (client, _) = store()?;
+    let mut takeover = Writer::recover(
+        Repository::new(client, bucket, &id, key, lease)?,
+        &root.0.join("takeover.sqlite"),
+        HeadClaim::Startup,
+    )
+    .await?;
+    takeover
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (99)", [])?;
+            Ok(())
+        })
+        .await?;
+
+    fail_put.store(false, Ordering::Release);
+    fail_get.store(false, Ordering::Release);
+    for _ in 0..30 {
+        if holder.is_stopped() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        holder.is_stopped(),
+        "old writer did not stop permanently after another Kernel took over"
+    );
+    assert!(!holder.is_ready_for_read());
+    takeover.renew().await?;
+    assert_eq!(rows(&takeover)?, vec![99]);
     Ok(())
 }
 
