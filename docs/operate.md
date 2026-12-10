@@ -854,6 +854,20 @@ The editor, the `konae` CLI, the test configurations and an exported folder read
 | `KONAE_PORT` | an exported folder's `compose.yaml` | `8787` | Port on `127.0.0.1` the folder's Kernel publishes, read from its `.env`. |
 | `KONAE_KERNEL_IMAGE` | an exported folder's `compose.yaml` | unset | The Kernel image to run, such as `ghcr.io/danibram/konae-kernel:<version>`. Compose refuses to start without it. |
 
+### Managed build worker
+
+Follow the [worker setup guide](../ops/build-worker/README.md) to install and start the service. These are the defaults in the supplied unit and the settings the Projects server reads.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `KONAE_MANAGED_BUILDS` | unset on Projects, `1` in the worker unit | Set to `1` on Projects to accept managed builds. The worker keeps it enabled to finish jobs already queued. |
+| `KONAE_REVIEW_DOMAIN` | `review.localhost` on a loopback installation | Dedicated wildcard suffix for opening reviewed builds. Route its HTTPS traffic to Projects and keep it outside the owner and published app hosts. |
+| `KONAE_BUILD_CLI` | `/usr/local/lib/konae/build-cli` | Absolute path to the matching release CLI. |
+| `KONAE_BUILD_WORK_DIR` | `/run/konae-build-worker/work` | Absolute path to the worker's private scratch directory. |
+| `KONAE_BUILD_TOOLCHAIN_DIR` | `/usr/local/share/konae/build-cache` | Absolute path to the operator-owned, verified toolchain cache. |
+
+To populate a cache on a staging host, point `KONAE_CACHE_DIR` at it and run `konae build-profile --json --verify-toolchain`. Inside the worker sandbox, the launcher sets `KONAE_CACHE_DIR` to the mounted toolchain and `KONAE_BUILD_CACHE_DIR` to the job's npm cache. It sets `KONAE_BUILD_TOOLCHAIN_OFFLINE` to `1` to require cached tools and points `KONAE_BUILD_REGISTRY_SOCKET` at the job's package registry socket.
+
 ## Read next
 
 - [Receive files over FTPS](./ftps.md)

@@ -22,9 +22,7 @@ describe("FTPS integrations", () => {
     const listed: FtpsCredentialList = { destinations: {}, credentials: [] };
     const result = await ftpsWriteThenReadBack(
       async () => { order.push("write"); return saved; },
-      (value) => { expect(value).toBe(saved); order.push("retain-secret"); },
-      async () => { order.push("read-back"); return listed; },
-    );
+      (value) => { expect(value).toBe(saved); order.push("retain-secret"); }, async () => { order.push("read-back"); return listed; });
     expect(order).toEqual(["write", "retain-secret", "read-back"]);
     expect(result).toBe(listed);
   });

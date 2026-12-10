@@ -50,6 +50,28 @@ export function nodeCompatPlugin(loadProvider = async (name) => providers.get(na
   };
 }
 
+export function functionBuildPlugins(actionsSource) {
+  return [nodeCompatPlugin(), {
+    name: "konae-actions",
+    setup(build) {
+      build.onResolve({ filter: /^konae:actions$/ }, () => ({ path: "konae:actions", namespace: "konae-actions" }));
+      build.onLoad({ filter: /.*/, namespace: "konae-actions" }, () => ({ contents: actionsSource, loader: "js" }));
+    },
+  }];
+}
+
+export function pinnedPackageVersion(name, version) {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw Error(`package.json asks for ${name} ${JSON.stringify(version)}. Name an exact version, such as "1.2.3", so every build gets the same code.`);
+  }
+  return version;
+}
+
+export function bundledFunctionHasHandler(result) {
+  const output = Object.entries(result.metafile.outputs).find(([file]) => file.endsWith(".js"));
+  return !!output && output[1].imports.length === 0 && output[1].exports.includes("handle") && result.outputFiles?.length === 1;
+}
+
 export function nodeCompatGlobals() { return globals; }
 
 export function nodeCompatBuildError(error) {

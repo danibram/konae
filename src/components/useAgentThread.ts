@@ -1,12 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { keyState, PROVIDERS, resolveProvider } from "../agent/catalog";
 import type {
-  AgentKeyStore,
-  AgentProposal,
-  AgentSessionConfig,
-  KonaeAgent,
-  ProviderConfig,
-} from "../agent/contracts";
+  AgentKeyStore, AgentProposal, AgentSessionConfig, KonaeAgent, ProviderConfig } from "../agent/contracts";
 import { isAgentSubmissionNotAdmitted } from "../agent/contracts";
 import { readDescribeDraft, writeDescribeDraft } from "./project-draft";
 import {
@@ -108,14 +103,10 @@ export function useAgentThread({
     if (subscription.current?.agent === next && subscription.current.scope === scope) return;
     subscription.current?.off();
     subscription.current = {
-      agent: next,
-      scope,
-      off: next.subscribe((event) => {
-        if (scope !== threadScope.current) return;
+      agent: next, scope, off: next.subscribe((event) => { if (scope !== threadScope.current) return;
         if (event.type === "error" && event.submission === "not-admitted") undoUnadmittedPrompt();
         dispatch({ type: "event", event, snapshot: carriesSnapshot(event) ? readSnapshot(next) : undefined, keepBusy: submitting.current });
-      }),
-    };
+      }) };
     if (!submitting.current) dispatch({ type: "settled", snapshot: readSnapshot(next) });
   }
 
@@ -236,8 +227,7 @@ export function useAgentThread({
     apply,
     discard,
     dismissError: () => dispatch({ type: "dismiss-error" }),
-    interrupt: () => subscription.current?.agent.interrupt(),
-  };
+    interrupt: () => subscription.current?.agent.interrupt() };
 }
 
 function readSnapshot(agent: KonaeAgent): AgentThreadSnapshot {

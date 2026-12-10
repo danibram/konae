@@ -1,5 +1,5 @@
 import type { MiniAppProject } from "./types";
-import { appStyles, escapeHtmlSource } from "./templates/shared";
+import { actorId, addItemSource, kernelNow, queryWithActor, appStyles, escapeHtmlSource } from "./templates/shared";
 
 const privateNotesSchema = `CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -11,20 +11,15 @@ const privateNotesSchema = `CREATE TABLE IF NOT EXISTS notes (
 const privateNotesActions = {
   version: 1,
   actions: {
-    "notes.list": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT id, title, created_at FROM notes WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "notes.list": queryWithActor("SELECT id, title, created_at FROM notes WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100"),
     "notes.create": {
       kind: "mutation",
       access: "authenticated",
       statement: "INSERT INTO notes (owner_id, title, created_at) VALUES (?, ?, ?)",
       bindings: [
-        { source: "actor", field: "id" },
+        actorId,
         { source: "input", key: "title", type: "string", maxLength: 500 },
-        { source: "kernel", field: "now" },
+        kernelNow,
       ],
     },
     "notes.delete": {
@@ -32,12 +27,7 @@ const privateNotesActions = {
       access: "authenticated",
       statement: "DELETE FROM notes WHERE id = ? AND owner_id = ?",
       bindings: [
-        { source: "input", key: "id", type: "number" },
-        { source: "actor", field: "id" },
-      ],
-    },
-  },
-};
+        { source: "input", key: "id", type: "number" }, actorId] } } };
 
 const privateNotesIndex = `
 <title>Private notes</title>
@@ -134,16 +124,7 @@ document.querySelector('#sign-out').addEventListener('click', async () => {
   } catch (error) { showError(error); }
 });
 
-async function addNote() {
-  const title = titleInput.value.trim();
-  if (!title) return;
-  try {
-    status.textContent = '';
-    await miniapp.actions.call('notes.create', { title });
-    titleInput.value = '';
-    await loadNotes();
-  } catch (error) { showError(error); }
-}
+${addItemSource("note", { showErrors: true })}
 
 document.querySelector('#add-note').addEventListener('click', addNote);
 titleInput.addEventListener('keydown', event => {
@@ -178,9 +159,5 @@ export function withPrivateNotes(project: MiniAppProject): MiniAppProject {
       "styles.css": privateNotesStyles,
       "app.js": privateNotesApp,
       "schema.sql": privateNotesSchema,
-      "actions.json": JSON.stringify(privateNotesActions, null, 2),
-    },
-    manifest,
-    updatedAt: Date.now(),
-  };
+      "actions.json": JSON.stringify(privateNotesActions, null, 2) }, manifest, updatedAt: Date.now() };
 }

@@ -98,47 +98,50 @@ export function LoadingBlock({ label, rows = 3, children, className, sinceNaviga
 }
 
 
+function moveTabFocus<T extends string>(event: KeyboardEvent, index: number, items: { id: T }[], buttons: (HTMLButtonElement | null)[], select: (id: T) => void) {
+  const count = items.length;
+  const next = event.key === "ArrowRight" ? (index + 1) % count
+    : event.key === "ArrowLeft" ? (index - 1 + count) % count
+    : event.key === "Home" ? 0 : event.key === "End" ? count - 1 : -1;
+  if (next < 0) return;
+  event.preventDefault();
+  select(items[next].id);
+  buttons[next]?.focus();
+}
+
+export type TabBarItem<T extends string> = { id: T; label: string; icon?: ReactNode; badge?: ReactNode; controls?: string; tabId?: string };
+
+function TabList<T extends string>({ items, value, onChange, label, focusFirstWhenUnselected }: {
+  items: TabBarItem<T>[]; value: T | null | undefined; onChange: (id: T) => void; label: string; focusFirstWhenUnselected?: boolean;
+}) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const selected = items.findIndex((item) => item.id === value);
+  return <div role="tablist" aria-label={label} className="ui-tablist">
+    {items.map((item, index) => {
+      const active = item.id === value;
+      const focusable = focusFirstWhenUnselected ? index === Math.max(0, selected) : active;
+      return <button key={item.id} ref={(node) => { refs.current[index] = node; }} type="button" role="tab" id={item.tabId} aria-controls={item.controls}
+        aria-selected={active} tabIndex={focusable ? 0 : -1} onClick={() => onChange(item.id)} onKeyDown={(event) => moveTabFocus(event, index, items, refs.current, onChange)}>
+        {item.icon}{item.label}{item.badge !== undefined && <span>{item.badge}</span>}</button>;
+    })}
+  </div>;
+}
+
 export type TabItem = { id: string; label: string; count?: number; panel: ReactNode };
 
 export function Tabs({ items, label, defaultId }: { items: TabItem[]; label: string; defaultId?: string }) {
   const [current, setCurrent] = useState(defaultId ?? items[0]?.id);
   const base = useId();
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const move = (event: KeyboardEvent, index: number) => {
-    const next = event.key === "ArrowRight" ? (index + 1) % items.length : event.key === "ArrowLeft" ? (index - 1 + items.length) % items.length : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : -1;
-    if (next < 0) return;
-    event.preventDefault();
-    setCurrent(items[next].id);
-    refs.current[next]?.focus();
-  };
   return <div className="ui-tabs">
-    <div role="tablist" aria-label={label} className="ui-tablist">
-      {items.map((item, index) => <button key={item.id} ref={(node) => { refs.current[index] = node; }} type="button" role="tab" id={`${base}-${item.id}-tab`} aria-controls={`${base}-${item.id}-panel`}
-        aria-selected={current === item.id} tabIndex={current === item.id ? 0 : -1} onClick={() => setCurrent(item.id)} onKeyDown={(event) => move(event, index)}>
-        {item.label}{item.count !== undefined && <span>{item.count}</span>}</button>)}
-    </div>
+    <TabList label={label} value={current} onChange={setCurrent}
+      items={items.map(({ id, label, count }) => ({ id, label, badge: count, tabId: `${base}-${id}-tab`, controls: `${base}-${id}-panel` }))} />
     {items.map((item) => <div key={item.id} role="tabpanel" id={`${base}-${item.id}-panel`} aria-labelledby={`${base}-${item.id}-tab`} hidden={current !== item.id} className="ui-tabpanel">{current === item.id && item.panel}</div>)}
   </div>;
 }
 
-export type TabBarItem<T extends string> = { id: T; label: string; icon?: ReactNode;  badge?: ReactNode;  controls?: string; tabId?: string };
-
-export function TabBar<T extends string>({ items, value, onChange, label, className, end }: { items: TabBarItem<T>[]; value: T | null; onChange: (id: T) => void; label: string; className?: string;  end?: ReactNode }) {
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const selected = items.findIndex((item) => item.id === value);
-  const move = (event: KeyboardEvent, index: number) => {
-    const next = event.key === "ArrowRight" ? (index + 1) % items.length : event.key === "ArrowLeft" ? (index - 1 + items.length) % items.length : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : -1;
-    if (next < 0) return;
-    event.preventDefault();
-    onChange(items[next].id);
-    refs.current[next]?.focus();
-  };
+export function TabBar<T extends string>({ items, value, onChange, label, className, end }: { items: TabBarItem<T>[]; value: T | null; onChange: (id: T) => void; label: string; className?: string; end?: ReactNode }) {
   return <div className={classes("ui-tabbar", className)}>
-    <div role="tablist" aria-label={label} className="ui-tablist">
-      {items.map((item, index) => <button key={item.id} ref={(node) => { refs.current[index] = node; }} type="button" role="tab" id={item.tabId} aria-controls={item.controls}
-        aria-selected={item.id === value} tabIndex={index === (selected < 0 ? 0 : selected) ? 0 : -1} onClick={() => onChange(item.id)} onKeyDown={(event) => move(event, index)}>
-        {item.icon}{item.label}{item.badge !== undefined && <span>{item.badge}</span>}</button>)}
-    </div>
+    <TabList items={items} value={value} onChange={onChange} label={label} focusFirstWhenUnselected />
     {end && <div className="ui-tabbar-end">{end}</div>}
   </div>;
 }

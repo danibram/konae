@@ -20,10 +20,7 @@ pub(crate) async fn stage_import_release(
     input: DeployInput,
 ) -> Result<functions::PreparedPin> {
     let id = &current.id;
-    ensure!(
-        input.project.id == *id,
-        "The imported release belongs to another app."
-    );
+    ensure!(input.project.id == *id, "The imported release belongs to another app.");
     let validated = validate_staged(root, &domain::Rules::of(state), current, &input)?;
     let candidate = prepare_candidate(
         input,
@@ -32,8 +29,7 @@ pub(crate) async fn stage_import_release(
         current.hostname.clone(),
         current.url.clone(),
         true,
-    )
-    .map_err(ReleaseFailure::into_error)?;
+).map_err(ReleaseFailure::into_error)?;
     let artifact = candidate.input.server_artifact.as_ref();
     let prepared = functions::prepare_artifact(state, artifact).await?;
 
@@ -59,10 +55,7 @@ pub(crate) async fn stage_import_release(
         )?;
         if change.changes_database()
         {
-            let replaced = private.join(format!(
-                "release-{}-replaced.sqlite",
-                deployment.artifact_version
-            ));
+            let replaced = private.join(format!("release-{}-replaced.sqlite", deployment.artifact_version));
             swap_database(&database, &staged, &replaced)?;
             remove_database_files(&replaced);
         }

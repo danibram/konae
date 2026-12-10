@@ -27,8 +27,7 @@ pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &
         let publication = references.map(|references| {
             super::publication::Publication::prepare(
                 &state.data_root, id, Some(references.draft), references.released, None, Value::Null,
-            )
-        }).transpose()?;
+) }).transpose()?;
         if protected {
             state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
         }
@@ -38,8 +37,7 @@ pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &
                 return Err(failure);
             }
         }
-        Ok(())
-    }.await;
+        Ok(()) }.await;
     if result.is_err() { previous.put_back().await; }
     result
 }
@@ -115,16 +113,8 @@ pub(super) async fn persist_release_at(root: &Path, deployment: &Deployment, art
 pub(crate) async fn persist_settings_and_record(root: &Path, deployment: &Deployment, settings: Settings, released: ReleasedSettings) -> Result<()> {
     let settings_path = layout::settings(root, &deployment.id);
     let record_path = layout::record(root, &deployment.id);
-    let settings_before = match tokio::fs::read(&settings_path).await {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let record_before = match tokio::fs::read(&record_path).await {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let settings_before = crate::optional_file(tokio::fs::read(&settings_path).await)?;
+    let record_before = crate::optional_file(tokio::fs::read(&record_path).await)?;
     let settings_bytes = settings.folder_bytes()?;
     let installed = Installed {
         hostname: deployment.hostname.clone(), created_at: deployment.created_at,
@@ -135,23 +125,11 @@ pub(crate) async fn persist_settings_and_record(root: &Path, deployment: &Deploy
     tokio::fs::create_dir_all(layout::private(root, &deployment.id)).await?;
     write_atomic(&settings_path, &settings_bytes).await?;
     if let Err(error) = write_atomic(&record_path, &record_bytes).await {
-        let settings_restore = restore_optional(&settings_path, settings_before.as_deref()).await;
-        let record_restore = restore_optional(&record_path, record_before.as_deref()).await;
+        let settings_restore = crate::write_optional(&settings_path, settings_before.as_deref()).await;
+        let record_restore = crate::write_optional(&record_path, record_before.as_deref()).await;
         if let Err(restore) = settings_restore { anyhow::bail!("Writing the Deployment record failed: {error}. Restoring konae.json failed: {restore:#}"); }
         if let Err(restore) = record_restore { anyhow::bail!("Writing the Deployment record failed: {error}. Restoring the previous record failed: {restore:#}"); }
         return Err(error.into());
-    }
-    Ok(())
-}
-
-async fn restore_optional(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
-    match bytes {
-        Some(bytes) => write_atomic(path, bytes).await?,
-        None => match tokio::fs::remove_file(path).await {
-            Ok(()) => {},
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => return Err(error.into()),
-        },
     }
     Ok(())
 }
@@ -173,29 +151,68 @@ pub fn write_record_for_test(root: &Path, deployment: &Deployment) {
 }
 
 pub async fn load_deployments(root: &Path, public_origin: &str) -> Result<HashMap<String, Deployment>> {
+    load_deployments_after_recovery(root, public_origin, None).await
+}
+
+pub(crate) async fn load_deployments_after_recovery(
+    root: &Path, public_origin: &str, recovered: Option<&str>,
+) -> Result<HashMap<String, Deployment>> {
     let mut result = HashMap::new();
     let mut entries = tokio::fs::read_dir(layout::apps(root)).await?;
+    let mut recovered_loaded = false;
     while let Some(entry) = entries.next_entry().await? {
         let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        if layout::folder(root, &id).join(".konae/rebuild-pending.json").exists() {
-            eprintln!("konae: apps/{id} is waiting for its published build to be regenerated.");
-            continue;
-        }
-        let Ok(bytes) = tokio::fs::read(layout::record(root, &id)).await else { continue };
-        let installed: Installed = serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Deployment record.", layout::record(root, &id).display()))?;
-        if let Err(error) = crate::folder::decide_app_modules(root, &id, crate::folder::ModuleSource::Installed).await {
-            eprintln!("konae: skipping apps/{id}: {error:#}");
-            continue;
-        }
+        let record = layout::record(root, &id);
+        let is_recovered = recovered == Some(id.as_str());
+        let installed = if is_recovered {
+            serde_json::from_slice(&tokio::fs::read(&record).await?)
+                .context("Recovered Installed record is invalid.")?
+        } else {
+            if recovered.is_none() && layout::folder(root, &id).join(".konae/rebuild-pending.json").exists() {
+                eprintln!("konae: apps/{id} is waiting for its published build to be regenerated.");
+                continue;
+            }
+            let Ok(bytes) = tokio::fs::read(&record).await else { continue };
+            let installed = if recovered.is_none() {
+                Some(serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Deployment record.", record.display()))?)
+            } else {
+                None };
+            drop(bytes);
+            if let Err(error) = crate::folder::decide_app_modules(root, &id, crate::folder::ModuleSource::Installed).await {
+                eprintln!("konae: skipping apps/{id}: {error:#}");
+                continue;
+            }
+            if let Some(installed) = installed {
+                installed
+            } else {
+                let read = tokio::fs::read(&record).await.map_err(anyhow::Error::from)
+                    .and_then(|bytes| serde_json::from_slice(&bytes).map_err(anyhow::Error::from));
+                match read {
+                    Ok(installed) => installed,
+                    Err(error) => {
+                        eprintln!("konae: skipping apps/{id}: {error:#}");
+                        continue;
+                    }
+                }
+            }
+        };
         let settings = match Settings::read(root, &id) {
             Ok(settings) => settings,
+            Err(error) if is_recovered => return Err(error),
             Err(error) => {
                 eprintln!("konae: skipping apps/{id}: {} is not readable: {error:#}", layout::settings(root, &id).display());
                 continue;
             }
         };
+        if is_recovered {
+            anyhow::ensure!(settings.id == id, "Recovered app settings name a different app.");
+            recovered_loaded = true;
+        }
         let deployment = settings.deployment(installed, public_origin);
         result.insert(deployment.hostname.clone(), deployment);
+    }
+    if let Some(id) = recovered {
+        anyhow::ensure!(recovered_loaded, "Recovered app {id} has no Installed deployment record.");
     }
     Ok(result)
 }

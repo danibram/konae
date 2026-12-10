@@ -1,8 +1,10 @@
-export type ModuleRefusal = { code: string; message: string };
+import { isRelativePath } from "./relative-path";
 import registry from "../../kernel-rs/kernel/src/modules.json";
-import moduleCases from "../../kernel-rs/kernel/src/module-cases.json";
+import moduleCheckOrder from "../../kernel-rs/kernel/src/module-release-order.json";
 
-export const moduleCheckOrder = (moduleCases as Array<{ rule: string; order?: string[] }>).find((item) => item.rule === "release-order")?.order ?? [];
+export type ModuleRefusal = { code: string; message: string };
+
+export { moduleCheckOrder };
 
 type ModuleCase = {
   rule: string;
@@ -88,8 +90,7 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
       : option.type === "enum" ? option.values?.includes(String(input.value)) === true
       : option.type === "signup-policy" ? isSignupPolicy(input.value)
       : option.type === "sign-in-methods" ? JSON.stringify(input.value) === JSON.stringify(["password"]) || JSON.stringify(input.value) === JSON.stringify(["password", "google"])
-      : option.type === "path" ? input.value === null || (typeof input.value === "string" && input.value.length > 0 && !input.value.startsWith("/") && !input.value.includes("\\") && input.value.split("/").every((part) => part !== "" && part !== "." && part !== ".."))
-      : false);
+      : option.type === "path" ? input.value === null || isRelativePath(input.value) : false);
     if (!valid) {
       const message = option.type === "enum"
         ? `Module ${input.module} option ${input.option} must be one of ${option.values?.join(", ") ?? ""}.`

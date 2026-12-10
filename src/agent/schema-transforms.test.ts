@@ -51,7 +51,5 @@ test("the Gate matches every shared static schema-transform case and skips runti
 test("the Gate refuses a transformation document above the Kernel byte limit before parsing", () => {
   const oversized = " ".repeat(20 * 1024 * 1024 + 1);
   expect(schemaTransformsRefusal(oversized)).toMatchObject({
-    code: "schema-transform.document-invalid",
-    message: "schema-transforms.json must be at most 20971520 bytes.",
-  });
+    code: "schema-transform.document-invalid", message: "schema-transforms.json must be at most 20971520 bytes." });
 });

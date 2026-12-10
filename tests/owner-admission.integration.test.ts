@@ -91,8 +91,7 @@ beforeAll(async () => {
 async function startKernel() {
   kernel = Bun.spawn([binary], {
     env: { ...operatorEnv(), KONAE_KERNEL_PORT: new URL(url).port, KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development", KONAE_MAIL_LIMIT_RECIPIENT_PER_MINUTE: "100", KONAE_MAIL_LIMIT_CLIENT_PER_HOUR: "1000" },
-    stdout: "ignore", stderr: "inherit",
-  });
+    stdout: "ignore", stderr: "inherit" });
   for (let attempt = 0; attempt < 100; attempt++) {
     try { if ((await fetch(`${url}/_konae/health`)).ok) return; } catch {}
     if (kernel.exitCode !== null) throw Error("Admission test Kernel stopped.");

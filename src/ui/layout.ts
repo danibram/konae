@@ -33,12 +33,7 @@ export const panelLabels: Record<PanelId, string> = {
   explorer: "File list",
   code: "Files",
   data: "Data",
-  files: "Uploads",
-  auth: "Access",
-  activity: "What happened",
-  preview: "Preview",
-  agent: "Describe",
-};
+  files: "Uploads", auth: "Access", activity: "What happened", preview: "Preview", agent: "Describe" };
 
 export const stagePanels: PanelId[] = ["preview", "agent", "code", "data", "auth", "files", "activity"];
 
@@ -48,9 +43,7 @@ export function stageLayout(active: PanelId, { rail, codeShare = 50 }: { rail: b
   const share = Math.min(Math.max(codeShare, 20), 80);
   return {
     root: split("row", [stack(["code"]), stack(rest, rest.indexOf(shown))], [share, round(100 - share)]),
-    closed: rail ? ["explorer", "agent"] : ["explorer"],
-    focused: active === "code" ? "code" : shown,
-  };
+    closed: rail ? ["explorer", "agent"] : ["explorer"], focused: active === "code" ? "code" : shown };
 }
 
 export const editorPanels: PanelId[] = ["code", "data", "files", "auth", "activity"];
@@ -85,9 +78,7 @@ function round(value: number): number {
 export function defaultLayout(): LayoutState {
   return {
     root: split("row", [stack(["preview"]), stack(["agent"])], [64, 36]),
-    closed: ["explorer", "code", "data", "files", "auth", "activity"],
-    focused: "preview",
-  };
+    closed: ["explorer", "code", "data", "files", "auth", "activity"], focused: "preview" };
 }
 
 export function panelsIn(node: LayoutNode | null): PanelId[] {
@@ -133,18 +124,25 @@ function detach(node: LayoutNode | null, panel: PanelId): LayoutNode | null {
     return stack(panels, removedIndex <= node.active ? node.active - 1 : node.active);
   }
 
+  return retainSplitChildren(node.direction, node.children, (child) => detach(child, panel), (index) => node.sizes[index] ?? 0);
+}
+
+function retainSplitChildren<Child>(
+  direction: SplitNode["direction"], children: Child[],
+  visit: (child: Child) => LayoutNode | null, sizeAt: (index: number) => number,
+): LayoutNode | null {
   const kept: LayoutNode[] = [];
   const sizes: number[] = [];
-  node.children.forEach((child, index) => {
-    const next = detach(child, panel);
+  children.forEach((child, index) => {
+    const next = visit(child);
     if (!next) return;
     kept.push(next);
-    sizes.push(node.sizes[index] ?? 0);
+    sizes.push(sizeAt(index));
   });
   if (kept.length === 0) return null;
   if (kept.length === 1) return kept[0];
   const total = sizes.reduce((sum, size) => sum + size, 0) || 1;
-  return split(node.direction, kept, sizes.map((size) => round((size / total) * 100)));
+  return split(direction, kept, sizes.map((size) => round((size / total) * 100)));
 }
 
 const sideAxis: Record<Side, "row" | "column"> = { left: "row", right: "row", top: "column", bottom: "column" };
@@ -181,10 +179,7 @@ export function openPanel(state: LayoutState, panel: PanelId): LayoutState {
   if (path) {
     const group = nodeAt(state.root, path) as StackNode;
     return {
-      ...state,
-      root: writeNode(state.root!, path, stack(group.panels, group.panels.indexOf(panel))),
-      focused: panel,
-    };
+...state, root: writeNode(state.root!, path, stack(group.panels, group.panels.indexOf(panel))), focused: panel };
   }
 
   const { [panel]: remembered, ...homes } = state.homes ?? {};
@@ -203,9 +198,7 @@ export function openPanel(state: LayoutState, panel: PanelId): LayoutState {
 const defaultHomes: Partial<Record<PanelId, Home>> = {
   explorer: { target: "preview", zone: "left", size: 18 },
   code: { target: "preview", zone: "left", size: 32 },
-  preview: { target: "agent", zone: "left", size: 64 },
-  agent: { target: "preview", zone: "right", size: 36 },
-};
+  preview: { target: "agent", zone: "left", size: 64 }, agent: { target: "preview", zone: "right", size: 36 } };
 
 function restoreAt(state: LayoutState, panel: PanelId, home: Home): LayoutState | null {
   if (home.target === panel) return null;
@@ -227,9 +220,7 @@ function restoreAt(state: LayoutState, panel: PanelId, home: Home): LayoutState 
     return {
       ...state,
       root: writeNode(state.root, parentPath, split(axis, children, shareOut(sizes))),
-      closed: state.closed.filter((id) => id !== panel),
-      focused: panel,
-    };
+      closed: state.closed.filter((id) => id !== panel), focused: panel };
   }
   return movePanel(state, panel, home);
 }
@@ -262,9 +253,7 @@ function homeOf(root: LayoutNode | null, panel: PanelId): Home | null {
 function hostPanelFor(state: LayoutState): PanelId | null {
   const open = panelsIn(state.root);
   if (open.length === 0) return null;
-  const preferred = [state.focused, ...editorPanels].find(
-    (candidate) => candidate && open.includes(candidate),
-  );
+  const preferred = [state.focused,...editorPanels].find((candidate) => candidate && open.includes(candidate));
   return (preferred as PanelId | undefined) ?? open[0];
 }
 
@@ -277,9 +266,7 @@ export function closePanel(state: LayoutState, panel: PanelId): LayoutState {
   return {
     root,
     closed: [...state.closed.filter((id) => id !== panel), panel],
-    focused,
-    homes: home ? { ...homes, [panel]: home } : homes,
-  };
+    focused, homes: home ? {...homes, [panel]: home } : homes };
 }
 
 export function resetLayout(): LayoutState {
@@ -337,8 +324,7 @@ function shareOut(sizes: number[]): number[] {
   const deficit = scaled.reduce((sum, size) => sum + Math.max(0, floor - size), 0);
   const spare = scaled.reduce((sum, size) => sum + Math.max(0, size - floor), 0) || 1;
   const settled = scaled.map((size) =>
-    size < floor ? floor : size - ((size - floor) / spare) * deficit,
-  );
+    size < floor ? floor : size - ((size - floor) / spare) * deficit);
 
   const rounded = settled.map(round);
   rounded[rounded.length - 1] = round(100 - rounded.slice(0, -1).reduce((sum, size) => sum + size, 0));
@@ -350,9 +336,7 @@ function writeNode(root: LayoutNode, path: number[], node: LayoutNode): LayoutNo
   if (root.type !== "split") return root;
   const [index, ...rest] = path;
   return {
-    ...root,
-    children: root.children.map((child, at) => (at === index ? writeNode(child, rest, node) : child)),
-  };
+...root, children: root.children.map((child, at) => (at === index ? writeNode(child, rest, node) : child)) };
 }
 
 const renamed: Record<string, PanelId> = { workbench: "code", database: "data" };
@@ -380,27 +364,15 @@ export function normalizeLayout(value: unknown): LayoutState {
     }
     if (candidate.type === "stack") {
       const panels = Array.isArray(candidate.panels)
-        ? candidate.panels.map(readPanel).filter((panel): panel is PanelId => Boolean(panel))
-        : [];
+        ? candidate.panels.map(readPanel).filter((panel): panel is PanelId => Boolean(panel)) : [];
       return panels.length > 0 ? stack(panels, Number(candidate.active) || 0) : null;
     }
     if (candidate.type !== "split" || !Array.isArray(candidate.children)) return null;
     const stored = candidate.children;
-
-    const children: LayoutNode[] = [];
-    const sizes: number[] = [];
-    stored.forEach((child, index) => {
-      const next = clean(child);
-      if (!next) return;
-      children.push(next);
+    return retainSplitChildren(candidate.direction === "column" ? "column" : "row", stored, clean, (index) => {
       const size = Number((candidate.sizes as number[] | undefined)?.[index]);
-      sizes.push(Number.isFinite(size) && size > 0 ? size : 100 / stored.length);
+      return Number.isFinite(size) && size > 0 ? size : 100 / stored.length;
     });
-    if (children.length === 0) return null;
-    if (children.length === 1) return children[0];
-    const total = sizes.reduce((sum, size) => sum + size, 0) || 1;
-    const direction = candidate.direction === "column" ? "column" : "row";
-    return split(direction, children, sizes.map((size) => round((size / total) * 100)));
   };
 
   const root = clean(input.root);
@@ -415,8 +387,7 @@ export function normalizeLayout(value: unknown): LayoutState {
 
   const focusedRaw = typeof input.focused === "string" ? (renamed[input.focused] ?? input.focused) : "";
   const focused = panelsIn(root).includes(focusedRaw as PanelId)
-    ? (focusedRaw as PanelId)
-    : visiblePanels(root)[0] ?? null;
+    ? (focusedRaw as PanelId) : visiblePanels(root)[0] ?? null;
 
   const homes: Partial<Record<PanelId, Home>> = {};
   const storedHomes = input.homes && typeof input.homes === "object" ? input.homes as Record<string, unknown> : {};
@@ -439,8 +410,7 @@ function readHome(raw: unknown): Home | null {
     target: value.target as PanelId,
     zone: value.zone as DropZone,
     ...(typeof value.before === "boolean" ? { before: value.before } : {}),
-    ...(Number.isFinite(size) && size > 0 && size < 100 ? { size } : {}),
-  };
+...(Number.isFinite(size) && size > 0 && size < 100 ? { size } : {}) };
 }
 
 const storageKey = "konae:layout-v2";
@@ -464,17 +434,10 @@ export function saveLayout(state: LayoutState, storage?: Pick<Storage, "setItem"
 
 export function dropZoneAt(
   box: { left: number; top: number; width: number; height: number },
-  x: number,
-  y: number,
-): DropZone {
-  const fromLeft = (x - box.left) / box.width;
+  x: number, y: number): DropZone { const fromLeft = (x - box.left) / box.width;
   const fromTop = (y - box.top) / box.height;
   const edges: Array<[Side, number]> = [
-    ["left", fromLeft],
-    ["right", 1 - fromLeft],
-    ["top", fromTop],
-    ["bottom", 1 - fromTop],
-  ];
+    ["left", fromLeft], ["right", 1 - fromLeft], ["top", fromTop], ["bottom", 1 - fromTop]];
   const [side, distance] = edges.reduce((closest, entry) => (entry[1] < closest[1] ? entry : closest));
   return distance < 0.25 ? side : "center";
 }

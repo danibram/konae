@@ -19,16 +19,13 @@ static REPLACEMENT: RwLock<()> = RwLock::new(());
 
 pub(crate) fn snapshot_for_export(source: &Path, destination: &Path) -> Result<bool> {
     {
-        let _file = REPLACEMENT
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _file = REPLACEMENT.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !source.try_exists()? {
             return Ok(false);
         }
         crate::copies::vacuum_into(source, destination)?;
     }
-    let mut db =
-        Connection::open_with_flags(destination, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut db = Connection::open_with_flags(destination, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.pragma_update(None, "secure_delete", true)?;
     let transaction = db.transaction()?;
     let cleared = function_latency::clear_legacy_details(&transaction)?;
@@ -59,9 +56,7 @@ impl std::ops::DerefMut for UsageConnection {
 }
 
 pub(super) fn read_only(path: &Path) -> Result<Option<UsageConnection>> {
-    let file = REPLACEMENT
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = REPLACEMENT.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     Ok(read_optional(path)?.map(|connection| UsageConnection {
         connection,
         _file: file,
@@ -78,38 +73,22 @@ pub(super) fn read_snapshot<T>(
     let snapshot = database.transaction()?;
     let result = read(Some(&snapshot))?;
     snapshot.commit()?;
-    database.connection.verify_read()?;
-    Ok(result)
+    database.connection.verified_read(result)
 }
 
 pub(crate) fn replace(path: &Path, staged: Option<&Path>) -> Result<()> {
-    let _file = REPLACEMENT
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _file = REPLACEMENT.write().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(staged) = staged {
         crate::replace_database_file(staged, path)?;
     } else {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut file = path.as_os_str().to_owned();
-            file.push(suffix);
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
-        }
+        konae_backup::sqlite_files::remove_database(path)?;
     }
     Ok(())
 }
 
 pub(super) fn open(path: &Path) -> Result<UsageConnection> {
-    let file = REPLACEMENT
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _opening = OPEN_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = REPLACEMENT.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _opening = OPEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let connection = crate::app_recovery::open_read_write(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
     crate::use_wal(&connection);
@@ -137,10 +116,7 @@ pub(super) fn open(path: &Path) -> Result<UsageConnection> {
            day TEXT NOT NULL, account TEXT NOT NULL, kind TEXT NOT NULL, count INTEGER NOT NULL, last_at INTEGER NOT NULL,
            PRIMARY KEY(day, account, kind));",
     )?;
-    connection.execute(
-        "INSERT OR IGNORE INTO metric_meta VALUES('started_at', ?1)",
-        [crate::now_ms() as i64],
-    )?;
+    connection.execute("INSERT OR IGNORE INTO metric_meta VALUES('started_at', ?1)", [crate::now_ms() as i64])?;
     connection.execute(
         "INSERT OR IGNORE INTO metric_meta VALUES('accounts_started_at', ?1)",
         [crate::now_ms() as i64],
@@ -172,11 +148,7 @@ pub fn schedule_slots(folder: &Path) -> Result<HashMap<String, (String, i64)>> {
     let db = open(&folder.join(USAGE_DATABASE))?;
     let mut query = db.prepare("SELECT action, schedule, slot FROM schedule_state")?;
     let rows = query.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            (row.get::<_, String>(1)?, row.get::<_, i64>(2)?),
-        ))
-    })?;
+        Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1)?, row.get::<_, i64>(2)?))) })?;
     Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
 }
 
@@ -197,12 +169,9 @@ pub(crate) fn prepare_schedule_slot(
             "SELECT schedule, slot FROM schedule_state WHERE action=?1",
             [action],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+).optional()?;
     if let Some((stored_schedule, stored_slot)) = previous
-        && stored_schedule == schedule
-    {
-        return Ok(stored_slot < slot);
+        && stored_schedule == schedule { return Ok(stored_slot < slot);
     }
     write_schedule_slot(&db, action, schedule, slot)?;
     Ok(false)
@@ -249,10 +218,7 @@ fn record_scheduled_run(folder: &Path, run: &Run, kind: RunKind<'_>) -> Result<(
     let mut db = open(&folder.join(USAGE_DATABASE))?;
     let transaction = db.transaction()?;
     let outcome = if run.changes.is_some() {
-        "ok"
-    } else {
-        "failed"
-    };
+        "ok" } else { "failed" };
     transaction.execute(
         "INSERT INTO scheduled_runs(action, at, outcome, changes, error) VALUES(?1, ?2, ?3, ?4, ?5)",
         params![run.action, run.at as i64, outcome, run.changes.unwrap_or(0) as i64, run.error.as_deref().map(|text| truncate(text, 500))],
@@ -269,16 +235,9 @@ fn record_scheduled_run(folder: &Path, run: &Run, kind: RunKind<'_>) -> Result<(
         run.action,
         "schedule",
         if !matches!(kind, RunKind::Cron) && run.changes == Some(0) {
-            "unchanged"
-        } else {
-            outcome
-        },
-        1,
-    )?;
+            "unchanged" } else { outcome }, 1)?;
     if let RunKind::Timer { schedule, slot } = kind
-        && run.changes.is_some()
-    {
-        write_schedule_slot(&transaction, run.action, schedule, slot)?;
+        && run.changes.is_some() { write_schedule_slot(&transaction, run.action, schedule, slot)?;
     }
     prune(&transaction, run.at)?;
     transaction.commit()?;
@@ -307,8 +266,7 @@ pub(super) fn write(folder: &Path, batch: &Batch, now: u64) -> Result<BatchWrite
             .prepare_cached(
                 "INSERT INTO usage_daily(day, kind, name, count) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(day, kind, name) DO UPDATE SET count = count + excluded.count",
-            )?
-            .execute(params![day(utc_day * DAY_MS), kind, name, count])?;
+)?.execute(params![day(utc_day * DAY_MS), kind, name, count])?;
     }
     for (key, (count, last_at)) in &batch.executions {
         metric(
@@ -373,8 +331,7 @@ pub(super) fn metric(
         origin,
         outcome,
         count,
-        at as i64
-    ])?;
+        at as i64 ])?;
     Ok(())
 }
 
@@ -385,10 +342,7 @@ pub(super) fn prune(db: &Connection, now: u64) -> Result<()> {
     prune_daily(db, "usage_daily", MAX_USAGE_ROWS, &cutoff)?;
     prune_daily(db, "metric_daily", MAX_METRIC_ROWS, &cutoff)?;
     prune_daily(db, "account_daily", MAX_ACCOUNT_ROWS, &cutoff)?;
-    db.execute(
-        "DELETE FROM signals WHERE id <= (SELECT MAX(id) FROM signals) - ?1",
-        [MAX_SIGNALS],
-    )?;
+    db.execute("DELETE FROM signals WHERE id <= (SELECT MAX(id) FROM signals) - ?1", [MAX_SIGNALS])?;
     db.execute(
         "DELETE FROM scheduled_runs WHERE id <= (SELECT MAX(id) FROM scheduled_runs) - ?1",
         [MAX_SCHEDULED_RUNS],
@@ -408,10 +362,7 @@ fn prune_daily(db: &Connection, table: &str, limit: i64, cutoff: &str) -> Result
     if let Some(latest) = latest {
         db.execute("INSERT INTO metric_meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
             params![format!("{table}_pruned_through"), parse_day(&latest).unwrap_or(0) * 86_400_000])?;
-        db.execute(
-            &format!("DELETE FROM {table} WHERE {predicate}"),
-            params![cutoff, limit],
-        )?;
+        db.execute(&format!("DELETE FROM {table} WHERE {predicate}"), params![cutoff, limit])?;
     }
     Ok(())
 }

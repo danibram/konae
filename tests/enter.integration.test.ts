@@ -18,8 +18,7 @@ const actions = { version: 1, actions: {
 const payload = (id: string) => ({
   project: { id, name: "Entered", slug: "entered", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL, owner_id TEXT NOT NULL);", "actions.json": JSON.stringify(actions) } },
   visibility: "public",
-  artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Entered app</main>" } },
-});
+  artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Entered app</main>" } } });
 
 beforeAll(async () => {
   await buildKernel();
@@ -64,8 +63,7 @@ test("an owner enters as an app user once per link, and the audit log names both
   expect(total("login", "")).toBe(0);
   const summary = await kernel.owner.call<UsageSummary>("usage_summary", { projectId: receipt.id, from: today, to: today });
   expect(summary.accounts).toMatchObject({ active: 1, opens: 1, actions: 1, top: [
-    { account: ana.userId, email: ana.email, opens: 1, actions: 1, activeDays: 1 },
-  ] });
+    { account: ana.userId, email: ana.email, opens: 1, actions: 1, activeDays: 1 }] });
   const signals = await kernel.owner.call<{ signals: { properties: Record<string, unknown> }[] }>("signals_read", { projectId: receipt.id, name: "note.added" });
   expect(signals.signals.map((signal) => signal.properties)).toEqual([{ actor: ana.userId }]);
 

@@ -1,5 +1,5 @@
 import { keptEncodings } from "../lib/source-files";
-import { directoriesForFiles, existingDirectory, existingFile, fileAncestor, invalidPathMessage, normalizeProjectPath, protectedProjectPaths, requireHeldPath, requireUnreservedPath, type ProjectTree } from "../lib/project-files";
+import { ancestorsOf, directoriesForFiles, existingDirectory, pathContains, protectedProjectPaths, renamedPath, requirePath, requireHeldPath, requireNoFile, requireNoFileAncestor, requireUnreservedPath, type ProjectTree } from "../lib/project-files";
 
 export type TreeNode =
   | { kind: "directory"; path: string; name: string; children: TreeNode[] }
@@ -39,22 +39,17 @@ export function parentOf(path: string): string {
   return index < 0 ? "" : path.slice(0, index);
 }
 
-export function ancestorsOf(path: string): string[] {
-  const parts = path.split("/").slice(0, -1);
-  return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
-}
+export { ancestorsOf };
 
 export function filesUnder(files: Record<string, string>, path: string): string[] {
-  return Object.keys(files).filter((name) => name === path || name.startsWith(`${path}/`));
+  return Object.keys(files).filter((name) => pathContains(path, name));
 }
 
 export function renamePath(tree: ProjectTree, fromInput: string, toInput: string): ProjectTree {
-  const from = normalizeProjectPath(fromInput);
-  const to = normalizeProjectPath(toInput);
-  if (!from) throw new Error("Choose a file or folder to rename.");
-  if (!to) throw new Error(invalidPathMessage);
+  const from = requirePath(fromInput, "Choose a file or folder to rename.");
+  const to = requirePath(toInput);
   if (from === to) return tree;
-  const reservedSource = [...protectedProjectPaths].find((reserved) => from === reserved || from.startsWith(`${reserved}/`));
+  const reservedSource = [...protectedProjectPaths].find((reserved) => pathContains(reserved, from));
   if (reservedSource) throw new Error(`${reservedSource} is a reserved project file and cannot be renamed or moved.`);
   requireUnreservedPath(to);
   requireHeldPath(to);
@@ -64,33 +59,24 @@ export function renamePath(tree: ProjectTree, fromInput: string, toInput: string
   if (!isFile && !isDirectory) throw new Error(`Nothing exists at ${from}.`);
   if (isDirectory && to.startsWith(`${from}/`)) throw new Error("A folder cannot move inside itself.");
 
-  const moved = (name: string) => name === from ? to : name.startsWith(`${from}/`) ? `${to}${name.slice(from.length)}` : name;
+  const moved = (name: string) => renamedPath(name, from, to);
   const staying = Object.keys(tree.files).filter((name) => moved(name) === name);
   const remaining = Object.fromEntries(staying.map((name) => [name, tree.files[name]]));
   const stayingDirectories = new Set([
-    ...tree.directories.filter((name) => moved(name) === name),
-    ...directoriesForFiles(remaining),
-  ]);
+...tree.directories.filter((name) => moved(name) === name),...directoriesForFiles(remaining)]);
 
-  const takenFile = existingFile(remaining, to);
-  if (takenFile) throw new Error(`A file already exists at ${takenFile}.`);
+  requireNoFile(remaining, to);
   const takenFolder = existingDirectory(stayingDirectories, to);
   if (takenFolder) throw new Error(`A folder already exists at ${takenFolder}.`);
-  const blocking = fileAncestor(remaining, to);
-  if (blocking) throw new Error(`${blocking} is a file, so it cannot contain ${to}.`);
+  requireNoFileAncestor(remaining, to);
 
-  const movedPaths = [
-    ...Object.keys(tree.files).filter((name) => moved(name) !== name).map(moved),
-    ...tree.directories.filter((name) => moved(name) !== name).map(moved),
-  ];
-  for (const path of movedPaths) {
-    requireUnreservedPath(path);
-    const taken = existingFile(remaining, path);
-    if (taken) throw new Error(`A file already exists at ${taken}.`);
-    const ancestor = fileAncestor(remaining, path);
-    if (ancestor) throw new Error(`${ancestor} is a file, so it cannot contain ${path}.`);
-  }
   const movedFiles = Object.keys(tree.files).filter((name) => moved(name) !== name).map(moved);
+  const movedDirectories = tree.directories.filter((name) => moved(name) !== name).map(moved);
+  for (const path of [...movedFiles, ...movedDirectories]) {
+    requireUnreservedPath(path);
+    requireNoFile(remaining, path);
+    requireNoFileAncestor(remaining, path);
+  }
   for (const path of movedFiles) {
     const folder = existingDirectory(stayingDirectories, path);
     if (folder) throw new Error(`A folder already exists at ${folder}.`);
@@ -99,8 +85,6 @@ export function renamePath(tree: ProjectTree, fromInput: string, toInput: string
   const files = Object.fromEntries(Object.entries(tree.files).map(([name, content]) => [moved(name), content]));
   const directories = new Set([
     ...tree.directories.map(moved),
-    ...directoriesForFiles(files),
-    ...(isDirectory ? [to, ...ancestorsOf(to)] : ancestorsOf(to)),
-  ]);
+...directoriesForFiles(files),...(isDirectory ? [to,...ancestorsOf(to)] : ancestorsOf(to))]);
   return { files, directories: [...directories].sort(), encodings: keptEncodings(tree.encodings, files, { rename: moved }) };
 }

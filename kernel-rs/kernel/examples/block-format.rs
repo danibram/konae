@@ -13,11 +13,7 @@ fn disk_bytes() -> Result<(u64, u64)> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
     // Darwin fills the supplied v2 structure on success.
     unsafe {
-        let status = libc::proc_pid_rusage(
-            libc::getpid(),
-            libc::RUSAGE_INFO_V2,
-            usage.as_mut_ptr().cast(),
-        );
+        let status = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast());
         ensure!(status == 0, "proc_pid_rusage failed.");
         let usage = usage.assume_init();
         Ok((usage.ri_diskio_bytesread, usage.ri_diskio_byteswritten))
@@ -28,9 +24,7 @@ fn disk_bytes() -> Result<(u64, u64)> {
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [action, backend, repository, path, timestamp, pages] = args.as_slice() else {
-        anyhow::bail!(
-            "Usage: block-format publish|restore DIRECTORY|s3 REPOSITORY TREE UNIX_MS PAGES"
-        );
+        anyhow::bail!("Usage: block-format publish|restore DIRECTORY|s3 REPOSITORY TREE UNIX_MS PAGES");
     };
     let source = if backend == "s3" {
         let endpoint = env::var("KONAE_TEST_S3_ENDPOINT")?;
@@ -38,8 +32,7 @@ async fn main() -> Result<()> {
         let bucket = env::var("KONAE_TEST_S3_BUCKET")?;
         ensure!(
             url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && bucket == "konae-test",
-            "Use a disposable loopback MinIO."
-        );
+            "Use a disposable loopback MinIO.");
         let client = s3_client(&S3Settings {
             endpoint,
             bucket: bucket.clone(),
@@ -54,8 +47,7 @@ async fn main() -> Result<()> {
             prefix: format!("copies-v3/{repository}/"),
         }
     } else {
-        Source::Directory(backend.into())
-    };
+        Source::Directory(backend.into()) };
     let key = CopyKey::derive("synthetic-format-lab-without-live-data");
     let repo = Repository::new(&source, repository, &key)?;
     let timestamp = timestamp.parse()?;
@@ -66,9 +58,7 @@ async fn main() -> Result<()> {
     let result = match action.as_str() {
         "publish" => {
             let manifest = Manifest::capture(path, timestamp)?;
-            let stats = repo
-                .publish(path, &manifest, &scope, pages.parse()?, &Default::default())
-                .await?;
+            let stats = repo.publish(path, &manifest, &scope, pages.parse()?, &Default::default()).await?;
             let inventory_bytes: u64 = manifest.files.iter().map(|f| f.size).sum();
             json!({"inventoryBytesRead":inventory_bytes,"publication":stats})
         }
@@ -81,10 +71,7 @@ async fn main() -> Result<()> {
                 Source::Directory(root) => {
                     restored
                         + point.objects().count() as u64 * 16
-                        + root.join("points").join(id).metadata()?.len()
-                }
-                Source::S3 { .. } => 0,
-            };
+                        + root.join("points").join(id).metadata()?.len() } Source::S3 {.. } => 0, };
             point.close().await?;
             result?;
             json!({"restoredBytesWritten":restored,"directoryBytesRead":directory_read})
@@ -97,8 +84,7 @@ async fn main() -> Result<()> {
         let mut result = result;
         result["darwinDiskBytesRead"] = (after.0 - before.0).into();
         result["darwinDiskBytesWritten"] = (after.1 - before.1).into();
-        result
-    };
+        result };
     println!("{result}");
     Ok(())
 }

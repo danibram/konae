@@ -1,9 +1,8 @@
 import { Download, FolderOpen, Globe2, LockKeyhole, MoreHorizontal, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { readOwnerProjectCount } from "../lib/project-sources";
+import { useRef, useState, type ReactNode } from "react";
 import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates";
 import type { OwnerSession } from "./owner-session";
-import { WorkspaceNav } from "./WorkspaceNav";
+import { WorkspaceNav, useOwnerProjectCount } from "./WorkspaceNav";
 import { Actions, Steps, Alert, Avatar, Composer, Identity, Lede, List, ListItem, Page, PageHeader, SectionHead, Tick, Tile, Tiles, Badge, BarChart, BarList, Breadcrumb, Button, Card, Checkbox, ChartLegend, Dialog, DonutChart, EmptyState, Field, IconButton, Input, Kbd, LineChart, LoadingBlock, Menu, Progress, Radio, Segmented, Select, Skeleton, Sparkline, StatStrip, Switch, Table, Tabs, Textarea, Tooltip, ToastRegion, type ToastItem } from "./ui";
 
 function Sample({ id, title, note, children }: { id: string; title: string; note?: string; children: ReactNode }) {
@@ -73,7 +72,7 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [sampleTemplate, setSampleTemplate] = useState<TemplateId>(defaultTemplate);
   const nameRef = useRef<HTMLInputElement>(null);
-  const [projectCount, setProjectCount] = useState<number | undefined>();
+  const projectCount = useOwnerProjectCount(ownerSession);
   const [variant, setVariant] = useState<"brutal" | "clean">(() => {
     const requested = new URLSearchParams(window.location.search).get("variant");
     try { return (requested ?? localStorage.getItem("konae:ds-variant")) === "clean" ? "clean" : "brutal"; }
@@ -84,17 +83,6 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
     try { localStorage.setItem("konae:ds-variant", next); } catch { return; }
   };
 
-  useEffect(() => {
-    if (ownerSession.state !== "signed-in") {
-      setProjectCount(undefined);
-      return;
-    }
-    let active = true;
-    void readOwnerProjectCount(ownerSession.ownerId)
-      .then((count) => { if (active) setProjectCount(count); })
-      .catch(() => { if (active) setProjectCount(undefined); });
-    return () => { active = false; };
-  }, [ownerSession]);
 
   return (
     <div className="account-home" data-ds={variant === "clean" ? "clean" : undefined}>

@@ -45,11 +45,18 @@ await cli.main().catch((error) => { console.error(error instanceof Error ? error
 try {
   await writeFile(recipeFile, recipe);
   await writeFile(generated, source);
-  const child = Bun.spawn([
-    process.execPath, "build", "--compile", "--compile-executable-path", process.execPath,
-    "--packages=bundle", generated, "--outfile", output,
-  ], { cwd: root, stdout: "inherit", stderr: "inherit" });
-  if (await child.exited !== 0) throw Error(`Bun failed to compile ${output}.`);
+  const build = await Bun.build({
+    entrypoints: [generated], packages: "bundle",
+    compile: { outfile: output, executablePath: process.execPath },
+    plugins: [{
+      name: "raw-sql",
+      setup(build) {
+        build.onResolve({ filter: /\.sql\?raw$/ }, ({ path: request, importer }) => ({
+          path: path.resolve(path.dirname(importer), request.slice(0, -"?raw".length)), namespace: "raw-sql" }));
+        build.onLoad({ filter: /\.sql$/, namespace: "raw-sql" }, async ({ path }) => ({
+          contents: await Bun.file(path).text(), loader: "text" }));
+      } }] });
+  if (!build.success) throw new AggregateError(build.logs, `Bun failed to compile ${output}.`);
 } finally {
   await rm(scratch, { recursive: true, force: true });
 }

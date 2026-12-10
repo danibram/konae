@@ -1,3 +1,4 @@
+import { isRecord } from "./records";
 import { refusal } from "../kernel/refusal";
 import { sourceContents, type SourceFiles } from "./source-files";
 import type { FolderEntry } from "./app-folder";
@@ -23,10 +24,10 @@ export function requireStandardRecipe(source: SourceFiles) {
 export function parseBuildDeclaration(value: string): BuildProjectManifest {
   let input: unknown;
   try { input = JSON.parse(value); } catch { throw new Error(`app/${BUILD_PROJECT_FILE} must contain valid JSON.`); }
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error(`app/${BUILD_PROJECT_FILE} must be an object.`);
-  const version = "version" in input ? input.version : undefined;
+  if (!isRecord(input)) throw new Error(`app/${BUILD_PROJECT_FILE} must be an object.`);
+  const version = input.version;
   if (version !== 1 && version !== 2) throw new Error(`app/${BUILD_PROJECT_FILE} must declare version 1 or 2.`);
-  const files = "files" in input ? input.files : undefined;
+  const files = input.files;
   const fields = Object.keys(input).length;
   const validFields = version === 1 ? fields === 2 : fields === 3 && "server" in input && input.server === "recipe";
   if (!Array.isArray(files) || !validFields) {

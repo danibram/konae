@@ -9,9 +9,7 @@
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-soft: #e8e7fd;
-  --success: #15803d;
   --danger: #b42318;
-  --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 10px;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
@@ -32,7 +30,6 @@
     --accent: #818cf8;
     --accent-hover: #a5b4fc;
     --accent-soft: #272a4a;
-    --success: #4ade80;
     --danger: #f87171;
     --shadow: none;
   }

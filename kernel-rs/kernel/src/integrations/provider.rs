@@ -1,4 +1,5 @@
 
+use super::{valid_secret_name, valid_signature_header};
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use base64::Engine;
@@ -57,21 +58,6 @@ fn quoted_list(keys: &[&str]) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
     }
-}
-
-const UNSIGNABLE_HEADERS: [&str; 5] = ["authorization", "cookie", "host", "content-type", "content-length"];
-
-fn valid_header(header: &str) -> bool {
-    !header.is_empty()
-        && header.len() <= 64
-        && header.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && !UNSIGNABLE_HEADERS.contains(&header.to_ascii_lowercase().as_str())
-}
-
-fn valid_secret_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_lowercase()
-        && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn valid_field_prefix(prefix: &str) -> bool {
@@ -150,8 +136,7 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
     let header = if scheme == "svix" {
         Some("svix-signature")
     } else {
-        record.get("header").and_then(Value::as_str).filter(|header| valid_header(header))
-    };
+        record.get("header").and_then(Value::as_str).filter(|header| valid_signature_header(header)) };
     if header.is_none() {
         problems.push(refuse("signature.header-invalid", format!("Action {name} has an invalid signature header.")));
     }
@@ -223,12 +208,9 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
         "svix" => Some(Scheme::Svix),
         _ => Some(Scheme::Konae),
     };
-    if let Some(refusal) = Refusal::join(problems) {
-        return Err(refusal);
-    }
+    if let Some(refusal) = Refusal::join(problems) { return Err(refusal); }
     let (Some(header), Some(secret), Some(scheme)) = (header, secret, parsed) else {
-        unreachable!("Incomplete signature bindings have a refusal")
-    };
+        unreachable!("Incomplete signature bindings have a refusal") };
     Ok(SignatureBinding { header: header.to_owned(), secret: secret.to_owned(), scheme })
 }
 
@@ -280,7 +262,7 @@ pub fn fields(name: &str, method: &str, action: &ActionDefinition, value: &Value
     keys.sort();
     let mut parsed = Vec::new();
     for key in keys {
-        let declared = action.bindings.iter().any(|binding| binding.source == "input" && binding.key.as_deref() == Some(key.as_str()));
+        let declared = action.input_keys().any(|input| input == key);
         if !declared {
             return Err(refuse("route.field-unbound", format!("Action {name} maps {key}, which is not one of its input bindings.")));
         }
@@ -302,13 +284,13 @@ fn at<'a>(body: &'a Value, steps: &[Step]) -> Option<&'a Value> {
 pub fn project(fields: &[(String, Vec<Step>)], action: &ActionDefinition, body: &Value) -> Value {
     let Some(object) = body.as_object() else { return body.clone() };
     let mut input = serde_json::Map::new();
-    for key in action.bindings.iter().filter(|binding| binding.source == "input").filter_map(|binding| binding.key.as_ref()) {
+    for key in action.input_keys() {
         let value = match fields.iter().find(|(field, _)| field == key) {
             Some((_, steps)) => at(body, steps),
             None => object.get(key),
         };
         if let Some(value) = value {
-            input.insert(key.clone(), value.clone());
+            input.insert(key.to_owned(), value.clone());
         }
     }
     Value::Object(input)
@@ -325,6 +307,22 @@ pub enum Delivery {
 pub fn svix_key(secret: &str) -> Option<Vec<u8>> {
     let encoded = secret.strip_prefix("whsec_").unwrap_or(secret);
     base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|key| !key.is_empty())
+}
+
+pub(crate) fn svix_tags(signatures: &str) -> impl Iterator<Item = Vec<u8>> + '_ {
+    signatures.split_whitespace()
+        .filter_map(|entry| entry.strip_prefix("v1,"))
+        .filter_map(|encoded| base64::engine::general_purpose::STANDARD.decode(encoded).ok())
+        .filter(|tag| tag.len() == 32)
+}
+
+pub(crate) fn svix_matches(
+    secret: &[u8], id: &str, timestamp: &str, body: &[u8],
+    tags: impl IntoIterator<Item = Vec<u8>>,
+) -> bool {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    let message = [format!("{id}.{timestamp}.").as_bytes(), body].concat();
+    tags.into_iter().any(|tag| hmac::verify(&key, &message, &tag).is_ok())
 }
 
 fn digits(text: &str) -> Option<u64> {
@@ -400,21 +398,15 @@ pub fn verify(scheme: &Scheme, signature_header: &str, secret: &str, header: &dy
             if timestamp.abs_diff(now) > SVIX_WINDOW_SECONDS {
                 return Delivery::Stale;
             }
-            let tags = signatures
-                .split_whitespace()
-                .filter_map(|entry| entry.strip_prefix("v1,"))
-                .filter_map(|encoded| base64::engine::general_purpose::STANDARD.decode(encoded).ok())
-                .filter(|tag| tag.len() == 32)
-                .collect::<Vec<_>>();
+            let tags = svix_tags(&signatures).collect::<Vec<_>>();
             if tags.is_empty() || tags.len() > MAX_PROVIDER_TAGS {
                 return Delivery::Invalid;
             }
             let Some(secret) = svix_key(secret) else { return Delivery::Invalid };
-            let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
-            let message = [format!("{id}.{sent}.").as_bytes(), body].concat();
-            match first_match(&key, &message, &tags) {
-                Some(_) => Delivery::Valid { key: format!("id:{id}"), expires: now + DELIVERY_MEMORY_SECONDS },
-                None => Delivery::Invalid,
+            if svix_matches(&secret, &id, &sent, body, tags) {
+                Delivery::Valid { key: format!("id:{id}"), expires: now + DELIVERY_MEMORY_SECONDS }
+            } else {
+                Delivery::Invalid
             }
         }
     }
@@ -444,7 +436,6 @@ pub fn release(db: &Connection, path: &str, key: &str) -> Result<()> {
     db.execute("DELETE FROM route_deliveries WHERE path=?1 AND key=?2", rusqlite::params![path, key])?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

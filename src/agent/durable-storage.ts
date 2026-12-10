@@ -1,3 +1,4 @@
+import { sha256Hex } from "../lib/bytes";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
@@ -21,52 +22,61 @@ export type DurableRecordSummary = { kind: string; messages?: Array<{ role?: str
 export type DurableRecordSummaryItem = { sequence: number; ordinal: number; id: number | null; type: string; formatVersion: number; summary: DurableRecordSummary };
 export type DurableCheckpointSummary = { checkpointId: string; sequence: number; createdAt: number; status: string | null; sourcesRevision: number | null; candidateId: string | null; inspectionOnly?: boolean };
 
-function ownerHeaders(ownerId?: string) { return ownerId ? { "x-konae-owner-id": ownerId } : undefined; }
+function conversationPath(projectId: string, conversationId?: string) {
+  const conversations = `/_konae/projects/${encodeURIComponent(projectId)}/conversations`;
+  return conversationId === undefined ? conversations : `${conversations}/${encodeURIComponent(conversationId)}`;
+}
+
+function requestConversation(fetcher: typeof fetch, url: string, ownerId?: string, init?: RequestInit) {
+  const headers = new Headers(init?.headers);
+  if (ownerId) headers.set("x-konae-owner-id", ownerId);
+  return fetcher(url, { credentials: "same-origin", cache: "no-store", ...init, headers });
+}
+
+function postJson(value: unknown): RequestInit {
+  return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
+}
+
+function recordListQuery(cursor?: DurableRecordCursor, idsOnly = false) {
+  const query = new URLSearchParams({ limit: "50", ...(idsOnly ? { idsOnly: "true" } : {}) });
+  if (cursor) { query.set("before", String(cursor.before)); query.set("beforeOrdinal", String(cursor.beforeOrdinal)); }
+  return query;
+}
+
+async function conversationJson<T>(fetcher: typeof fetch, url: string, ownerId: string | undefined, failure: string, init?: RequestInit): Promise<T> {
+  const response = await requestConversation(fetcher, url, ownerId, init);
+  if (!response.ok) throw new Error(`${failure} (${response.status}).`);
+  return response.json();
+}
 
 export async function listDurableConversations(projectId: string, ownerId?: string, cursor?: DurableConversationCursor, fetcher: typeof fetch = fetch) {
   const query = new URLSearchParams({ limit: "50" });
   if (cursor) { query.set("before", String(cursor.before)); query.set("before_id", cursor.beforeId); }
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations?${query}`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
-  if (!response.ok) throw new Error(`Could not read recent conversations (${response.status}).`);
-  return await response.json() as { items: DurableConversationInfo[]; nextCursor: DurableConversationCursor | null };
+  return conversationJson<{ items: DurableConversationInfo[]; nextCursor: DurableConversationCursor | null }>(fetcher, `${conversationPath(projectId)}?${query}`, ownerId, "Could not read recent conversations");
 }
 
 export async function readDurableRecords(projectId: string, conversationId: string, ownerId?: string, cursor?: DurableRecordCursor, fetcher: typeof fetch = fetch) {
-  const query = new URLSearchParams({ limit: "50" });
-  if (cursor) { query.set("before", String(cursor.before)); query.set("beforeOrdinal", String(cursor.beforeOrdinal)); }
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/records?${query}`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
-  if (!response.ok) throw new Error(`Could not read conversation history (${response.status}).`);
-  return await response.json() as { items: DurableRecordSummaryItem[]; nextCursor: DurableRecordCursor | null };
+  return conversationJson<{ items: DurableRecordSummaryItem[]; nextCursor: DurableRecordCursor | null }>(fetcher, `${conversationPath(projectId, conversationId)}/records?${recordListQuery(cursor)}`, ownerId, "Could not read conversation history");
 }
 
 export async function readDurableRecordIds(projectId: string, conversationId: string, ownerId?: string, cursor?: DurableRecordCursor, fetcher: typeof fetch = fetch) {
-  const query = new URLSearchParams({ limit: "50", idsOnly: "true" });
-  if (cursor) { query.set("before", String(cursor.before)); query.set("beforeOrdinal", String(cursor.beforeOrdinal)); }
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/records?${query}`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
-  if (!response.ok) throw new Error(`Could not verify native conversation entry IDs (${response.status}).`);
-  return await response.json() as { items: Array<{ sequence: number; ordinal: number; id: number | null; type: string }>; nextCursor: DurableRecordCursor | null };
+  return conversationJson<{ items: Array<{ sequence: number; ordinal: number; id: number | null; type: string }>; nextCursor: DurableRecordCursor | null }>(fetcher, `${conversationPath(projectId, conversationId)}/records?${recordListQuery(cursor, true)}`, ownerId, "Could not verify native conversation entry IDs");
 }
 
 export async function readDurableCheckpointSummary(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch) {
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/checkpoints?summary=true`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
-  if (!response.ok) throw new Error(`Could not read the latest proposal checkpoint (${response.status}).`);
-  return await response.json() as { item: DurableCheckpointSummary | null };
+  return conversationJson<{ item: DurableCheckpointSummary | null }>(fetcher, `${conversationPath(projectId, conversationId)}/checkpoints?summary=true`, ownerId, "Could not read the latest proposal checkpoint");
 }
 
 export async function readDurableRecord(projectId: string, conversationId: string, recordId: number, ownerId?: string, fetcher: typeof fetch = fetch) {
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/records/${recordId}/details`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
-  if (!response.ok) throw new Error(`Could not read expanded conversation entry (${response.status}).`);
-  return await response.json() as Record<string, unknown>;
+  return conversationJson<Record<string, unknown>>(fetcher, `${conversationPath(projectId, conversationId)}/records/${recordId}/details`, ownerId, "Could not read expanded conversation entry");
 }
 
 export async function deleteDurableConversation(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch) {
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}`, { method: "DELETE", credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
-  if (!response.ok) throw new Error(`Could not delete conversation (${response.status}).`);
-  return await response.json() as { deleted: boolean; conversationId: string };
+  return conversationJson<{ deleted: boolean; conversationId: string }>(fetcher, conversationPath(projectId, conversationId), ownerId, "Could not delete conversation", { method: "DELETE" });
 }
 
 export async function downloadDurableConversation(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch) {
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/download`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
+  const response = await requestConversation(fetcher, `${conversationPath(projectId, conversationId)}/download`, ownerId);
   if (!response.ok) throw new Error(`Could not download conversation (${response.status}).`);
   return await response.blob();
 }
@@ -74,31 +84,20 @@ export type DurableExecutionLease = { generation: number; conversationId?: strin
 export type DurableEffectReceipt = { callId: string; executorId: string; generation: number; tool: string; effectClass: string; state: string; observationCallId: string | null; createdAt: number; updatedAt: number; intent?: { planId?: string; buildId?: string; requestId?: string; origin?: string; sourceEntryId?: string; text?: string; declaredAt?: number } | null; refusal?: string | null };
 
 export async function readDurableLease(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<DurableExecutionLease> {
-  const headers: Record<string,string> = {};
-  if (ownerId) headers["x-konae-owner-id"] = ownerId;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/lease`, { credentials:"same-origin", cache:"no-store", headers });
-  if (!response.ok) throw new Error(`Could not inspect project execution lease (${response.status}).`);
-  return await response.json() as DurableExecutionLease;
+  return conversationJson<DurableExecutionLease>(fetcher, `${conversationPath(projectId, conversationId)}/lease`, ownerId, "Could not inspect project execution lease");
 }
 
 export async function requestDurableStop(projectId: string, conversationId: string, generation: number, requestId = crypto.randomUUID(), ownerId?: string, fetcher: typeof fetch = fetch): Promise<{ requested: boolean; requestId: string; executorId: string; generation: number }> {
-  const headers: Record<string,string> = { "content-type": "application/json" };
-  if (ownerId) headers["x-konae-owner-id"] = ownerId;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/stop`, { method:"POST", credentials:"same-origin", cache:"no-store", headers, body:JSON.stringify({ requestId, generation }) });
-  if (!response.ok) throw new Error(`Could not request project execution stop (${response.status}).`);
-  return await response.json() as { requested: boolean; requestId: string; executorId: string; generation: number };
+  return conversationJson(fetcher, `${conversationPath(projectId, conversationId)}/stop`, ownerId, "Could not request project execution stop", postJson({ requestId, generation }));
 }
 
 export async function readDurableEffects(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<DurableEffectReceipt[]> {
-  const headers: Record<string,string> = {};
-  if (ownerId) headers["x-konae-owner-id"] = ownerId;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/effects`, { credentials:"same-origin", cache:"no-store", headers });
-  if (!response.ok) throw new Error(`Could not inspect project effect receipts (${response.status}).`);
-  return (await response.json() as { items: DurableEffectReceipt[] }).items;
+  const page = await conversationJson<{ items: DurableEffectReceipt[] }>(fetcher, `${conversationPath(projectId, conversationId)}/effects`, ownerId, "Could not inspect project effect receipts");
+  return page.items;
 }
 
 export async function readDurableEffect(projectId: string, conversationId: string, callId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<Pick<DurableEffectReceipt, "callId" | "tool" | "state"> | null> {
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/effects/${encodeURIComponent(callId)}`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
+  const response = await requestConversation(fetcher, `${conversationPath(projectId, conversationId)}/effects/${encodeURIComponent(callId)}`, ownerId);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Could not inspect the project effect receipt (${response.status}).`);
   return await response.json();
@@ -133,7 +132,7 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
   const memory = new MemoryStorage();
   if (options.localOnly) return memory;
   const fetcher = options.fetch ?? fetch;
-  const base = `/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}`;
+  const base = conversationPath(options.projectId, options.conversationId);
   let closed = false;
   let stopRequested = false;
   let writer: WriterLease | null = null;
@@ -142,13 +141,9 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
   const nativeSnapshot: NativeBatch[] = [];
   let tail = Promise.resolve();
   const uploadedBlobs = new Map<string, Promise<string>>();
-  const headers = () => {
-    const value: Record<string, string> = { "content-type": "application/json" };
-    if (options.ownerId) value["x-konae-owner-id"] = options.ownerId;
-    return value;
-  };
+  const jsonHeaders = { "content-type": "application/json" };
   const request = async (url: string, init: RequestInit = {}) => {
-    const response = await fetcher(url, { credentials: "same-origin", cache: "no-store", ...init, headers: { ...headers(), ...(init.headers as Record<string, string> | undefined) } });
+    const response = await requestConversation(fetcher, url, options.ownerId, { ...init, headers: jsonHeaders });
     if (!response.ok) {
       const body = await response.text().catch(() => "");
       throw new HttpFailure(response.status, body, body ? `Conversation storage refused (${response.status}): ${body}` : `Conversation storage refused (${response.status}).`);
@@ -215,34 +210,26 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
           const checkpoint = draft ? await prepareAtomicCheckpoint(options, draft, uploadedBlobs) : undefined;
           const exactBody = JSON.stringify({ requestId, expectedSeq: prepared.seq, generation, writes: [prepared.writes], ...(checkpoint ? { checkpoint } : {}) });
           let receipt: NativeReceipt;
-          try { receipt = await sendCommit(exactBody, requestId); }
-          catch (failure) {
-            if (failure instanceof HttpFailure && failure.status === 422) {
-              acknowledge();
-              return { stored, refused: new Error(refusalMessage(failure)) };
-            }
-            if (failure instanceof HttpFailure && failure.status < 500) {
-              await closeView();
-              throw failure;
-            }
-            try { receipt = await readReceipt(requestId); }
-            catch (missing) {
-              if (!(missing instanceof MissingReceipt)) {
-                await closeView();
-                throw missing;
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              receipt = await sendCommit(exactBody, requestId);
+              break;
+            } catch (failure) {
+              if (failure instanceof HttpFailure && failure.status === 422) {
+                acknowledge();
+                return { stored, refused: new Error(refusalMessage(failure)) };
               }
-              try { receipt = await sendCommit(exactBody, requestId); }
-              catch (retryFailure) {
-                if (retryFailure instanceof HttpFailure && retryFailure.status === 422) {
-                  acknowledge();
-                  return { stored, refused: new Error(refusalMessage(retryFailure)) };
-                }
-                if (retryFailure instanceof HttpFailure && retryFailure.status < 500) {
-                  await closeView();
-                  throw retryFailure;
-                }
-                try { receipt = await readReceipt(requestId); }
-                catch { await closeView(); throw retryFailure; }
+              if (failure instanceof HttpFailure && failure.status < 500) {
+                await closeView();
+                throw failure;
+              }
+              try {
+                receipt = await readReceipt(requestId);
+                break;
+              } catch (readFailure) {
+                if (attempt === 0 && readFailure instanceof MissingReceipt) continue;
+                await closeView();
+                throw attempt === 0 ? readFailure : failure;
               }
             }
           }
@@ -280,8 +267,7 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
       };
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? (...args: unknown[]) => ordered(() => Promise.resolve(Reflect.apply(value, target, args))) : value;
-    },
-  }) as Storage;
+    } }) as Storage;
 
   function hydrate(batches: readonly NativeBatch[]) {
     for (const batch of batches) {
@@ -334,7 +320,7 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
     return receipt;
   }
   async function readReceipt(requestId: string): Promise<NativeReceipt> {
-    const response = await fetcher(`${base}/receipts/${encodeURIComponent(requestId)}`, { credentials: "same-origin", cache: "no-store", headers: headers() });
+    const response = await requestConversation(fetcher, `${base}/receipts/${encodeURIComponent(requestId)}`, options.ownerId, { headers: jsonHeaders });
     if (response.status === 404) throw new MissingReceipt();
     if (!response.ok) throw new HttpFailure(response.status, "", `Could not read conversation receipt (${response.status}).`);
     return await response.json() as NativeReceipt;
@@ -348,7 +334,7 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
 async function prepareAtomicCheckpoint(options: DurableStorageOptions, draft: DurableCheckpointDraft, cache: Map<string, Promise<string>>) {
   const blobs: Record<string, string> = Object.create(null);
   for (const blob of draft.blobs ?? []) {
-    const digest = await sha256(blob.bytes);
+    const digest = await sha256Hex(blob.bytes);
     let uploaded = cache.get(digest);
     if (!uploaded) {
       uploaded = uploadDurableBlob(options, blob.bytes, options.fetch ?? fetch, digest).catch((error) => {
@@ -362,51 +348,45 @@ async function prepareAtomicCheckpoint(options: DurableStorageOptions, draft: Du
   return { id: draft.id ?? crypto.randomUUID(), payload: { ...draft.payload, blobFiles: { ...(draft.payload.blobFiles as Record<string, string> | undefined), ...blobs }, blobs: [...new Set([...(Array.isArray(draft.payload.blobs) ? draft.payload.blobs as string[] : []), ...Object.values(blobs)])] } };
 }
 
-export async function uploadDurableBlob(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, bytes: Uint8Array, fetcher: typeof fetch = fetch, knownDigest?: string) {
-  const digest = knownDigest ?? await sha256(bytes);
-  const headers: Record<string, string> = { "content-type": "application/octet-stream" };
-  if (options.ownerId) headers["x-konae-owner-id"] = options.ownerId;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}/blobs/${digest}`, { method: "PUT", credentials: "same-origin", cache: "no-store", headers, body: bytes.slice().buffer as ArrayBuffer });
-  if (!response.ok) throw new Error(`Could not store immutable conversation file (${response.status}).`);
+type ConversationScope = Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">;
+
+export async function uploadDurableBlob(options: ConversationScope, bytes: Uint8Array, fetcher: typeof fetch = fetch, knownDigest?: string) {
+  const digest = knownDigest ?? await sha256Hex(bytes);
+  await putDurableBlob(options, digest, bytes.slice().buffer, "Could not store immutable conversation file", fetcher);
   return digest;
 }
 
-export async function readDurableBlob(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, digest: string, fetcher: typeof fetch = fetch) {
+async function putDurableBlob(options: ConversationScope, digest: string, body: BodyInit, failure: string, fetcher: typeof fetch) {
+  const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/blobs/${digest}`, options.ownerId, {
+    method: "PUT", headers: { "content-type": "application/octet-stream" }, body });
+  if (!response.ok) throw new Error(`${failure} (${response.status}).`);
+}
+
+export async function readDurableBlob(options: ConversationScope, digest: string, fetcher: typeof fetch = fetch) {
   if (!/^[a-f0-9]{64}$/i.test(digest)) throw new Error("Invalid immutable file digest.");
-  const headers = options.ownerId ? { "x-konae-owner-id": options.ownerId } : undefined;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}/blobs/${digest}`, { credentials: "same-origin", cache: "no-store", headers });
+  const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/blobs/${digest}`, options.ownerId);
   if (!response.ok) throw new Error(`Could not read immutable conversation file (${response.status}).`);
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (await sha256(bytes) !== digest.toLowerCase()) throw new Error("Immutable conversation file digest does not match its content.");
+  if (await sha256Hex(bytes) !== digest.toLowerCase()) throw new Error("Immutable conversation file digest does not match its content.");
   return bytes;
 }
 
-export async function readDurableCheckpoints(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, fetcher: typeof fetch = fetch): Promise<DurableCheckpoint[]> {
-  const headers = options.ownerId ? { "x-konae-owner-id": options.ownerId } : undefined;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}/checkpoints`, { credentials: "same-origin", cache: "no-store", headers });
-  if (!response.ok) throw new Error(`Could not read conversation checkpoints (${response.status}).`);
-  const page = await response.json() as { items: Array<{ checkpointId: string; sequence: number; payload: Record<string, unknown>; createdAt: number }> };
+export async function readDurableCheckpoints(options: ConversationScope, fetcher: typeof fetch = fetch): Promise<DurableCheckpoint[]> {
+  const page = await conversationJson<{ items: DurableCheckpoint[] }>(fetcher, `${conversationPath(options.projectId, options.conversationId)}/checkpoints`, options.ownerId, "Could not read conversation checkpoints");
   return page.items;
 }
 
-async function readCheckpointSelection(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, query: URLSearchParams, fetcher: typeof fetch) {
-  const headers = options.ownerId ? { "x-konae-owner-id": options.ownerId } : undefined;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}/checkpoints?${query}`, { credentials: "same-origin", cache: "no-store", headers });
-  if (!response.ok) throw new Error(`Could not read the selected proposal checkpoint (${response.status}).`);
-  return (await response.json() as { items: DurableCheckpoint[] }).items[0] ?? null;
+async function readCheckpointSelection(options: ConversationScope, query: URLSearchParams, fetcher: typeof fetch) {
+  const page = await conversationJson<{ items: DurableCheckpoint[] }>(fetcher, `${conversationPath(options.projectId, options.conversationId)}/checkpoints?${query}`, options.ownerId, "Could not read the selected proposal checkpoint");
+  return page.items[0] ?? null;
 }
 
-export function readLatestDurableCheckpoint(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, fetcher: typeof fetch = fetch) {
+export function readLatestDurableCheckpoint(options: ConversationScope, fetcher: typeof fetch = fetch) {
   return readCheckpointSelection(options, new URLSearchParams({ latest: "true" }), fetcher);
 }
 
-export function readDurableCheckpoint(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, checkpointId: string, fetcher: typeof fetch = fetch) {
+export function readDurableCheckpoint(options: ConversationScope, checkpointId: string, fetcher: typeof fetch = fetch) {
   return readCheckpointSelection(options, new URLSearchParams({ checkpoint_id: checkpointId }), fetcher);
-}
-
-async function sha256(bytes: Uint8Array) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer));
-  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 class MissingReceipt extends Error {}
@@ -425,13 +405,8 @@ function refusalMessage(failure: HttpFailure) {
 }
 
 export async function createDurableConversation(projectId: string, ownerId?: string, fetcher: typeof fetch = fetch, title = "New conversation", id: string = crypto.randomUUID()): Promise<DurableConversationInfo> {
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations`, {
-    method: "POST", credentials: "same-origin", cache: "no-store",
-    headers: { "content-type": "application/json", ...(ownerId ? { "x-konae-owner-id": ownerId } : {}) },
-    body: JSON.stringify({ id, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title }),
-  });
-  if (!response.ok) throw new Error(`Could not create conversation (${response.status}).`);
-  return await response.json() as DurableConversationInfo;
+  return conversationJson(fetcher, conversationPath(projectId), ownerId, "Could not create conversation",
+    postJson({ id, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title }));
 }
 
 export type LocalHistoryAttachment = {
@@ -496,8 +471,7 @@ export async function attachLocalHistory(options: {
           ...(hasProposal ? { candidateId: crypto.randomUUID() } : {}),
           lifecycle: { origin: "local-attachment", inspectionOnly: !eligible, reasons: options.attachment.continuation.reasons },
         });
-      },
-    });
+      } });
     const generation = await readDurableLease(options.project.id, conversation.id, options.ownerId, fetcher);
     if (generation.live || generation.unresolvedEffects) throw new Error("Project execution changed before local attachment. No local provider or source operation was started.");
     await (storage as any).claimWriter(generation.generation, executorId, true);
@@ -552,31 +526,18 @@ export async function attachLocalHistory(options: {
 }
 
 export async function readDurableConversation(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch) {
-  const headers = ownerId ? { "x-konae-owner-id": ownerId } : undefined;
-  const base = `/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}`;
-  const response = await fetcher(base, { credentials: "same-origin", cache: "no-store", headers });
-  if (!response.ok) throw new Error(`Could not read conversation (${response.status}).`);
-  return await response.json() as DurableConversationInfo;
+  return conversationJson<DurableConversationInfo>(fetcher, conversationPath(projectId, conversationId), ownerId, "Could not read conversation");
 }
-
 
 export async function uploadDurableDetail(options: DurableStorageOptions, value: unknown, fetcher: typeof fetch = fetch) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   if (bytes.byteLength > 1024 * 1024) throw new Error("Structured tool detail exceeds the 1 MiB conversation detail limit.");
-  const digestBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const digest = [...digestBytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  const base = `/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}/blobs/${digest}`;
-  const headers: Record<string, string> = { "content-type": "application/octet-stream" };
-  if (options.ownerId) headers["x-konae-owner-id"] = options.ownerId;
-  const response = await fetcher(base, { method: "PUT", credentials: "same-origin", cache: "no-store", headers, body: bytes });
-  if (!response.ok) throw new Error(`Could not store structured tool detail (${response.status}).`);
+  const digest = await sha256Hex(bytes);
+  await putDurableBlob(options, digest, bytes, "Could not store structured tool detail", fetcher);
   return { kind: "immutable-detail", digest, byteLength: bytes.byteLength } as const;
 }
 
 export async function readDurableDetail<T = unknown>(options: DurableStorageOptions, digest: string, fetcher: typeof fetch = fetch): Promise<T> {
   if (!/^[a-f0-9]{64}$/i.test(digest)) throw new Error("Invalid immutable detail digest.");
-  const headers = options.ownerId ? { "x-konae-owner-id": options.ownerId } : undefined;
-  const response = await fetcher(`/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}/blobs/${digest}`, { credentials: "same-origin", cache: "no-store", headers });
-  if (!response.ok) throw new Error(`Could not read structured tool detail (${response.status}).`);
-  return await response.json() as T;
+  return conversationJson<T>(fetcher, `${conversationPath(options.projectId, options.conversationId)}/blobs/${digest}`, options.ownerId, "Could not read structured tool detail");
 }

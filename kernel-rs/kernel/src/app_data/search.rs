@@ -6,13 +6,15 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    ActionProgram,
+    ActionProgram, quote_identifier as quote,
     refusal::{Refusal, refuse},
 };
 
 pub(crate) const FILE: &str = "search.json";
 pub(crate) const MANIFEST: &str = "search";
-pub(crate) const PREFIX: &str = "__konae_fts_";
+mod definitions;
+use definitions::table_name;
+pub(crate) use definitions::PREFIX;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Search {
@@ -39,19 +41,12 @@ fn invalid(message: impl Into<String>) -> Refusal {
     refuse("search.invalid", message)
 }
 
-fn identifier(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z'))
-        && value.len() <= 48
-        && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+fn reserved_suffix(value: &str) -> bool {
+    ["_config", "_content", "_data", "_docsize", "_idx"].iter().any(|suffix| value.ends_with(suffix))
 }
 
 pub(crate) fn is_owned(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with(PREFIX)
-}
-
-fn table_name(index: &str) -> String {
-    format!("{PREFIX}{index}")
 }
 
 impl Search {
@@ -75,17 +70,7 @@ impl Search {
         }
         let mut tables = BTreeSet::new();
         for (name, index) in &declaration.indexes {
-            if !identifier(name)
-                || name.contains("__")
-                || !identifier(&index.table)
-                || !identifier(&index.key)
-                || index.columns.is_empty()
-                || index.columns.len() > 16
-                || index.columns.iter().any(|column| {
-                    !identifier(column) || matches!(column.as_str(), "rowid" | "rank")
-                })
-                || index.columns.iter().collect::<BTreeSet<_>>().len() != index.columns.len()
-            {
+            if !definitions::valid_fields(name, &index.table, &index.key, &index.columns) {
                 return Err(invalid(format!(
                     "Search index {name} must name a table, an integer key and 1 to 16 distinct columns using lowercase SQL identifiers."
                 )));
@@ -93,16 +78,11 @@ impl Search {
             if !tables.insert(&index.table) {
                 return Err(invalid(format!(
                     "search.json declares more than one index for table {}.",
-                    index.table
-                )));
+                    index.table)));
             }
-            if ["config", "content", "data", "docsize", "idx"]
-                .iter()
-                .any(|suffix| name.ends_with(&format!("_{suffix}")))
+            if reserved_suffix(name)
             {
-                return Err(invalid(format!(
-                    "Search index {name} uses a reserved suffix."
-                )));
+                return Err(invalid(format!("Search index {name} uses a reserved suffix.")));
             }
         }
         Ok(Self {
@@ -133,8 +113,7 @@ impl Search {
                 if !self.indexes.contains_key(&object[PREFIX.len()..]) {
                     return Err(invalid(format!(
                         "Action {name} names search index {}, which search.json does not declare.",
-                        &object[PREFIX.len()..]
-                    )));
+                        &object[PREFIX.len()..])));
                 }
                 if !self.enabled {
                     return Err(crate::modules::require_on(&BTreeMap::new(), "search").unwrap_err());
@@ -210,142 +189,51 @@ impl Search {
 impl Index {
     fn check_schema(&self, db: &Connection, name: &str) -> Result<()> {
         let primary_key: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name=?1 COLLATE NOCASE AND type='table' AND wr=0)
-             AND EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2 COLLATE NOCASE AND upper(type)='INTEGER' AND pk=1)
-             AND NOT EXISTS(SELECT 1 FROM pragma_index_list(?1) WHERE origin='pk')",
+            include_str!("search/primary-key.sql"),
             params![self.table, self.key],
             |row| row.get(0),
         )?;
         if !primary_key {
             return Err(invalid(format!(
                 "Search index {name} needs {}.{} to be an INTEGER PRIMARY KEY in a rowid table.",
-                self.table, self.key
-            ))
-            .into());
+                self.table, self.key)).into());
         }
         for column in &self.columns {
             let exists: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo(?1) WHERE name=?2 COLLATE NOCASE AND hidden=0)",
+                include_str!("search/column.sql"),
                 params![self.table, column], |row| row.get(0),
             )?;
             if !exists {
                 return Err(invalid(format!(
                     "Search index {name} names missing column {}.{column}.",
-                    self.table
-                ))
-                .into());
+                    self.table)).into());
             }
         }
         Ok(())
     }
 
     fn definitions(&self, name: &str) -> [(String, String); 4] {
-        let index = table_name(name);
-        let table = &self.table;
-        let key = &self.key;
-        let columns = self
-            .columns
-            .iter()
-            .map(|column| quote(column))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let values = |record| {
-            self.columns
-                .iter()
-                .map(|column| format!("{record}.{}", quote(column)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let new_values = values("new");
-        let old_values = values("old");
-        let insert = format!(
-            r#"INSERT INTO "{index}"(rowid, {columns}) VALUES(new."{key}", {new_values});"#
-        );
-        let delete = format!(
-            r#"INSERT INTO "{index}"("{index}", rowid, {columns}) VALUES('delete', old."{key}", {old_values});"#
-        );
-        let trigger = |event: &str, body: &str| {
-            let name = format!("{index}__{event}");
-            let definition = format!(
-                r#"CREATE TRIGGER "{name}" AFTER {} ON "{table}" BEGIN {body} END"#,
-                event.to_ascii_uppercase()
-            );
-            (name, definition)
-        };
-        [
-            (
-                index.clone(),
-                format!(
-                    r#"CREATE VIRTUAL TABLE "{index}" USING fts5({columns}, content='{table}', content_rowid='{key}', tokenize='unicode61 remove_diacritics 2')"#
-                ),
-            ),
-            trigger("insert", &insert),
-            trigger("delete", &delete),
-            trigger("update", &format!("{delete} {insert}")),
-        ]
+        definitions::definitions(name, &self.table, &self.key, &self.columns)
     }
-}
-
-fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 pub(crate) fn references(sql: &str) -> BTreeSet<String> {
-    use crate::SqlTokKind;
     let tokens = crate::actions::sql_tokens(sql);
-    let mut from = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    for (at, token) in tokens.iter().enumerate() {
-        if token.is_any(&["FROM", "JOIN"]) {
-            from.insert(token.depth);
-        } else if token.is_any(&[
-            "SELECT",
-            "WHERE",
-            "GROUP",
-            "HAVING",
-            "ORDER",
-            "LIMIT",
-            "RETURNING",
-            "UNION",
-            "INTERSECT",
-            "EXCEPT",
-        ]) {
-            from.remove(&token.depth);
-        }
-        let previous = at.checked_sub(1).and_then(|index| tokens.get(index));
-        let relation = previous.is_some_and(|previous| {
-            previous.is_any(&["FROM", "JOIN", "UPDATE", "INTO", "TABLE"])
-                || previous.is_symbol(".")
-                || previous.is_symbol(",") && from.contains(&token.depth)
-                || previous.is_any(&["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"])
-                    && at
-                        .checked_sub(2)
-                        .and_then(|index| tokens.get(index))
-                        .is_some_and(|token| token.is_word("OR"))
-        });
-        if (matches!(token.kind, SqlTokKind::Ident | SqlTokKind::Word)
-            || token.kind == SqlTokKind::String && relation)
-            && is_owned(&token.text)
-        {
-            names.insert(token.text.to_ascii_lowercase());
-        }
-    }
-    names
+    crate::actions::sql::referenced_names(&tokens)
+        .filter(|token| is_owned(&token.text))
+        .map(|token| token.text.to_ascii_lowercase())
+        .collect()
 }
 
 pub(crate) fn check_statement(name: &str, action: &crate::ActionDefinition) -> Result<(), Refusal> {
     if references(&action.statement).into_iter().any(|object| {
         let index = &object[PREFIX.len()..];
         action.kind != "query"
-            || !identifier(index)
+            || !crate::lower_sql_identifier(index, 48)
             || index.contains("__")
-            || ["config", "content", "data", "docsize", "idx"]
-                .iter()
-                .any(|suffix| index.ends_with(&format!("_{suffix}")))
+            || reserved_suffix(index)
     }) {
-        return Err(invalid(format!(
-            "Action {name} can only read a declared search index from a query."
-        )));
+        return Err(invalid(format!("Action {name} can only read a declared search index from a query.")));
     }
     Ok(())
 }
@@ -359,24 +247,10 @@ pub(crate) fn used(actions: &str) -> bool {
     })
 }
 
-pub(crate) fn pin(manifest: &mut Value, source: Option<&str>) -> Result<()> {
-    if let Some(source) = source {
-        manifest[MANIFEST] = serde_json::from_str(source)?;
-    } else if let Some(object) = manifest.as_object_mut() {
-        object.remove(MANIFEST);
-    }
-    Ok(())
-}
-
 fn matches_definitions(db: &Connection, objects: &[(String, String)]) -> Result<bool> {
     for (name, expected) in objects {
         let stored: Option<String> = db
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE",
-                [name],
-                |row| row.get(0),
-            )
-            .optional()?;
+.query_row("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE", [name], |row| row.get(0)).optional()?;
         if stored.as_deref() != Some(expected) {
             return Ok(false);
         }
@@ -386,21 +260,15 @@ fn matches_definitions(db: &Connection, objects: &[(String, String)]) -> Result<
 
 fn drop_index(db: &Connection, name: &str) -> Result<()> {
     for event in ["insert", "delete", "update"] {
-        db.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS {}",
-            quote(&format!("{name}__{event}"))
-        ))?;
+        db.execute_batch(&format!("DROP TRIGGER IF EXISTS {}", quote(&format!("{name}__{event}"))))?;
     }
     db.execute_batch(&format!("DROP TABLE {}", quote(name)))?;
     Ok(())
 }
 
 pub(crate) fn remove(db: &Connection) -> Result<()> {
-    let mut statement = db.prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='virtual' AND lower(name) GLOB '__konae_fts_*'")?;
-    let indexes = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
+    let sql = "SELECT name FROM pragma_table_list WHERE schema='main' AND type='virtual' AND lower(name) GLOB '__konae_fts_*'";
+    let indexes = crate::query_rows(db, sql, [], |row| row.get::<_, String>(0))?;
     for name in indexes {
         drop_index(db, &name)?;
     }
@@ -442,7 +310,7 @@ pub(crate) fn permits_trigger_step(name: &str, action: rusqlite::hooks::AuthActi
     let Some(suffix) = index.strip_prefix(PREFIX) else {
         return false;
     };
-    if !identifier(suffix) || !matches!(event, "insert" | "delete" | "update") {
+    if !crate::lower_sql_identifier(suffix, 48) || !matches!(event, "insert" | "delete" | "update") {
         return false;
     }
     match action {
@@ -474,7 +342,6 @@ pub(crate) fn configure(db: &Connection) -> rusqlite::Result<()> {
     db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,10 +351,7 @@ mod tests {
         let declaration = r#"{"version":0,"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["title"]}}}"#;
         assert!(Search::parse(Some(declaration), true).unwrap().active());
         assert!(references("UPDATE notes SET title='__konae_fts_notes'").is_empty());
-        assert_eq!(
-            references("SELECT id FROM notes, '__konae_fts_notes' LIMIT 20"),
-            BTreeSet::from(["__konae_fts_notes".into()])
-        );
+        assert_eq!(references("SELECT id FROM notes, '__konae_fts_notes' LIMIT 20"), BTreeSet::from(["__konae_fts_notes".into()]));
     }
 
     #[test]
@@ -498,10 +362,7 @@ mod tests {
             db.execute_batch(case["schema"].as_str().unwrap())?;
             let search = Search::parse(Some(&case["search"].to_string()), true)?;
             let error = search.check_schema(&db).unwrap_err();
-            crate::refusal::assert_case::<()>(
-                &case,
-                Err(crate::refusal::of(&error).unwrap().clone()),
-            );
+            crate::refusal::assert_case::<()>(&case, Err(crate::refusal::of(&error).unwrap().clone()));
         }
         Ok(())
     }

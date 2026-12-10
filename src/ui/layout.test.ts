@@ -16,21 +16,11 @@ import {
   resetLayout,
   resizeSplit,
   saveLayout,
-  setSizes,
-  split,
-  stack,
-  stageLayout,
-  stackPathOf,
-  togglePanel,
-  visiblePanels,
-  type LayoutState,
-  type StackNode,
-} from "./layout";
+  setSizes, split, stack, stageLayout, stackPathOf, togglePanel, visiblePanels, type LayoutState, type StackNode } from "./layout";
 
 const everything = [...panelIds].sort();
 const accountedFor = (state: LayoutState) => [...panelsIn(state.root), ...state.closed].sort();
-const groupOf = (state: LayoutState, panel: string) =>
-  nodeAt(state.root, stackPathOf(state.root, panel as never)!) as StackNode;
+const groupOf = (state: LayoutState, panel: string) => nodeAt(state.root, stackPathOf(state.root, panel as never)!) as StackNode;
 
 describe("opening panels", () => {
   test("a closed panel opens as a tab in the focused group, not by splitting", () => {
@@ -137,12 +127,7 @@ describe("dropping panels", () => {
       }
     }
     expect([...orders].sort()).toEqual([
-      "data,files,preview",
-      "data,preview,files",
-      "files,preview,data",
-      "preview,data,files",
-      "preview,files,data",
-    ]);
+      "data,files,preview", "data,preview,files", "files,preview,data", "preview,data,files", "preview,files,data"]);
   });
 });
 
@@ -204,11 +189,7 @@ describe("stored layouts", () => {
   test("a layout from before tabs is migrated, not discarded", () => {
     const old = {
       root: { type: "split", direction: "row", sizes: [30, 70], children: [
-        { type: "leaf", panel: "explorer" },
-        { type: "leaf", panel: "workbench" },
-      ] },
-      hidden: ["agent"],
-    };
+        { type: "leaf", panel: "explorer" }, { type: "leaf", panel: "workbench" }] }, hidden: ["agent"] };
     const state = normalizeLayout(old);
     expect(panelsIn(state.root)).toEqual(["explorer", "code"]);
     expect(state.closed).toContain("agent");
@@ -216,10 +197,7 @@ describe("stored layouts", () => {
   });
 
   test("unknown and duplicated panels are dropped, missing ones are closed", () => {
-    const state = normalizeLayout({
-      root: stack(["code", "code", "ghost" as never]),
-      closed: ["nope"],
-    });
+    const state = normalizeLayout({ root: stack(["code", "code", "ghost" as never]), closed: ["nope"] });
     expect(panelsIn(state.root)).toEqual(["code"]);
     expect(accountedFor(state)).toEqual(everything);
   });
@@ -250,9 +228,7 @@ describe("stored layouts", () => {
   test("layout still works when the browser denies access to localStorage", () => {
     const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      get() { throw new DOMException("Storage denied", "SecurityError"); },
-    });
+      configurable: true, get() { throw new DOMException("Storage denied", "SecurityError"); } });
     try {
       const layout = loadLayout();
       expect(layout).toEqual(defaultLayout());

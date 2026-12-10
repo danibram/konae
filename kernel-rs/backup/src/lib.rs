@@ -5,6 +5,7 @@ mod crypto;
 mod reader;
 mod writer;
 mod snapshot;
+pub mod sqlite_files;
 pub use snapshot::SqliteSnapshot;
 #[cfg(feature = "s3")]
 mod s3;
@@ -13,9 +14,9 @@ pub use crypto::CopyKey;
 pub use reader::{CopyReader, Source, UnencryptedS3Copy, check_sealed, newest_authentic_copy, read_manifest, verified_bytes};
 #[cfg(feature = "s3")]
 pub use reader::manifest_cache_key;
-pub use writer::{checksum_file, expired_copies, list_files, prune_directory, send_to_directory, vacuum_into};
+pub use writer::{checksum_file, copy_file_with_checksum, copy_tree_with, expired_copies, list_files, prune_directory, send_to_directory, vacuum_into};
 #[cfg(feature = "s3")]
-pub use s3::{S3CopyTarget, list_s3_keys, prune_s3_cached, read_s3_bytes, send_to_s3};
+pub use s3::{S3CopyTarget, list_s3_keys, prune_s3_cached, put_if_current, read_s3_bytes, s3_status, send_to_s3};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -95,12 +96,11 @@ pub fn parse_copy_id(id: &str) -> Option<u64> {
         return None;
     }
     let number = |range: std::ops::Range<usize>| id[range].parse::<u64>().ok();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second, millis) = (number(11..13)?, number(14..16)?, number(17..19)?, number(20..23)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+    if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    let days = u64::try_from(days_from_civil(year as i64, month as u32, day as u32)).ok()?;
+    let days = u64::try_from(parse_civil_day(&id[..10])?).ok()?;
     let at = days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis;
     (copy_id(at) == id).then_some(at)
 }
@@ -116,6 +116,21 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let year = yoe as i64 + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+pub fn parse_civil_day(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = text.get(..4)?.parse().ok()?;
+    let month = text.get(5..7)?.parse().ok()?;
+    let day = text.get(8..)?.parse().ok()?;
+    if !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    (civil_from_days(days) == (year, month, day)).then_some(days)
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
@@ -143,15 +158,13 @@ fn check_manifest_paths(scope: &dyn PathScope, copy: &str, manifest: &Manifest) 
         ensure!(
             safe_relative_path(&file.path) && allowed,
             "The copy's manifest names a path outside a data directory: {}",
-            file.path
-        );
+            file.path);
     }
     for file in &manifest.files {
         let home = file.home_copy.as_deref().unwrap_or(copy);
         ensure!(
             parse_copy_id(home).is_some(),
-            "Copy {copy} has an invalid object reference. Nothing was installed."
-        );
+            "Copy {copy} has an invalid object reference. Nothing was installed.");
     }
     Ok(())
 }
@@ -170,8 +183,7 @@ pub fn sealed_manifest(manifest: &Manifest, key: &CopyKey) -> Manifest {
     let mut sealed = Manifest {
         encryption: Some(Encryption { algorithm: ENCRYPTION.into(), key_check: key.fingerprint().to_owned() }),
         mac: None,
-        ..manifest.clone()
-    };
+..manifest.clone() };
     sealed.mac = Some(key.sign_manifest(&manifest.copy_id, &sealed));
     sealed
 }
@@ -186,5 +198,22 @@ impl Manifest {
             encryption: None,
             mac: None,
         })
+    }
+}
+
+pub fn is_lower_sha256(value: &str) -> bool {
+    hex_lower(value, 64)
+}
+
+fn hex_lower(text: &str, length: usize) -> bool {
+    text.len() == length
+        && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+struct TemporaryFile(std::path::PathBuf);
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }

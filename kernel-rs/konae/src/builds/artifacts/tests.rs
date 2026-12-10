@@ -38,8 +38,7 @@ impl Fixture {
                 modules,
                 operation,
             },
-        )
-        .unwrap();
+).unwrap();
         let lease = jobs::claim(&self.db).unwrap().unwrap();
         assert_eq!(job["buildId"], lease.build_id);
         lease
@@ -84,18 +83,13 @@ fn inventory_digest_uses_utf8_paths_and_alphabetical_json_keys() {
     ]);
     assert_eq!(
         digest(&serde_json::to_vec(&inventory(&files)).unwrap()),
-        "e4575ff332e04386c9c07753c9627e831167e3eee9cbdebef8f9d97bf585c0e4"
-    );
+        "e4575ff332e04386c9c07753c9627e831167e3eee9cbdebef8f9d97bf585c0e4");
 }
 
 #[test]
 fn v2_manifest_keeps_the_typescript_collector_bytes_and_inventory() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/functions-v2-artifact/case.json"
-    ))
-    .unwrap();
-    let canonical =
-        include_bytes!("../../../../../tests/fixtures/functions-v2-artifact/canonical.json");
+    let fixture: Value = serde_json::from_str(include_str!("../../../../../tests/fixtures/functions-v2-artifact/case.json")).unwrap();
+    let canonical = include_bytes!("../../../../../tests/fixtures/functions-v2-artifact/canonical.json");
     let work = Fixture::new();
     let mut snapshot = snapshot();
     snapshot["files"] = fixture["sources"].clone();
@@ -109,31 +103,18 @@ fn v2_manifest_keeps_the_typescript_collector_bytes_and_inventory() {
 
     let manifest = work.output.join(SERVER_MANIFEST);
     let refused = collect(&lease, &work.output).err().unwrap();
-    assert_eq!(
-        refused.to_string(),
-        "Server manifest must use the canonical Functions format."
-    );
-    assert_eq!(
-        fs::read_to_string(&manifest).unwrap(),
-        fixture["outputs"][SERVER_MANIFEST].as_str().unwrap()
-    );
+    assert_eq!(refused.to_string(), "Server manifest must use the canonical Functions format.");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), fixture["outputs"][SERVER_MANIFEST].as_str().unwrap());
     fs::write(&manifest, canonical).unwrap();
 
     let collected = collect(&lease, &work.output).unwrap();
     assert_eq!(collected.observed_inventory(), &fixture["inventory"]);
     assert_eq!(collected.artifact_digest, fixture["artifactDigest"]);
     let payload: Transfer = serde_json::from_slice(&collected.bytes).unwrap();
-    assert_eq!(
-        serde_json::to_value(&payload.inventory).unwrap(),
-        fixture["inventory"]
-    );
+    assert_eq!(serde_json::to_value(&payload.inventory).unwrap(), fixture["inventory"]);
     assert_eq!(payload.artifact_digest, collected.artifact_digest);
     for (path, contents) in fixture["outputs"].as_object().unwrap() {
-        let expected = if path == SERVER_MANIFEST {
-            canonical.as_slice()
-        } else {
-            contents.as_str().unwrap().as_bytes()
-        };
+        let expected = if path == SERVER_MANIFEST { canonical.as_slice() } else { contents.as_str().unwrap().as_bytes() };
         assert_eq!(STANDARD.decode(&payload.files[path]).unwrap(), expected);
     }
 }
@@ -141,18 +122,14 @@ fn v2_manifest_keeps_the_typescript_collector_bytes_and_inventory() {
 fn function_fixture(work: &Fixture) -> (Value, Value, Vec<u8>) {
     let source = r#"{"version":1,"functions":{"ping":{"entry":"functions/ping.ts","mount":"/ping","methods":["GET"],"access":"anonymous"}}}"#;
     let bundle = "export function handle() { return new Response('pong'); }";
-    let manifest = functions::read_sources(Some(source), None)
-        .unwrap()
-        .unwrap();
+    let manifest = functions::read_sources(Some(source), None).unwrap().unwrap();
     let artifact = functions::ServerArtifact {
         version: 1,
         abi: functions::ABI.into(),
         manifest: manifest.clone(),
         bundles: [("ping".into(), bundle.into())].into(),
     };
-    let published = functions::validate_artifact(Some(&manifest), Some(&artifact))
-        .unwrap()
-        .unwrap();
+    let published = functions::validate_artifact(Some(&manifest), Some(&artifact)).unwrap().unwrap();
     let server = work.output.join("server");
     fs::create_dir(&server).unwrap();
     fs::write(server.join("ping.mjs"), bundle).unwrap();
@@ -176,28 +153,14 @@ async fn review_transfer_and_release_resolve_the_same_frozen_bytes_after_restart
     fs::remove_dir_all(&work.output).unwrap();
 
     let state = Konae::for_test(AppState::for_test(&work.root));
-    let descriptor = download(
-        &state,
-        "owner:owner-a",
-        &lease.owner,
-        &lease.project,
-        reference,
-    )
-    .await
-    .unwrap();
+    let descriptor = download(&state, "owner:owner-a", &lease.owner, &lease.project, reference).await.unwrap();
     let transfer = kernel::transfers::transfer(&state, "owner:owner-a", &descriptor).unwrap();
     assert_eq!(transfer["projectId"], lease.project);
     assert_eq!(transfer["buildDownload"], true);
-    let path = kernel::transfers::transfer_path(&state, descriptor["transferId"].as_str().unwrap())
-        .unwrap();
+    let path = kernel::transfers::transfer_path(&state, descriptor["transferId"].as_str().unwrap()).unwrap();
     let payload: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(payload["artifactDigest"], receipt["artifactDigest"]);
-    assert_eq!(
-        STANDARD
-            .decode(payload["files"][SERVER_MANIFEST].as_str().unwrap())
-            .unwrap(),
-        manifest
-    );
+    assert_eq!(STANDARD.decode(payload["files"][SERVER_MANIFEST].as_str().unwrap()).unwrap(), manifest);
     assert_eq!(
         payload["inventory"]
             .as_array()
@@ -205,16 +168,8 @@ async fn review_transfer_and_release_resolve_the_same_frozen_bytes_after_restart
             .iter()
             .map(|file| file["path"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        [
-            "dist/asset.bin",
-            "dist/index.html",
-            "server/manifest.json",
-            "server/ping.mjs"
-        ]
-    );
-    let reviewed = resolve(&state, &lease.owner, &lease.project, reference)
-        .await
-        .unwrap();
+        [ "dist/asset.bin", "dist/index.html", "server/manifest.json", "server/ping.mjs" ]);
+    let reviewed = resolve(&state, &lease.owner, &lease.project, reference).await.unwrap();
     assert_eq!(reviewed.project, snapshot);
     assert_eq!(reviewed.modules, modules);
     assert_eq!(reviewed.base_revision, 3);
@@ -222,44 +177,21 @@ async fn review_transfer_and_release_resolve_the_same_frozen_bytes_after_restart
     assert_eq!(reviewed.candidate_digest, lease.candidate_digest);
     assert_eq!(reviewed.artifact_digest, receipt["artifactDigest"]);
     assert_eq!(receipt["expiresAt"], reviewed.expires_at);
-    let decoded =
-        kernel::artifact::decode(&serde_json::from_value(reviewed.artifact).unwrap()).unwrap();
+    let decoded = kernel::artifact::decode(&serde_json::from_value(reviewed.artifact).unwrap()).unwrap();
     assert_eq!(decoded["asset.bin"], [255, 0, 7]);
-    assert!(
-        reviewed.server_artifact.unwrap()["bundles"]["ping"]
-            .as_str()
-            .unwrap()
-            .contains("pong")
-    );
+    assert!(reviewed.server_artifact.unwrap()["bundles"]["ping"].as_str().unwrap().contains("pong"));
 
+    assert!(resolve(&state, "owner-b", &lease.project, reference).await.is_err());
     assert!(
-        resolve(&state, "owner-b", &lease.project, reference)
-            .await
-            .is_err()
-    );
-    assert!(
-        download(
-            &state,
-            "owner:owner-a",
-            &lease.owner,
-            "app_other",
-            reference
-        )
-        .await
-        .is_err()
-    );
+        download(&state, "owner:owner-a", &lease.owner, "app_other", reference).await.is_err());
     work.db
         .execute(
             "UPDATE build_artifacts SET payload=?1 WHERE id=?2",
             params![serde_json::to_vec(&json!({
             "inventory":payload["inventory"], "artifactDigest":payload["artifactDigest"], "files":{}
         })).unwrap(), reference],
-        )
-        .unwrap();
-    let error = resolve(&state, &lease.owner, &lease.project, reference)
-        .await
-        .err()
-        .unwrap();
+).unwrap();
+    let error = resolve(&state, &lease.owner, &lease.project, reference).await.err().unwrap();
     assert_eq!(error.to_string(), "Reviewed artifact bytes changed.");
 }
 
@@ -284,17 +216,8 @@ fn rejects_links_special_files_and_oversized_trees() {
     assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
     assert!(collect(&lease, &work.output).is_err());
     fs::remove_file(fifo).unwrap();
-    fs::File::create(link.join("large.bin"))
-        .unwrap()
-        .set_len(kernel::size::ARTIFACT_BYTES as u64)
-        .unwrap();
-    assert!(
-        collect(&lease, &work.output)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("16 MiB")
-    );
+    fs::File::create(link.join("large.bin")).unwrap().set_len(kernel::size::ARTIFACT_BYTES as u64).unwrap();
+    assert!(collect(&lease, &work.output).err().unwrap().to_string().contains("16 MiB"));
 }
 
 #[test]
@@ -303,37 +226,20 @@ fn rejects_incomplete_server_output_and_manifest_hash_changes() {
     let (snapshot, modules, _) = function_fixture(&work);
     let lease = work.build(&snapshot, &modules);
     let observed = collect(&lease, &work.output).unwrap();
-    assert_eq!(
-        observed.observed_inventory(),
-        &serde_json::from_slice::<Value>(&observed.bytes).unwrap()["inventory"]
-    );
+    assert_eq!(observed.observed_inventory(), &serde_json::from_slice::<Value>(&observed.bytes).unwrap()["inventory"]);
     let conflict = work.output.join("dist/ping");
     fs::write(&conflict, "overlaps the function route").unwrap();
     let error = collect(&lease, &work.output).err().unwrap();
-    assert_eq!(
-        kernel::refusal::of(&error).unwrap().code,
-        "function.mount-conflict"
-    );
+    assert_eq!(kernel::refusal::of(&error).unwrap().code, "function.mount-conflict");
     fs::remove_file(conflict).unwrap();
 
     let server = work.output.join("server");
-    fs::write(
-        server.join("extra.mjs"),
-        "export const handle = () => null;",
-    )
-    .unwrap();
+    fs::write(server.join("extra.mjs"), "export const handle = () => null;").unwrap();
     assert!(collect(&lease, &work.output).is_err());
     fs::remove_file(server.join("extra.mjs")).unwrap();
-    fs::write(
-        server.join("ping.mjs"),
-        "export const handle = () => new Response('changed');",
-    )
-    .unwrap();
+    fs::write(server.join("ping.mjs"), "export const handle = () => new Response('changed');").unwrap();
     let error = collect(&lease, &work.output).err().unwrap();
-    assert_eq!(
-        kernel::refusal::of(&error).unwrap().code,
-        "function.artifact-digest"
-    );
+    assert_eq!(kernel::refusal::of(&error).unwrap().code, "function.artifact-digest");
     fs::remove_file(server.join("ping.mjs")).unwrap();
     assert!(collect(&lease, &work.output).is_err());
 }
@@ -343,44 +249,23 @@ fn terminal_and_artifacts_rollback_together_and_gc_preserves_expiry() {
     let work = Fixture::new();
     let lease = work.build(&snapshot(), &json!({}));
     let collected = collect(&lease, &work.output).unwrap();
-    assert!(
-        jobs::finish_verified(&work.db, &lease, |tx| {
-            register(tx, &lease, collected)?;
-            anyhow::bail!("Simulate interruption before committing verified work.")
-        })
-        .is_err()
-    );
+    assert!(jobs::finish_verified(&work.db, &lease, |tx| { register(tx, &lease, collected)?;
+            anyhow::bail!("Simulate interruption before committing verified work.") }).is_err());
     let reopened = open(&work.root).unwrap();
     assert_eq!(count_refs(&reopened), 0);
-    assert_eq!(
-        jobs::read(&reopened, &lease.owner, &lease.project, &lease.build_id, 0).unwrap()["state"],
-        "running"
-    );
+    assert_eq!(jobs::read(&reopened, &lease.owner, &lease.project, &lease.build_id, 0).unwrap()["state"], "running");
 
     let receipt = work.publish(&lease);
     let reference = receipt["buildRef"].as_str().unwrap();
     let expires = receipt["expiresAt"].as_u64().unwrap();
     expire(&reopened, expires - 1).unwrap();
-    assert!(
-        load(
-            &reopened,
-            &lease.owner,
-            &lease.project,
-            reference,
-            expires - 1
-        )
-        .is_ok()
-    );
-    let other_owner = load(&reopened, "owner-b", &lease.project, reference, expires - 1)
-        .err()
-        .unwrap();
+    assert!(load(&reopened, &lease.owner, &lease.project, reference, expires - 1).is_ok());
+    let other_owner = load(&reopened, "owner-b", &lease.project, reference, expires - 1).err().unwrap();
     assert_eq!(other_owner.to_string(), "Build reference not found.");
     expire(&reopened, expires).unwrap();
     expire(&reopened, expires).unwrap();
     assert_eq!(count_refs(&reopened), 0);
-    let error = load(&reopened, &lease.owner, &lease.project, reference, expires)
-        .err()
-        .unwrap();
+    let error = load(&reopened, &lease.owner, &lease.project, reference, expires).err().unwrap();
     assert_eq!(error.to_string(), "Build reference expired.");
 }
 
@@ -408,28 +293,13 @@ fn retained_byte_budgets_leave_live_references_in_place() {
     let lease = work.build(&snapshot(), &json!({}));
     let receipt = work.publish(&lease);
     let expires = receipt["expiresAt"].as_u64().unwrap();
-    work.db
-        .execute(
-            "UPDATE build_artifacts SET retained_bytes=?1",
-            [PROJECT_BYTES],
-        )
-        .unwrap();
+    work.db.execute("UPDATE build_artifacts SET retained_bytes=?1", [PROJECT_BYTES]).unwrap();
     assert!(check_quota(&work.db, &lease.owner, &lease.project, expires - 1, 1).is_err());
     assert!(check_quota(&work.db, &lease.owner, "another-project", expires - 1, 1).is_ok());
-    work.db
-        .execute(
-            "UPDATE build_artifacts SET retained_bytes=?1",
-            [OWNER_BYTES],
-        )
-        .unwrap();
+    work.db.execute("UPDATE build_artifacts SET retained_bytes=?1", [OWNER_BYTES]).unwrap();
     assert!(check_quota(&work.db, &lease.owner, "another-project", expires - 1, 1).is_err());
     assert!(check_quota(&work.db, "another-owner", "another-project", expires - 1, 1).is_ok());
-    work.db
-        .execute(
-            "UPDATE build_artifacts SET retained_bytes=?1",
-            [INSTALLATION_BYTES],
-        )
-        .unwrap();
+    work.db.execute("UPDATE build_artifacts SET retained_bytes=?1", [INSTALLATION_BYTES]).unwrap();
     assert!(check_quota(&work.db, "another-owner", "another-project", expires - 1, 1).is_err());
     assert!(check_quota(&work.db, &lease.owner, &lease.project, expires, 1).is_ok());
 }
@@ -448,12 +318,8 @@ fn dependency_result_is_root_scoped_and_accepts_a_lock_larger_than_one_page() {
     }});
     let mut files = json!({"files":{
         "build/package.json":manifest.to_string(),
-        "build/package-lock.json":format!("{}{}", lock, " ".repeat(70_000))
-    }});
-    assert_eq!(
-        collect_dependencies(&lease, &files).unwrap()["dependencyDiff"],
-        files
-    );
+        "build/package-lock.json":format!("{}{}", lock, " ".repeat(70_000)) }});
+    assert_eq!(collect_dependencies(&lease, &files).unwrap()["dependencyDiff"], files);
     files["files"]["index.html"] = json!("extra file");
     assert!(collect_dependencies(&lease, &files).is_err());
     files["files"].as_object_mut().unwrap().remove("index.html");

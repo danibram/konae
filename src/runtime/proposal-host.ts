@@ -1,3 +1,4 @@
+import type { MiniAppProject } from "../lib/types";
 import { MiniAppRuntimeHost } from "./host";
 
 export type PreviewSource = {
@@ -6,6 +7,13 @@ export type PreviewSource = {
   fileAccess?: "app-users";
   search?: string;
 };
+
+export function previewHostSource(project: MiniAppProject, search?: string): PreviewSource {
+  return {
+    schema: project.files["schema.sql"],
+    actions: project.files["actions.json"],
+    fileAccess: project.modules?.files?.fileAccess as "app-users" | undefined, search };
+}
 
 export const RECOVERED_PREVIEW_RESET_NOTICE = "Preview was recreated. Test rows, uploaded test files, and actor sessions were reset; saved Project sources and rows were not changed.";
 

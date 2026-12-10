@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { deflateSync } from "node:zlib";
 import { chromium } from "playwright";
 import { McpClient } from "../../../src/mcp/client";
 import { appDir, buildLocal } from "../../../scripts/konae";
@@ -10,9 +9,9 @@ import { kernelTarget } from "../../../scripts/conform";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
 import { fakeResolver } from "../../probes/_dns";
+import { buildKernel, clientWithHeaders, ownerSession, png, spawnCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const here = import.meta.dir;
-const repo = path.resolve(here, "../../..");
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-gallery-"));
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 19620);
 assert(Number.isInteger(port) && port >= 1024 && port <= 65535, "Set KONAE_SHOWCASE_PORT to a free local port.");
@@ -34,14 +33,6 @@ const errorText = async (promise: Promise<unknown>) => {
   throw Error("Expected a refusal, but the call succeeded.");
 };
 
-const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
-const crc32 = (bytes: Uint8Array) => { let c = 0xffffffff; for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
-const pngChunk = (type: string, data: Uint8Array) => {
-  const out = Buffer.alloc(12 + data.length);
-  out.writeUInt32BE(data.length, 0); out.write(type, 4, "ascii"); Buffer.from(data).copy(out, 8);
-  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
-  return out;
-};
 const palettes: number[][][] = [
   [[38, 58, 112], [242, 172, 128], [28, 38, 48], [255, 224, 176]],
   [[64, 128, 204], [196, 224, 242], [204, 182, 142], [255, 250, 232]],
@@ -51,28 +42,17 @@ const palettes: number[][][] = [
 ];
 function landscape(seed: number, width = 640, height = 480): Uint8Array {
   const [top, bottom, ground, sun] = palettes[seed % palettes.length];
-  const raw = Buffer.alloc((width * 3 + 1) * height);
   const sunX = width * (0.25 + 0.12 * seed), sunY = height * 0.38, sunR = height * 0.07;
-  for (let y = 0; y < height; y++) {
-    const row = y * (width * 3 + 1);
-    for (let x = 0; x < width; x++) {
-      const horizon = height * 0.62 + Math.sin((x / width) * Math.PI * (2 + seed) + seed) * height * 0.05;
-      let color: number[];
-      if (y >= horizon) {
-        const depth = (y - horizon) / (height - horizon);
-        color = ground.map((c) => c * (1 - 0.35 * depth));
-      } else if ((x - sunX) ** 2 + (y - sunY) ** 2 < sunR ** 2) {
-        color = sun;
-      } else {
-        const t = y / horizon;
-        color = top.map((c, i) => c + (bottom[i] - c) * t);
-      }
-      raw[row + 1 + x * 3] = color[0]; raw[row + 2 + x * 3] = color[1]; raw[row + 3 + x * 3] = color[2];
+  return png(width, height, (x, y) => {
+    const horizon = height * 0.62 + Math.sin((x / width) * Math.PI * (2 + seed) + seed) * height * 0.05;
+    if (y >= horizon) {
+      const depth = (y - horizon) / (height - horizon);
+      return ground.map(c => c * (1 - 0.35 * depth));
     }
-  }
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk("IHDR", header), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", new Uint8Array())]);
+    if ((x - sunX) ** 2 + (y - sunY) ** 2 < sunR ** 2) return sun;
+    const t = y / horizon;
+    return top.map((c, i) => c + (bottom[i] - c) * t);
+  });
 }
 
 const dns = await fakeResolver();
@@ -80,37 +60,11 @@ const studioDomain = "gallery.studio.example";
 
 let kernel: ReturnType<typeof Bun.spawn> | undefined;
 try {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { cwd: repo, stdout: "ignore", stderr: "inherit" });
-  assert.equal(await build.exited, 0, "The Kernel must compile.");
-  kernel = Bun.spawn([path.join(repo, "kernel-rs/target/debug/konae")], {
-    cwd: repo,
-    env: {
-      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
-      KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-      KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: dataDir, KONAE_SETUP_KEY: setupKey,
-      KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
-      KONAE_DNS_RESOLVER: dns.address,
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
-  let ready = false;
-  for (let attempt = 0; attempt < 100 && !ready; attempt++) {
-    assert.equal(kernel.exitCode, null, "The Kernel stopped before startup. Is the port taken?");
-    try { ready = (await fetch(`${url}/_konae/health`)).ok; } catch {}
-    if (!ready) await Bun.sleep(100);
-  }
-  assert(ready, "The Kernel did not start.");
-
-  const signup = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@studio.example", password: ownerPassword, setupKey }),
-  });
-  assert.equal(signup.status, 200, await signup.clone().text());
-  const ownerCookie = signup.headers.get("set-cookie")!.split(";")[0];
-  const owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
-    const headers = new Headers(init?.headers); headers.set("cookie", ownerCookie);
-    return fetch(input, { ...init, headers });
-  } });
+  await buildKernel();
+  kernel = spawnKernel(url, dataDir, setupKey, { KONAE_DNS_RESOLVER: dns.address });
+  await waitForKernel(kernel, url, 100);
+  const ownerCookie = await ownerSession(url, "owner@studio.example", ownerPassword, setupKey);
+  const owner = clientWithHeaders(`${url}/mcp`, { cookie: ownerCookie });
 
   const cliCopy = path.join(scratch, "cli-build");
   await cp(here, appDir(cliCopy), { recursive: true, filter: (source) => !source.endsWith("replay.ts") && !source.endsWith("README.md") });
@@ -502,7 +456,6 @@ try {
   }
 
   const contractDir = path.join(scratch, "contract");
-  const cli = (args: string[]) => Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
   const written = cli(["contract", "--dir", cliCopy, "--out", contractDir]);
   const [writtenCode, writtenOut, writtenErr] = await Promise.all([written.exited, new Response(written.stdout).text(), new Response(written.stderr).text()]);
   assert.equal(writtenCode, 0, writtenErr);

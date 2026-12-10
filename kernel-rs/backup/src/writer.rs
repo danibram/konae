@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use anyhow::ensure;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-use std::{collections::{HashMap, HashSet}, io::Read, path::Path, time::Duration};
+use std::{collections::{HashMap, HashSet}, io::{self, Read, Write}, path::Path, time::Duration};
 
 pub fn vacuum_into(source: &Path, target: &Path) -> Result<()> {
     let connection = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -18,43 +18,60 @@ fn manifest_path(root: &Path, path: &Path) -> Result<String> {
     Ok(relative.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
+pub(crate) fn visit_leaves(
+    directory: &Path,
+    visit: &mut impl FnMut(std::path::PathBuf, std::fs::FileType) -> Result<()>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            visit_leaves(&path, visit)?;
+        } else {
+            visit(path, kind)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
-    fn walk(root: &Path, directory: &Path, files: &mut Vec<ManifestFile>) -> Result<()> {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let path = entry.path();
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                walk(root, &path, files)?;
-                continue;
-            }
-            ensure!(kind.is_file(), "Expected a regular file at {}.", path.display());
-            let relative = manifest_path(root, &path)?;
-            if relative == MANIFEST {
-                continue;
-            }
+    let mut files = Vec::new();
+    visit_leaves(root, &mut |path, kind| {
+        ensure!(kind.is_file(), "Expected a regular file at {}.", path.display());
+        let relative = manifest_path(root, &path)?;
+        if relative != MANIFEST {
             let (size, sha256) = checksum_file(&path)?;
             files.push(ManifestFile { path: relative, size, sha256, home_copy: None });
         }
-        Ok(())
-    }
-    let mut files = Vec::new();
-    walk(root, root, &mut files)?;
+        Ok(()) })?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 
 pub fn checksum_file(path: &Path) -> Result<(u64, String)> {
-    let mut file = std::fs::File::open(path)?;
+    checksum_copy(std::fs::File::open(path)?, io::sink())
+}
+
+pub fn copy_file_with_checksum(source: &Path, target: &Path) -> Result<(u64, String)> {
+    let source = std::fs::File::open(source)?;
+    let mut target = std::fs::File::create(target)?;
+    let measured = checksum_copy(source, &mut target)?;
+    target.sync_all()?;
+    Ok(measured)
+}
+
+fn checksum_copy(mut input: impl Read, mut output: impl Write) -> Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut size = 0u64;
     loop {
-        let read = file.read(&mut buffer)?;
+        let read = input.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read])?;
         size += read as u64;
     }
     Ok((size, hex::encode(hasher.finalize())))
@@ -73,8 +90,7 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
     let manifest_bytes = encode_manifest(scope, id, manifest)?;
     ensure!(manifest.files.iter().all(|file| file.home_copy.as_deref().is_none_or(|home| home == id)),
         "A directory copy must contain each file under its own copy ID.");
-    std::fs::create_dir_all(directory)
-        .with_context(|| format!("Could not create {}", directory.display()))?;
+    std::fs::create_dir_all(directory).with_context(|| format!("Could not create {}", directory.display()))?;
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         if entry.file_name().to_string_lossy().starts_with(".partial-") {
@@ -85,11 +101,9 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
     let partial = directory.join(&partial_name);
     let previous = std::fs::read_dir(directory)?.filter_map(|entry| entry.ok()).filter_map(|entry| {
         let name = entry.file_name().to_string_lossy().into_owned();
-        (parse_copy_id(&name).is_some() && entry.path().join(MANIFEST).is_file()).then_some(name)
-    }).max();
+        (parse_copy_id(&name).is_some() && entry.path().join(MANIFEST).is_file()).then_some(name) }).max();
     let previous_manifest = previous.as_deref().map(|copy| -> Result<Manifest> {
-        Ok(serde_json::from_slice(&std::fs::read(directory_file(directory, copy, MANIFEST)?)?)?)
-    }).transpose()?;
+        Ok(serde_json::from_slice(&std::fs::read(directory_file(directory, copy, MANIFEST)?)?)?) }).transpose()?;
     if let Some(previous) = &previous_manifest { check_legacy_blobs(previous, legacy)?; }
     let previous_files = previous_manifest.into_iter().flat_map(|manifest| manifest.files)
         .map(|file| (file.path.clone(), file)).collect();
@@ -105,17 +119,27 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
     Ok(())
 }
 
-fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Option<(&Path, &str)>, previous_files: &HashMap<String, ManifestFile>) -> Result<()> {
+pub fn copy_tree_with(
+    source: &Path,
+    target: &Path,
+    visit: &mut impl FnMut(&std::fs::DirEntry, &Path) -> Result<bool>,
+) -> Result<()> {
     std::fs::create_dir_all(target)?;
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
-        let from = entry.path();
         let to = target.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_tree_incremental(root, &from, &to, previous, previous_files)?;
-            continue;
+        if visit(&entry, &to)? {
+            copy_tree_with(&entry.path(), &to, visit)?;
         }
-        if source == root && entry.file_name() == MANIFEST { continue; }
+    }
+    Ok(())
+}
+
+fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Option<(&Path, &str)>, previous_files: &HashMap<String, ManifestFile>) -> Result<()> {
+    copy_tree_with(source, target, &mut |entry, to| {
+        if entry.file_type()?.is_dir() { return Ok(true); }
+        let from = entry.path();
+        if from.parent() == Some(root) && entry.file_name() == MANIFEST { return Ok(false); }
         let rel = manifest_path(root, &from)?;
         let unchanged = match previous_files.get(&rel) {
             Some(expected) => checksum_file(&from)? == (expected.size, expected.sha256.clone()),
@@ -124,14 +148,14 @@ fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Op
         if let Some((directory, copy)) = previous.filter(|_| unchanged) {
             let candidate = directory_file(directory, copy, &rel)
                 .with_context(|| format!("Could not reuse {rel} from directory copy {copy}"))?;
-            if std::fs::hard_link(&candidate, &to).is_err() {
-                std::fs::copy(&candidate, &to).with_context(|| format!("Could not copy unchanged file {rel}"))?;
+            if std::fs::hard_link(&candidate, to).is_err() {
+                std::fs::copy(&candidate, to).with_context(|| format!("Could not copy unchanged file {rel}"))?;
             }
         } else {
-            std::fs::copy(&from, &to)?;
+            std::fs::copy(&from, to)?;
         }
-    }
-    Ok(())
+        Ok(false)
+    })
 }
 
 pub fn prune_directory(directory: &Path, now: u64) -> Result<usize> {
@@ -151,10 +175,7 @@ pub fn prune_directory(directory: &Path, now: u64) -> Result<usize> {
 }
 
 pub fn expired_copies(ids: &[String], now: u64) -> Vec<String> {
-    let mut dated = ids
-        .iter()
-        .filter_map(|id| parse_copy_id(id).map(|at| (at, id)))
-        .collect::<Vec<_>>();
+    let mut dated = ids.iter().filter_map(|id| parse_copy_id(id).map(|at| (at, id))).collect::<Vec<_>>();
     dated.sort_by(|a, b| b.0.cmp(&a.0));
     let mut days = HashSet::new();
     let mut expired = Vec::new();

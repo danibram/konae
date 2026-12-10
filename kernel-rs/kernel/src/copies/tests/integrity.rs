@@ -2,8 +2,7 @@ use super::*;
 
 async fn test_repository() -> (S3Client, String, String) {
     let settings = crate::file_store::S3Settings::copies(&|name| {
-        std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok()
-    }).unwrap();
+        std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok() }).unwrap();
     let (client, bucket) = match settings {
         Some(settings) => (crate::file_store::s3_client(&settings), settings.bucket),
         None => (fake_s3_client().await, "data".into()),
@@ -87,8 +86,7 @@ async fn s3_failure_is_local_to_the_target_and_survives_restart() {
     let open = || {
         let mut status = CopyStatus::open(Some(&config), &reports, &crate::file_store::env_var("KONAE_S3_ENDPOINT").unwrap_or_default(), &bucket);
         status.key = Some(Arc::new(CopyKey::derive(TEST_SECRET)));
-        Arc::new(status)
-    };
+        Arc::new(status) };
     let mut state = state(&live);
     state.copy_s3 = Some((client.clone(), bucket.clone()));
     state.copies = open();
@@ -253,8 +251,7 @@ async fn manifest_reader_and_writer_agree_at_the_final_byte() {
                 &directory
             } else {
                 client.put_object().bucket(&bucket).key(format!("{prefix}{id}/{MANIFEST}")).body(ByteStream::from(wire)).send().await.unwrap();
-                &remote
-            };
+                &remote };
             let read = read_manifest(source, &id).await.unwrap();
             if delta > 0 {
                 assert!(read.err().unwrap().contains("larger than 4 MiB"));

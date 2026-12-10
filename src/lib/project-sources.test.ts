@@ -176,8 +176,7 @@ describe("pinned recovered source saves", () => {
     const initialSettings = { signupPolicy: { mode: "invitation" as const, allowlist: [] } };
     const candidate = { ...project({ "index.html": "new" }), initialSettings };
     expect(sourceSavePayload(previous, candidate, 5, 5, true)).toMatchObject({
-      format: "delta", metadata: { initialSettings }, files: { "index.html": "new" },
-    });
+      format: "delta", metadata: { initialSettings }, files: { "index.html": "new" } });
   });
 
   test("uses a delta only when its base is the pinned source revision", () => {
@@ -266,8 +265,7 @@ describe("project list metadata batch", () => {
     expect(toolCalls).toEqual(["projects_list"]);
     expect(loaded.projects).toEqual([{
       id: "saved", name: "Saved name", slug: "saved", files: {}, encodings: {}, directories: ["docs"],
-      manifest: { version: 1, visibility: "public" }, updatedAt: 12, purpose: "Rota &amp; <b>",
-    }]);
+      manifest: { version: 1, visibility: "public" }, updatedAt: 12, purpose: "Rota &amp; <b>" }]);
     expect(projectPurpose(loaded.projects[0])).toBe("Rota & <b>");
     expect(projectPurpose({ ...loaded.projects[0], purpose: undefined })).toBe("");
     expect(projectPurpose({ ...loaded.projects[0], files: { "index.html": '<body data-purpose="Fresh edit">' } })).toBe("Fresh edit");

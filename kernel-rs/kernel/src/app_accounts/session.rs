@@ -67,27 +67,12 @@ pub async fn auth_request(
     {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
-    let peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
-    let bytes = match axum::body::to_bytes(request.into_body(), 4096).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "Authentication request is too large.",
-            );
-        }
-    };
-    let input: AuthInput = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "Authentication request must include email and password.",
-            );
-        }
+    let peer = crate::request_peer(&request);
+    let input: AuthInput = match accounts::read_account_json(
+        request, "Authentication request is too large.", "Authentication request must include email and password.",
+    ).await {
+        Ok(input) => input,
+        Err(response) => return response,
     };
     let client = state.guards.client_ip(peer, headers);
     if let Err(wait) = state.guards.auth_attempt(&deployment.id, client, &input.email) {
@@ -100,18 +85,13 @@ pub async fn auth_request(
                 if let Some(cookie) = accounts::signup_hint_cookie(state, &deployment, &input.email) {
                     response.headers_mut().insert(header::SET_COOKIE, cookie);
                 }
-                response
-            }
-            Err(error_value) => auth_error(error_value),
-        };
+                response } Err(error_value) => auth_error(error_value), };
     }
     if signup {
 
 
         if let Err(error_value) = auth::normalize_email(&input.email)
-            .and_then(|_| auth::validate_password(&input.password))
-        {
-            return auth_error(error_value);
+.and_then(|_| auth::validate_password(&input.password)) { return auth_error(error_value);
         }
         if !deployment.signup_policy.allows(&input.email) {
             return error(StatusCode::FORBIDDEN, SIGNUP_REFUSED);
@@ -134,9 +114,7 @@ pub async fn auth_request(
                     .deployments
                     .read()
                     .await
-                    .values()
-                    .find(|current| current.id == deployment.id)
-                    .map(|current| current.signup_policy.allows(&requested));
+.values().find(|current| current.id == deployment.id).map(|current| current.signup_policy.allows(&requested));
                 match allowed {
                     None => return error(StatusCode::NOT_FOUND, "Deployment not found."),
                     Some(false) => return error(StatusCode::FORBIDDEN, SIGNUP_REFUSED),
@@ -148,8 +126,7 @@ pub async fn auth_request(
             Err(error_value) => Err(error_value),
         }
     } else {
-        password_session(state, &deployment, email, password).await
-    };
+        password_session(state, &deployment, email, password).await };
     if !signup && matches!(result, Err(AuthError::InvalidCredentials)) {
         state.guards.auth_failed(&deployment.id, client, &failed_email);
         if accounts::signup_hint_applies(state, &deployment, headers, &failed_email) {
@@ -181,8 +158,7 @@ async fn password_session(
 ) -> Result<auth::AuthSession, AuthError> {
     let lookup_password = password.clone();
     let stored = write_identity(state, &deployment.id, move |auth| {
-        auth.find_login(&email, &lookup_password)
-    }).await?;
+        auth.find_login(&email, &lookup_password) }).await?;
     let verified = blocking(move || auth::check_password(&password, stored)).await?;
     write_identity(state, &deployment.id, move |auth| auth.start_password_session(verified)).await
 }
@@ -196,13 +172,8 @@ pub async fn blocking<T: Send + 'static>(
 }
 
 pub fn too_many_attempts(wait: std::time::Duration) -> Response {
-    let mut response = error(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Too many sign-in attempts. Try again later.",
-    );
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
+    let mut response = error(StatusCode::TOO_MANY_REQUESTS, "Too many sign-in attempts. Try again later.");
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
     response
 }
 
@@ -215,20 +186,26 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     };
     let token = session_token(&state, &deployment.id, &headers);
     let revoked = write_identity(&state, &deployment.id, move |auth| auth.logout(token.as_deref())).await;
-    if let Err(error_value) = revoked {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string());
-    }
+    if let Err(error_value) = revoked { return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()); }
     let mut response = Json(json!({"result": {"ok": true}})).into_response();
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, cleared_app_cookie(&state, &deployment.id, &headers));
+    response.headers_mut().insert(header::SET_COOKIE, cleared_app_cookie(&state, &deployment.id, &headers));
     response
 }
 
 pub fn cleared_app_cookie(state: &AppState, deployment_id: &str, headers: &HeaderMap) -> HeaderValue {
     let name = app_cookie_name(state, deployment_id, headers);
-    HeaderValue::from_str(&format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}", cookie_secure(&name)))
-        .unwrap()
+    http_only_cookie(&name, "", 0, CookieSameSite::Lax).unwrap()
+}
+
+pub enum CookieSameSite { Lax, Strict }
+
+pub fn http_only_cookie(
+    name: &str, value: &str, max_age: i64, same_site: CookieSameSite,
+) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    let same_site = match same_site { CookieSameSite::Lax => "Lax", CookieSameSite::Strict => "Strict" };
+    HeaderValue::from_str(&format!(
+        "{name}={value}; Path=/; HttpOnly; SameSite={same_site}; Max-Age={max_age}{}", cookie_secure(name)
+    ))
 }
 
 pub fn cookie_secure(name: &str) -> &'static str {
@@ -251,8 +228,6 @@ pub fn auth_error(error_value: AuthError) -> Response {
         AuthError::MailUnavailable | AuthError::MailBlocked(_) => StatusCode::SERVICE_UNAVAILABLE,
         AuthError::MailLimit(_) => StatusCode::TOO_MANY_REQUESTS,
         AuthError::VerificationRequired
-        | AuthError::Storage(_)
-        | AuthError::PasswordHash => StatusCode::INTERNAL_SERVER_ERROR,
-    };
+        | AuthError::Storage(_) | AuthError::PasswordHash => StatusCode::INTERNAL_SERVER_ERROR, };
     error(status, &error_value.to_string())
 }

@@ -1,4 +1,5 @@
-import { templateHelpers, templateStyles } from "./shared";
+import { templateCatalog } from "./catalog";
+import { actorId, kernelNow, queryWithActor, templateFiles, templatePage, templateScript, templateSession, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS photos (
@@ -20,21 +21,16 @@ const actions = {
       statement: "SELECT id, file_id, title, created_at FROM photos ORDER BY id DESC LIMIT 60",
       bindings: [],
     },
-    "photos.mine": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT file_id FROM photos WHERE user_id = ?1 ORDER BY id DESC LIMIT 60",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "photos.mine": queryWithActor("SELECT file_id FROM photos WHERE user_id = ?1 ORDER BY id DESC LIMIT 60"),
     "photos.add": {
       kind: "mutation",
       access: "authenticated",
       statement: "INSERT INTO photos (user_id, file_id, title, created_at) VALUES (?1, ?2, ?3, ?4)",
       bindings: [
-        { source: "actor", field: "id" },
+        actorId,
         { source: "input", key: "fileId", type: "string", maxLength: 64 },
         { source: "input", key: "title", type: "string", maxLength: 120 },
-        { source: "kernel", field: "now" },
+        kernelNow,
       ],
     },
     "photos.remove": {
@@ -43,37 +39,24 @@ const actions = {
       guard: "Only the person who added this image can remove it.",
       statement: "DELETE FROM photos WHERE file_id = ?2 AND user_id = ?1",
       bindings: [
-        { source: "actor", field: "id" },
-        { source: "input", key: "fileId", type: "string", maxLength: 64 },
-      ],
-    },
-  },
-};
+        actorId, { source: "input", key: "fileId", type: "string", maxLength: 64 }] } } };
 
-const html = `
-<title>Pictures</title>
-<main class="ui-page" data-purpose="A public gallery. Signed-in people add images; every visitor sees them.">
-  <header class="ui-page-header">
-    <div>
-      <p class="ui-eyebrow">Gallery</p>
-      <h1 class="ui-title">Pictures</h1>
-    </div>
-    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm" hidden>Sign in to add</button></div>
-  </header>
-
-  <form id="upload-form" class="ui-card ui-form" hidden>
+const html = templatePage({
+  title: "Pictures",
+  purpose: "A public gallery. Signed-in people add images; every visitor sees them.",
+  eyebrow: "Gallery",
+  signInLabel: "Sign in to add",
+}, `  <form id="upload-form" class="ui-card ui-form" hidden>
     <label class="ui-field">Title<input class="ui-input" id="title" maxlength="120" required></label>
     <label class="ui-field">Image<input class="ui-input" id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" required></label>
     <button class="ui-button ui-button-primary" type="submit">Add to the gallery</button>
   </form>
-  <p id="status" class="ui-status" role="status" aria-live="polite"></p>
+  ${templateStatus}
 
   <div class="ui-section-head"><span>Images</span><span id="count"></span></div>
-  <div id="photos" class="ui-tiles"></div>
-</main>`;
+  <div id="photos" class="ui-tiles"></div>`);
 
-const script = `${templateHelpers}
-let mine = new Set();
+const script = templateScript(`let mine = new Set();
 
 async function load() {
   const photos = await miniapp.actions.call('photos.list');
@@ -87,18 +70,11 @@ async function load() {
 }
 
 async function start() {
-  const session = await miniapp.auth.session();
-  const signedIn = session.role !== 'anonymous';
-  $('#identity').textContent = signedIn ? session.name : '';
-  $('#sign-in').hidden = signedIn;
+${templateSession}
   $('#upload-form').hidden = !signedIn;
   mine = new Set(signedIn ? (await miniapp.actions.call('photos.mine')).map(photo => photo.file_id) : []);
   await load();
-}
-
-$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });
-
-$('#upload-form').addEventListener('submit', async (event) => {
+}`, `$('#upload-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const file = $('#file').files[0];
   const title = $('#title').value.trim();
@@ -123,21 +99,7 @@ $('#photos').addEventListener('click', async (event) => {
     mine.delete(button.dataset.remove);
     await load();
   } catch (error) { showError(error); }
-});
-
-try { await start(); } catch (error) { showError(error); }
-`;
+});`);
 
 export const galleryTemplate: TemplateSource = {
-  id: "gallery",
-  name: "File gallery",
-  sentence: "Signed-in people add images and every visitor sees them.",
-  visibility: "public",
-  files: {
-    "index.html": html,
-    "styles.css": templateStyles,
-    "app.js": script,
-    "schema.sql": schema,
-    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
-  },
-};
+...templateCatalog.gallery, files: templateFiles(html, script, schema, actions) };

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
+use crate::exact_table_exists as table_exists;
 use crate::Deployment;
 
 const BACKUP_ROOT: &str = ".konae-queue-migration";
@@ -45,10 +45,7 @@ pub(crate) fn deployments(data_root: &Path, public_origin: &str) -> Result<Vec<D
         let installed: crate::Installed = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is not a Deployment record.", path.display()))?;
         let settings = crate::Settings::read(data_root, &id)?;
-        ensure!(
-            settings.id == id,
-            "App folder {id} declares a different app ID."
-        );
+        ensure!(settings.id == id, "App folder {id} declares a different app ID.");
         deployments.push(settings.deployment(installed, public_origin));
     }
     deployments.sort_by(|left, right| left.id.cmp(&right.id));
@@ -63,17 +60,12 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
     if calls_path.is_file() {
-        let db =
-            Connection::open_with_flags(&calls_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let db = Connection::open_with_flags(&calls_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if table_exists(&db, "calls")? {
             calls_rows = db.query_row("SELECT count(*) FROM calls", [], |row| {
-                row.get::<_, usize>(0)
-            })?;
-            let mut stmt =
-                db.prepare("SELECT DISTINCT deployment FROM calls ORDER BY deployment")?;
-            affected_apps = stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+                row.get::<_, usize>(0) })?;
+            affected_apps = crate::query_rows(&db,
+                "SELECT DISTINCT deployment FROM calls ORDER BY deployment", [], |row| row.get::<_, String>(0))?;
             for app in &affected_apps {
                 let Some(deployment) = deployments.iter().find(|deployment| &deployment.id == app)
                 else {
@@ -94,8 +86,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
     let mut mail_rows = 0;
     let mut key_fingerprint = None;
     if mail_path.is_file() {
-        let db =
-            Connection::open_with_flags(&mail_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let db = Connection::open_with_flags(&mail_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let user_tables: usize = db.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
             [],
@@ -122,13 +113,12 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
             ];
             for column in columns {
                 ensure!(
-                    has_column(&db, "jobs", column)?,
+                    crate::table_has_column(&db, "jobs", column)?,
                     "mail.sqlite uses an unsupported jobs format (missing {column}). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
                 );
             }
             mail_rows = db.query_row("SELECT count(*) FROM jobs", [], |row| {
-                row.get::<_, usize>(0)
-            })?;
+                row.get::<_, usize>(0) })?;
             if db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM jobs WHERE link_sealed IS NOT NULL)",
                 [],
@@ -136,8 +126,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
             )? {
                 let secret = migration_secret(data_root)?;
                 crate::mail::validate_migration_key(&db, &secret)?;
-                key_fingerprint =
-                    Some(hex::encode(Sha256::digest(secret.as_bytes()))[..12].to_owned());
+                key_fingerprint = Some(crate::digest(secret.as_bytes())[..12].to_owned());
             } else {
                 notes.push("mail.sqlite has no sealed links; no mail key was needed".to_owned());
             }
@@ -157,23 +146,16 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
 
 pub fn migrate(data_root: &Path, deployments: &[Deployment]) -> Result<Preflight> {
     let mut report = preflight(data_root, deployments)?;
-    ensure!(
-        report.blockers.is_empty(),
-        "Queue preflight found blockers: {}",
-        report.blockers.join("; ")
-    );
+    ensure!(report.blockers.is_empty(), "Queue preflight found blockers: {}", report.blockers.join("; "));
     ensure!(
         report.consumers_paused,
-        "Stop queue consumers and put every affected app into maintenance, then rerun preflight and migration."
-    );
+        "Stop queue consumers and put every affected app into maintenance, then rerun preflight and migration.");
     let backup = create_backup(data_root)?;
     report.backup = Some(backup.display().to_string());
     let mut converted = 0usize;
     for app in &report.affected_apps {
         let deployment = deployments
-            .iter()
-            .find(|deployment| &deployment.id == app)
-            .context("Preflight app disappeared")?;
+.iter().find(|deployment| &deployment.id == app).context("Preflight app disappeared")?;
         converted += crate::calls::migrate_legacy_calls_explicit(data_root, deployment)
             .with_context(|| format!("Queue migration stopped. The backup remains at {}. Correct the reported source issue, then rerun preflight and migration.", backup.display()))?;
     }
@@ -181,25 +163,19 @@ pub fn migrate(data_root: &Path, deployments: &[Deployment]) -> Result<Preflight
         converted == report.calls_rows,
         "Converted {converted} of {} legacy Calls rows. The backup remains at {}. Re-run preflight before any retry.",
         report.calls_rows,
-        backup.display()
-    );
+        backup.display());
     report.notes.push(format!(
-        "Converted {converted} Calls rows. mail.sqlite was validated and retained in place."
-    ));
+        "Converted {converted} Calls rows. mail.sqlite was validated and retained in place."));
     Ok(report)
 }
 
 pub fn rollback(data_root: &Path, backup: &Path) -> Result<()> {
     let backup = if backup.is_absolute() {
-        backup.to_path_buf()
-    } else {
-        data_root.join(backup)
-    };
+        backup.to_path_buf() } else { data_root.join(backup) };
     ensure!(
         backup.starts_with(data_root.join(BACKUP_ROOT)),
         "Rollback backup must be inside {}.",
-        data_root.join(BACKUP_ROOT).display()
-    );
+        data_root.join(BACKUP_ROOT).display());
     let manifest: Vec<(String, Option<String>)> =
         serde_json::from_slice(&std::fs::read(backup.join("manifest.json"))?)?;
     for (relative, expected) in &manifest {
@@ -208,13 +184,11 @@ pub fn rollback(data_root: &Path, backup: &Path) -> Result<()> {
                 && Path::new(relative)
                     .components()
                     .all(|part| matches!(part, std::path::Component::Normal(_))),
-            "Backup entry {relative} is not a relative data path."
-        );
+            "Backup entry {relative} is not a relative data path.");
         if let Some(expected) = expected {
             ensure!(
                 checksum(&backup.join(relative))? == *expected,
-                "Backup file {relative} failed its SHA-256 check; rollback stopped."
-            );
+                "Backup file {relative} failed its SHA-256 check; rollback stopped.");
         }
     }
     for (relative, expected) in manifest {
@@ -267,10 +241,7 @@ fn create_backup(data_root: &Path) -> Result<PathBuf> {
             }
         }
     }
-    std::fs::write(
-        backup.join("manifest.json"),
-        serde_json::to_vec_pretty(&files)?,
-    )?;
+    std::fs::write(backup.join("manifest.json"), serde_json::to_vec_pretty(&files)?)?;
     Ok(backup)
 }
 
@@ -296,43 +267,22 @@ fn checksum(path: &Path) -> Result<String> {
     crate::copies::checksum_file(path).map(|(_, sha256)| sha256)
 }
 
-fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [name],
-        |row| row.get(0),
-    )
-}
-
-fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    let mut stmt = db.prepare("SELECT name FROM pragma_table_info(?1)")?;
-    Ok(stmt
-        .query_map([table], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|name| name == column))
-}
-
 fn migration_secret(data_root: &Path) -> Result<String> {
     for name in ["KONAE_MAIL_SECRET", "KONAE_SETUP_KEY"] {
         if let Ok(value) = std::env::var(name)
-            && !value.is_empty()
-        {
-            return Ok(value);
+            && !value.is_empty() { return Ok(value);
         }
     }
     std::fs::read_to_string(data_root.join(crate::operator::MAIL_KEY_FILE))
         .with_context(|| "mail.sqlite contains encrypted links, but no KONAE_MAIL_SECRET, KONAE_SETUP_KEY or installation mail-key is readable")
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn corrupt_backup_is_rejected_before_any_database_is_replaced() {
-        let root =
-            std::env::temp_dir().join(format!("konae-queue-rollback-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-queue-rollback-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("mail.sqlite"), b"mail before").unwrap();
         std::fs::write(root.join("calls.sqlite"), b"calls before").unwrap();
@@ -341,20 +291,9 @@ mod tests {
         std::fs::write(root.join("calls.sqlite"), b"calls after").unwrap();
         std::fs::write(backup.join("calls.sqlite"), b"corrupt").unwrap();
 
-        assert!(
-            rollback(&root, &backup)
-                .unwrap_err()
-                .to_string()
-                .contains("SHA-256")
-        );
-        assert_eq!(
-            std::fs::read(root.join("mail.sqlite")).unwrap(),
-            b"mail after"
-        );
-        assert_eq!(
-            std::fs::read(root.join("calls.sqlite")).unwrap(),
-            b"calls after"
-        );
+        assert!(rollback(&root, &backup).unwrap_err().to_string().contains("SHA-256"));
+        assert_eq!(std::fs::read(root.join("mail.sqlite")).unwrap(), b"mail after");
+        assert_eq!(std::fs::read(root.join("calls.sqlite")).unwrap(), b"calls after");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

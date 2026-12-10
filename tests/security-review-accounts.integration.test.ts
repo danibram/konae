@@ -42,8 +42,7 @@ describe("enumeration", () => {
     const editor = new URL(lab.kernel.url).host;
     const signup = (email: string) => fetch(`${lab.kernel.url}/_konae/owner/signup`, {
       method: "POST", headers: { host: editor, "content-type": "application/json", "x-forwarded-for": freshClient() },
-      body: JSON.stringify({ email, password, code: "00000-00000-00000-00000-00000" }),
-    }).then(answer);
+      body: JSON.stringify({ email, password, code: "00000-00000-00000-00000-00000" }) }).then(answer);
     const taken = await signup("owner@review.test");
     expect(taken).toEqual(await signup(`new-${crypto.randomUUID().slice(0, 8)}@review.test`));
     expect(taken.status).toBe(403);

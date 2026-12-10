@@ -4,10 +4,7 @@ import type { Plugin } from "vite";
 
 export function devOwnerPlugin(target: string, credentialsFile?: string): Plugin {
   return {
-    name: "konae-dev-owner",
-    apply: "serve",
-    configureServer(server) {
-      if (!credentialsFile) return;
+    name: "konae-dev-owner", apply: "serve", configureServer(server) { if (!credentialsFile) return;
       const upstream = new URL(target);
       if (upstream.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(upstream.hostname)) {
         throw new Error("Development owner sign-in requires a Kernel on localhost. Set KONAE_DEV_AUTO_LOGIN=0 to sign in manually.");
@@ -31,8 +28,7 @@ export function devOwnerPlugin(target: string, credentialsFile?: string): Plugin
         const authenticate = (create: boolean) => fetch(new URL(`/_konae/owner/${create ? "signup" : "login"}`, upstream), {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ...credentials, ...(create ? { setupKey: "local-development-key" } : {}) }),
-        });
+          body: JSON.stringify({...credentials,...(create ? { setupKey: "local-development-key" } : {}) }) });
         let response = await authenticate(signup);
         if (!signup && response.status === 401) response = await authenticate(true);
         const cookie = response.headers.get("set-cookie");
@@ -75,6 +71,5 @@ export function devOwnerPlugin(target: string, credentialsFile?: string): Plugin
           response.end(JSON.stringify({ error: error instanceof Error ? error.message : "Development owner sign-in failed." }));
         }
       });
-    },
-  };
+    } };
 }

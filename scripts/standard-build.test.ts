@@ -87,23 +87,18 @@ test("a portable project uses fresh declarations from a referenced project witho
 
 test("the standard build checks a declared Function entry omitted from the config", async () => {
   await writeFile(path.join(root, "konae.json"), JSON.stringify({
-    ...settings,
-    modules: { functions: { on: true } },
-  }));
+...settings, modules: { functions: { on: true } } }));
   await config({ compilerOptions: { strict: true }, include: ["src"] });
   await mkdir(path.join(root, "app/functions"));
   await put("functions.json", JSON.stringify({ version: 1, functions: {
-    hello: { entry: "functions/hello.ts", mount: "/api/hello", methods: ["GET"], access: "anonymous" },
-  } }));
+    hello: { entry: "functions/hello.ts", mount: "/api/hello", methods: ["GET"], access: "anonymous" } } }));
   await put("functions/hello.ts", 'export function handle() { const count: number = "wrong"; return new Response(String(count)); }');
   await expect(buildLocal(root, { managed: true })).rejects.toThrow(/app\/functions\/hello\.ts.*TS2322/);
 });
 
 test("standard builds carry the Function client and operations into the reviewed artifacts", async () => {
   await writeFile(path.join(root, "konae.json"), JSON.stringify({
-    ...settings,
-    modules: { functions: { on: true }, files: { on: true }, auth: { on: true } },
-  }));
+...settings, modules: { functions: { on: true }, files: { on: true }, auth: { on: true } } }));
   await mkdir(path.join(root, "app/functions"));
   const client = { input: { fileId: "string" }, responses: { 200: { found: "boolean" } } };
   await put("functions.json", JSON.stringify({ version: 1, functions: {

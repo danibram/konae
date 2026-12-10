@@ -31,8 +31,7 @@ export class BuildConsole {
   private event(kind: string, fields: object) {
     this.seq++;
     if (this.jsonl) process.stdout.write(JSON.stringify({
-      v: 1, buildId: this.buildId, candidateDigest: this.candidateDigest, seq: this.seq, kind, ...fields,
-    }) + "\n");
+      v: 1, buildId: this.buildId, candidateDigest: this.candidateDigest, seq: this.seq, kind,...fields }) + "\n");
   }
 
   phase(phase: string) {
@@ -78,7 +77,7 @@ export class BuildConsole {
   result(result: Result) {
     this.event("result", { ...result, inputDigest: this.inputDigest, lastSeq: this.seq + 1, diagnostics: this.diagnostics });
     if (!this.jsonl && result.status === "succeeded") {
-      process.stdout.write(result.dependencyDiff ? JSON.stringify(result.dependencyDiff) + "\n" : `Built ${result.artifactDigest}\n`);
+      process.stdout.write(result.dependencyDiff ? JSON.stringify(result.dependencyDiff) + "\n" : `Built dist/ with artifact digest ${result.artifactDigest}\n`);
     }
   }
 }

@@ -10,9 +10,11 @@ pub mod seo;
 mod serving;
 mod deployment_host;
 mod address;
+mod records;
 
 pub use serving::{serve_root, login_page, serve_artifact, serve_key, count_page_view, read_artifact, private_login_page, ArtifactCache, etag_matches, artifact_response};
 pub use deployment_host::{deployment_for, deployment_for_host, deployment_for_request};
-pub use address::{deployment_url, safe_slug, content_type};
+pub use address::{deployment_url, safe_slug, content_type, is_dns_label};
 pub(crate) use serving::serve_key_with_routes;
-pub(crate) use serving::not_found_response;
+pub(crate) use serving::{not_found_response, require_page_session};
+pub(crate) use address::{is_reserved_action_segment, valid_action_path};

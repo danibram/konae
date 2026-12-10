@@ -7,7 +7,7 @@ import { Badge, Button, Field, Input, LoadingBlock, Select, Switch } from "./ui"
 
 type StateMap = Record<string, { on: boolean; [key: string]: unknown }>;
 
-export function ModulesSettings({ projectId, initial, files = [], search, onSignedOut }: { projectId: string | null; initial: StateMap; files?: string[]; search?: React.ComponentProps<typeof SearchIndexSettings>; onSignedOut: () => void }) {
+export function ModulesSettings({ projectId, initial, files = [], search, onSignedOut }: { projectId: string | null; initial?: StateMap; files?: string[]; search?: React.ComponentProps<typeof SearchIndexSettings>; onSignedOut: () => void }) {
   const [view, setView] = useState<ModuleRead | null>(null);
   const [reading, setReading] = useState(Boolean(projectId));
   const [busy, setBusy] = useState(false);
@@ -41,7 +41,7 @@ export function ModulesSettings({ projectId, initial, files = [], search, onSign
   const entries = useMemo(() => sdkContract.modules.map((contract) => ({
     contract,
     live: view?.modules[contract.name],
-    initialState: initial[contract.name] ?? { on: contract.switch ? false : true, ...Object.fromEntries(contract.options.map((option) => [option.key, option.default])) },
+    initialState: initial?.[contract.name] ?? { on: contract.switch ? false : true, ...Object.fromEntries(contract.options.map((option) => [option.key, option.default])) },
   })), [initial, view]);
   const switchable = entries.filter(({ contract, live }) => live?.switch ?? contract.switch);
   const fixed = entries.filter(({ contract, live }) => !(live?.switch ?? contract.switch));
@@ -83,60 +83,59 @@ export function ModulesSettings({ projectId, initial, files = [], search, onSign
       const draft = drafts[contract.name] ?? {};
       const values = { ...state, ...draft };
       const changed = Object.keys(draft).length > 0;
-      const switchable = live?.switch ?? contract.switch;
+      const optionsDisabled = busy || reading || !(live?.switch ?? contract.switch);
+      const inputDisabled = optionsDisabled || !projectId;
       return <article className="module-settings-card" key={contract.name}>
         <header><div><h3>{contract.title}</h3><small className="module-settings-key">{contract.name}</small><p>{live?.summary ?? contract.summary}</p></div><Badge tone={state.on ? "success" : "neutral"}>{state.on ? "On" : "Off"}</Badge></header>
         {(contract.options as readonly SdkModuleOption[]).map((option) => {
           const value = values[option.key] ?? null;
+          const field = { label: option.label, help: live?.options.find((item) => item.key === option.key)?.help ?? option.help };
           if (option.type === "signup-policy") {
             const policy = isRecord(value) ? value : { mode: "closed", allowlist: [] };
             const allowlist = Array.isArray(policy.allowlist) ? policy.allowlist.map(String) : [];
             const updatePolicy = (next: Record<string, unknown>) => change(contract.name, option.key, next);
             return <div key={option.key} className="module-option-group">
-              <Field label={option.label} help={live?.options.find((item) => item.key === option.key)?.help ?? option.help}>
-                <Select value={String(policy.mode ?? "closed")} onChange={(event) => updatePolicy({ mode: event.target.value, allowlist })} disabled={busy || reading || !switchable || !projectId}>
+              <Field {...field}>
+                <Select value={String(policy.mode ?? "closed")} onChange={(event) => updatePolicy({ mode: event.target.value, allowlist })} disabled={inputDisabled}>
                   {(option.values ?? []).map((item) => <option key={item} value={item}>{option.valueLabels?.[item] ?? item}</option>)}
                 </Select>
               </Field>
               {policy.mode === "allowlist" && <fieldset className="module-option-list"><legend>Allowed emails and domains</legend>
                 {allowlist.map((entry, index) => <Field key={index} label={`Address ${index + 1}`}>
-                  <div className="module-option-list-row"><Input type="text" value={entry} onChange={(event) => updatePolicy({ mode: policy.mode, allowlist: allowlist.map((item, at) => at === index ? event.target.value : item) })} disabled={busy || reading || !switchable || !projectId} /><Button size="sm" onClick={() => updatePolicy({ mode: policy.mode, allowlist: allowlist.filter((_, at) => at !== index) })} disabled={busy || reading || !switchable}>Remove</Button></div>
+                  <div className="module-option-list-row"><Input type="text" value={entry} onChange={(event) => updatePolicy({ mode: policy.mode, allowlist: allowlist.map((item, at) => at === index ? event.target.value : item) })} disabled={inputDisabled} /><Button size="sm" onClick={() => updatePolicy({ mode: policy.mode, allowlist: allowlist.filter((_, at) => at !== index) })} disabled={optionsDisabled}>Remove</Button></div>
                 </Field>)}
-                <Button size="sm" onClick={() => updatePolicy({ mode: policy.mode, allowlist: [...allowlist, ""] })} disabled={busy || reading || !switchable}>Add address</Button>
+                <Button size="sm" onClick={() => updatePolicy({ mode: policy.mode, allowlist: [...allowlist, ""] })} disabled={optionsDisabled}>Add address</Button>
               </fieldset>}
             </div>;
           }
           if (option.type === "sign-in-methods") {
             const methods = Array.isArray(value) ? value.map(String) : ["password"];
-            return <Field key={option.key} label={option.label} help={live?.options.find((item) => item.key === option.key)?.help ?? option.help}>
-              <label className="module-option-choice"><input type="checkbox" checked={methods.includes("google")} onChange={(event) => change(contract.name, option.key, event.target.checked ? ["password", "google"] : ["password"])} disabled={busy || reading || !switchable || !projectId} /> {option.valueLabels?.google ?? "Google"}</label>
+            return <Field key={option.key} {...field}>
+              <label className="module-option-choice"><input type="checkbox" checked={methods.includes("google")} onChange={(event) => change(contract.name, option.key, event.target.checked ? ["password", "google"] : ["password"])} disabled={inputDisabled} /> {option.valueLabels?.google ?? "Google"}</label>
             </Field>;
           }
-          if (option.type === "boolean") return <Switch key={option.key} checked={value === true} onChange={(next) => change(contract.name, option.key, next)} label={option.label} disabled={busy || reading || !switchable || !projectId} />;
-          if (option.type === "enum") return <Field key={option.key} label={option.label} help={live?.options.find((item) => item.key === option.key)?.help ?? option.help}>
-            <Select value={String(value ?? "")} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={busy || reading || !switchable || !projectId}>
-              <option value="">{option.defaultLabel ?? "Use the default"}</option>
-              {(option.values ?? []).map((item) => <option key={item} value={item}>{option.valueLabels?.[item] ?? item}</option>)}
-            </Select>
-          </Field>;
-          if (option.valuesFrom === "app-images") {
-            const choices = value && !imageFiles.includes(String(value)) ? [String(value), ...imageFiles] : imageFiles;
-            return <Field key={option.key} label={option.label} help={live?.options.find((item) => item.key === option.key)?.help ?? option.help}>
-              <Select value={String(value ?? "")} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={busy || reading || !switchable || !projectId}>
-                <option value="">No image</option>
-                {choices.map((item) => <option key={item} value={item}>{item}</option>)}
+          if (option.type === "boolean") return <Switch key={option.key} checked={value === true} onChange={(next) => change(contract.name, option.key, next)} label={option.label} disabled={inputDisabled} />;
+          if (option.type === "enum" || option.valuesFrom === "app-images") {
+            const isEnum = option.type === "enum";
+            const selected = String(value ?? "");
+            const choices = isEnum ? option.values ?? [] : imageFiles;
+            const options = !isEnum && value && !choices.includes(selected) ? [selected, ...choices] : choices;
+            return <Field key={option.key} {...field}>
+              <Select value={selected} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={inputDisabled}>
+                <option value="">{isEnum ? option.defaultLabel ?? "Use the default" : "No image"}</option>
+                {options.map((item) => <option key={item} value={item}>{isEnum ? option.valueLabels?.[item] ?? item : item}</option>)}
               </Select>
             </Field>;
           }
-          return <Field key={option.key} label={option.label} help={live?.options.find((item) => item.key === option.key)?.help ?? option.help}>
-            <Input type={option.type === "number" ? "number" : "text"} value={String(value ?? "")} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={busy || reading || !switchable || !projectId} />
+          return <Field key={option.key} {...field}>
+            <Input type={option.type === "number" ? "number" : "text"} value={String(value ?? "")} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={inputDisabled} />
           </Field>;
         })}
         {statusByModule[contract.name]?.(live?.current)}
         {contract.name === "search" && search && <SearchIndexSettings {...search} />}
         {live && <div className="module-settings-actions">
-          <Button disabled={busy || reading || !changed} onClick={() => void save(contract.name, undefined, draftOptions(draft))}>Save changes</Button>
-          <Switch checked={state.on === true} onChange={(next) => void save(contract.name, next, draftOptions(draft))} label={`Turn ${contract.title} ${state.on ? "off" : "on"}`} disabled={busy || reading} />
+          <Button disabled={busy || reading || !changed} onClick={() => void save(contract.name, undefined, draft)}>Save changes</Button>
+          <Switch checked={state.on === true} onChange={(next) => void save(contract.name, next, draft)} label={`Turn ${contract.title} ${state.on ? "off" : "on"}`} disabled={busy || reading} />
         </div>}
       </article>;
     })}
@@ -181,9 +180,4 @@ function FunctionsStatus({ current }: { current: unknown }): ReactNode {
 
 const statusByModule: Record<string, (current: unknown) => ReactNode> = {
   seo: (current) => <SeoStatus current={current} />,
-  functions: (current) => <FunctionsStatus current={current} />,
-};
-
-function draftOptions(draft: Record<string, unknown>) {
-  return Object.fromEntries(Object.entries(draft));
-}
+  functions: (current) => <FunctionsStatus current={current} /> };

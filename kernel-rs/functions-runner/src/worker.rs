@@ -4,12 +4,11 @@ use deno_core::v8;
 use konae_functions_executor::{
     self as executor,
     protocol::{
-        self, Capability, ChildMessage, Output, ParentMessage, ResourceRequest, WorkerLimits,
+        self, Capability, ChildMessage, Output, ParentMessage, ResourceRequest,
     },
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     io::{self, Read},
     sync::{
         Arc, Mutex,
@@ -21,10 +20,6 @@ use std::{
 };
 
 const CANCEL_GRACE: Duration = Duration::from_millis(10);
-
-pub fn error_code(error: &anyhow::Error) -> &str {
-    executor::error_code(error)
-}
 
 enum Watchdog {
     Empty,
@@ -42,9 +37,7 @@ impl ExecutionWatchdog {
         let (stop, signal) = mpsc::channel();
         let thread = thread::spawn(move || {
             if signal.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                == Err(mpsc::RecvTimeoutError::Timeout)
-            {
-                isolate.terminate_execution();
+                == Err(mpsc::RecvTimeoutError::Timeout) { isolate.terminate_execution();
             }
         });
         Self {
@@ -68,10 +61,7 @@ impl Watchdog {
         let Self::Registered(isolate) = self else {
             return;
         };
-        *self = Self::Armed(ExecutionWatchdog::arm_at(
-            isolate.clone(),
-            Instant::now() + CANCEL_GRACE,
-        ));
+        *self = Self::Armed(ExecutionWatchdog::arm_at(isolate.clone(), Instant::now() + CANCEL_GRACE));
     }
 
     fn disarm(&mut self) {
@@ -123,9 +113,7 @@ impl ChildBridge {
 
     pub(crate) fn register_isolate(&self, isolate: v8::IsolateHandle) -> Capability {
         let mut active = self.active.lock().unwrap();
-        let invocation = active
-            .as_mut()
-            .expect("isolate requires an active invocation");
+        let invocation = active.as_mut().expect("isolate requires an active invocation");
         assert!(matches!(invocation.watchdog, Watchdog::Empty));
         invocation.watchdog = Watchdog::Registered(isolate);
         if self.cancelled() {
@@ -137,10 +125,7 @@ impl ChildBridge {
     pub(crate) fn unregister_isolate(&self, capability: &Capability) {
         let mut active = self.active.lock().unwrap();
         if let Some(invocation) = active
-            .as_mut()
-            .filter(|invocation| &invocation.capability == capability)
-        {
-            invocation.watchdog.disarm();
+.as_mut().filter(|invocation| &invocation.capability == capability) { invocation.watchdog.disarm();
         }
     }
 
@@ -157,33 +142,31 @@ impl ChildBridge {
     }
 
     pub(crate) fn record_error(&self, code: &str) {
-        self.error
-            .lock()
-            .unwrap()
-            .get_or_insert_with(|| code.into());
+        self.error.lock().unwrap().get_or_insert_with(|| code.into());
     }
 
     fn cancel(&self, capability: &Capability) {
         let mut active = self.active.lock().unwrap();
-        if !active
-            .as_ref()
-            .is_some_and(|active| &active.capability == capability)
-        {
+        let Some(invocation) = active.as_mut().filter(|invocation| &invocation.capability == capability) else {
             return;
-        }
+        };
         self.cancelled.store(true, Ordering::SeqCst);
         self.record_error("cancelled");
         if !self.operation_cancelled.load(Ordering::SeqCst) {
-            active.as_mut().unwrap().watchdog.arm();
+            invocation.watchdog.arm();
         }
     }
 
-    fn is_active(&self, capability: &Capability) -> bool {
-        self.active
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|invocation| &invocation.capability == capability)
+    fn require_active(&self, capability: &Capability) -> std::result::Result<(), String> {
+        let active = self.active.lock().unwrap().as_ref()
+            .is_some_and(|invocation| &invocation.capability == capability);
+        if !active {
+            return Err(self.reject("capability_expired"));
+        }
+        if self.cancelled() {
+            return Err(self.reject("cancelled"));
+        }
+        Ok(())
     }
 
     fn send(&self, message: &ChildMessage) -> io::Result<()> {
@@ -203,11 +186,10 @@ impl ChildBridge {
                 .unwrap()
                 .recv_timeout(Duration::from_millis(2))
             {
-                Ok(_message) if self.cancelled() => return Err(self.reject("cancelled")),
-                Ok(message) => return Ok(message),
-                Err(mpsc::RecvTimeoutError::Timeout) if self.cancelled() => {
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) if self.cancelled() => {
                     return Err(self.reject("cancelled"));
                 }
+                Ok(message) => return Ok(message),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(self.reject("worker_protocol_error"));
@@ -222,15 +204,8 @@ impl ChildBridge {
         operation: String,
         args: Value,
     ) -> std::result::Result<Value, String> {
-        if !self.is_active(&capability) {
-            return Err(self.reject("capability_expired"));
-        }
-        if self.cancelled() {
-            return Err(self.reject("cancelled"));
-        }
-        if let Some(error) = self.error() {
-            return Err(error);
-        }
+        self.require_active(&capability)?;
+        if let Some(error) = self.error() { return Err(error); }
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         if sequence > self.operation_limit as u64 {
             return Err(self.reject("operation_limit"));
@@ -243,21 +218,13 @@ impl ChildBridge {
             sequence,
             operation,
             args,
-        })
-        .map_err(|_| self.reject("worker_protocol_error"))?;
-        match self.receive()? {
-            ParentMessage::OperationResult {
-                capability: returned,
-                sequence: received_sequence,
-                result,
-            } if returned == capability && received_sequence == sequence => {
-                if self.cancelled() {
-                    return Err(self.reject("cancelled"));
-                }
-                result.map_err(|code| self.reject(&code))
-            }
-            _ => Err(self.reject("worker_protocol_error")),
+        }).map_err(|_| self.reject("worker_protocol_error"))?;
+        let result = self.receive()?.operation_result(&capability, sequence)
+            .ok_or_else(|| self.reject("worker_protocol_error"))?;
+        if self.cancelled() {
+            return Err(self.reject("cancelled"));
         }
+        result.map_err(|code| self.reject(&code))
     }
 
     pub fn read_body(
@@ -266,12 +233,7 @@ impl ChildBridge {
         sequence: u64,
         maximum: usize,
     ) -> std::result::Result<protocol::BodyChunk, String> {
-        if !self.is_active(&capability) {
-            return Err(self.reject("capability_expired"));
-        }
-        if self.cancelled() {
-            return Err(self.reject("cancelled"));
-        }
+        self.require_active(&capability)?;
         if maximum == 0
             || maximum > protocol::BODY_CHUNK_BYTES
             || sequence != self.body_sequence.fetch_add(1, Ordering::SeqCst) + 1
@@ -282,24 +244,11 @@ impl ChildBridge {
             capability: capability.clone(),
             sequence,
             maximum,
-        })
-        .map_err(|_| self.reject("worker_failed"))?;
-        match self.receive()? {
-            ParentMessage::BodyChunk {
-                capability: received,
-                sequence: received_sequence,
-                body_len,
-                bytes,
-                done,
-            } if received == capability
-                && received_sequence == sequence
-                && body_len == bytes.len()
-                && bytes.len() <= maximum =>
-            {
-                Ok(protocol::BodyChunk { bytes, done })
-            }
-            _ => Err(self.reject("worker_protocol_error")),
-        }
+        }).map_err(|_| self.reject("worker_failed"))?;
+        self.receive()?.body_reply(&capability, sequence, maximum)
+            .filter(|(length, chunk)| *length == chunk.bytes.len())
+            .map(|(_, chunk)| chunk)
+            .ok_or_else(|| self.reject("worker_protocol_error"))
     }
 
     pub fn resource(
@@ -309,15 +258,8 @@ impl ChildBridge {
         request: ResourceRequest,
         bytes: Vec<u8>,
     ) -> std::result::Result<protocol::BodyChunk, String> {
-        if !self.is_active(&capability) {
-            return Err(self.reject("capability_expired"));
-        }
-        if self.cancelled() {
-            return Err(self.reject("cancelled"));
-        }
-        if let Some(error) = self.error() {
-            return Err(error);
-        }
+        self.require_active(&capability)?;
+        if let Some(error) = self.error() { return Err(error); }
         let sequence = self.resource_sequence.fetch_add(1, Ordering::SeqCst) + 1;
         self.send(&ChildMessage::Resource {
             capability: capability.clone(),
@@ -325,28 +267,11 @@ impl ChildBridge {
             handle,
             request,
             bytes,
-        })
-        .map_err(|_| self.reject("worker_failed"))?;
-        match self.receive()? {
-            ParentMessage::ResourceChunk {
-                capability: received,
-                sequence: received_sequence,
-                handle: received_handle,
-                bytes,
-                done,
-                ..
-            } if received == capability
-                && received_sequence == sequence
-                && received_handle == handle
-                && request.validates_reply(&bytes, done) =>
-            {
-                Ok(protocol::BodyChunk { bytes, done })
-            }
-            _ => Err(self.reject("worker_protocol_error")),
-        }
+        }).map_err(|_| self.reject("worker_failed"))?;
+        self.receive()?.resource_reply(&capability, sequence, handle, request)
+            .ok_or_else(|| self.reject("worker_protocol_error"))
     }
 }
-
 #[cfg(test)]
 mod watchdog_tests {
     use super::*;
@@ -356,14 +281,8 @@ mod watchdog_tests {
         let stopped = Arc::new(AtomicBool::new(false));
         let (stop, signal) = mpsc::channel();
         let watchdog_stopped = stopped.clone();
-        let thread = thread::spawn(move || {
-            assert!(signal.recv().is_err());
-            watchdog_stopped.store(true, Ordering::Release);
-        });
-        let mut watchdog = Watchdog::Armed(ExecutionWatchdog {
-            stop: Some(stop),
-            thread: Some(thread),
-        });
+        let thread = thread::spawn(move || { assert!(signal.recv().is_err()); watchdog_stopped.store(true, Ordering::Release); });
+        let mut watchdog = Watchdog::Armed(ExecutionWatchdog { stop: Some(stop), thread: Some(thread), });
 
         watchdog.disarm();
 
@@ -386,15 +305,12 @@ mod watchdog_tests {
 }
 
 pub fn worker_main() -> Result<()> {
-    let strict_linux =
-        std::env::var("KONAE_INTERNAL_FUNCTIONS_SANDBOX").as_deref() == Ok("linux-v1");
+    let strict_linux = std::env::var("KONAE_INTERNAL_FUNCTIONS_SANDBOX").as_deref() == Ok("linux-v1");
     let mut input = io::stdin();
     if strict_linux {
         let mut bootstrap = [0u8; protocol::STRICT_WORKER_BOOTSTRAP.len()];
         if input.read_exact(&mut bootstrap).is_err()
-            || bootstrap != protocol::STRICT_WORKER_BOOTSTRAP
-        {
-            return worker_start_failure("sandbox_unavailable");
+            || bootstrap != protocol::STRICT_WORKER_BOOTSTRAP { return worker_start_failure("sandbox_unavailable");
         }
         if let Err(error) = drop_worker_identity() {
             eprintln!("strict worker identity drop failed: {error:#}");
@@ -402,9 +318,7 @@ pub fn worker_main() -> Result<()> {
         }
         if let Err(error) = executor::sandbox::enter_worker_sandbox() {
             eprintln!("strict worker OS sandbox failed: {error:#}");
-            let code = error
-                .downcast_ref::<executor::WorkerError>()
-                .map_or("sandbox_unavailable", executor::WorkerError::code);
+            let code = error.downcast_ref::<executor::WorkerError>().map_or("sandbox_unavailable", executor::WorkerError::code);
             return worker_start_failure(code);
         }
     }
@@ -414,11 +328,9 @@ pub fn worker_main() -> Result<()> {
         bundles,
         generation,
         limits,
-    } = protocol::read(&mut input)?
-    else {
-        return Err(anyhow!("init_required"));
+    } = protocol::read(&mut input)? else { return Err(anyhow!("init_required"));
     };
-    if let Err(code) = validate_init(&abi, &limits, &bundles) {
+    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || protocol::validate_bundles(&bundles).is_ok()) {
         return worker_start_failure(code);
     }
 
@@ -438,43 +350,18 @@ pub fn worker_main() -> Result<()> {
     });
     let reader_bridge = bridge.clone();
     thread::spawn(move || {
-        loop {
-            let message = match protocol::read_parent(&mut input) {
-                Ok(message) => message,
-                Err(_) => std::process::exit(70),
-            };
-            match message {
-                ParentMessage::OperationResult { ref result, .. }
-                    if matches!(
-                        result,
-                        Err(code) if code == "cancelled" || code == "deadline_exceeded"
-                    ) =>
-                {
-                    reader_bridge
-                        .operation_cancelled
-                        .store(true, Ordering::SeqCst);
-                    if reply_tx.try_send(message).is_err() {
-                        std::process::exit(70);
-                    }
+        protocol::dispatch_worker_messages(
+            &mut input,
+            &reply_tx,
+            |message| command_tx.try_send(message).is_ok(),
+            |capability, reason| match reason {
+                protocol::WorkerInterrupt::Cancel => reader_bridge.cancel(capability),
+                protocol::WorkerInterrupt::OperationInterrupted => {
+                    reader_bridge.operation_cancelled.store(true, Ordering::SeqCst);
                 }
-                ParentMessage::OperationResult { .. }
-                | ParentMessage::BodyChunk { .. }
-                | ParentMessage::ResourceChunk { .. } => {
-                    if reply_tx.try_send(message).is_err() {
-                        std::process::exit(70);
-                    }
-                }
-                ParentMessage::Cancel { capability } => {
-                    reader_bridge.cancel(&capability);
-                }
-                ParentMessage::Invoke { .. } | ParentMessage::Spin { .. } => {
-                    if command_tx.try_send(message).is_err() {
-                        std::process::exit(70);
-                    }
-                }
-                _ => std::process::exit(70),
-            }
-        }
+            },
+        );
+        std::process::exit(70);
     });
 
     bridge.send(&ChildMessage::Ready {
@@ -482,61 +369,42 @@ pub fn worker_main() -> Result<()> {
         generation: generation.clone(),
         engine: Some(protocol::EngineKind::Deno),
     })?;
-    let executor = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let executor = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
 
     while let Ok(command) = command_rx.recv() {
-        match command {
-            ParentMessage::Invoke {
-                capability,
-                function,
-                input,
-            } => {
-                if capability.generation != generation {
-                    return Err(anyhow!("generation_mismatch"));
-                }
-                let Some(source) = bundles.get(&function) else {
-                    send_invocation_result(
-                        &bridge,
-                        capability,
-                        Err(anyhow!("invalid_function_name")),
-                    )?;
-                    continue;
-                };
-                bridge.begin(capability.clone());
-                let mut runtime = None;
-                let result = match executor.block_on(Runtime::new(
-                    &function,
-                    source.clone(),
-                    &limits,
-                    bridge.clone(),
-                )) {
-                    Ok(created) => {
-                        executor.block_on(runtime.insert(created).invoke(input, capability.clone()))
-                    }
-                    Err(error) => Err(error),
-                };
-                bridge.end();
-                send_invocation_result(&bridge, capability, result)?;
-                drop(runtime);
-            }
-            ParentMessage::Spin { capability } => {
-                if capability.generation != generation {
-                    return Err(anyhow!("generation_mismatch"));
-                }
-                let (function, source) = bundles.iter().next().expect("validated bundle map");
-                bridge.begin(capability.clone());
-                let result = executor.block_on(async {
-                    let mut runtime =
-                        Runtime::new(&function, source.clone(), &limits, bridge.clone()).await?;
-                    runtime.spin(capability.clone()).await
-                });
-                bridge.end();
-                send_invocation_result(&bridge, capability, result)?;
-            }
+        let (capability, invocation) = match command {
+            ParentMessage::Invoke { capability, function, input } => (capability, Some((function, input))),
+            ParentMessage::Spin { capability } => (capability, None),
             _ => return Err(anyhow!("invalid_command")),
+        };
+        if capability.generation != generation {
+            return Err(anyhow!("generation_mismatch"));
         }
+        let (requested, input) = invocation.unzip();
+        let (function, source) = match protocol::select_worker_function(&bundles, requested.as_deref()) {
+            Ok(selected) => selected,
+            Err(code) if requested.is_some() => {
+                send_invocation_result(&bridge, capability, Err(anyhow!(code)))?;
+                continue;
+            }
+            Err(_) => unreachable!("validated bundle map"),
+        };
+        bridge.begin(capability.clone());
+        let mut active_runtime = None;
+        let result = if let Some(input) = input {
+            match executor.block_on(Runtime::new(function, source.clone(), &limits, bridge.clone())) {
+                Ok(created) => {
+                    executor.block_on(active_runtime.insert(created).invoke(input, capability.clone()))
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            executor.block_on(async {
+                let mut runtime = Runtime::new(function, source.clone(), &limits, bridge.clone()).await?;
+                runtime.spin(capability.clone()).await }) };
+        bridge.end();
+        send_invocation_result(&bridge, capability, result)?;
+        drop(active_runtime);
     }
     Ok(())
 }
@@ -546,63 +414,13 @@ fn send_invocation_result(
     capability: Capability,
     result: Result<Output>,
 ) -> Result<()> {
-    let reply = match result {
-        Ok(output) if bridge.error().is_none() => ChildMessage::Reply { capability, output },
-        Err(error) => ChildMessage::Failure {
-            capability: Some(capability),
-            code: bridge
-                .error()
-                .unwrap_or_else(|| error_code(&error).to_owned()),
-            detail: executor::error_detail(&error).map(str::to_owned),
-        },
-        _ => ChildMessage::Failure {
-            capability: Some(capability),
-            code: bridge
-                .error()
-                .unwrap_or_else(|| "worker_execution_failed".into()),
-            detail: None,
-        },
-    };
-    bridge.send(&reply)?;
+    bridge.send(&ChildMessage::from_invocation(capability, result, bridge.error(), "worker_failed"))?;
     Ok(())
 }
 
 fn worker_start_failure(code: &str) -> Result<()> {
-    let _ = protocol::write(
-        &mut io::stdout(),
-        &ChildMessage::Failure {
-            capability: None,
-            code: code.into(),
-            detail: None,
-        },
-    );
+    let _ = protocol::write(&mut io::stdout(), &ChildMessage::Failure { capability: None, code: code.into(), detail: None, });
     Err(executor::WorkerError::new(code).into())
-}
-
-fn validate_init(
-    abi: &str,
-    limits: &WorkerLimits,
-    bundles: &BTreeMap<String, String>,
-) -> Result<(), &'static str> {
-    if abi != protocol::ABI {
-        return Err("worker_protocol_mismatch");
-    }
-    let total = bundles.values().map(String::len).sum::<usize>();
-    if !limits.validate()
-        || bundles.is_empty()
-        || total > protocol::MAX_SOURCE_BYTES
-        || bundles.iter().any(|(name, source)| {
-            name.is_empty()
-                || name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                || source.len() > 1024 * 1024
-        })
-    {
-        return Err("invalid_init");
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -613,9 +431,7 @@ fn drop_worker_identity() -> Result<()> {
     if unsafe { libc::setgroups(0, std::ptr::null()) } != 0
         || unsafe { libc::setresgid(gid, gid, gid) } != 0
         || unsafe { libc::setresuid(uid, uid, uid) } != 0
-        || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0
-    {
-        return Err(std::io::Error::last_os_error().into());
+        || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 { return Err(std::io::Error::last_os_error().into());
     }
     if unsafe { libc::getppid() } != supervisor {
         return Err(anyhow!("worker supervisor exited during identity drop"));

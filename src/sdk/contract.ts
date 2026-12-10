@@ -118,7 +118,105 @@ export const internalKernelModules = {
   },
 } satisfies Record<string, Pick<SdkModule, "summary" | "switch" | "options" | "permission" | "agentRule" | "requires" | "uses" | "data">>;
 
-export const sdkContract = {
+export const runtimeErrors: SdkError[] = [
+  { message: "Sign in to use Konae MCP.", when: "the Deployment is private and the visitor has no session; actions.call then sends the browser to /_konae/login and auth.session returns the anonymous state instead", source: "kernel", preview: null },
+  { message: "Deployment not found.", when: "the host name matches no Deployment", source: "kernel", preview: null },
+  { message: "Cross-origin or unrecognized-host MCP request rejected.", when: "the request does not come from the origin of the host it is sent to, or that host is neither the Deployment's generated hostname nor its verified custom domain, such as a custom domain whose TXT record domain_set has not found yet", source: "kernel", preview: null },
+  { message: "MCP request exceeds 200 KB.", when: "one request body is larger than 200,000 bytes", source: "kernel", preview: null },
+  { message: "Invalid MCP response.", when: "the response does not answer the request the SDK sent", source: "sdk", preview: null },
+];
+
+export const actionCallErrors: SdkError[] = [
+  { message: "Server action not declared.", when: "actions.json declares no action with that name", source: "kernel" },
+  { message: "authentication-required", when: "the action is not declared anonymous and no one is signed in; the published SDK also sends the browser to the login page under the base path", source: "kernel" },
+  { message: "rate-limited", when: "more than 30 calls in 10 seconds from one signed-out client address on one Deployment, 120 from one signed-in user, or four statements of the Deployment already running and no slot free within 2 seconds", source: "kernel", preview: null },
+  { message: "Arguments must be an object.", when: "input is not an object, e.g. null", source: "kernel" },
+  { message: "Expected a string.", when: "name is not a string", source: "kernel" },
+  { message: "Unexpected action input: <key>", when: "input has a key no input binding declares", source: "kernel" },
+  { message: "This action requires an authenticated actor.", when: "an anonymous action binds the actor id and no one is signed in", source: "kernel" },
+  { message: "Action <name> answers only on its HTTP route, <key>.", when: "the action's route does not answer anyone: it declares a signature or callers, or it has no signature on a private Deployment. The preview refuses the first two only, since it has no visibility", source: "kernel" },
+  { message: "Missing action input: <key>", when: "a required input is omitted", source: "kernel" },
+  { message: "<key> must be a non-empty string.", when: "a string input is not a string, or is empty or only whitespace", source: "kernel" },
+  { message: "<key> is too long.", when: "a string input is longer than its maxLength in UTF-16 code units", source: "kernel" },
+  { message: "<key> must be a number.", when: "a number input is not a JSON number", source: "kernel" },
+  { message: "<key> must be a boolean.", when: "a boolean input is not true or false", source: "kernel" },
+  { message: "Query result exceeds 2 MiB or 1000 rows.", when: "a query produces more than 1000 rows or more than 2 MiB of JSON", source: "kernel" },
+  { message: "This app reached its limit of calls in the last minute. Try again in a minute.", when: "the action is a call and the app queued 20 calls in the last 60 seconds, or the number the installation set", source: "kernel", preview: null },
+  { message: "Action <name> runs only after the call <key> answers.", when: "the action is the then mutation of a call, which only the Kernel runs", source: "kernel" },
+  { message: "Action <name> runs only on its schedule.", when: "the action is a mutation with a schedule and no http route, which only the Kernel's timer runs", source: "kernel" },
+  { message: "Action <name> runs only inside a scheduled Function.", when: "the action declares scheduled access", source: "kernel", status: 403 },
+];
+
+export const routeErrors: SdkError[] = [
+  { message: "Action <name> is a signal action, so it takes no route. To record a signal from an HTTP route, declare the signal on a mutation with a POST route.", when: "a signal action declares http", source: "kernel" },
+  { message: "Action <name> must bind GET for a query and POST for a mutation.", when: "the method does not match the action's kind, or is neither GET nor POST", source: "kernel" },
+  { message: "Action <name> is authenticated, so it cannot declare http. Only anonymous actions answer on an HTTP route.", when: "the action's access is authenticated", source: "kernel" },
+  { message: "Action <name> has an invalid http path. Use a leading \"/\" and segments of letters, digits, \".\", \"_\", \"~\" or \"-\", up to 200 characters.", when: "the path is \"/\", ends with \"/\", climbs with \"..\", or carries a query string", source: "kernel" },
+  { message: "Action <name> binds the reserved path <key>. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.", when: "the first segment is reserved, in any letter case", source: "kernel" },
+  { message: "Actions <name> and <name> both bind <key>.", when: "two actions declare the same method and path", source: "kernel" },
+  { message: "Action <name> has an invalid signature header.", when: "the header is not 1 to 64 letters, digits and -, or is Authorization, Cookie, Host, Content-Type or Content-Length", source: "kernel" },
+  { message: "Action <name> names an invalid signature secret. Use lowercase letters, digits and \"_\", starting with a letter.", when: "the secret is not a secret name", source: "kernel" },
+  { message: "Action <name> has an invalid http binding.", when: "http is not an object, has another key, or its signature has a key other than header and secret", source: "kernel" },
+  { message: "Action <name> names an unknown signature scheme. Use \"konae\", \"hmac-body\", \"timestamped\" or \"svix\".", when: "the signature's scheme is another word, or not text", source: "kernel" },
+  { message: "Action <name> has an invalid <key> signature. It takes <names>.", when: "the signature has a key its scheme does not take, such as a header on a svix signature or a window on an hmac-body one", source: "kernel" },
+  { message: "Action <name> binds GET, so its signature must use the konae scheme. A provider's scheme signs a POST body.", when: "a query's route declares hmac-body, timestamped or svix", source: "kernel" },
+  { message: "Action <name> names an unknown signature provider. Use <names>.", when: "the signature's provider is not text or not a row of the preset table, in that letter case; <names> is the table's rows, \"github\", \"shopify\", \"stripe\" or \"svix\"", source: "kernel" },
+  { message: "Action <name> names the signature provider \"<key>\", so its signature takes only \"provider\" and \"secret\". Remove <names>.", when: "a preset has a long-form key beside it, such as header or scheme; the refusal names every such key in sorted order", source: "kernel" },
+  { message: "Action <name> has an invalid signature algorithm. Use \"sha256\" or \"sha1\".", when: "an hmac-body signature names no algorithm or another one", source: "kernel" },
+  { message: "Action <name> has an invalid signature encoding. Use \"hex\" or \"base64\".", when: "an hmac-body signature names no encoding or another one", source: "kernel" },
+  { message: "Action <name> has an invalid signature prefix. Use 1 to 32 letters, digits, \"=\", \"-\", \"_\", \".\" or \":\", such as \"sha256=\".", when: "an hmac-body signature's prefix has another character or is longer", source: "kernel" },
+  { message: "Action <name> has an invalid timestamp prefix. Use the field's name and \"=\", such as \"t=\".", when: "a timestamped signature has no prefix, or one that is not a name and =", source: "kernel" },
+  { message: "Action <name> has an invalid signature tag. Use the field's name and \"=\", such as \"v1=\", other than the timestamp's.", when: "a timestamped signature has no tag, one that is not a name and =, or the timestamp's", source: "kernel" },
+  { message: "Action <name> has an invalid signature window. Use a whole number of seconds from 1 to 3600.", when: "a timestamped signature has no window, or one that is not a whole number from 1 to 3600", source: "kernel" },
+  { message: "Action <name> binds GET, so it cannot declare fields. Fields read a POST body.", when: "a query's route declares fields", source: "kernel" },
+  { message: "Action <name> has an invalid fields map. Map 1 to 32 input keys to JSON paths, such as \"$.data.object.id\".", when: "fields is not an object, is empty or has more than 32 keys", source: "kernel" },
+  { message: "Action <name> maps <key>, which is not one of its input bindings.", when: "fields names a key that no input binding declares; the first such key in sorted order", source: "kernel" },
+  { message: "Action <name> maps <key> to an invalid JSON path. Use \"$\" and then \".name\" or \"[index]\" steps, such as \"$.data.object.id\".", when: "a path is not text, lacks the $, is $ alone, has more than 16 steps or 200 characters, or a step that is not .name or [index]", source: "kernel" },
+  { message: "Action <name> has an invalid callers list. List one or more of \"signature\", \"key\" and \"session\", each once.", when: "callers is not a list, is empty, repeats a caller or names another one", source: "kernel" },
+  { message: "Action <name> lists \"signature\" among its callers but declares no signature.", when: "callers names signature and the binding has no signature", source: "kernel" },
+  { message: "Action <name> declares a signature, so its callers must include \"signature\".", when: "the binding has a signature and callers leaves it out", source: "kernel" },
+  { message: "Action <name> signs with the secret <name>, which is not set for this project. Set it with secret_set before publishing.", when: "publishing, and the owner has not set the secret; the Kernel refuses this at publish, and the editor before Deploy from the project's secret names, never their values", source: "kernel", preview: null },
+  { message: "Actions <names> sign with the secret <name>, which is not set for this project. Set it with secret_set before publishing.", when: "publishing, and several actions sign with one secret the owner has not set", source: "kernel", preview: null },
+  { message: "Actions <names> sign with the secrets <names>, which are not set for this project. Set each with secret_set before publishing.", when: "publishing, and more than one secret is unset; one refusal names every action and every secret", source: "kernel", preview: null },
+  { message: "Action <name> verifies svix signatures with the secret <key>, which is not a whsec_ signing secret. Set it to the value the provider shows, starting with whsec_.", when: "publishing a svix route whose secret's value is not whsec_ and base64; the Kernel refuses this at publish, and the editor before Deploy from svixKey in secrets_list, never the value", source: "kernel", preview: null },
+  { message: "invalid-signature", when: "a signed route gets no signature, a malformed one, one without its declared prefix, or one whose MAC does not match (401)", source: "kernel", status: 401, preview: null },
+  { message: "stale-timestamp", when: "a signature's t is more than 300 seconds from the Kernel's clock, or a timestamped one's outside its window; checked before the MAC, so it says nothing about the secret (401)", source: "kernel", status: 401, preview: null },
+  { message: "authentication-required", when: "a route that takes an API key or a session, and no signature, gets neither (401)", source: "kernel", status: 401, preview: null },
+  { message: "This route does not accept API keys.", when: "the route's callers leave out key and the request carries one (403)", source: "kernel", status: 403, preview: null },
+  { message: "An API key works only on the app's HTTP routes and its file read path. The runtime endpoint takes an app session.", when: "a request to the runtime endpoint carries an API key (403)", source: "kernel", status: 403, preview: null },
+  { message: "replayed-signature", when: "the same signature arrives a second time, or a svix id again within 72 hours; a retry signs again with a new nonce, and a provider's delivery whose action failed is not remembered (409)", source: "kernel", status: 409, preview: null },
+  { message: "invalid-api-key", when: "Authorization carries an lbk_ key that is unknown or revoked (401)", source: "kernel", status: 401, preview: null },
+  { message: "This API key may not call <name>.", when: "the key does not name the route's action (403)", source: "kernel", status: 403, preview: null },
+  { message: "No route accepts POST on this path.", when: "a POST reaches a path no action binds (405)", source: "kernel", status: 405, preview: null },
+  { message: "A route does not answer HEAD. Send GET.", when: "a HEAD reaches a path a query binds; it is refused before any SQL, with Allow: GET (405)", source: "kernel", status: 405, preview: null },
+  { message: "The request body exceeds 64 KiB.", when: "a POST body is larger (413)", source: "kernel", status: 413, preview: null },
+  { message: "The request body must be a JSON object.", when: "a POST body does not parse as JSON (400)", source: "kernel", status: 400, preview: null },
+  { message: "Repeated query parameter: <key>", when: "a GET names one input twice (400)", source: "kernel", status: 400, preview: null },
+  { message: "rate-limited", when: "a caller exceeds the action limits of the runtime endpoint, or its address sent 10 unknown or revoked API keys to the Deployment in a minute (429, with Retry-After)", source: "kernel", status: 429, preview: null },
+];
+
+type OptionalCallFields = "tools" | "args" | "errors" | "limits";
+
+function sdkCall(
+  { name, signature, summary, signedOut, returns, examples, preview, tools = [], args = [], errors = [], limits = [] }:
+    Omit<SdkCall, OptionalCallFields> & Partial<Pick<SdkCall, OptionalCallFields>>,
+): SdkCall {
+  return { name, signature, summary, signedOut, tools, args, returns, errors, limits, examples, ...(preview === undefined ? {} : { preview }) };
+}
+
+function moduleDefaults() {
+  return {
+    switch: true,
+    options: [],
+    permission: "publish",
+    agentRule: "after-owner-confirms" as const, requires: [], calls: [], declarations: [], notes: [] };
+}
+
+function actionDeclaration<const Definition extends Omit<SdkDeclaration, "file">>(definition: Definition) {
+  return { file: "actions.json" as const, ...definition };
+}
+
+export const sdkContract = /* @__PURE__ */ (() => ({
   version: 1,
   global: "miniapp",
   endpoint: "/_konae/mcp",
@@ -129,24 +227,18 @@ export const sdkContract = {
     "no miniapp.db and no SQL from the browser",
     "no miniapp.track and no analytics call: a Signal is declared on a Server Action and recorded when miniapp.actions.call runs it",
   ],
-  errors: [
-    { message: "Sign in to use Konae MCP.", when: "the Deployment is private and the visitor has no session; actions.call then sends the browser to /_konae/login and auth.session returns the anonymous state instead", source: "kernel", preview: null },
-    { message: "Deployment not found.", when: "the host name matches no Deployment", source: "kernel", preview: null },
-    { message: "Cross-origin or unrecognized-host MCP request rejected.", when: "the request does not come from the origin of the host it is sent to, or that host is neither the Deployment's generated hostname nor its verified custom domain, such as a custom domain whose TXT record domain_set has not found yet", source: "kernel", preview: null },
-    { message: "MCP request exceeds 200 KB.", when: "one request body is larger than 200,000 bytes", source: "kernel", preview: null },
-    { message: "Invalid MCP response.", when: "the response does not answer the request the SDK sent", source: "sdk", preview: null },
-  ],
+  errors: runtimeErrors,
   modules: [
     {
+      ...moduleDefaults(),
       name: "auth",
       data: {"version": 1, "components": ["identity"]},
       title: "App accounts",
       summary: "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
-      switch: true, options: [
+      options: [
         { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation", "closed"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only", closed: "Closed" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains." },
         { key: "signInMethods", type: "sign-in-methods", values: ["password", "google"], valueLabels: { password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Password stays on. Google needs this app's Google client set as signing secrets." },
-      ], permission: "manage_users", agentRule: "after-owner-confirms", requires: [], uses: ["private deployment", "app accounts or invitations", "authenticated actions", "actor bindings"],
-      declarations: [],
+      ], permission: "manage_users", uses: ["private deployment", "app accounts or invitations", "authenticated actions", "actor bindings"],
       notes: [
         "Visibility decides who may open the app shell. It never grants data access on its own.",
         "An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.",
@@ -154,39 +246,30 @@ export const sdkContract = {
         "The owner may add Continue with Google to the sign-in page in the Users view, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
       ],
       calls: [
-        {
+        sdkCall({
           name: "session",
           signature: "miniapp.auth.session()",
           summary: "Read the signed-in Runtime Actor, or the anonymous state so the app can show a sign-in button.",
           signedOut: true,
           tools: ["auth_session"],
-          args: [],
           returns: "{ userId, name, role }. Signed in, name is the account email and role is \"member\". Signed out, { userId: \"anonymous\", name: \"Anonymous\", role: \"anonymous\" }",
-          errors: [],
-          limits: [],
           examples: [{ code: "const session = await miniapp.auth.session();", comment: "{ userId, name, role }; role is \"anonymous\" when signed out" }],
           preview: "Returns Alice or Bob, the preview's test accounts, with role \"member\", or the anonymous state.",
-        },
-        {
+        }),
+        sdkCall({
           name: "signIn",
           signature: "miniapp.auth.signIn()",
           summary: "Send the visitor to the Deployment's login page at /_konae/login, under the page's base path.",
           signedOut: true,
-          tools: [],
-          args: [],
           returns: "nothing; the page navigates away",
-          errors: [],
-          limits: [],
           examples: [{ code: "await miniapp.auth.signIn();", comment: "published login page, preview selects Alice" }],
           preview: "Signs in as Alice without leaving the page and returns her session.",
-        },
-        {
+        }),
+        sdkCall({
           name: "signInWithGoogle",
           signature: "miniapp.auth.signInWithGoogle()",
           summary: "Send the visitor to Google through /_konae/auth/google/start. It is a navigation, so connect-src does not apply; Google returns the person to the app signed in, or to a page that says why not.",
           signedOut: true,
-          tools: [],
-          args: [],
           returns: "nothing; the page navigates away",
           errors: [
             { message: "Google sign-in is not turned on for this app.", when: "the owner has not turned Google on, or the app's Google client is not set on this installation; the start page says so", source: "kernel", preview: ["The editor preview has no Google sign-in."] },
@@ -196,33 +279,31 @@ export const sdkContract = {
           limits: ["Shares the sign-in rate limit of the Deployment."],
           examples: [{ code: "miniapp.auth.signInWithGoogle();", comment: "Continue with Google" }],
           preview: "Refuses with \"The editor preview has no Google sign-in.\" Try it on a published Deployment.",
-        },
-        {
+        }),
+        sdkCall({
           name: "signOut",
           signature: "miniapp.auth.signOut()",
           summary: "Revoke this app session and clear its cookie.",
           signedOut: false,
           tools: ["auth_logout"],
-          args: [],
           returns: "{ ok: true }",
           errors: [
             { message: "authentication-required", when: "no one is signed in", source: "kernel", preview: null },
           ],
-          limits: [],
           examples: [{ code: "await miniapp.auth.signOut();", comment: "revoke this app session" }],
           preview: "Switches to the signed-out state and returns the anonymous session.",
-        },
+        }),
       ],
     },
     {
+      ...moduleDefaults(),
       name: "actions",
       data: {"version": 2, "reserved": ["__konae_schema_state", "__konae_schema_history", "__konae_notify_intents"], "components": ["database"], "migrations": ["schema-transforms", "notify-intents"]},
       title: "Data and actions",
       summary: "The only door to the database. A call names a Server Action declared in actions.json and passes its input; the Kernel authorizes the caller, binds the input and runs the action's one SQL statement, or records its Signal.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: [], uses: ["actions.json", "schema.sql", "miniapp.actions"],
+      uses: ["actions.json", "schema.sql", "miniapp.actions"],
       declarations: [
-        {
-          file: "actions.json",
+        actionDeclaration({
           key: "page",
           summary: "{ path, file, list? } on an anonymous query. The Kernel binds path parameters to the query's input bindings, serves the named file with the row's title and card, and exposes parameters as miniapp.page.params. list names an anonymous query with no inputs for the sitemap.",
           errors: [
@@ -234,17 +315,15 @@ export const sdkContract = {
             { message: "Action <name> names <key> as its page list, whose columns must match the page parameters and optional updated.", when: "the list query's selected columns differ", source: "kernel" },
           ],
           limits: ["The first path segment is literal.", "The page query returns at most one row.", "The list query returns at most 1000 rows."],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "kind",
           summary: "Each kind takes its own top-level keys. A query takes kind, access, statement, bindings and http. A mutation takes kind, access, statement, bindings, http, signal, guard, notify and schedule. A signal action takes kind, access, bindings, signal and an empty statement. A call takes kind, access, bindings, url, method, body, headers, auth, then and an empty statement. Any other key is refused, so a misspelled or misplaced key cannot pass and do nothing. A key set to null counts as absent. A key with its own refusal, such as a guard on a query, gets that refusal instead. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
             { message: "Action <name> has a key <key> that a <kind> action does not take.", when: "the action declares a top-level key its kind does not take; with several, the first in sorted order", source: "kernel" },
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "signal",
           summary: "{ \"name\": \"order.placed\", \"properties\"?: [\"input binding keys\", \"actor\"] } on a mutation, or on an action of \"kind\": \"signal\" that has access and bindings but no statement. When the action succeeds, and for a mutation only when it changed at least one row, the Kernel records the Signal with the named inputs as its properties, in the Deployment's Usage store. The property actor records the caller's ID: the user's, the API key's, or null for a visitor or a signed request. A signal action runs no SQL and returns { recorded: true }. The owner reads Signals with signals_read; the app cannot. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
@@ -265,9 +344,8 @@ export const sdkContract = {
             "a mutation that changed no row records no Signal",
             "the Kernel keeps the newest 50,000 Signals per Deployment and drops the oldest",
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "guard",
           summary: "\"guard\": \"<message>\" on a mutation. When its statement changes no row, the Kernel refuses the call with that message instead of answering { changes: 0, lastInsertId: 0 }: a tool error for miniapp.actions.call, 403 on an HTTP route. Usage counts the call under refused, and no Signal is recorded. Write the app's rule into the statement's WHERE, such as \"the caller is an organizer\" or \"the slot is free\", and the guard is what the person sees when the rule says no. Without a guard, a mutation that changes no row answers { changes: 0, lastInsertId: 0 }. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
@@ -278,9 +356,8 @@ export const sdkContract = {
           limits: [
             "a guard is 1 to 200 characters on one line",
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "notify",
           summary: "\"notify\": { \"to\": \"owner\" or \"actor\" or { \"column\": \"<name>\" }, \"changes\": [\"<column>\", ...], \"subject\": \"<template>\", \"body\": \"<template>\" } on a mutation; \"changes\" is optional. When its statement changes a row, the Kernel queues email: to the app's contact email in konae.json, which the owner sets in App settings or with contact_email_set and a first publish from Konae fills with the owner's email when Konae knows it, to the calling account's email when that account proved it by answering a verification, invitation or recovery link, or, with to: { column }, one email to each such account of this app whose ID a changed row holds in that column, listing only that account's rows. It never sends to an address from the input or from a row: a column value is an account ID, and a value that is not a verified account of this Deployment sends nothing. The templates may use {input.<key>} for one of the action's input bindings, {actor.id}, {kernel.now} (the time of the call or run, as 2026-11-08 07:00 UTC), {changes.count} (rows changed, or the recipient's own rows with to: { column }) and, in the body only, {changes}: one line per changed row with the \"changes\" columns joined by \" · \", at most 50 lines and then \"- and <n> more\". The Kernel reads the rows back by appending its own RETURNING to the statement, so the columns belong to the table the statement changes; the author still writes no RETURNING, and the answer stays changes and lastInsertId. A value loses its line breaks, keeps 200 characters and is escaped in the HTML part. The mutation answers as it would without notify, and an email that cannot be sent never fails it: Usage counts every notice under notify as \"<action>: queued\" or \"<action>: <reason>\", and the owner reads the queue with mail_status. Scheduled runs and a call's then mutation also process notify when they change rows. They have no caller, so to owner and to { column } work and to actor records no-account. The editor preview sends no email. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
@@ -306,9 +383,8 @@ export const sdkContract = {
             "changes names 1 to 8 columns; {changes} lists at most 50 rows per notice",
             "one run reads back at most 1,000 changed rows and writes to at most 50 accounts through to: { column }, in account ID order; each account past the 50th counts under notify as recipient-cap",
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "schedule",
           summary: "\"schedule\": { \"every\": \"15m\" } or { \"every\": \"6h\" } or { \"daily\": \"02:00\" } on a mutation that takes no input. The Kernel's own timer runs it once in each period, or once a day at that UTC time, with no caller: an actor binding is null, kernel.now is the time of the run, and literals bind as written. Use it for work that must happen when nobody asks, such as releasing a hold that lapsed or closing a day. A run that changes no row had nothing to do, so the guard does not apply; a run that changed a row records the action's Signal with actor null. A changed run also processes notify through the notice queue. Use to owner, or to { column } to reach the accounts the changed rows name; to actor records no-account because the timer has no caller. A run queues one notice per recipient, and {changes} lists the rows it changed, so a digest can say what is due. The owner reads each run, with its outcome and changes, under scheduled with usage_summary. Only the timer runs it: a call through miniapp.actions.call or actions_invoke is refused with \"Action <name> runs only on its schedule.\", unless the action also declares an http route, which answers as its callers say. The Validation Gate and the Kernel refuse the same declarations with the same messages. Deployments run schedules automatically. In konae dev, run a scheduled mutation with konae test schedule <action>.",
           errors: [
@@ -330,7 +406,7 @@ export const sdkContract = {
             "an app in maintenance runs nothing, and runs once when it leaves it",
             "the Kernel keeps the newest 10,000 runs per Deployment; usage_summary returns the newest 500 in its range",
           ],
-        },
+        }),
       ],
       notes: [
         "A binding passes who calls: { \"source\": \"actor\", \"field\": \"id\" } is the signed-in person's ID or the API key's ID, and refuses a caller without one. It cannot come from the input. Roles are rows in the app's own tables, checked in SQL against that ID.",
@@ -353,26 +429,7 @@ export const sdkContract = {
             { name: "input", type: "object", required: false, description: "One value per input binding of the action, keyed by the binding's key. Defaults to {}" },
           ],
           returns: "an array of row objects for a query action, { changes, lastInsertId } for a mutation action, { recorded: true } for a signal action, { callId, queued: true } for a call action",
-          errors: [
-            { message: "Server action not declared.", when: "actions.json declares no action with that name", source: "kernel" },
-            { message: "authentication-required", when: "the action is not declared anonymous and no one is signed in; the published SDK also sends the browser to the login page under the base path", source: "kernel" },
-            { message: "rate-limited", when: "more than 30 calls in 10 seconds from one signed-out client address on one Deployment, 120 from one signed-in user, or four statements of the Deployment already running and no slot free within 2 seconds", source: "kernel", preview: null },
-            { message: "Arguments must be an object.", when: "input is not an object, e.g. null", source: "kernel" },
-            { message: "Expected a string.", when: "name is not a string", source: "kernel" },
-            { message: "Unexpected action input: <key>", when: "input has a key no input binding declares", source: "kernel" },
-            { message: "This action requires an authenticated actor.", when: "an anonymous action binds the actor id and no one is signed in", source: "kernel" },
-            { message: "Action <name> answers only on its HTTP route, <key>.", when: "the action's route does not answer anyone: it declares a signature or callers, or it has no signature on a private Deployment. The preview refuses the first two only, since it has no visibility", source: "kernel" },
-            { message: "Missing action input: <key>", when: "a required input is omitted", source: "kernel" },
-            { message: "<key> must be a non-empty string.", when: "a string input is not a string, or is empty or only whitespace", source: "kernel" },
-            { message: "<key> is too long.", when: "a string input is longer than its maxLength in UTF-16 code units", source: "kernel" },
-            { message: "<key> must be a number.", when: "a number input is not a JSON number", source: "kernel" },
-            { message: "<key> must be a boolean.", when: "a boolean input is not true or false", source: "kernel" },
-            { message: "Query result exceeds 2 MiB or 1000 rows.", when: "a query produces more than 1000 rows or more than 2 MiB of JSON", source: "kernel" },
-            { message: "This app reached its limit of calls in the last minute. Try again in a minute.", when: "the action is a call and the app queued 20 calls in the last 60 seconds, or the number the installation set", source: "kernel", preview: null },
-            { message: "Action <name> runs only after the call <key> answers.", when: "the action is the then mutation of a call, which only the Kernel runs", source: "kernel" },
-            { message: "Action <name> runs only on its schedule.", when: "the action is a mutation with a schedule and no http route, which only the Kernel's timer runs", source: "kernel" },
-            { message: "Action <name> runs only inside a scheduled Function.", when: "the action declares scheduled access", source: "kernel", status: 403 },
-          ],
+          errors: actionCallErrors,
           limits: [
             "30 calls per 10 seconds per signed-out client address and Deployment; 120 per 10 seconds per signed-in user",
             "4 action statements at once per Deployment; a call waits up to 2 seconds for a slot",
@@ -391,23 +448,23 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "page",
       title: "Page address values",
       summary: "Values from the page address. The Kernel fills params when a declared page path answers.",
-      switch: false, options: [], permission: "publish", agentRule: "never", requires: ["actions"], uses: ["actions.json"],
-      declarations: [],
+      switch: false, agentRule: "never", requires: ["actions"], uses: ["actions.json"],
       calls: [
         { name: "params", signature: "miniapp.page.params", summary: "Read the values captured by the page path, or an empty object on a file page.", signedOut: true, tools: [], args: [], returns: "An object keyed by page path parameter, such as { slug: \"hello\" }", errors: [], limits: [], examples: [{ code: "const { slug } = miniapp.page.params;" }], preview: "Always returns an empty object because the editor preview has no page URL." },
         { name: "url", signature: "miniapp.page.url(path)", summary: "Build an app link that keeps the current hostname or path address.", signedOut: true, tools: [], args: [{ name: "path", type: "string", required: true, description: "An app path starting with one slash, such as /posts/hello." }], returns: "The path with the current /p/<name> prefix when the app uses a path address.", errors: [{ message: "An app page path must start with one slash.", when: "path does not start with one slash", source: "sdk" }], limits: [], examples: [{ code: "link.href = miniapp.page.url(`/posts/${encodeURIComponent(slug)}`);" }], preview: "Returns the app path unchanged." },
       ],
-      notes: [],
     },
     {
+      ...moduleDefaults(),
       name: "files",
       data: {"version": 2, "components": ["database", "files"], "reserved": ["__konae_ftps_uploads"], "objects": "file-index"},
       title: "File storage",
       summary: "Small files stored by the Kernel for one Deployment. The app can share ordinary Files uploads among its users.",
-      switch: true, options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader", default: null, label: "Who can read Files uploads", help: "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader." }], permission: "publish", agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
+      options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader", default: null, label: "Who can read Files uploads", help: "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader." }], agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
       declarations: [
         { key: "fileAccess", file: "module", summary: 'Set "fileAccess": "app-users" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights.' },
         { key: "destinations", file: "files.json", summary: "Name an authenticated upload query and an authenticated read query for each destination. Both bind the actor ID and receive the same input." },
@@ -423,7 +480,7 @@ export const sdkContract = {
         "A visitor without a session on a private Deployment is asked to sign in before any file is looked up: 401 authentication-required. On a public Deployment, a file the visitor may not read answers 404 File not found, the same as a missing one. A signed-in user who may not read a file also gets 404.",
       ],
       calls: [
-        {
+        sdkCall({
           name: "list",
           signature: "miniapp.files.list(options?)",
           summary: "List metadata and same-origin URLs for files the current actor may read.",
@@ -432,10 +489,9 @@ export const sdkContract = {
           args: [{ name: "options.folder", type: "string", required: false, description: "Filter to one logical folder. Use an empty string for ungrouped files. Omit to list all visible files" }],
           returns: `an array of ${fileShape}`,
           errors: [badFolder],
-          limits: [],
           examples: [{ code: 'const files = await miniapp.files.list({ folder: "patients/p-42" });', comment: "visible files in the selected folder" }],
           preview: "Returns metadata and browser-storage data URLs. The editor preview has no Kernel file route.",
-        },
+        }),
         {
           name: "upload",
           signature: "miniapp.files.upload(file, options)",
@@ -471,12 +527,11 @@ export const sdkContract = {
           ],
           preview: "Stores the file in browser storage as a data URL.",
         },
-        {
+        sdkCall({
           name: "url",
           signature: "miniapp.files.url(fileId)",
           summary: "The address of a stored file on the app's own origin, for an img src, a link or a fetch.",
           signedOut: true,
-          tools: [],
           args: [{ name: "fileId", type: "string", required: true, description: "The id of a file from files.list or files.upload, or one an action returned" }],
           returns: "a Promise of the path \"<base>/_konae/files/<id>\", where <base> is the page's base path: empty, or /p/<id-or-name> on a path address. Reading it answers the file's bytes with its own type when the caller may read it, 404 File not found when the file is missing, deleted or access is denied, and 401 authentication-required to a visitor of a private Deployment",
           errors: [
@@ -494,8 +549,8 @@ export const sdkContract = {
             { code: "const text = await (await fetch(await miniapp.files.url(note.id))).text();" },
           ],
           preview: "Returns the file's data URL from browser storage, and refuses at the call with File not found when the preview actor may not read the file.",
-        },
-        {
+        }),
+        sdkCall({
           name: "update",
           signature: "miniapp.files.update(fileId, { visibility })",
           summary: "Make a file the signed-in user uploaded public or private. Publishing a draft keeps its ID, so no second copy counts against the quota.",
@@ -514,9 +569,8 @@ export const sdkContract = {
             unreadable,
             notUploader,
           ],
-          limits: [],
           examples: [{ code: "await miniapp.files.update(draft.id, { visibility: \"public\" });", comment: "the draft is now published under the same ID" }],
-        },
+        }),
         {
           name: "delete",
           signature: "miniapp.files.delete(fileId)",
@@ -537,15 +591,14 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "calls",
       data: {"version": 1, "components": ["database"], "reserved": ["__konae_calls"], "migrations": ["calls-app-outbox"]},
       title: "Outgoing calls",
       summary: "Calls from this app to another app or an outside service, made by the Kernel from its own process, never from the browser. There is no browser call: the page invokes the call action with miniapp.actions.call, which answers { callId, queued: true }, and the Kernel sends the request, retries it and runs the then mutation with the answer.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: ["actions"], uses: ["actions.json kind=call"],
-      calls: [],
+      requires: ["actions"], uses: ["actions.json kind=call"],
       declarations: [
-        {
-          file: "actions.json",
+        actionDeclaration({
           key: "kind: call",
           summary: "{ \"kind\": \"call\", \"access\", \"bindings\": [input bindings only], \"method\": \"GET\" | \"POST\", \"url\": \"https://inbox-2.apps.example.org/hooks/events\", \"body\"?: { \"<body key>\": \"<input key>\" | { \"value\": <constant> } }, \"headers\"?: { \"Idempotency-Key\": \"<input key>\" | { \"value\": <constant> } }, \"auth\"?: { \"secret\": \"<name>\", \"header\"?: \"X-Inbox-Signature\" } | { \"key\": \"<name>\" }, \"then\"?: { \"action\": \"<mutation>\", \"inputs\": { \"<input key>\": \"<JSON pointer>\" } } }. A POST sends the body keys as a JSON object and a GET as query parameters after the URL's own; a null or missing input leaves its key out, and a constant, a string of at most 1000 characters, a number, a boolean or null, is sent as actions.json writes it, so the caller cannot change it. On POST, a body key with dotted segments such as line_items.0.price expands into nested JSON, so a Checkout Session can name line items without a free-form object. headers may set only Idempotency-Key, from an input or a constant, for providers that require it. auth.secret signs the request with Konae's route scheme in the header, X-Konae-Signature unless header names another; auth.key sends the secret's value, an API key, as Authorization: Bearer. The secret's value stays in the Kernel; it never reaches the browser, the artifact or an export. When the call ends, delivered or failed, the then mutation runs once with no actor, its inputs read by JSON pointers from { ok, status, error, body, input }: ok is true for a 2xx answer, status the HTTP status or null, error the Kernel's error kind or null, body the answer parsed as JSON or null, and input the call's own inputs. A then mutation runs only after its call. A URL whose host is an app of this installation goes through that app's route code in the Kernel's process, with the same callers check, signature check, guard, Usage and Signal. The owner reads every call with calls_read. The Validation Gate and the Kernel refuse the same declarations with the same messages, except the three marked as the Kernel's alone.",
           errors: [
@@ -588,7 +641,7 @@ export const sdkContract = {
             "no redirect is followed: a 3xx is the answer",
             "the outbox keeps the newest 1000 finished calls per app and the first 1 KiB of each answer",
           ],
-        },
+        }),
         {
           file: "manifest",
           key: "connects",
@@ -613,63 +666,16 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "http",
       title: "Incoming routes",
       summary: "Routes on the Deployment's own host for programs and other services: a JSON endpoint, a webhook, a file a program fetches. There is no browser call; the app's own pages keep using miniapp.actions.call, and may use a file's route as an img src.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: ["actions"], uses: ["actions.json http"],
-      calls: [],
+      requires: ["actions"], uses: ["actions.json http"],
       declarations: [
-        {
-          file: "actions.json",
+        actionDeclaration({
           key: "http",
           summary: "{ \"method\": \"GET\" | \"POST\", \"path\": \"/api/items\", \"signature\"?: { \"scheme\"?: \"konae\" | \"hmac-body\" | \"timestamped\" | \"svix\", \"header\": \"X-Signature\", \"secret\": \"items_webhook\", ... }, \"callers\"?: [\"signature\" | \"key\" | \"session\"], \"fields\"?: { \"<input key>\": \"$.data.object.id\" } } on an action declared anonymous. GET binds a query and maps the query string onto its input bindings by type; POST binds a mutation and reads a JSON object body. A signature's scheme is konae by default; hmac-body, timestamped and svix verify a provider's own webhook, such as GitHub's, Shopify's, Stripe's or Resend's. fields reads each named input from a JSON path into the body, and with it the route leaves out body keys no input names. callers names who may call the route; without it a signed route takes the signature or an API key, an unsigned route on a private Deployment an API key or a session, and an unsigned route on a public Deployment anyone. An action whose route does not answer anyone answers only on that route, never through miniapp.actions.call. The route answers { result } with the rows or { changes, lastInsertId }, and { error } with a status code. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
-          errors: [
-            { message: "Action <name> is a signal action, so it takes no route. To record a signal from an HTTP route, declare the signal on a mutation with a POST route.", when: "a signal action declares http", source: "kernel" },
-            { message: "Action <name> must bind GET for a query and POST for a mutation.", when: "the method does not match the action's kind, or is neither GET nor POST", source: "kernel" },
-            { message: "Action <name> is authenticated, so it cannot declare http. Only anonymous actions answer on an HTTP route.", when: "the action's access is authenticated", source: "kernel" },
-            { message: "Action <name> has an invalid http path. Use a leading \"/\" and segments of letters, digits, \".\", \"_\", \"~\" or \"-\", up to 200 characters.", when: "the path is \"/\", ends with \"/\", climbs with \"..\", or carries a query string", source: "kernel" },
-            { message: "Action <name> binds the reserved path <key>. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.", when: "the first segment is reserved, in any letter case", source: "kernel" },
-            { message: "Actions <name> and <name> both bind <key>.", when: "two actions declare the same method and path", source: "kernel" },
-            { message: "Action <name> has an invalid signature header.", when: "the header is not 1 to 64 letters, digits and -, or is Authorization, Cookie, Host, Content-Type or Content-Length", source: "kernel" },
-            { message: "Action <name> names an invalid signature secret. Use lowercase letters, digits and \"_\", starting with a letter.", when: "the secret is not a secret name", source: "kernel" },
-            { message: "Action <name> has an invalid http binding.", when: "http is not an object, has another key, or its signature has a key other than header and secret", source: "kernel" },
-            { message: "Action <name> names an unknown signature scheme. Use \"konae\", \"hmac-body\", \"timestamped\" or \"svix\".", when: "the signature's scheme is another word, or not text", source: "kernel" },
-            { message: "Action <name> has an invalid <key> signature. It takes <names>.", when: "the signature has a key its scheme does not take, such as a header on a svix signature or a window on an hmac-body one", source: "kernel" },
-            { message: "Action <name> binds GET, so its signature must use the konae scheme. A provider's scheme signs a POST body.", when: "a query's route declares hmac-body, timestamped or svix", source: "kernel" },
-            { message: "Action <name> names an unknown signature provider. Use <names>.", when: "the signature's provider is not text or not a row of the preset table, in that letter case; <names> is the table's rows, \"github\", \"shopify\", \"stripe\" or \"svix\"", source: "kernel" },
-            { message: "Action <name> names the signature provider \"<key>\", so its signature takes only \"provider\" and \"secret\". Remove <names>.", when: "a preset has a long-form key beside it, such as header or scheme; the refusal names every such key in sorted order", source: "kernel" },
-            { message: "Action <name> has an invalid signature algorithm. Use \"sha256\" or \"sha1\".", when: "an hmac-body signature names no algorithm or another one", source: "kernel" },
-            { message: "Action <name> has an invalid signature encoding. Use \"hex\" or \"base64\".", when: "an hmac-body signature names no encoding or another one", source: "kernel" },
-            { message: "Action <name> has an invalid signature prefix. Use 1 to 32 letters, digits, \"=\", \"-\", \"_\", \".\" or \":\", such as \"sha256=\".", when: "an hmac-body signature's prefix has another character or is longer", source: "kernel" },
-            { message: "Action <name> has an invalid timestamp prefix. Use the field's name and \"=\", such as \"t=\".", when: "a timestamped signature has no prefix, or one that is not a name and =", source: "kernel" },
-            { message: "Action <name> has an invalid signature tag. Use the field's name and \"=\", such as \"v1=\", other than the timestamp's.", when: "a timestamped signature has no tag, one that is not a name and =, or the timestamp's", source: "kernel" },
-            { message: "Action <name> has an invalid signature window. Use a whole number of seconds from 1 to 3600.", when: "a timestamped signature has no window, or one that is not a whole number from 1 to 3600", source: "kernel" },
-            { message: "Action <name> binds GET, so it cannot declare fields. Fields read a POST body.", when: "a query's route declares fields", source: "kernel" },
-            { message: "Action <name> has an invalid fields map. Map 1 to 32 input keys to JSON paths, such as \"$.data.object.id\".", when: "fields is not an object, is empty or has more than 32 keys", source: "kernel" },
-            { message: "Action <name> maps <key>, which is not one of its input bindings.", when: "fields names a key that no input binding declares; the first such key in sorted order", source: "kernel" },
-            { message: "Action <name> maps <key> to an invalid JSON path. Use \"$\" and then \".name\" or \"[index]\" steps, such as \"$.data.object.id\".", when: "a path is not text, lacks the $, is $ alone, has more than 16 steps or 200 characters, or a step that is not .name or [index]", source: "kernel" },
-            { message: "Action <name> has an invalid callers list. List one or more of \"signature\", \"key\" and \"session\", each once.", when: "callers is not a list, is empty, repeats a caller or names another one", source: "kernel" },
-            { message: "Action <name> lists \"signature\" among its callers but declares no signature.", when: "callers names signature and the binding has no signature", source: "kernel" },
-            { message: "Action <name> declares a signature, so its callers must include \"signature\".", when: "the binding has a signature and callers leaves it out", source: "kernel" },
-            { message: "Action <name> signs with the secret <name>, which is not set for this project. Set it with secret_set before publishing.", when: "publishing, and the owner has not set the secret; the Kernel refuses this at publish, and the editor before Deploy from the project's secret names, never their values", source: "kernel", preview: null },
-            { message: "Actions <names> sign with the secret <name>, which is not set for this project. Set it with secret_set before publishing.", when: "publishing, and several actions sign with one secret the owner has not set", source: "kernel", preview: null },
-            { message: "Actions <names> sign with the secrets <names>, which are not set for this project. Set each with secret_set before publishing.", when: "publishing, and more than one secret is unset; one refusal names every action and every secret", source: "kernel", preview: null },
-            { message: "Action <name> verifies svix signatures with the secret <key>, which is not a whsec_ signing secret. Set it to the value the provider shows, starting with whsec_.", when: "publishing a svix route whose secret's value is not whsec_ and base64; the Kernel refuses this at publish, and the editor before Deploy from svixKey in secrets_list, never the value", source: "kernel", preview: null },
-            { message: "invalid-signature", when: "a signed route gets no signature, a malformed one, one without its declared prefix, or one whose MAC does not match (401)", source: "kernel", status: 401, preview: null },
-            { message: "stale-timestamp", when: "a signature's t is more than 300 seconds from the Kernel's clock, or a timestamped one's outside its window; checked before the MAC, so it says nothing about the secret (401)", source: "kernel", status: 401, preview: null },
-            { message: "authentication-required", when: "a route that takes an API key or a session, and no signature, gets neither (401)", source: "kernel", status: 401, preview: null },
-            { message: "This route does not accept API keys.", when: "the route's callers leave out key and the request carries one (403)", source: "kernel", status: 403, preview: null },
-            { message: "An API key works only on the app's HTTP routes and its file read path. The runtime endpoint takes an app session.", when: "a request to the runtime endpoint carries an API key (403)", source: "kernel", status: 403, preview: null },
-            { message: "replayed-signature", when: "the same signature arrives a second time, or a svix id again within 72 hours; a retry signs again with a new nonce, and a provider's delivery whose action failed is not remembered (409)", source: "kernel", status: 409, preview: null },
-            { message: "invalid-api-key", when: "Authorization carries an lbk_ key that is unknown or revoked (401)", source: "kernel", status: 401, preview: null },
-            { message: "This API key may not call <name>.", when: "the key does not name the route's action (403)", source: "kernel", status: 403, preview: null },
-            { message: "No route accepts POST on this path.", when: "a POST reaches a path no action binds (405)", source: "kernel", status: 405, preview: null },
-            { message: "A route does not answer HEAD. Send GET.", when: "a HEAD reaches a path a query binds; it is refused before any SQL, with Allow: GET (405)", source: "kernel", status: 405, preview: null },
-            { message: "The request body exceeds 64 KiB.", when: "a POST body is larger (413)", source: "kernel", status: 413, preview: null },
-            { message: "The request body must be a JSON object.", when: "a POST body does not parse as JSON (400)", source: "kernel", status: 400, preview: null },
-            { message: "Repeated query parameter: <key>", when: "a GET names one input twice (400)", source: "kernel", status: 400, preview: null },
-            { message: "rate-limited", when: "a caller exceeds the action limits of the runtime endpoint, or its address sent 10 unknown or revoked API keys to the Deployment in a minute (429, with Retry-After)", source: "kernel", status: 429, preview: null },
-          ],
+          errors: routeErrors,
           limits: [
             "a POST body of 64 KiB",
             "a signature's t within 300 seconds of the Kernel's clock, a nonce of 1 to 64 letters, digits, - and _, and each signature accepted once",
@@ -678,7 +684,7 @@ export const sdkContract = {
             "the runtime endpoint's action rate limits: 30 per 10 seconds per client address without a key or session, 120 per 10 seconds per user or key",
             "50 live API keys per Deployment",
           ],
-        },
+        }),
       ],
       notes: [
         "The 64 KiB POST body limit applies to routes backed by Server Actions. Server functions use the separate streamed 100 MB request-body limit.",
@@ -695,42 +701,35 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "seo",
       title: "Search listing",
       summary: "Canonical addresses and page cards for HTML pages, robots.txt and a sitemap when the owner turns search listing on.",
-      switch: true,
       options: [
         { key: "canonical", type: "enum", values: ["domain", "hostname", "path"], valueLabels: { domain: "Custom domain", hostname: "Generated hostname", path: "Path address" }, defaultLabel: "Use the default address", default: null, label: "Canonical address", help: "Choose the address search engines and link previews should use." },
         { key: "image", type: "path", valuesFrom: "app-images", default: null, label: "Card image", help: "Choose an image path from the app's published files." },
       ],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
-      requires: [],
       uses: ["HTML pages with a title"],
-      calls: [],
-      declarations: [],
-      notes: [],
     },
     {
+      ...moduleDefaults(),
       name: "functions",
       data: {"version": 1, "components": ["database"], "reserved": ["__konae_function_receipts"], "migrations": ["function-receipts"]},
       title: "Server functions",
       summary: "Run bundled JavaScript handlers on the Kernel with verified identity and named Server Actions.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: [],
       uses: ["functions.json", "crons.json"],
-      calls: [{
+      calls: [sdkCall({
         name: "call", signature: "miniapp.functions.call(name, input, options)",
-        summary: "Call a declared HTTP Function by name.", signedOut: true, tools: [],
+        summary: "Call a declared HTTP Function by name.", signedOut: true,
         args: [
           { name: "name", type: "string", required: true, description: "The Function name in functions.json with a browser client contract." },
           { name: "input", type: "object", required: true, description: "The declared fields sent as a POST JSON body or GET query parameters." },
           { name: "options", type: "{ idempotencyKey: string }", required: false, description: "Required for a POST Function with an Actions allowlist. Reuse the key for the same intent." },
         ],
-        returns: "A status and any declared, validated JSON data.", errors: [],
-        limits: [],
+        returns: "A status and any declared, validated JSON data.",
         examples: [{ code: 'const result = await miniapp.functions.call("scan-document", { id: file.id }, { idempotencyKey: attemptId });' }],
         preview: "The editor preview does not run Functions. Use konae dev or a Deployment.",
-      }],
+      })],
       declarations: [{ file: "functions.json", key: "functions", limits: ["32 functions per app", "1 to 1048576 UTF-8 bytes per bundle; 8388608 UTF-8 bytes for all bundles", "262144 UTF-8 bytes for server/manifest.json, including its hashes", "GET and POST methods; mounts own their exact path and descendants", "ESM bundles contain their dependencies, export handle and have zero imports", "100000000 bytes per HTTP request body (100 MB decimal); this limit does not raise worker heap, action, SQL, query, file or response limits", "8 MiB of aggregate pending request chunks; the HTTP-to-Hono body stream is bounded and does not spool the complete request", "1 MiB per serialized action operation, measured after JSON escaping; 64 action operations per invocation"], errors: [
         { message: "Server manifest exceeds 262144 UTF-8 bytes.", when: "the normalized manifest and its hashes exceed the portable folder limit", source: "kernel" },
         { message: "Declared functions require a Server Artifact.", when: "a release declares functions but supplies no serverArtifact", source: "kernel" },
@@ -749,27 +748,20 @@ export const sdkContract = {
       notes: ["A release with cron jobs enables Functions and, when a cron target names Server Actions, Actions. This applies to the first release and to updates. For HTTP Functions in an app without cron jobs, enable Functions in App settings or in the local konae.json. Authenticated functions require auth. A nonempty action allowlist requires actions. The Kernel authenticates each request, fixes its actor for that invocation, and checks every action call against it. The handler receives no session cookie, owner credential or SQL connection.", "For setup and examples, see the repository guide docs/functions.md. The editor preview does not run functions. Functions remain experimental. StarlingMonkey is the default runner. Operators can select deno_core. Workers start on demand and may stay warm until their idle timeout. Each request gets fresh JavaScript state.", "An HTTP POST handler with actions must consume the complete request body before its first awaited context.actions.call. GET may call queries only; POST actions need an Idempotency-Key of 1 to 128 visible ASCII bytes. Retry the same request with the same key; reusing it for another request is refused. An uncertain outcome can mean the action committed. An identical retry returns 409 idempotency_replay. Read current state through an authorized request that applies current row access.", "The action allowlist accepts only queries and mutations without external effects. It refuses notify, issue, signal, schedule, subscribe, HTTP routes, grants, granted access and actions targeted by an outgoing call. Responses are UTF-8 text or JSON, not binary; the runtime provides no outbound network fetch. A request body can be up to 100000000 bytes decimal, but that does not raise worker heap, action, query or response caps. Each serialized action operation is limited to 1 MiB and 64 operations per invocation. Await context.actions.call before returning. The HTTP-to-Hono stream is bounded and does not spool the whole request.", "The Kernel and runner speak konae-functions-ipc/6. Published bundles use konae-functions/1. Upgrade the Kernel, runner, and preparer together and restart the service. The app folder carries private bundles in server/. No JavaScript state outlives its request. Server Actions commit app rows together. A successful files.save persists even if a later Action fails. The runner never calls an export other than handle."],
     },
     {
+      ...moduleDefaults(),
       name: "mcp",
       title: "App MCP",
       summary: "Expose explicitly named authenticated read-only Server Actions as app-user MCP tools.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions", "auth"],
       uses: ["actions.json mcp"],
-      calls: [],
-      declarations: [{ file: "actions.json", key: "mcp", summary: "Publish an authenticated query with a tool description. The app user grants the tool to an operator-registered OAuth client." }],
+      declarations: [actionDeclaration({ key: "mcp", summary: "Publish an authenticated query with a tool description. The app user grants the tool to an operator-registered OAuth client." })],
       notes: ["Use the app's /_konae/mcp endpoint to list and call granted tools. Read docs/mcp-app-tools.md to configure and verify an external client."],
     },
     {
+      ...moduleDefaults(),
       name: "documents",
       title: "Documents",
       summary: "Issue portable PDFs from mutation snapshots and serve them through an app-owned read rule.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions", "auth"],
       uses: ["actions.json issue and download declarations"],
       data: {
@@ -779,46 +771,34 @@ export const sdkContract = {
         migrations: ["documents-v1"],
         objects: "documents",
       },
-      calls: [],
-      declarations: [{ file: "actions.json", key: "issue", summary: "Issue a PDF from one changed row. Declare a stable issue key, a snapshot, a Typst template and the query that decides who may read the PDF." }],
+      declarations: [actionDeclaration({ key: "issue", summary: "Issue a PDF from one changed row. Declare a stable issue key, a snapshot, a Typst template and the query that decides who may read the PDF." })],
       notes: ["Use the app's /_konae/documents/<issue-key> download as the signed-in user. Read docs/documents.md for renderer setup and a verification procedure."],
     },
     {
+      ...moduleDefaults(),
       name: "ocr",
       title: "OCR",
       summary: "Read text from authorized Files and File intake versions through Functions.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["files"],
       uses: ["functions.json ocr.scan"],
-      calls: [],
       declarations: [{ file: "functions.json", key: "operations", summary: "Grant ocr.scan to an authenticated POST Function or to a Function called by File intake." }],
       notes: ["The installation supplies Poppler and Tesseract. An HTTP Function can scan the Files its actor may read. An Intake Function can scan the version that triggered it."],
     },
     {
+      ...moduleDefaults(),
       name: "search",
       title: "Search app data",
       summary: "Index selected columns for full-text search in Server Actions.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions"],
       uses: ["Server Actions that read a declared search index"],
-      calls: [],
       declarations: [{ file: "search.json", key: "indexes", summary: "Declare the app tables, integer primary keys and columns to index." }],
       notes: ["Ask the owner which columns to search. In app/search.json, set version 1 and map each index name to { table, key, columns } in indexes. The key must be an INTEGER PRIMARY KEY. Publish to change what is indexed.", "In actions.json, join __konae_fts_<index>.rowid to the original table's key. Use MATCH with a bound string, apply the app's row filter and add a LIMIT."],
     },
     {
+      ...moduleDefaults(),
       name: "file-intake",
       title: "File intake",
       summary: "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions"],
       uses: ["file-intake.json"],
       data: {
@@ -828,9 +808,6 @@ export const sdkContract = {
         migrations: ["file-intake-v1"],
         objects: "intake-versions",
       },
-      calls: [],
       declarations: [{ file: "file-intake.json", key: "sources", summary: "Declare the sources the app accepts and optional Action or Function consumers. Each consumer receives version metadata." }],
       notes: ["Read docs/file-intake.md for intake acceptance and docs/ftps.md for FTPS destinations and listener setup."],
-    },
-  ],
-} as const satisfies SdkContract;
+    }] } as const satisfies SdkContract))();

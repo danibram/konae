@@ -1,3 +1,4 @@
+import { isRelativePath } from "./relative-path";
 import { keptEncodings } from "./source-files";
 import { checkSources } from "./source-rules";
 export type ProjectTree = {
@@ -50,16 +51,18 @@ export function requireHeldPath(path: string) {
 export function normalizeProjectPath(input: string): string | null {
   if (typeof input !== "string") return null;
   const trimmed = input.trim().replaceAll("\\", "/").replace(/^\/+/, "").replace(/\/+$/, "");
-  if (!trimmed || trimmed.length > 240 || /[\0-\x1f]/.test(trimmed)) return null;
-  const parts = trimmed.split("/");
-  if (parts.some((part) => !part || part === "." || part === "..")) return null;
-  return parts.join("/");
+  if (trimmed.length > 240 || /[\0-\x1f]/.test(trimmed)) return null;
+  return isRelativePath(trimmed) ? trimmed : null;
+}
+
+export function ancestorsOf(path: string): string[] {
+  const parts = path.split("/").slice(0, -1);
+  return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
 }
 
 export function fileAncestor(files: Record<string, string>, path: string): string | null {
-  const parts = path.split("/");
-  for (let index = 1; index < parts.length; index += 1) {
-    const parent = existingFile(files, parts.slice(0, index).join("/"));
+  for (const ancestor of ancestorsOf(path)) {
+    const parent = existingFile(files, ancestor);
     if (parent) return parent;
   }
   return null;
@@ -86,53 +89,48 @@ export function createFile(tree: ProjectTree, input: string, content = ""): Proj
   return {
     files: { ...tree.files, [path]: content },
     directories: parent ? mergeDirectories(tree.directories, parent) : [...tree.directories].sort(),
-    encodings: tree.encodings,
-  };
+    encodings: tree.encodings };
+}
+
+export function pathContains(root: string, path: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
+
+export function renamedPath(path: string, from: string, to: string): string {
+  return pathContains(from, path) ? `${to}${path.slice(from.length)}` : path;
 }
 
 export function removePath(tree: ProjectTree, input: string): ProjectTree {
   const path = requirePath(input);
-  const prefix = `${path}/`;
-  const files = Object.fromEntries(Object.entries(tree.files).filter(([name]) => name !== path && !name.startsWith(prefix)));
+  const files = Object.fromEntries(Object.entries(tree.files).filter(([name]) => !pathContains(path, name)));
   return {
     files,
-    directories: tree.directories.filter((name) => name !== path && !name.startsWith(prefix)).sort(),
-    encodings: keptEncodings(tree.encodings, files),
-  };
+    directories: tree.directories.filter((name) => !pathContains(path, name)).sort(),
+    encodings: keptEncodings(tree.encodings, files) };
 }
 
 export function directoriesForFiles(files: Record<string, string>): string[] {
-  let directories: string[] = [];
-  for (const path of Object.keys(files)) {
-    const parts = path.split("/").slice(0, -1);
-    for (let index = 1; index <= parts.length; index += 1) {
-      directories = mergeDirectories(directories, parts.slice(0, index).join("/"));
-    }
-  }
-  return directories;
+  return [...new Set(Object.keys(files).flatMap(ancestorsOf))].sort();
 }
 
 function mergeDirectories(current: string[], path: string): string[] {
-  const parts = path.split("/");
-  const next = new Set(current);
-  for (let index = 1; index <= parts.length; index += 1) next.add(parts.slice(0, index).join("/"));
-  return [...next].sort();
+  return [...new Set([...current, ...ancestorsOf(path), path])].sort();
 }
 
-function requireNoFile(files: Record<string, string>, path: string) {
+export function requireNoFile(files: Record<string, string>, path: string) {
   const existing = existingFile(files, path);
   if (existing) throw new Error(`A file already exists at ${existing}.`);
 }
 
-function requireNoFileAncestor(files: Record<string, string>, path: string) {
+export function requireNoFileAncestor(files: Record<string, string>, path: string) {
   const blocking = fileAncestor(files, path);
   if (blocking) throw new Error(`${blocking} is a file, so it cannot contain ${path}.`);
 }
 
 export const invalidPathMessage = "Use a relative project path, without \".\" or \"..\" segments.";
 
-function requirePath(input: string): string {
+export function requirePath(input: string, message = invalidPathMessage): string {
   const path = normalizeProjectPath(input);
-  if (!path) throw new Error(invalidPathMessage);
+  if (!path) throw new Error(message);
   return path;
 }

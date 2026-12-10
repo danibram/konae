@@ -42,9 +42,7 @@ impl BlobInventoryProvider {
 }
 
 fn parse_data_registry(registry: &Value) -> Result<BTreeMap<String, ModuleData>> {
-    let modules = registry["modules"]
-        .as_object()
-        .context("Module registry has no modules object.")?;
+    let modules = registry["modules"].as_object().context("Module registry has no modules object.")?;
     modules
         .iter()
         .filter_map(|(name, description)| {
@@ -114,6 +112,10 @@ pub struct BlobReference {
     pub size: u64,
 }
 
+pub(crate) fn blob_bytes(root: &Path, app: &str) -> Result<u64> {
+    Ok(blob_references(root, app)?.iter().fold(0, |total, reference| total.saturating_add(reference.size)))
+}
+
 pub fn blob_references(root: &Path, app: &str) -> Result<Vec<BlobReference>> {
     blob_references_in_data_dir(&crate::layout::data(root, app))
 }
@@ -129,8 +131,7 @@ fn collect_blob_references<'a, P>(
                 ensure!(
                     existing.size == size,
                     "Modules {} and {module} disagree about blob {id}'s size.",
-                    existing.module
-                );
+                    existing.module);
             } else {
                 references.insert(
                     id.clone(),
@@ -180,9 +181,7 @@ pub(crate) fn blob_references_for_copy(
 ) -> Result<Vec<BlobReference>> {
     let directory = crate::layout::data(root, app);
     let database = directory.join("database.sqlite");
-    let connection = crate::app_db::database_entry_present(&database)?
-        .then(|| open(&database))
-        .transpose()?;
+    let connection = crate::app_db::database_entry_present(&database)?.then(|| open(&database)).transpose()?;
     let connection = connection.as_deref();
     read_data_inventories(|provider| match (provider, connection) {
         (BlobInventoryProvider::FileIndex, _) => {
@@ -241,12 +240,10 @@ pub fn check_data_versions(versions: &BTreeMap<String, u64>) -> Result<()> {
         let legacy_files = module == "files" && *version == 1 && expected == 2;
         ensure!(
             *version == expected || legacy_files,
-            "Module {module} data version {version} is not supported. This Kernel reads version {expected}."
-        );
+            "Module {module} data version {version} is not supported. This Kernel reads version {expected}.");
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,10 +266,7 @@ mod tests {
                 "valid": {"data": {"version": 1, "components": ["database"]}},
                 "invalid": {"data": data}
             }});
-            assert!(
-                parse_data_registry(&registry).is_err(),
-                "accepted malformed metadata: {data}"
-            );
+            assert!(parse_data_registry(&registry).is_err(), "accepted malformed metadata: {data}");
         }
 
         let registry = json!({"modules": {"without-data": {"summary": "metadata-free module"}}});
@@ -292,19 +286,14 @@ mod tests {
                 "file-index" => Ok(vec![("00000000-0000-4000-8000-000000000001".into(), 4)]),
                 "private-test" => Ok(vec![("00000000-0000-4000-8000-000000000002".into(), 9)]),
                 _ => unreachable!(),
-            })
-            .unwrap();
+            }).unwrap();
         assert!(!is_on(&defaults(), "files"));
         assert_eq!(
             references
                 .iter()
                 .map(|reference| reference.id.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "00000000-0000-4000-8000-000000000001",
-                "00000000-0000-4000-8000-000000000002",
-            ]
-        );
+            [ "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", ]);
         assert_eq!(references[1].module, "private-test");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -319,19 +308,9 @@ mod tests {
         assert!(check_data_versions(&legacy).is_ok());
         let mut unknown = current.clone();
         unknown.insert("future-private".into(), 1);
-        assert!(
-            check_data_versions(&unknown)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown module data future-private")
-        );
+        assert!(check_data_versions(&unknown).unwrap_err().to_string().contains("unknown module data future-private"));
         let mut incompatible = current;
         incompatible.insert("files".into(), 99);
-        assert!(
-            check_data_versions(&incompatible)
-                .unwrap_err()
-                .to_string()
-                .contains("Module files data version 99 is not supported")
-        );
+        assert!(check_data_versions(&incompatible).unwrap_err().to_string().contains("Module files data version 99 is not supported"));
     }
 }

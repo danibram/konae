@@ -5,7 +5,7 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt},
             process::CommandExt,
         },
     },
@@ -51,18 +51,12 @@ struct PreparationJob {
 
 impl PreparationJob {
     fn claim(key: Option<JobKey>) -> Result<Self> {
-        let permit = QUEUE
-            .try_acquire()
-            .context("Function preparation queue is full")?;
+        let permit = QUEUE.try_acquire().context("Function preparation queue is full")?;
         if let Some(key) = &key {
             ensure!(
                 JOB_KEYS
                     .get_or_init(Default::default)
-                    .lock()
-                    .unwrap()
-                    .insert(key.clone()),
-                "Function preparation is already running for this app"
-            );
+.lock().unwrap().insert(key.clone()), "Function preparation is already running for this app");
         }
         Ok(Self {
             _permit: permit,
@@ -75,11 +69,7 @@ impl PreparationJob {
 impl Drop for PreparationJob {
     fn drop(&mut self) {
         if let Some(key) = &self.key {
-            JOB_KEYS
-                .get_or_init(Default::default)
-                .lock()
-                .unwrap()
-                .remove(key);
+            JOB_KEYS.get_or_init(Default::default).lock().unwrap().remove(key);
         }
     }
 }
@@ -142,8 +132,7 @@ pub(super) fn configuration() -> Result<Option<&'static Preparation>> {
             let message = if super::runtime::wasm_selected() {
                 format!("Server functions need a Wasm runner, preparer and cache. Set KONAE_FUNCTIONS_RUNNER, KONAE_FUNCTIONS_PREPARER and KONAE_FUNCTIONS_WASM_CACHE, or set KONAE_FUNCTIONS_RUNNER_KIND=deno to use the deno runner. {error}")
             } else {
-                error.clone()
-            };
+                error.clone() };
             ConfigurationError(message).into()
         })
 }
@@ -155,24 +144,18 @@ impl Preparation {
         let helper = if std::env::var_os("KONAE_FUNCTIONS_PREPARER").is_some() {
             required_executable("KONAE_FUNCTIONS_PREPARER")?
         } else if packaged.is_file() {
-            packaged.to_owned()
-        } else if wasm {
-            bail!("The Wasm preparer is missing");
+            packaged.to_owned() } else if wasm { bail!("The Wasm preparer is missing");
         } else {
             return Ok(None);
         };
         let deadline = Instant::now() + PREPARE_LIMIT;
         let identity: HelperIdentity = json_command(&helper, &["identity"], deadline)?;
-        ensure!(
-            identity.abi == "konae-functions-wasm/1",
-            "The configured preparer uses an unsupported Wasm ABI"
-        );
+        ensure!(identity.abi == "konae-functions-wasm/1", "The configured preparer uses an unsupported Wasm ABI");
         let native = if wasm {
             let runner = super::runtime::runner_path(true).context("The Wasm runner is missing")?;
             ensure!(
                 runner.is_absolute() && runner.is_file(),
-                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file"
-            );
+                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file");
             if std::env::var("KONAE_FUNCTIONS_DEVELOPMENT").as_deref() != Ok("1") {
                 #[cfg(not(target_os = "linux"))]
                 bail!(
@@ -186,18 +169,12 @@ impl Preparation {
             check_cache_directory(&directory)?;
             cache_limit()?;
             let target: NativeTarget = json_command(&runner, &["--native-target"], deadline)?;
-            ensure!(
-                target.wasmtime == "38.0.4",
-                "The configured runner uses an unsupported Wasmtime version"
-            );
+            ensure!(target.wasmtime == "38.0.4", "The configured runner uses an unsupported Wasmtime version");
             Some(NativeCache {
                 runner,
                 directory,
                 target,
-            })
-        } else {
-            None
-        };
+            }) } else { None };
         Ok(Some(Self {
             helper,
             identity,
@@ -242,8 +219,7 @@ impl Preparation {
             let (manifest, component) = self.portable_component(&staging, name, source)?;
             if let (Some(cache), Some(alias)) = (cache, alias) {
                 let file = cache
-                    .install(&staging, &alias, &manifest, &component)
-                    .with_context(|| format!("Prepare native component for {name}"))?;
+.install(&staging, &alias, &manifest, &component).with_context(|| format!("Prepare native component for {name}"))?;
                 pin_file(&mut pins, &alias, file)?;
             }
         }
@@ -268,31 +244,20 @@ impl Preparation {
                 output.to_str().unwrap(),
             ],
             Instant::now() + PREPARE_LIMIT,
-        )
-        .with_context(|| format!("Prepare portable component for {name}"))?;
+).with_context(|| format!("Prepare portable component for {name}"))?;
         if reply.status != "ok" {
             let status = parse_prepare_status(&reply.status)?;
             if let Some(diagnostic) = reply.diagnostic {
-                eprintln!(
-                    "konae: function {name} preparation returned {}: {diagnostic:?}",
-                    reply.status
-                );
+                eprintln!("konae: function {name} preparation returned {}: {diagnostic:?}", reply.status);
             }
             return Err(helper_refusal(status, name));
         }
-        let manifest = reply
-            .manifest
-            .context("Wasm preparer returned no manifest")?;
+        let manifest = reply.manifest.context("Wasm preparer returned no manifest")?;
         let mut file = File::open(output).context("Read prepared Wasm component")?;
         let mut component = Vec::new();
-        (&mut file)
-            .take(COMPONENT_LIMIT as u64 + 1)
-            .read_to_end(&mut component)?;
-        ensure!(
-            component.len() <= COMPONENT_LIMIT,
-            "Prepared Wasm component exceeds 64 MiB"
-        );
-        let input_sha256 = format!("{:x}", Sha256::digest(source.as_bytes()));
+        (&mut file).take(COMPONENT_LIMIT as u64 + 1).read_to_end(&mut component)?;
+        ensure!(component.len() <= COMPONENT_LIMIT, "Prepared Wasm component exceeds 64 MiB");
+        let input_sha256 = crate::digest(source.as_bytes());
         verify_component(&manifest, &input_sha256, &component)?;
         file.rewind()?;
         Ok((manifest, file))
@@ -303,20 +268,12 @@ impl Preparation {
         bundles: &BTreeMap<String, String>,
         pin: Option<ReleasePin>,
     ) -> Result<BTreeMap<String, File>> {
-        let cache = self
-            .native
-            .as_ref()
-            .context("Wasm runner requires a native component cache")?;
+        let cache = self.native.as_ref().context("Wasm runner requires a native component cache")?;
         check_cache_directory(&cache.directory)?;
         let entries: Vec<_> = bundles
             .iter()
             .map(|(name, source)| {
-                (
-                    name.clone(),
-                    alias_key(source, &self.identity, &cache.target),
-                )
-            })
-            .collect();
+                (name.clone(), alias_key(source, &self.identity, &cache.target)) }).collect();
         match verified_objects(&cache.directory, entries, pin.as_ref())? {
             CachedComponents::Ready(files) => Ok(files),
             CachedComponents::MissingAlias(key) => {
@@ -356,8 +313,7 @@ pub async fn check_preparation(
         &state.functions,
         artifact,
         Some(JobKey::Candidate(project.to_owned())),
-    )
-    .await?;
+).await?;
     check_ocr_adapter(state, artifact).await?;
     Ok(prepared.is_some())
 }
@@ -378,12 +334,10 @@ async fn check_ocr_adapter(state: &crate::AppState, artifact: &ServerArtifact) -
     use konae_processing::{Operation, ocr::Scan};
 
     let requires_ocr = artifact.manifest.functions.values().any(|function| {
-        function.operations.iter().any(|operation| operation == OCR_SCAN)
-    });
+        function.operations.iter().any(|operation| operation == OCR_SCAN) });
     if requires_ocr {
         state.ocr.check().await.map_err(|error| {
-            anyhow::anyhow!("The configured OCR adapter could not confirm {} ({error:?}).", Scan::ID)
-        })?;
+            anyhow::anyhow!("The configured OCR adapter could not confirm {} ({error:?}).", Scan::ID) })?;
     }
     Ok(())
 }
@@ -416,16 +370,13 @@ async fn prepare_artifact_with(
     let job = PreparationJob::claim(key)?;
     super::validate_artifact(Some(&artifact.manifest), Some(artifact))?;
     let bundles = artifact.bundles.clone();
-    let runner = runtime
-        .preparation_runner()
-        .map(|(path, wasm)| (path.to_owned(), wasm));
+    let runner = runtime.preparation_runner().map(|(path, wasm)| (path.to_owned(), wasm));
     tokio::task::spawn_blocking(move || {
         if needs_operation_clients {
             let (runner, _) = runner.as_ref().ok_or_else(|| incompatible("runner"))?;
             require_operation_ipc(runner, "runner", job.queue_deadline)?;
         }
-        let needs_wasm_preparation =
-            needs_operation_clients && runner.is_some_and(|(_, wasm)| wasm);
+        let needs_wasm_preparation = needs_operation_clients && runner.is_some_and(|(_, wasm)| wasm);
         if !prepare && !needs_wasm_preparation {
             return Ok(None);
         }
@@ -468,9 +419,7 @@ fn require_operation_ipc(tool: &Path, role: &str, deadline: Instant) -> Result<(
     let reply = tool_reply(tool, &["--functions-ipc-abi"], deadline);
     if reply.as_ref().is_ok_and(|bytes| {
         std::str::from_utf8(bytes)
-            .is_ok_and(|abi| abi.trim() == konae_functions_executor::protocol::ABI)
-    }) {
-        return Ok(());
+.is_ok_and(|abi| abi.trim() == konae_functions_executor::protocol::ABI) }) { return Ok(());
     }
     Err(incompatible(role))
 }
@@ -506,33 +455,23 @@ fn verified_objects(
         }
     }
     let open_entry = |(name, key): &(String, String)| -> Result<_> {
-        Ok((name.clone(), key.clone(), cached_object(cache, key)?))
-    };
+        Ok((name.clone(), key.clone(), cached_object(cache, key)?)) };
     let opened = if unverified.len() <= NATIVE_VERIFY_READERS {
         unverified
             .iter()
             .map(open_entry)
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        let chunk_size = unverified.len().div_ceil(NATIVE_VERIFY_READERS);
+.collect::<Result<Vec<_>>>()? } else { let chunk_size = unverified.len().div_ceil(NATIVE_VERIFY_READERS);
         std::thread::scope(|scope| {
             let readers = unverified
                 .chunks(chunk_size)
                 .map(|chunk| {
                     scope.spawn(|| chunk.iter().map(open_entry).collect::<Result<Vec<_>>>())
-                })
-                .collect::<Vec<_>>();
+                }).collect::<Vec<_>>();
             let mut opened = Vec::new();
             for reader in readers {
-                opened.extend(
-                    reader
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("Wasm cache verification stopped"))??,
-                );
+                opened.extend(reader.join().map_err(|_| anyhow::anyhow!("Wasm cache verification stopped"))??);
             }
-            Ok::<_, anyhow::Error>(opened)
-        })?
-    };
+            Ok::<_, anyhow::Error>(opened) })? };
     for (name, key, file) in opened {
         let Some(file) = file else {
             return Ok(CachedComponents::MissingAlias(key));
@@ -563,10 +502,7 @@ fn lock_file(file: &File, operation: i32) -> io::Result<()> {
 }
 
 fn check_deadline(deadline: Instant) -> Result<()> {
-    ensure!(
-        Instant::now() < deadline,
-        "Function preparation exceeded its deadline"
-    );
+    ensure!(Instant::now() < deadline, "Function preparation exceeded its deadline");
     Ok(())
 }
 
@@ -575,10 +511,7 @@ fn cache_directory() -> Result<PathBuf> {
         std::env::var_os("KONAE_FUNCTIONS_WASM_CACHE")
             .context("KONAE_FUNCTIONS_WASM_CACHE must name the operator-owned Wasm cache")?,
     );
-    ensure!(
-        cache.is_absolute(),
-        "KONAE_FUNCTIONS_WASM_CACHE must be absolute"
-    );
+    ensure!(cache.is_absolute(), "KONAE_FUNCTIONS_WASM_CACHE must be absolute");
     Ok(cache)
 }
 
@@ -588,8 +521,7 @@ fn check_cache_directory(cache: &Path) -> Result<()> {
         metadata.is_dir()
             && metadata.uid() == unsafe { libc::geteuid() }
             && metadata.mode() & 0o722 == 0o700,
-        "Unsafe Wasm cache directory"
-    );
+        "Unsafe Wasm cache directory");
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -598,25 +530,18 @@ fn check_cache_directory(cache: &Path) -> Result<()> {
         ensure!(
             unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } == 0,
             "Read the Wasm cache file system: {}",
-            std::io::Error::last_os_error()
-        );
+            std::io::Error::last_os_error());
         ensure!(
             unsafe { stat.assume_init() }.f_flag & libc::ST_NOEXEC == 0,
-            "KONAE_FUNCTIONS_WASM_CACHE is on a noexec file system. Workers map native code from it."
-        );
+            "KONAE_FUNCTIONS_WASM_CACHE is on a noexec file system. Workers map native code from it.");
     }
     Ok(())
 }
 
 fn required_executable(name: &str) -> Result<PathBuf> {
     let path = PathBuf::from(
-        std::env::var_os(name)
-            .with_context(|| format!("{name} must name an operator-installed executable"))?,
-    );
-    ensure!(
-        path.is_absolute() && path.is_file(),
-        "{name} must name an absolute executable file"
-    );
+        std::env::var_os(name).with_context(|| format!("{name} must name an operator-installed executable"))?);
+    ensure!(path.is_absolute() && path.is_file(), "{name} must name an absolute executable file");
     Ok(path)
 }
 
@@ -624,17 +549,10 @@ impl NativeCache {
     fn lock(&self, deadline: Instant) -> Result<File> {
         let cache = &self.directory;
         check_cache_directory(cache)?;
-        let lock = OpenOptions::new()
+        let lock = crate::private_file_options()
             .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(cache.join(".prepare.lock"))?;
-        ensure!(
-            safe_cache_metadata(&lock.metadata()?),
-            "Unsafe Wasm cache lock"
-        );
+.write(true).create(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(cache.join(".prepare.lock"))?;
+        ensure!(safe_cache_metadata(&lock.metadata()?), "Unsafe Wasm cache lock");
         loop {
             check_deadline(deadline)?;
             match lock_file(&lock, libc::LOCK_EX | libc::LOCK_NB) {
@@ -665,20 +583,10 @@ impl NativeCache {
         let native = staging.path.join("component.cwasm");
         let cache_limit = cache_limit()?;
         let reservation = component
-            .metadata()?
-            .len()
-            .saturating_mul(8)
-            .saturating_add(8 * 1024 * 1024)
-            .min(NATIVE_RESERVATION_LIMIT);
+.metadata()?.len().saturating_mul(8).saturating_add(8 * 1024 * 1024).min(NATIVE_RESERVATION_LIMIT);
         ensure_cache_room(cache, reservation, cache_limit)?;
-        compile_component(
-            &self.runner,
-            &native,
-            component,
-            Instant::now() + PREPARE_LIMIT,
-        )?;
-        let mut file =
-            open_cache_file(&native)?.context("Native compiler wrote an unsafe component")?;
+        compile_component(&self.runner, &native, component, Instant::now() + PREPARE_LIMIT)?;
+        let mut file = open_cache_file(&native)?.context("Native compiler wrote an unsafe component")?;
         let digest = native_digest(&mut file)?.context("Invalid native component size")?;
         if let Some(mut existing) = open_cache_file(&installed)? {
             if native_digest(&mut existing)?.as_deref() == Some(digest.as_str()) {
@@ -687,14 +595,8 @@ impl NativeCache {
             }
         }
         let replaced = fs::symlink_metadata(&installed)
-            .ok()
-            .filter(|entry| entry.is_file())
-            .map_or(0, |entry| entry.len());
-        ensure_cache_room(
-            cache,
-            file.metadata()?.len().saturating_sub(replaced),
-            cache_limit,
-        )?;
+.ok().filter(|entry| entry.is_file()).map_or(0, |entry| entry.len());
+        ensure_cache_room(cache, file.metadata()?.len().saturating_sub(replaced), cache_limit)?;
         replace_cache_entry(&native, &installed)?;
         install_alias(cache, alias, &installed, &digest)?;
         Ok(file)
@@ -702,20 +604,13 @@ impl NativeCache {
 }
 
 fn cache_limit() -> Result<u64> {
-    match std::env::var("KONAE_FUNCTIONS_WASM_CACHE_BYTES") {
-        Ok(value) => {
-            let bytes = value
-                .parse::<u64>()
-                .context("KONAE_FUNCTIONS_WASM_CACHE_BYTES must be a positive byte count")?;
-            ensure!(
-                bytes > 0,
-                "KONAE_FUNCTIONS_WASM_CACHE_BYTES must be a positive byte count"
-            );
-            Ok(bytes)
-        }
-        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_CACHE_LIMIT),
-        Err(error) => Err(error.into()),
-    }
+    let Some(value) = crate::optional_env("KONAE_FUNCTIONS_WASM_CACHE_BYTES")? else {
+        return Ok(DEFAULT_CACHE_LIMIT);
+    };
+    const MESSAGE: &str = "KONAE_FUNCTIONS_WASM_CACHE_BYTES must be a positive byte count";
+    let bytes = value.parse::<u64>().context(MESSAGE)?;
+    ensure!(bytes > 0, "{MESSAGE}");
+    Ok(bytes)
 }
 
 fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
@@ -725,10 +620,7 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
         let entry = entry?;
         if entry
             .path()
-            .extension()
-            .is_some_and(|extension| extension == "cwasm")
-        {
-            let metadata = fs::symlink_metadata(entry.path())?;
+.extension().is_some_and(|extension| extension == "cwasm") { let metadata = fs::symlink_metadata(entry.path())?;
             if metadata.is_file() {
                 used = used.saturating_add(metadata.len());
                 objects.push((
@@ -752,20 +644,14 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
                 Err(error) => return Err(error.into()),
             }
         }
-        let Some(filename) = path
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-        else {
-            continue;
+        let Some(filename) = path.file_name().map(|value| value.to_string_lossy().into_owned()) else { continue;
         };
         fs::remove_file(&path)?;
         used = used.saturating_sub(size);
         for entry in fs::read_dir(cache)? {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with(".alias-")
-                && alias_target(&entry.path(), &filename)?
-            {
-                fs::remove_file(entry.path())?;
+                && alias_target(&entry.path(), &filename)? { fs::remove_file(entry.path())?;
             }
         }
         if used.saturating_add(reserve) <= limit {
@@ -777,10 +663,7 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
 
 fn alias_key(source: &str, identity: &HelperIdentity, target: &NativeTarget) -> String {
     let mut hash = Sha256::new();
-    let source_sha256 = hex::encode(ring::digest::digest(
-        &ring::digest::SHA256,
-        source.as_bytes(),
-    ));
+    let source_sha256 = hex::encode(ring::digest::digest(&ring::digest::SHA256, source.as_bytes()));
     for value in [
         source_sha256.as_str(),
         &identity.abi,
@@ -831,9 +714,7 @@ fn open_cache_file(path: &Path) -> Result<Option<File>> {
             if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-            ) || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) =>
-        {
-            return Ok(None);
+) || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) => { return Ok(None);
         }
         Err(error) => return Err(error.into()),
     };
@@ -883,14 +764,7 @@ fn install_alias(cache: &Path, key: &str, object: &Path, digest: &str) -> Result
     let filename = object.file_name().context("Prepared object has no name")?;
     let temporary = cache.join(format!(".alias-{key}-{}", uuid::Uuid::new_v4()));
     let destination = cache.join(format!(".alias-{key}"));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary)?;
+    let mut file = crate::private_file_options().write(true).create_new(true).open(&temporary)?;
     writeln!(file, "{} {digest}", filename.to_string_lossy())?;
     file.sync_all()?;
     let result = replace_cache_entry(&temporary, &destination);
@@ -919,12 +793,9 @@ fn isolate_preparation_command(command: &mut Command) {
     unsafe {
         command.pre_exec(|| {
             if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC)
-                != 0
-            {
-                return Err(io::Error::last_os_error());
+                != 0 { return Err(io::Error::last_os_error());
             }
-            konae_functions_executor::sandbox::drop_privileges()
-        });
+            konae_functions_executor::sandbox::drop_privileges() });
     }
     #[cfg(target_os = "macos")]
     unsafe {
@@ -945,8 +816,7 @@ fn isolate_preparation_command(command: &mut Command) {
                         return Err(error);
                     }
                 }
-                Ok(())
-            };
+                Ok(()) };
             if bytes > 0 && bytes < capacity {
                 let count = bytes as usize / std::mem::size_of::<libc::proc_fdinfo>();
                 for entry in &descriptors[..count] {
@@ -957,8 +827,7 @@ fn isolate_preparation_command(command: &mut Command) {
                     mark_close_on_exec(fd)?;
                 }
             }
-            Ok(())
-        });
+            Ok(()) });
     }
 }
 
@@ -978,14 +847,9 @@ fn json_command<T: for<'de> Deserialize<'de>>(
 
 fn tool_reply(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
     let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped());
-    let mut child = spawn_tool(command, deadline)
-        .with_context(|| format!("Start operator tool {}", program.display()))?;
-    let mut stdout = child.stdout.take().unwrap();
-    let result = (|| {
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped());
+    run_tool(command, deadline, || format!("Start operator tool {}", program.display()), |child| {
+        let mut stdout = child.stdout.take().unwrap();
         let fd = stdout.as_raw_fd();
         if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
             return Err(io::Error::last_os_error().into());
@@ -1013,17 +877,9 @@ fn tool_reply(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        ensure!(
-            status.unwrap().success(),
-            "Operator tool {} failed",
-            program.display()
-        );
+        ensure!(status.unwrap().success(), "Operator tool {} failed", program.display());
         Ok(reply)
-    })();
-    if result.is_err() {
-        stop_tool(&mut child);
-    }
-    result
+    })
 }
 
 fn compile_component(
@@ -1033,13 +889,8 @@ fn compile_component(
     deadline: Instant,
 ) -> Result<()> {
     let mut command = Command::new(runner);
-    command
-        .arg("--compile-component")
-        .arg(output)
-        .stdin(component.try_clone()?)
-        .stdout(Stdio::null());
-    let mut child = spawn_tool(command, deadline).context("Start Wasm native compiler")?;
-    let result = (|| {
+    command.arg("--compile-component").arg(output).stdin(component.try_clone()?).stdout(Stdio::null());
+    run_tool(command, deadline, || "Start Wasm native compiler", |child| {
         loop {
             check_deadline(deadline)?;
             if let Some(status) = child.try_wait()? {
@@ -1048,22 +899,22 @@ fn compile_component(
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-    })();
+    })
+}
+
+fn run_tool<T, C: std::fmt::Display + Send + Sync + 'static>(
+    mut command: Command, deadline: Instant, context: impl FnOnce() -> C,
+    run: impl FnOnce(&mut Child) -> Result<T>,
+) -> Result<T> {
+    let mut child = check_deadline(deadline).and_then(|()| {
+        isolate_preparation_command(&mut command);
+        Ok(command.env_clear().stderr(Stdio::null()).spawn()?) }).with_context(context)?;
+    let result = run(&mut child);
     if result.is_err() {
-        stop_tool(&mut child);
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        let _ = child.wait();
     }
     result
-}
-
-fn spawn_tool(mut command: Command, deadline: Instant) -> Result<Child> {
-    check_deadline(deadline)?;
-    isolate_preparation_command(&mut command);
-    Ok(command.env_clear().stderr(Stdio::null()).spawn()?)
-}
-
-fn stop_tool(child: &mut Child) {
-    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-    let _ = child.wait();
 }
 
 struct Staging {
@@ -1072,10 +923,7 @@ struct Staging {
 impl Staging {
     fn new(cache: &Path) -> Result<Self> {
         let path = cache.join(format!(".prepare-{}", uuid::Uuid::new_v4()));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .context("Create private Wasm preparation staging directory")?;
+        crate::private_dir_builder().create(&path).context("Create private Wasm preparation staging directory")?;
         Ok(Self { path })
     }
     fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf> {
@@ -1098,7 +946,6 @@ impl Drop for Staging {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,18 +964,14 @@ mod tests {
             fs::write(
                 &tool,
                 format!("#!/bin/sh\n[ \"$1\" = --functions-ipc-abi ] || exit 2\nprintf '%s\\n' '{abi}'\nexit {exit}\n"),
-            )
-            .unwrap();
+).unwrap();
             fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
             let result = require_operation_ipc(&tool, "runner", Instant::now() + PREPARE_LIMIT);
             if compatible {
                 result.unwrap();
             } else {
                 let failure = result.unwrap_err();
-                assert_eq!(
-                    crate::refusal::of(&failure).unwrap().code,
-                    "worker_protocol_mismatch"
-                );
+                assert_eq!(crate::refusal::of(&failure).unwrap().code, "worker_protocol_mismatch");
             }
         }
     }
@@ -1160,8 +1003,7 @@ fi
                 if result < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                Ok(())
-            });
+                Ok(()) });
         }
         isolate_preparation_command(&mut command);
         assert!(command.status().unwrap().success());
@@ -1195,51 +1037,31 @@ fi
         let path = cache.path.join(format!("{}.cwasm", "a".repeat(64)));
         let key = "b".repeat(64);
         fs::write(&path, b"good").unwrap();
-        install_alias(
-            &cache.path,
-            &key,
-            &path,
-            &format!("{:x}", Sha256::digest(b"good")),
-        )
-        .unwrap();
+        install_alias(&cache.path, &key, &path, &format!("{:x}", Sha256::digest(b"good"))).unwrap();
         let pin = Arc::new(Mutex::new(PreparedPin::default()));
         let entries = || vec![("orders".to_owned(), key.clone())];
         let read = |cache: CachedComponents| {
-            let CachedComponents::Ready(files) = cache else {
-                panic!("expected a verified function component");
-            };
+            let CachedComponents::Ready(files) = cache else { panic!("expected a verified function component"); };
             let mut bytes = [0; 4];
             files["orders"].read_exact_at(&mut bytes, 0).unwrap();
-            bytes
-        };
-        let first = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap();
+            bytes };
+        let first = verified_objects(&cache.path, entries(), Some(&pin)).unwrap();
         assert_eq!(&read(first), b"good");
 
         let replacement = cache.path.join("replacement");
         fs::write(&replacement, b"evil").unwrap();
         fs::rename(&replacement, &path).unwrap();
-        install_alias(
-            &cache.path,
-            &key,
-            &path,
-            &format!("{:x}", Sha256::digest(b"evil")),
-        )
-        .unwrap();
-        let pinned = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap();
+        install_alias(&cache.path, &key, &path, &format!("{:x}", Sha256::digest(b"evil"))).unwrap();
+        let pinned = verified_objects(&cache.path, entries(), Some(&pin)).unwrap();
         assert_eq!(&read(pinned), b"good");
-        let unpinned = verified_objects(&cache.path, entries(), None)
-            .unwrap();
+        let unpinned = verified_objects(&cache.path, entries(), None).unwrap();
         assert_eq!(&read(unpinned), b"evil");
 
         fs::remove_file(&path).unwrap();
         assert!(matches!(
             verified_objects(&cache.path, entries(), None).unwrap(),
-            CachedComponents::MissingAlias(missing) if missing == key
-        ));
-        let still_pinned = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap();
+            CachedComponents::MissingAlias(missing) if missing == key));
+        let still_pinned = verified_objects(&cache.path, entries(), Some(&pin)).unwrap();
         assert_eq!(&read(still_pinned), b"good");
     }
 
@@ -1250,14 +1072,10 @@ fi
             engine_sha256: "e".repeat(64),
             builder_fingerprint: "builder".into(),
         };
-        let target = NativeTarget {
-            wasmtime: "38.0.4".into(),
-            target_fingerprint: "430b97da8d3bc6db".into(),
-        };
+        let target = NativeTarget { wasmtime: "38.0.4".into(), target_fingerprint: "430b97da8d3bc6db".into(), };
         assert_eq!(
             alias_key("export default {}", &identity, &target),
-            "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2"
-        );
+            "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2");
     }
 
     #[test]
@@ -1271,18 +1089,9 @@ fi
             &["-c", code, "sh", pid_path.to_str().unwrap()],
             start + Duration::from_millis(250),
         );
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("exceeded its deadline")
-        );
+        assert!(result.unwrap_err().to_string().contains("exceeded its deadline"));
         assert!(start.elapsed() < Duration::from_secs(10));
-        let pid: i32 = fs::read_to_string(pid_path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let pid: i32 = fs::read_to_string(pid_path).unwrap().trim().parse().unwrap();
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
     }
@@ -1292,9 +1101,7 @@ fi
         let candidate = JobKey::Candidate("project".into());
         let first = PreparationJob::claim(Some(candidate.clone())).unwrap();
         assert!(PreparationJob::claim(Some(candidate.clone())).is_err());
-        let others = (1..PREPARATION_JOBS)
-            .map(|_| PreparationJob::claim(None).unwrap())
-            .collect::<Vec<_>>();
+        let others = (1..PREPARATION_JOBS).map(|_| PreparationJob::claim(None).unwrap()).collect::<Vec<_>>();
         assert!(PreparationJob::claim(None).is_err());
         drop(first);
         assert!(PreparationJob::claim(Some(candidate)).is_ok());

@@ -22,8 +22,7 @@ fn capture(live: &Path, repository: &Path) -> Result<String> {
         let created_at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis();
         let manifest = Manifest::capture(&staging, created_at.try_into()?)?;
         send_to_directory(&staging, repository, &manifest.copy_id, &manifest, &Default::default(), &catalog_path)?;
-        Ok(manifest.copy_id)
-    })();
+        Ok(manifest.copy_id) })();
     fs::remove_dir_all(staging)?;
     result
 }

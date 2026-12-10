@@ -49,14 +49,9 @@ pub(super) fn tool_call(
                     "SELECT project FROM plans WHERE id=?1",
                     [arguments["planId"].as_str().unwrap_or("")],
                     |r| r.get::<_, String>(0),
-                )
-                .ok()
-            });
+).ok() });
             let deployment = result
-                .as_ref()
-                .ok()
-                .and_then(|receipt| receipt["id"].as_str())
-                .map(|id| format!("deployment {id}"));
+.as_ref().ok().and_then(|receipt| receipt["id"].as_str()).map(|id| format!("deployment {id}"));
             (project, deployment)
         }
         "app_user_enter" => (
@@ -136,8 +131,7 @@ fn record_audit(
                 params![low, high, AUDIT_MAX_ROWS],
             )?;
         }
-        Ok(())
-    });
+        Ok(()) });
     if let Err(error_value) = written {
         eprintln!("Could not write the audit row for {principal} {name}: {error_value}");
     }
@@ -147,17 +141,12 @@ pub(super) fn audit_partition(actor: &str) -> (String, String) {
     let prefix = actor
         .strip_prefix("runtime:")
         .and_then(|rest| rest.split_once(':'))
-        .map(|(deployment, _)| format!("runtime:{deployment}:"))
-        .unwrap_or_else(|| actor.to_owned());
+.map(|(deployment, _)| format!("runtime:{deployment}:")).unwrap_or_else(|| actor.to_owned());
 
     let high = if prefix.starts_with("runtime:") {
-        format!("{};", &prefix[..prefix.len() - 1])
-    } else {
-        format!("{prefix}\u{1}")
-    };
+        format!("{};", &prefix[..prefix.len() - 1]) } else { format!("{prefix}\u{1}") };
     (prefix, high)
 }
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -186,21 +175,11 @@ mod tests {
                 (0, &result),
                 (65536, &result),
                 (65536, &refusal),
-            ] {
-                tool_call(
-                    &state,
-                    "owner:ana",
-                    name,
-                    &json!({"offset":offset}),
-                    Some(&transfer),
-                    outcome,
-                );
+            ] { tool_call(&state, "owner:ana", name, &json!({"offset":offset}), Some(&transfer), outcome);
             }
         }
         let db = store(&state).unwrap();
-        let mut query = db
-            .prepare("SELECT tool, target, detail, ok FROM audit ORDER BY id")
-            .unwrap();
+        let mut query = db.prepare("SELECT tool, target, detail, ok FROM audit ORDER BY id").unwrap();
         let rows = query
             .query_map([], |row| {
                 Ok((
@@ -208,11 +187,7 @@ mod tests {
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, bool>(3)?,
-                ))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
+)) }).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
         assert_eq!(
             rows,
             vec![
@@ -237,8 +212,7 @@ mod tests {
                 ("transfer_write".into(), None, None, true),
                 ("transfer_write".into(), None, None, true),
                 ("transfer_write".into(), None, None, false),
-            ]
-        );
+            ]);
         drop(query);
         drop(db);
         let _ = std::fs::remove_dir_all(root);

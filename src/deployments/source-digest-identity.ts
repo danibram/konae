@@ -1,4 +1,4 @@
-import { checksum } from "../mcp/client";
+import { concatenateBytes, sha256Hex as checksum } from "../lib/bytes";
 import { byteOrder } from "../lib/size";
 import { checkSourceFiles } from "../lib/source-rules";
 import { sourceBytes, type SourceFiles } from "../lib/source-files";
@@ -14,13 +14,7 @@ export async function sourceDigest(source: SourceFiles): Promise<string> {
     const bytes = sourceBytes(source, path);
     parts.push(encoder.encode(path), nul, encoder.encode(String(bytes.length)), nul, bytes);
   }
-  const all = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    all.set(part, offset);
-    offset += part.length;
-  }
-  return checksum(all);
+  return checksum(concatenateBytes(parts));
 }
 
 export type CandidateProject = MiniAppProject & {
@@ -77,8 +71,7 @@ export async function freezeCandidate(project: CandidateProject, scope: Candidat
     v: 1, ownerId: snapshot.ownerId, projectId: frozen.id, name: frozen.name, slug: frozen.slug,
     sourceDigest: bytesDigest, encodings: frozen.encodings ?? {},
     directories: [...new Set(frozen.directories)].sort(byteOrder),
-    manifest: frozen.manifest, modules: snapshot.modules, initialSettings: frozen.initialSettings,
-  });
+    manifest: frozen.manifest, modules: snapshot.modules, initialSettings: frozen.initialSettings });
   return freezeTree({ ...snapshot, projectId: frozen.id, sourceDigest: bytesDigest, candidateDigest: digest });
 }
 

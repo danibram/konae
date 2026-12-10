@@ -34,8 +34,7 @@ async function installation(https: boolean, separateMcp = false) {
       KONAE_SETUP_KEY: key, KONAE_PUBLIC_ORIGIN: `${https ? "https" : "http"}://localhost:${port}`,
       KONAE_HOST_SUFFIX: "localhost",
       ...(separateMcp ? { KONAE_MCP_ORIGIN: `https://control.localhost:${port}` } : {}),
-    }, stdout: "ignore", stderr: "inherit",
-  });
+    }, stdout: "ignore", stderr: "inherit" });
   processes.push(child);
   let ready = false;
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -46,8 +45,7 @@ async function installation(https: boolean, separateMcp = false) {
   }
   if (!ready) throw Error("Security test Kernel did not become ready.");
   const json = (route: string, body: object, headers: Record<string, string> = {}) => fetch(`${url}${route}`, {
-    method: "POST", headers: { host, "content-type": "application/json", ...headers }, body: JSON.stringify(body),
-  });
+    method: "POST", headers: { host, "content-type": "application/json",...headers }, body: JSON.stringify(body) });
   const ownerResponse = await json("/_konae/owner/signup", { email: "owner@security.test", password, setupKey: key }, { "x-forwarded-proto": "http" });
   expect(ownerResponse.status).toBe(200);
   const ownerSetCookie = ownerResponse.headers.get("set-cookie")!;
@@ -116,8 +114,7 @@ describe("authentication cookie isolation", () => {
     let memberCookie = "";
     for (const forwarded of [undefined, "http", "https"]) {
       const response = await app.json(memberCookie ? "/_konae/auth/login" : "/_konae/auth/signup", { email: "member@security.test", password }, {
-        host: deployment.hostname, ...(forwarded ? { "x-forwarded-proto": forwarded } : {}),
-      });
+        host: deployment.hostname,...(forwarded ? { "x-forwarded-proto": forwarded } : {}) });
       expect(response.status).toBe(200);
       assertCookie(response.headers.get("set-cookie")!, "__Host-konae_app_session", true);
       memberCookie = response.headers.get("set-cookie")!.split(";")[0];

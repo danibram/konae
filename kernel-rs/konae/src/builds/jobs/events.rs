@@ -17,16 +17,10 @@ pub(super) fn validate(event: &Value) -> Result<()> {
     match event["kind"].as_str() {
         Some("phase" | "diagnostic") => {}
         Some("output") => {
-            ensure!(
-                matches!(event["stream"].as_str(), Some("stdout" | "stderr")),
-                "Invalid build output stream."
-            );
+            ensure!(matches!(event["stream"].as_str(), Some("stdout" | "stderr")), "Invalid build output stream.");
             ensure!(
                 event["text"]
-                    .as_str()
-                    .is_some_and(|text| text.len() <= OUTPUT_BYTES),
-                "Build output exceeds the chunk size limit."
-            );
+.as_str().is_some_and(|text| text.len() <= OUTPUT_BYTES), "Build output exceeds the chunk size limit.");
         }
         _ => anyhow::bail!("Invalid build event kind."),
     }
@@ -49,10 +43,7 @@ pub(super) fn insert(
 ) -> Result<()> {
     identify(&mut event, build_id, candidate_digest, seq);
     let json = serde_json::to_string(&event)?;
-    ensure!(
-        json.len() <= EVENT_BYTES,
-        "Build event exceeds the page size limit."
-    );
+    ensure!(json.len() <= EVENT_BYTES, "Build event exceeds the page size limit.");
     tx.execute(
         "INSERT INTO build_job_events(build_id, seq, event, bytes) VALUES (?1,?2,?3,?4)",
         params![build_id, seq, json, json.len()],
@@ -74,10 +65,7 @@ pub(super) fn insert(
         total -= deleted;
     }
     if total != original {
-        tx.execute(
-            "UPDATE build_jobs SET log_bytes=?2 WHERE id=?1",
-            params![build_id, total],
-        )?;
+        tx.execute("UPDATE build_jobs SET log_bytes=?2 WHERE id=?1", params![build_id, total])?;
     }
     if event["kind"] == "diagnostic" {
         remember_diagnostic(tx, build_id, event)?;
@@ -90,9 +78,7 @@ pub(super) fn append(tx: &Transaction<'_>, job: &super::Job, event: &Value) -> R
     let mut event = event.clone();
     identify(&mut event, &job.id, &job.candidate_digest, seq);
     if event["kind"] == "output" && serde_json::to_vec(&event)?.len() > EVENT_BYTES {
-        let text = event["text"]
-            .as_str()
-            .context("Missing build output text.")?;
+        let text = event["text"].as_str().context("Missing build output text.")?;
         let (start, end) = text.split_at(text.floor_char_boundary(text.len() / 2));
         let start = json!(start);
         let end = json!(end);
@@ -186,8 +172,7 @@ pub(super) fn page(
             break;
         }
         page.next_cursor = row.get(0)?;
-        page.events
-            .push(serde_json::from_str(&event).context("Invalid stored build event.")?);
+        page.events.push(serde_json::from_str(&event).context("Invalid stored build event.")?);
     }
     Ok(page)
 }

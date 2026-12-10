@@ -12,8 +12,7 @@ export function sourcePathHeld(path: string): boolean {
   return new TextEncoder().encode(path).length <= MAX_SOURCE_PATH_BYTES
     && !edgeSpace.test(path)
     && !control.test(path)
-    && !path.includes("\\")
-    && path.split("/").every((part) => part !== "" && !part.startsWith(".") && part !== "node_modules");
+    && !path.includes("\\") && path.split("/").every((part) => part !== "" && !skippedName(part));
 }
 
 export function skippedName(name: string): boolean {

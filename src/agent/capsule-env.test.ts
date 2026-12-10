@@ -8,9 +8,7 @@ const seed: CapsuleFiles = {
   "index.html": "<main>hello</main>",
   "styles.css": "body { color: #24251f; }",
   "app.js": "const a = 1;\nconst b = 2;\n",
-  "schema.sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);",
-  "actions.json": '{ "version": 1, "actions": {} }',
-};
+  "schema.sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);", "actions.json": '{ "version": 1, "actions": {} }' };
 
 function workspace() {
   return createCapsuleWorkspace(seed);
@@ -53,11 +51,7 @@ describe("capsule reserved paths", () => {
     const space = workspace();
     for (const path of [
       "/workspace/SCHEMA.SQL",
-      "/workspace/App.js",
-      "/workspace/Index.html",
-      "/workspace/actions.JSON/x.json",
-    ]) {
-      const written = await space.env.writeFile(path, "x");
+      "/workspace/App.js", "/workspace/Index.html", "/workspace/actions.JSON/x.json"]) { const written = await space.env.writeFile(path, "x");
       expect({ path, ok: written.ok }).toEqual({ path, ok: false });
       if (!written.ok) expect(["permission_denied", "not_directory"]).toContain(written.error.code);
       expect((await space.env.appendFile(path, "x")).ok).toBe(false);
@@ -138,11 +132,7 @@ describe("capsule filesystem", () => {
     const env = workspace().env;
     for (const result of [
       await env.renameFile("/workspace/app.js", "/workspace/main.js"),
-      await env.remove("/workspace/app.js"),
-      await env.createTempDir(),
-      await env.createTempFile(),
-    ]) {
-      expect(result.ok).toBe(false);
+      await env.remove("/workspace/app.js"), await env.createTempDir(), await env.createTempFile()]) { expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error.code).toBe("not_supported");
     }
     expect(getOrThrow(await env.createDir("/workspace"))).toBeUndefined();

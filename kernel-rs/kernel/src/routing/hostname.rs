@@ -1,4 +1,5 @@
 
+use super::records;
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use axum::middleware::Next;
@@ -26,11 +27,7 @@ pub fn check_name(raw: &str, suffix: &str) -> std::result::Result<String, Refusa
             "{name} is not one name under this installation's app suffix {suffix}. Name one label, such as notes, or add a hostname outside the suffix with domain_set."
         )));
     }
-    let valid = (1..=63).contains(&label.len())
-        && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !label.starts_with('-')
-        && !label.ends_with('-');
-    if !valid {
+    if !super::address::is_dns_label(label) {
         return Err(refuse("hostname.name-invalid", format!(
             "{label} is not a valid name. Use letters, digits and hyphens, 1 to 63 characters, that do not start or end with a hyphen."
         )));
@@ -50,63 +47,39 @@ pub fn check_free(hostname: &str, installation_host: bool, taken: bool) -> std::
 
 
 type Index = HashMap<String, String>;
-static INDEXES: OnceLock<std::sync::Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
-
-fn with_index<T>(state: &AppState, f: impl FnOnce(&mut Index) -> T) -> T {
-    let mut indexes = INDEXES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let index = indexes.entry(state.data_root.clone()).or_insert_with(|| load_index(&state.data_root));
-    f(index)
-}
+static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) else { return index };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        for name in read_at(root, &id).previous {
+    for (id, record) in RECORDS.installed(root) {
+        for name in record.previous {
             index.entry(name).or_insert_with(|| id.clone());
         }
     }
     index
 }
 
-fn read_at(root: &Path, id: &str) -> Record {
-    std::fs::read(crate::layout::private(root, id).join(RECORD_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
 pub fn read_record(state: &AppState, id: &str) -> Record {
-    read_at(&state.data_root, id)
+    RECORDS.read(&state.data_root, id).unwrap_or_default()
 }
 
 async fn write_record(state: &AppState, id: &str, record: &Record) -> Result<()> {
-    let path = crate::layout::private(&state.data_root, id).join(RECORD_FILE);
-    let before = read_record(state, id);
     let record = Record {
         previous: record.previous.iter().filter(|name| !is_installation_host(state, name)).cloned().collect(),
     };
-    if record.previous.is_empty() {
-        match tokio::fs::remove_file(&path).await {
-            Err(error_value) if error_value.kind() != std::io::ErrorKind::NotFound => return Err(error_value.into()),
-            _ => {}
+    let saved = (!record.previous.is_empty()).then_some(&record);
+    RECORDS.write(state, id, saved).await
+}
+
+fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
+    for name in previous.into_iter().flat_map(|record| record.previous) {
+        if index.get(&name).is_some_and(|holder| holder == id) {
+            index.remove(&name);
         }
-    } else {
-        tokio::fs::create_dir_all(crate::layout::private(&state.data_root, id)).await?;
-        write_atomic(&path, &serde_json::to_vec_pretty(&record)?).await?;
     }
-    with_index(state, |index| {
-        for name in &before.previous {
-            if index.get(name).is_some_and(|holder| holder == id) {
-                index.remove(name);
-            }
-        }
-        for name in &record.previous {
-            index.insert(name.clone(), id.to_owned());
-        }
-    });
-    Ok(())
+    for name in record.into_iter().flat_map(|record| &record.previous) {
+        index.insert(name.clone(), id.to_owned());
+    }
 }
 
 pub fn held_by(state: &AppState, host: &str) -> Option<String> {
@@ -114,7 +87,7 @@ pub fn held_by(state: &AppState, host: &str) -> Option<String> {
     if is_installation_host(state, &host) {
         return None;
     }
-    with_index(state, |index| index.get(&host).cloned())
+    RECORDS.with_index(state, |index| index.get(&host).cloned())
 }
 
 fn is_installation_host(state: &AppState, hostname: &str) -> bool {
@@ -122,7 +95,7 @@ fn is_installation_host(state: &AppState, hostname: &str) -> bool {
 }
 
 pub(crate) fn has_alias_in(state: &AppState, suffix: &str) -> bool {
-    with_index(state, |index| index.keys().any(|host| domain::in_namespace(suffix, host)))
+    RECORDS.with_index(state, |index| index.keys().any(|host| domain::in_namespace(suffix, host)))
 }
 
 static TAKING: OnceLock<std::sync::Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
@@ -184,8 +157,7 @@ pub async fn choose(state: &AppState, slug: &str, id: &str) -> (String, Taking) 
     loop {
         let name = names.next().unwrap_or_else(|| {
             let code = Uuid::new_v4().simple().to_string();
-            format!("{}-{}.{}", stem(slug), &code[..6], state.host_suffix)
-        });
+            format!("{}-{}.{}", stem(slug), &code[..6], state.host_suffix) });
         let Some(taking) = take(state, &name) else { continue };
         if free_for(state, &name, id).await {
             return (name, taking);
@@ -224,8 +196,7 @@ pub async fn set(state: &AppState, id: &str, raw: &str) -> Result<Value> {
 async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&Value>, can_read: bool) -> Result<Value> {
     let hostname = check_name(raw, &state.host_suffix)?;
     let found = deployment_by_id(state, id).await.ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))?;
-    let _project = database_lock(state, &format!("project:{}", found.project_id)).await;
-    let _publication = crate::named_lock(state, &format!("publish:{}", found.id), true).await;
+    let _publication = crate::AppLock::lock_project_publication(state, &found.project_id, &found.id, true).await;
     let _names = database_lock(state, "hostnames").await;
     let current = deployment_by_id(state, id).await.ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))?;
     crate::refusal::check_setting_expected(expected, json!(current.hostname), can_read)?;
@@ -257,14 +228,8 @@ async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&V
 }
 
 
-fn request_host(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let host = host.split(':').next()?.trim_end_matches('.');
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
-}
-
 pub async fn redirect(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let Some(host) = request_host(request.headers()) else { return next.run(request).await };
+    let Some(host) = super::address::request_dns_host(request.headers()) else { return next.run(request).await };
     if state.deployments.read().await.contains_key(&host) {
         return next.run(request).await;
     }
@@ -278,7 +243,6 @@ pub async fn redirect(State(state): State<AppState>, request: Request, next: Nex
     }
     response
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,11 +377,7 @@ mod tests {
 
         let app = stack(state.clone(), Router::new());
         let request = Request::builder()
-            .method("POST")
-            .uri("/_konae/invitation?x=1")
-            .header(header::HOST, "notes.apps.example.com")
-            .body(Body::empty())
-            .unwrap();
+.method("POST").uri("/_konae/invitation?x=1").header(header::HOST, "notes.apps.example.com").body(Body::empty()).unwrap();
         let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
         assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
         assert_eq!(response.headers()[header::LOCATION], "https://journal.apps.example.com/_konae/invitation?x=1");
@@ -446,16 +406,12 @@ mod tests {
 
     #[tokio::test]
     async fn installation_hosts_in_previous_records_do_not_redirect() {
-        let root =
-            std::env::temp_dir().join(format!("konae-hostname-installation-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root))
-            .await
-            .unwrap();
+        let root = std::env::temp_dir().join(format!("konae-hostname-installation-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = AppState {
             public_origin: "https://editor.apps.example.com".into(),
             own_origins: vec!["https://mcp.apps.example.com".into()],
-            ..test_state(&root)
-        };
+..test_state(&root) };
         let deployment = publish(&state, "notes").await;
 
         let mut legacy = deployment.clone();
@@ -469,8 +425,7 @@ mod tests {
         let moved = set(&state, &legacy.id, "journal").await.unwrap();
         assert_eq!(moved["previousHostnames"], json!([]));
 
-        let restored_root =
-            std::env::temp_dir().join(format!("konae-hostname-restored-{}", Uuid::new_v4()));
+        let restored_root = std::env::temp_dir().join(format!("konae-hostname-restored-{}", Uuid::new_v4()));
         let moved_deployment = deployment_by_id(&state, &legacy.id).await.unwrap();
         let restored = AppState {
             data_root: restored_root.clone(),
@@ -478,39 +433,18 @@ mod tests {
                 moved_deployment.hostname.clone(),
                 moved_deployment,
             )]))),
-            ..state.clone()
-        };
-        tokio::fs::create_dir_all(crate::layout::private(&restored_root, &legacy.id))
-            .await
-            .unwrap();
+..state.clone() };
+        tokio::fs::create_dir_all(crate::layout::private(&restored_root, &legacy.id)).await.unwrap();
         tokio::fs::write(
             crate::layout::private(&restored_root, &legacy.id).join(RECORD_FILE),
-            serde_json::to_vec(&Record {
-                previous: vec![
-                    "editor.apps.example.com".into(),
-                    "mcp.apps.example.com".into(),
-                ],
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+            serde_json::to_vec(&Record { previous: vec![ "editor.apps.example.com".into(), "mcp.apps.example.com".into(), ],
+            }).unwrap()).await.unwrap();
 
         let app = stack(restored, Router::new());
         for hostname in ["editor.apps.example.com", "mcp.apps.example.com"] {
-            let request = Request::builder()
-                .uri("/owner?tab=apps")
-                .header(header::HOST, hostname)
-                .body(Body::empty())
-                .unwrap();
-            let response = tower::ServiceExt::oneshot(app.clone(), request)
-                .await
-                .unwrap();
-            assert_ne!(
-                response.status(),
-                StatusCode::PERMANENT_REDIRECT,
-                "{hostname} redirected to the moved app"
-            );
+            let request = Request::builder().uri("/owner?tab=apps").header(header::HOST, hostname).body(Body::empty()).unwrap();
+            let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+            assert_ne!(response.status(), StatusCode::PERMANENT_REDIRECT, "{hostname} redirected to the moved app");
         }
         let _ = tokio::fs::remove_dir_all(root).await;
         let _ = tokio::fs::remove_dir_all(restored_root).await;

@@ -1,3 +1,6 @@
+import { concatenateBytes } from "./bytes";
+import { isRelativePath } from "./relative-path";
+
 export type TarEntry = {
   path: string;
   contents: string | Uint8Array;
@@ -18,13 +21,16 @@ export function createTar(entries: readonly TarEntry[]): Uint8Array {
     chunks.push(header, contents, new Uint8Array(tarPadding(contents.length)));
   }
   chunks.push(new Uint8Array(blockSize * 2));
-  return concatenate(chunks);
+  return concatenateBytes(chunks);
+}
+
+export function archiveEntriesUnder<T extends { path: string }>(entries: readonly T[], prefix: string): T[] {
+  return entries.filter(entry => entry.path.startsWith(prefix)).map(entry => ({ ...entry, path: entry.path.slice(prefix.length) }));
 }
 
 export function normalizeArchivePath(value: string): string {
   const path = value.replaceAll("\\", "/");
-  const parts = path.split("/");
-  if (!path || /[\0-\x1f]/.test(path) || path.startsWith("/") || /^[A-Za-z]:/.test(path) || parts.some((part) => !part || part === "." || part === "..")) {
+  if (!isRelativePath(path) || /[\0-\x1f]/.test(path) || /^[A-Za-z]:/.test(path)) {
     throw new Error(`Invalid archive path: ${value}`);
   }
   return path;
@@ -38,12 +44,9 @@ export function tarHeader(path: string, size: number, mode: number): Uint8Array 
   let length = bytes + 1;
   while (length !== bytes + String(length).length) length = bytes + String(length).length;
   const record = encoder.encode(String(length) + field);
-  return concatenate([
+  return concatenateBytes([
     header({ name: "PaxHeaders/path" }, record.length, 0o644, paxHeader),
-    record,
-    new Uint8Array(tarPadding(record.length)),
-    header({ name: "PaxFile" }, size, mode),
-  ]);
+    record, new Uint8Array(tarPadding(record.length)), header({ name: "PaxFile" }, size, mode)]);
 }
 
 function header(split: { name: string; prefix?: string }, size: number, mode: number, type = regularFile): Uint8Array {
@@ -88,16 +91,6 @@ function writeOctal(target: Uint8Array, offset: number, width: number, value: nu
 
 export function tarPadding(size: number) {
   return (blockSize - (size % blockSize)) % blockSize;
-}
-
-function concatenate(chunks: readonly Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
 }
 
 export function readTar(archive: Uint8Array): { path: string; contents: Uint8Array }[] {

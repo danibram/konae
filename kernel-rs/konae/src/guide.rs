@@ -1,5 +1,5 @@
 
-use super::mcp::{Owner, OwnerToolAccess};
+use super::mcp::{Owner, OwnerToolAccess, owner_tool};
 use super::runtime::runtime_tools;
 use anyhow::{bail, Result};
 use kernel::modules::{ConfigurationAccess, configuration_access};
@@ -18,8 +18,7 @@ pub(super) const TOPICS: [&str; 10] = [
     "refusals",
 ];
 
-#[cfg(test)]
-const SCOPES: [&str; 5] = ["read", "write", "publish", "manage_users", "export_data"];
+pub(super) const SCOPES: [&str; 5] = ["read", "write", "publish", "manage_users", "export_data"];
 
 pub(super) const READ_BACK: &[(&str, &str)] = &[
     ("project_create", "project_inspect"),
@@ -355,20 +354,16 @@ fn refusals() -> Value {
 }
 
 pub(super) fn session_can(owner: &Owner) -> Value {
-    let holds = |scope: &str| owner.scopes.iter().any(|s| s == scope);
-    json!({
-        "read": holds("read"),
-        "write": holds("write"),
-        "publish": holds("publish"),
-        "manage_users": holds("manage_users"),
-        "export_data": holds("export_data"),
-        "projectBuild": holds("write") || holds("publish"),
-        "projectBuildCancel": holds("write") || holds("publish"),
-        "projectBuildRead": holds("read") || holds("write") || holds("publish"),
-        "projectBuildReview": holds("read") || holds("write") || holds("publish"),
-        "projectDependenciesEdit": holds("write"),
-        "createTokens": owner.session
-    })
+    let scopes = SCOPES.into_iter().map(|scope| (scope, owner.scopes.iter().any(|held| held == scope)));
+    let capabilities = [
+        ("projectBuild", "project_build"),
+        ("projectBuildCancel", "project_build_cancel"),
+        ("projectBuildRead", "project_build_read"),
+        ("projectBuildReview", "project_build_review"),
+        ("projectDependenciesEdit", "project_dependencies_edit"),
+        ("createTokens", "token_create"),
+    ].into_iter().map(|(key, tool)| (key, owner_tool(tool).is_some_and(|(access, _)| access.is_listed_for(owner))));
+    Value::Object(scopes.chain(capabilities).map(|(name, allowed)| (name.to_owned(), json!(allowed))).collect())
 }
 
 fn login_flag(scope: &str) -> Option<&'static str> {
@@ -436,8 +431,7 @@ mod tests {
         );
         assert_eq!(
             missing_permission("token_create", &publisher).unwrap(),
-            "token_create needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens."
-        );
+            "token_create needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens.");
         assert_eq!(
             missing_permission("actions_invoke", &publisher).unwrap(),
             "Call actions_invoke at /_konae/mcp under the app's URL. Keep any /p/<name> prefix. Use an app session if the app or tool requires one."
@@ -446,8 +440,7 @@ mod tests {
         assert_eq!(missing_permission("release_plan", &publisher), None);
         assert_eq!(
             missing_permission("app_user_enter", &owner(&["manage_users"])).as_deref(),
-            Some("app_user_enter needs the owner's browser session with manage_users. Open the app's Users view in the editor.")
-        );
+            Some("app_user_enter needs the owner's browser session with manage_users. Open the app's Users view in the editor."));
         let access = owner_tool("module_set").map(|(access, _)| access);
         assert_eq!(
             unlisted_tool_hint("module_set", access, Some("auth")).as_deref(),
@@ -459,8 +452,7 @@ mod tests {
         );
         assert_eq!(
             unlisted_tool_hint("module_set", access, Some("page")).as_deref(),
-            Some("Module page cannot be changed through module_set.")
-        );
+            Some("Module page cannot be changed through module_set."));
         assert_eq!(unlisted_tool_hint("module_set", access, Some("unknown")), None);
         assert_eq!(unlisted_tool_hint("module_set", access, None), None);
     }
@@ -472,10 +464,7 @@ mod tests {
         let mut session = owner(&SCOPES);
         session.session = true;
         let served: Vec<String> = admin_tools(&session)
-            .into_iter()
-            .chain(runtime_tools())
-            .map(|tool| tool["name"].as_str().unwrap().to_owned())
-            .collect();
+.into_iter().chain(runtime_tools()).map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
         let prefixes = ["platform_", "project_", "projects_", "database_", "release_", "signup_policy_", "sign_in_methods_", "secret_", "secrets_", "api_keys_", "usage_", "signals_", "calls_", "notices_", "contact_email_", "hostname_", "maintenance_", "app_user", "app_invitation", "transfer_", "token_", "tokens_", "auth_", "actions_", "files_", "mail_", "session_", "domain_", "path_"];
         for name in TOPICS {
             let text = topic(name).unwrap().to_string();
@@ -495,20 +484,10 @@ mod tests {
         let writes: Vec<String> = admin_tools(&session)
             .into_iter()
             .chain(runtime_tools())
-            .filter(|tool| tool["annotations"]["readOnlyHint"] == false)
-            .map(|tool| tool["name"].as_str().unwrap().to_owned())
-            .collect();
+.filter(|tool| tool["annotations"]["readOnlyHint"] == false).map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
         let served: Vec<String> = admin_tools(&session)
-            .into_iter()
-            .chain(runtime_tools())
-            .map(|tool| tool["name"].as_str().unwrap().to_owned())
-            .collect();
-        let mapped: Vec<&str> = READ_BACK
-            .iter()
-            .chain(READ_BACK_IN_ANSWER)
-            .chain(READ_BACK_GAPS)
-            .map(|(w, _)| *w)
-            .collect();
+.into_iter().chain(runtime_tools()).map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
+        let mapped: Vec<&str> = READ_BACK.iter().chain(READ_BACK_IN_ANSWER).chain(READ_BACK_GAPS).map(|(w, _)| *w).collect();
         for write in &writes {
             assert_eq!(mapped.iter().filter(|w| *w == write).count(), 1, "write tool {write} needs exactly one read-back, answer or gap");
         }
@@ -582,14 +561,10 @@ mod tests {
         let rows: Vec<Vec<String>> = section("## Pick the smallest piece")
             .lines()
             .filter(|line| line.starts_with("| ") && !line.starts_with("| Need") && !line.starts_with("| ---"))
-            .map(|line| line.trim_matches('|').split(" | ").map(|cell| cell.trim().replace('`', "")).collect())
-            .collect();
+.map(|line| line.trim_matches('|').split(" | ").map(|cell| cell.trim().replace('`', "")).collect()).collect();
         let choose: Vec<Vec<String>> = topic("pieces").unwrap()["choose"]
             .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| ["need", "use", "not"].iter().map(|key| row[*key].as_str().unwrap().to_owned()).collect())
-            .collect();
+.unwrap().iter().map(|row| ["need", "use", "not"].iter().map(|key| row[*key].as_str().unwrap().to_owned()).collect()).collect();
         assert_eq!(choose, rows);
         let divergences = section("## Named divergences").lines().filter(|line| line.starts_with("- ")).count();
         assert_eq!(topic("rules").unwrap()["divergences"].as_array().unwrap().len(), divergences);

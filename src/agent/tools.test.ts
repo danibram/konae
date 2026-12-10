@@ -36,14 +36,7 @@ describe("capsule tool set", () => {
   test("offers file edits, validation and candidate browser checks", () => {
     const { tools } = setup();
     expect(tools.map((candidate) => candidate.name)).toEqual([
-      "read",
-      "edit",
-      "edit_json",
-      "write",
-      "validate_capsule",
-      "preview_test",
-      "preview_errors",
-    ]);
+      "read", "edit", "edit_json", "write", "validate_capsule", "preview_test", "preview_errors"]);
     expect(tools.every((candidate) => candidate.label.length > 0)).toBe(true);
   });
 
@@ -53,9 +46,7 @@ describe("capsule tool set", () => {
 
     const failing = createCapsuleTools(createCapsuleWorkspace(starterProject.files), createCapsuleValidator(loadSql), {
       previewErrors: () => [
-        { kind: "error", message: "Cannot read properties of null (reading 'addEventListener')", stack: "at app.js:49", count: 3 },
-      ],
-    });
+        { kind: "error", message: "Cannot read properties of null (reading 'addEventListener')", stack: "at app.js:49", count: 3 }] });
     const reported = textOf(await call(failing, "preview_errors", {}));
     expect(reported).toContain("addEventListener");
     expect(reported).toContain("x3");
@@ -65,8 +56,7 @@ describe("capsule tool set", () => {
   test("both preview tools pass surviving binaries, text replacements and deletions", async () => {
     const base = {
       files: { ...starterProject.files, "gone.txt": "old", "keep.bin": "/g==", "replace.bin": "/w==" },
-      encodings: { "keep.bin": "base64" as const, "replace.bin": "base64" as const },
-    };
+      encodings: { "keep.bin": "base64" as const, "replace.bin": "base64" as const } };
     const workspace = createCapsuleWorkspace({ ...starterProject.files, "gone.txt": "old" }, { ...starterProject.files, "replace.bin": "/w==" });
     const signal = new AbortController().signal;
     const steps = [{ op: "text" as const, selector: "body", contains: "Hello" }];
@@ -76,8 +66,7 @@ describe("capsule tool set", () => {
       previewTest: async (files, test, receivedSignal, encodings) => {
         calls.push({ files, encodings, steps: test.steps, signal: receivedSignal });
         return { revision: "preview", scope: "isolated-candidate", actor: "alice", ok: true, steps: [], actions: [], errors: [], text: "", viewport: { width: 375, scrollWidth: 375 } };
-      },
-    });
+      } });
     await call(tools, "preview_test", { steps }, signal);
     await call(tools, "preview_errors", {}, signal);
     const files = { ...workspace.files, "keep.bin": "/g==" };
@@ -145,10 +134,8 @@ describe("edit", () => {
       .rejects.toThrow("matches 2 times");
     await expect(call(tools, "edit", { path: "styles.css", old_string: "color: pink;", new_string: "color: teal;" }))
       .rejects.toThrow("was not found");
-    await expect(call(tools, "edit", { path: "styles.css", old_string: "", new_string: "x" }))
-      .rejects.toThrow("cannot be empty");
-    await expect(call(tools, "edit", { path: "styles.css", old_string: "a {", new_string: "a {" }))
-      .rejects.toThrow("identical");
+    await expect(call(tools, "edit", { path: "styles.css", old_string: "", new_string: "x" })).rejects.toThrow("cannot be empty");
+    await expect(call(tools, "edit", { path: "styles.css", old_string: "a {", new_string: "a {" })).rejects.toThrow("identical");
     expect(workspace.changedFiles()).toEqual([]);
   });
 
@@ -162,8 +149,7 @@ describe("edit", () => {
     const { workspace, tools } = setup({ "styles.css": "a { color: red; }\nb { color: blue; }\n" });
     const [first, second] = await Promise.all([
       call(tools, "edit", { path: "styles.css", old_string: "red", new_string: "teal" }),
-      call(tools, "edit", { path: "styles.css", old_string: "blue", new_string: "navy" }),
-    ]);
+      call(tools, "edit", { path: "styles.css", old_string: "blue", new_string: "navy" })]);
 
     expect(workspace.files["styles.css"]).toBe("a { color: teal; }\nb { color: navy; }\n");
     expect(textOf(first)).toContain("Edited styles.css");
@@ -172,8 +158,7 @@ describe("edit", () => {
 
   test("counts overlapping matches, so a self-overlapping old_string is ambiguous", async () => {
     const { workspace, tools } = setup({ "styles.css": "/* ---- */\n" });
-    await expect(call(tools, "edit", { path: "styles.css", old_string: "--", new_string: "-" }))
-      .rejects.toThrow("matches 3 times");
+    await expect(call(tools, "edit", { path: "styles.css", old_string: "--", new_string: "-" })).rejects.toThrow("matches 3 times");
     expect(workspace.changedFiles()).toEqual([]);
   });
 
@@ -201,17 +186,14 @@ describe("edit", () => {
     const tools = createCapsuleTools(createCapsuleWorkspace(partial as CapsuleFiles), createCapsuleValidator(loadSql));
 
     await expect(call(tools, "read", { path: "/workspace/actions.json" })).rejects.toThrow("No such file");
-    await expect(call(tools, "edit", { path: "actions.json", old_string: "x", new_string: "y" }))
-      .rejects.toThrow("No such file");
+    await expect(call(tools, "edit", { path: "actions.json", old_string: "x", new_string: "y" })).rejects.toThrow("No such file");
   });
 
   test("asks for validation after touching schema.sql", async () => {
     const { tools } = setup();
     const result = await call(tools, "edit", {
       path: "/workspace/schema.sql",
-      old_string: "done INTEGER NOT NULL DEFAULT 0,",
-      new_string: "done INTEGER NOT NULL DEFAULT 0,\n  due_at INTEGER,",
-    });
+      old_string: "done INTEGER NOT NULL DEFAULT 0,", new_string: "done INTEGER NOT NULL DEFAULT 0,\n  due_at INTEGER," });
     expect(textOf(result)).toContain("Call validate_capsule now.");
   });
 });
@@ -247,14 +229,11 @@ describe("validate_capsule", () => {
       const files = {
         ...starterProject.files,
         "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
-        "functions/main.ts": "export const handle = () => new Response('ok');",
-      };
+        "functions/main.ts": "export const handle = () => new Response('ok');" };
       const workspace = createCapsuleWorkspace(files);
       const tools = createCapsuleTools(workspace, createCapsuleValidator(loadSql), {
         releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true } } }),
-        functionPreparation: async () => {
-          throw { refusal: { code: fixture.code, message: fixture.error, hint: fixture.hint } };
-        },
+        functionPreparation: async () => { throw { refusal: { code: fixture.code, message: fixture.error, hint: fixture.hint } }; },
       });
       const result = await call(tools, "validate_capsule", {});
       expect(result.details).toMatchObject({ ok: false, errors: [{ code: fixture.code, message: fixture.error, hint: fixture.hint }] });
@@ -267,8 +246,7 @@ describe("validate_capsule", () => {
     const files = {
       ...starterProject.files,
       "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
-      "functions/main.ts": "export const handle = () => new Response('ok');",
-    };
+      "functions/main.ts": "export const handle = () => new Response('ok');" };
     const workspace = createCapsuleWorkspace(files);
     const tools = createCapsuleTools(workspace, createCapsuleValidator(loadSql), {
       releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true } } }),
@@ -278,8 +256,7 @@ describe("validate_capsule", () => {
     expect(result.details).toMatchObject({ ok: false, errors: [{
       code: "function.wasm-init-pending",
       message: "A function must finish its top-level initialization before it can run.",
-      hint: { fix: "capsule", remedy: "Make top-level initialization finish before the function handles requests." },
-    }] });
+      hint: { fix: "capsule", remedy: "Make top-level initialization finish before the function handles requests." } }] });
     expect(textOf(result)).toContain("Make top-level initialization finish before the function handles requests.");
   });
 
@@ -287,57 +264,44 @@ describe("validate_capsule", () => {
     const files = {
       ...starterProject.files,
       "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
-      "functions/main.ts": "export const handle = () => new Response('ok');",
-    };
+      "functions/main.ts": "export const handle = () => new Response('ok');" };
     const workspace = createCapsuleWorkspace(files);
     const localRefusal = refusal("function.wasm-init", "Function initialization failed.");
     const tools = createCapsuleTools(workspace, createCapsuleValidator(loadSql), {
       releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true } } }),
-      functionPreparation: async () => { throw localRefusal; },
-    });
+      functionPreparation: async () => { throw localRefusal; } });
     const result = await call(tools, "validate_capsule", {});
     expect(result.details).toMatchObject({ ok: false, errors: [{
-      code: localRefusal.code,
-      message: localRefusal.message,
-      hint: localRefusal.hint,
-    }] });
+      code: localRefusal.code, message: localRefusal.message, hint: localRefusal.hint }] });
   });
 
   test("shows a preparation refusal when the Kernel supplies no usable hint", async () => {
     const files = {
       ...starterProject.files,
       "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
-      "functions/main.ts": "export const handle = () => new Response('ok');",
-    };
+      "functions/main.ts": "export const handle = () => new Response('ok');" };
     for (const code of ["function.wasm-init", "function.future-check"]) {
       const message = "A function failed during top-level initialization.";
       const tools = createCapsuleTools(createCapsuleWorkspace(files), createCapsuleValidator(loadSql), {
         releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true } } }),
-        functionPreparation: async () => { throw { refusal: { code, message, hint: { fix: 123 } } }; },
-      });
+        functionPreparation: async () => { throw { refusal: { code, message, hint: { fix: 123 } } }; } });
       const result = await call(tools, "validate_capsule", {});
       expect(result.details).toMatchObject({ ok: false, errors: [{ code, message }] });
       expect(result.details).not.toHaveProperty("functionPreparation");
       expect(textOf(result)).toContain(message);
       if (code === "function.wasm-init") {
         expect(result.details).toMatchObject({ errors: [{ hint: { fix: "capsule" } }] });
-      } else {
-        expect(result.details).not.toMatchObject({ errors: [{ hint: expect.anything() }] });
-      }
-    }
-  });
+      } else { expect(result.details).not.toMatchObject({ errors: [{ hint: expect.anything() }] }); } } });
 
   test("keeps a disconnected function preparation pending", async () => {
     const files = {
       ...starterProject.files,
       "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
-      "functions/main.ts": "export const handle = () => new Response('ok');",
-    };
+      "functions/main.ts": "export const handle = () => new Response('ok');" };
     const workspace = createCapsuleWorkspace(files);
     const tools = createCapsuleTools(workspace, createCapsuleValidator(loadSql), {
       releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true } } }),
-      functionPreparation: async () => { throw new Error("connection lost"); },
-    });
+      functionPreparation: async () => { throw new Error("connection lost"); } });
     const result = await call(tools, "validate_capsule", {});
     expect(result.details).toMatchObject({ ok: true, functionPreparation: { status: "pending" } });
     expect(textOf(result)).toContain("preparation is pending");
@@ -385,18 +349,14 @@ describe("validate_capsule", () => {
       expect(textOf(reference)).toContain(marker);
     }
     const written = await call(tools, "write", {
-      path: "/workspace/file-intake.json",
-      content: JSON.stringify({ version: 1, sources: [{ id: "device", version: 1 }], consumers: [] }),
-    });
+      path: "/workspace/file-intake.json", content: JSON.stringify({ version: 1, sources: [{ id: "device", version: 1 }], consumers: [] }) });
     expect(textOf(written)).toContain("Call validate_capsule now.");
   });
 
   test("reads and writes ftp.json through the editor tools and prompts for validation", async () => {
     const { tools } = setup({});
     const written = await call(tools, "write", {
-      path: "/workspace/ftp.json",
-      content: JSON.stringify({ version: 1, destinations: { meters: { kind: "device", folder: "readings" } } }),
-    });
+      path: "/workspace/ftp.json", content: JSON.stringify({ version: 1, destinations: { meters: { kind: "device", folder: "readings" } } }) });
     expect(textOf(written)).toContain("Call validate_capsule now.");
     const read = await call(tools, "read", { path: "/workspace/ftp.json" });
     expect(JSON.parse(textOf(read))).toEqual({ version: 1, destinations: { meters: { kind: "device", folder: "readings" } } });
@@ -406,14 +366,12 @@ describe("validate_capsule", () => {
   test("creates, edits, reads back and validates a cron through the editor tools", async () => {
     const workspace = createCapsuleWorkspace({ "index.html": "<main>Cron</main>" });
     const tools = createCapsuleTools(workspace, createCapsuleValidator(loadSql), {
-      releaseFacts: async () => ({ modules: { functions: { on: false }, actions: { on: false } } }),
-    });
+      releaseFacts: async () => ({ modules: { functions: { on: false }, actions: { on: false } } }) });
     const reference = await call(tools, "read", { path: "/reference/sdk/functions.md" });
     expect(textOf(reference)).toContain("Declared with \"crons\" in crons.json");
     await call(tools, "write", { path: "/workspace/functions/cleanup.js", content: "export function handle() { return new Response(null, { status: 204 }); }" });
     await call(tools, "write", { path: "/workspace/functions.json", content: JSON.stringify({
-      version: 1, functions: { cleanup: { entry: "functions/cleanup.js", access: "scheduled", actions: ["sessions.expire"] } },
-    }) });
+      version: 1, functions: { cleanup: { entry: "functions/cleanup.js", access: "scheduled", actions: ["sessions.expire"] } } }) });
     await call(tools, "write", { path: "/workspace/schema.sql", content: "CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY);" });
     await call(tools, "write", { path: "/workspace/actions.json", content: JSON.stringify({
       version: 1, actions: { "sessions.expire": { kind: "mutation", access: "scheduled", statement: "DELETE FROM sessions", bindings: [] } },
@@ -428,8 +386,7 @@ describe("validate_capsule", () => {
 
     const cron = "0 8 * * 1-5";
     const edited = await call(tools, "edit_json", { path, changes: [
-      { op: "replace", pointer: "/crons/cleanup/cron", expected: draft.crons.cleanup.cron, value: cron },
-    ] });
+      { op: "replace", pointer: "/crons/cleanup/cron", expected: draft.crons.cleanup.cron, value: cron }] });
     expect(textOf(edited)).toContain("Call validate_capsule now.");
     const read = await call(tools, "read", { path });
     expect(JSON.parse(textOf(read))).toEqual({ version: 1, crons: { cleanup: { cron, function: "cleanup" } } });
@@ -442,12 +399,8 @@ describe("formatValidation", () => {
   test("renders stage, message and detail for repair", () => {
     const text = formatValidation({
       ok: false,
-      checked: [],
-      errors: [{ stage: "schema", message: "schema.sql does not run on an empty database.", detail: 'near ",": syntax error' }],
-    });
-    expect(text).toBe(
-      "Validation failed with 1 problem:\n- [schema] schema.sql does not run on an empty database.\n  near \",\": syntax error",
-    );
+      checked: [], errors: [{ stage: "schema", message: "schema.sql does not run on an empty database.", detail: 'near ",": syntax error' }] });
+    expect(text).toBe("Validation failed with 1 problem:\n- [schema] schema.sql does not run on an empty database.\n  near \",\": syntax error");
   });
 
   test("a refused Capsule names its code and remedy, so the model can name the rule", () => {
@@ -458,16 +411,13 @@ describe("formatValidation", () => {
         stage: "actions", message: "actions.json is not a valid server action program.",
         detail: "Action notes.list reads rows and has no LIMIT. Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.",
         code: "query.limit-missing", hint: { fix: "capsule", remedy: "Add a LIMIT to the outer SELECT. A total with no GROUP BY needs none." },
-      }],
-    });
+      }] });
     expect(text).toEndWith("\n  Code query.limit-missing: Add a LIMIT to the outer SELECT. A total with no GROUP BY needs none.");
   });
 
   test("a pass says which stages did not run, so the model cannot assume them", () => {
-    expect(formatValidation({ ok: true, errors: [], checked: ["schema", "actions", "preview-rows"] }))
-      .not.toContain("did not run");
-    expect(formatValidation({ ok: true, errors: [], checked: ["schema", "actions"] }))
-      .toContain("The preview-rows stage did not run");
+    expect(formatValidation({ ok: true, errors: [], checked: ["schema", "actions", "preview-rows"] })).not.toContain("did not run");
+    expect(formatValidation({ ok: true, errors: [], checked: ["schema", "actions"] })).toContain("The preview-rows stage did not run");
   });
 });
 

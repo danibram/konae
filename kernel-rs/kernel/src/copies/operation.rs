@@ -31,9 +31,7 @@ impl Pending {
     }
 
     pub async fn through_catalogue<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-        CATALOGUE_WRITES
-            .scope(Default::default(), async {
-                let result = work.await?;
+        CATALOGUE_WRITES.scope(Default::default(), async { let result = work.await?;
                 for record in CATALOGUE_WRITES.with(|records| records.take()) {
                     let path = record.path.clone();
                     if let Err(error) = record.remove() {
@@ -65,9 +63,7 @@ impl Pending {
         };
         let mut file = fs::File::create_new(&temp)?;
         file.write_all(&serde_json::to_vec(&record)?)?;
-        file.sync_all()?;
-        fs::rename(temp, &path)?;
-        fs::File::open(directory)?.sync_all()?;
+        crate::temporary::commit_synced_file(file, &temp, &path)?;
         Ok(Self { path, local_import: local_import.is_some() })
     }
 
@@ -79,10 +75,7 @@ impl Pending {
             .try_with(|records| records.borrow_mut().push(Pending {
                 path: self.path.clone(),
                 local_import: false,
-            }))
-            .is_ok()
-        {
-            return Ok(());
+            })).is_ok() { return Ok(());
         }
         self.remove()
     }
@@ -184,7 +177,6 @@ pub(crate) async fn confirm_action<T>(
     pending.finish()?;
     Ok(outcome)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,14 +192,12 @@ mod tests {
             let pending = Pending::begin(&root, "app", PUBLISHING_APP)?;
             pending.finish()?;
             assert!(check(&root).is_err());
-            Ok(())
-        }).await.unwrap();
+            Ok(()) }).await.unwrap();
         check(&root).unwrap();
 
         let failed = Pending::through_catalogue::<()>(async {
             Pending::begin(&root, "app", PUBLISHING_APP)?.finish()?;
-            anyhow::bail!("Catalogue write failed.")
-        }).await.unwrap_err();
+            anyhow::bail!("Catalogue write failed.") }).await.unwrap_err();
         assert_eq!(failed.to_string(), "Catalogue write failed.");
         assert!(check(&root).unwrap_err().to_string().contains("Unfinished operation for app"));
         retire_recovered_publications(&root).unwrap();

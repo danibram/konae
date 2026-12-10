@@ -1,3 +1,4 @@
+import { ignoreMissingFile } from "./optional-file";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type ts from "typescript";
@@ -22,9 +23,7 @@ export async function requirePortableTypeConfig(root: string, source: SourceFile
     const functions = source.files["functions.json"];
     if (functions === undefined || !Object.keys(parseFunctions(functions).functions).length) return;
   }
-  const contents = await readFile(path.join(root, "tsconfig.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  const contents = await readFile(path.join(root, "tsconfig.json"), "utf8").catch(ignoreMissingFile);
   if (contents === undefined) return;
   const { default: compiler } = await import("typescript");
   const { config, error } = compiler.parseConfigFileTextToJson("tsconfig.json", contents);
@@ -86,9 +85,7 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
   const host: ts.ParseConfigHost = {
     useCaseSensitiveFileNames: true,
     fileExists: file => files.has(path.posix.normalize(file)),
-    readFile: file => files.get(path.posix.normalize(file)),
-    readDirectory: () => [],
-  };
+    readFile: file => files.get(path.posix.normalize(file)), readDirectory: () => [] };
   for (const file of projects) {
     const configPath = path.posix.join(app, file);
     const { options, errors } = compiler.parseJsonConfigFileContent(configs.get(file), host, path.posix.dirname(configPath), {}, configPath);

@@ -48,8 +48,7 @@ describe("statements both doors refuse with one sentence", () => {
     ["a LIMIT only inside a subquery", { "notes.list": action("SELECT id FROM (SELECT id FROM notes LIMIT 5)") }],
     ["a named parameter called :limit", { "notes.list": action("SELECT id, body FROM notes WHERE :limit IS NOT NULL", { bindings: [{ source: "input", key: "limit", type: "number" }] }) }],
     ["UNION after a LIMIT", { "notes.list": action("SELECT id FROM notes UNION SELECT id FROM notes LIMIT 5 ") }],
-    ["a window function with no LIMIT", { "notes.list": action("SELECT row_number() OVER () FROM notes") }],
-  ];
+    ["a window function with no LIMIT", { "notes.list": action("SELECT row_number() OVER () FROM notes") }]];
   for (const [name, actions] of cases) {
     test(name, async () => {
       const kernel = await publish(actions);
@@ -71,8 +70,7 @@ describe("what a published statement can reach at run time", () => {
     const app = await publish({
       "meta.tables": action("SELECT name FROM sqlite_master ORDER BY name LIMIT 50"),
       "meta.files": action("SELECT file FROM pragma_database_list LIMIT 5"),
-      "meta.extension": action("SELECT load_extension('/tmp/x') AS loaded"),
-    });
+      "meta.extension": action("SELECT load_extension('/tmp/x') AS loaded") });
     if (typeof app === "string") throw Error(app);
     const tables = JSON.stringify((await invoke(app.hostname, "meta.tables")).body);
     expect(tables).toContain("notes");
@@ -85,8 +83,7 @@ describe("what a published statement can reach at run time", () => {
     const app = await publish({
       "big.blob": action("SELECT length(zeroblob(3000000)) AS n"),
       "big.text": action("SELECT length(hex(zeroblob(1500000))) AS n"),
-      "big.like": action("SELECT 'a' LIKE printf('%.*c', ?1, '%') AS hit", { bindings: [{ source: "input", key: "n", type: "number" }] }),
-    });
+      "big.like": action("SELECT 'a' LIKE printf('%.*c', ?1, '%') AS hit", { bindings: [{ source: "input", key: "n", type: "number" }] }) });
     if (typeof app === "string") throw Error(app);
     for (const name of ["big.blob", "big.text"]) expect(answerText((await invoke(app.hostname, name)).body)).toContain("too big");
     expect(answerText((await invoke(app.hostname, "big.like", { n: 500 })).body)).toContain("hit");
@@ -152,8 +149,7 @@ describe("schema.sql and imported databases", () => {
     const releaseFile = `${lab.root}/trigger-release.json`;
     await Bun.write(releaseFile, JSON.stringify({
       project: { id, name: id, slug: id.replaceAll("_", "-"), manifest: { version: 1, visibility: "public" }, files: { "schema.sql": SCHEMA, "actions.json": JSON.stringify({ version: 1, actions: { "notes.list": action("SELECT id FROM notes LIMIT 5") } }) } },
-      visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>SQL</main>" } },
-    }));
+      visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>SQL</main>" } } }));
     const manifest = {
       format: "konae-package", version: 1, packageId: crypto.randomUUID(), createdAt: Date.now(), deploymentId: "elsewhere", projectId: "elsewhere",
       visibility: "public", publishedRevision: 1, contents: [{ name: "database", size: bytes.length, sha256: await checksum(bytes) }], excluded: [],

@@ -55,8 +55,7 @@ function classifyStatement(tokens: SqlToken[]): { read: boolean; danger: string 
 
 const reportingPragmas = new Set([
   "table_info", "table_xinfo", "table_list", "index_info", "index_xinfo", "index_list",
-  "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check",
-]);
+  "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check"]);
 
 function pragmaReads(tokens: SqlToken[]): boolean {
   const outer = tokens[0].depth;

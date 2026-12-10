@@ -22,7 +22,7 @@ The home's hero is a drawing of the editor that builds an example app when it sc
 | `pages/politica-de-privacidad.html`, `pages/terminos-y-condiciones.html`, `legal.css` | The legal pages, in Spanish, and their rules. Raise `?v=` on `legal.css` when it changes. |
 | `pages/es/index.html` | The Spanish home at `/es/`. `bun run home:site` writes it from `index.html` and `i18n.js`. |
 | `home.js`, `home.css`, `i18n.js` | The home's script, rules and Spanish text. Raise `?v=` in `index.html` when `home.css` or `home.js` changes, because a proxy may let browsers keep CSS and JavaScript for hours. |
-| `query-bound.ts`, `sql-tokens.ts` | Copies of `src/lib/query-bound.ts` and `src/lib/sql-tokens.ts`, so the row-limit box runs the editor's own check. `bun run ui:render` writes them. |
+| `sql-demo.generated.mjs` | The row-limit box uses the editor SQL checker, bundled by `bun run ui:render`. Run `bash scripts/render-sql-checks.sh` from the repository root after changing the Rust check. |
 | `styles.css` | The design system, written by `bun run ui:render`. The home and the docs share it. |
 | `docs.template` | The shell of every docs page: header, navigation, search box and rendered article. Its `?v=` is a hash `bun run docs:site` derives from the shared files. |
 | `render.js`, `slug.js` | Render a page body with the pinned `marked`, and give headings the ids GitHub gives them. The generator and the browser share them. |

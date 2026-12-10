@@ -1,7 +1,7 @@
 
 use axum::{http::Method, middleware::Next};
 
-use crate::*;
+use crate::{*, own_page::escape};
 
 pub const MARKER_FILE: &str = "maintenance.json";
 
@@ -80,11 +80,7 @@ pub async fn set_for_app(state: &AppState, id: &str, on: bool) -> Result<Value> 
     let _switch = crate::app_data::lock_release_switch(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let path = marker_path(&state.data_root, id);
-    let previous = match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let previous = crate::optional_file(std::fs::read(&path))?;
     let answer = set(&state.data_root, id, on)?;
     if let Err(error) = state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await {
         state.app_recovery.mark_unavailable(id);
@@ -109,9 +105,7 @@ pub fn pause_for_test(data_root: &Path, id: &str, paused: bool) {
 }
 
 pub fn pause(data_root: &Path, id: &str) -> Option<String> {
-    if let Some(message) = crate::recovery::hold(data_root) {
-        return Some(message);
-    }
+    if let Some(message) = crate::recovery::hold(data_root) { return Some(message); }
     marker(data_root, id)
         .map(|marker| marker.message().to_owned())
         .or_else(|| crate::import::local_import_in_progress(data_root, id).then(|| MESSAGE.to_owned()))
@@ -122,10 +116,6 @@ pub fn holds_mail(data_root: &Path, scope: &str) -> bool {
         || scope.strip_prefix("deployment:").is_some_and(|id| {
             marker(data_root, id).is_some() || crate::import::local_import_in_progress(data_root, id)
         })
-}
-
-fn escape(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 fn maintenance_page(name: &str, message: &str) -> Response {
@@ -148,7 +138,7 @@ fn maintenance_page(name: &str, message: &str) -> Response {
 
 pub(crate) fn refusal(message: &str) -> Response {
     let mut response = (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": message, "maintenance": true}))).into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response = crate::security::no_store(response);
     response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("300"));
     response
 }
@@ -159,9 +149,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
         return next.run(request).await;
     }
     let Some(deployment) = deployment_for(&state, request.headers()).await else {
-        if let Some(message) = crate::recovery::hold(&state.data_root) {
-            return refusal(&message);
-        }
+        if let Some(message) = crate::recovery::hold(&state.data_root) { return refusal(&message); }
         return next.run(request).await;
     };
     let Some(message) = pause(&state.data_root, &deployment.id) else {
@@ -169,16 +157,13 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     };
     let wants_page = request
         .headers()
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/html"));
+.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
     if matches!(*request.method(), Method::GET | Method::HEAD) && (!path.starts_with("/_konae/") || wants_page) {
         maintenance_page(&deployment.project_name, &message)
     } else {
         refusal(&message)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

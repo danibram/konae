@@ -7,21 +7,15 @@ use konae_backup::{
 };
 
 use super::AppRecovery;
-use crate::file_store::{S3Settings, Vars};
+use crate::file_store::{S3Settings, Vars, parse_flag};
+use crate::temporary::TemporaryDirectory;
 
 pub const INSTALLATION_ID: &str = "installation";
 const MARKER: &str = ".s3-storage-enrollment";
 pub(crate) const CONVERSION: &str = ".s3-storage-conversion";
-const SETTINGS: &[&str] = &[
-    "KONAE_STORAGE_SECRET",
-    "KONAE_STORAGE_BOOTSTRAP",
-    "KONAE_STORAGE_S3_BUCKET",
-    "KONAE_STORAGE_S3_ENDPOINT",
-    "KONAE_STORAGE_S3_REGION",
-    "KONAE_STORAGE_S3_ACCESS_KEY",
-    "KONAE_STORAGE_S3_SECRET_KEY",
-    "KONAE_STORAGE_S3_PATH_STYLE",
-];
+const SECRET: &str = "KONAE_STORAGE_SECRET";
+const BOOTSTRAP: &str = "KONAE_STORAGE_BOOTSTRAP";
+const S3_PREFIX: &str = "KONAE_STORAGE_S3";
 
 #[derive(Clone)]
 pub struct StorageConfig {
@@ -43,42 +37,25 @@ impl StorageConfig {
     }
 
     fn parse(get: Vars<'_>) -> Result<Option<Self>> {
-        if !SETTINGS.iter().any(|name| get(name).is_some()) {
+        if ![SECRET, BOOTSTRAP].iter().any(|name| get(name).is_some()) && !S3Settings::configured(get, S3_PREFIX) {
             return Ok(None);
         }
         ensure!(
             !super::config::has_legacy_settings(get),
             "KONAE_STORAGE settings cannot be combined with KONAE_DURABILITY settings. Convert the legacy app explicitly before enabling installation storage."
         );
-        let required = |name| {
-            get(name)
-                .filter(|v| !v.trim().is_empty())
-                .with_context(|| format!("{name} is required for installation storage."))
-        };
-        let secret = required("KONAE_STORAGE_SECRET")?;
-        ensure!(
-            secret.len() >= 32,
-            "KONAE_STORAGE_SECRET must be at least 32 bytes."
-        );
+        let secret = get(SECRET).filter(|value| !value.trim().is_empty())
+            .context("KONAE_STORAGE_SECRET is required for installation storage.")?;
+        ensure!(secret.len() >= 32, "KONAE_STORAGE_SECRET must be at least 32 bytes.");
         Ok(Some(Self {
-            bootstrap: super::config::flag(get, "KONAE_STORAGE_BOOTSTRAP", false)?,
-            s3: S3Settings {
-                bucket: required("KONAE_STORAGE_S3_BUCKET")?,
-                endpoint: required("KONAE_STORAGE_S3_ENDPOINT")?,
-                region: get("KONAE_STORAGE_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
-                access_key: required("KONAE_STORAGE_S3_ACCESS_KEY")?,
-                secret_key: required("KONAE_STORAGE_S3_SECRET_KEY")?,
-                path_style: super::config::flag(get, "KONAE_STORAGE_S3_PATH_STYLE", true)?,
-            },
+            bootstrap: parse_flag(get, BOOTSTRAP, false)?,
+            s3: S3Settings::durability(get, S3_PREFIX, "installation storage")?,
             key: Arc::new(CopyKey::derive(&secret)),
         }))
     }
 
     pub(crate) fn app_config(&self, app_id: String) -> Result<super::config::Config> {
-        ensure!(
-            valid_app_identity(&app_id),
-            "Invalid app ID for installation storage."
-        );
+        ensure!(valid_app_identity(&app_id), "Invalid app ID for installation storage.");
         Ok(super::config::Config {
             app_id,
             bootstrap: self.bootstrap,
@@ -88,14 +65,17 @@ impl StorageConfig {
     }
 
     pub fn repository(&self, identity: &str) -> Result<Repository> {
-        Repository::new(
-            crate::file_store::s3_client(&self.s3),
-            self.s3.bucket.clone(),
-            identity,
-            self.key.clone(),
-            Duration::from_secs(15),
-        )
+        open_repository(&self.s3, &self.key, identity)
     }
+}
+
+pub(super) fn open_repository(
+    s3: &S3Settings, key: &Arc<CopyKey>, identity: &str,
+) -> Result<Repository> {
+    Repository::new(
+        crate::file_store::s3_client(s3), s3.bucket.clone(), identity,
+        key.clone(), Duration::from_secs(15),
+    )
 }
 
 pub fn validate_admission(root: &Path, config: Option<&StorageConfig>) -> Result<()> {
@@ -106,29 +86,20 @@ pub fn validate_admission(root: &Path, config: Option<&StorageConfig>) -> Result
         );
         if root.join(MARKER).exists() {
             let expected = enrollment(config);
-            let mut actual: serde_json::Value =
-                serde_json::from_slice(&fs::read(root.join(MARKER))?)?;
+            let mut actual: serde_json::Value = serde_json::from_slice(&fs::read(root.join(MARKER))?)?;
             let pending = actual
                 .as_object_mut()
                 .context("Invalid storage enrollment.")?
-                .remove("pending")
-                .map(|value| value.as_bool().context("Invalid enrollment phase."))
-                .transpose()?
-                .unwrap_or(false);
-            ensure!(
-                actual == expected,
-                "Installation storage configuration does not match its enrollment."
-            );
+.remove("pending").map(|value| value.as_bool().context("Invalid enrollment phase.")).transpose()?.unwrap_or(false);
+            ensure!(actual == expected, "Installation storage configuration does not match its enrollment.");
             ensure!(
                 !config.bootstrap || pending,
-                "Unset KONAE_STORAGE_BOOTSTRAP after enrollment and recover the S3 head."
-            );
+                "Unset KONAE_STORAGE_BOOTSTRAP after enrollment and recover the S3 head.");
         }
     } else {
         ensure!(
             !root.join(MARKER).exists() && !root.join(CONVERSION).exists(),
-            "This installation requires its KONAE_STORAGE configuration before opening local databases."
-        );
+            "This installation requires its KONAE_STORAGE configuration before opening local databases.");
     }
     Ok(())
 }
@@ -210,9 +181,7 @@ fn write_marker(root: &Path, name: &str, value: &serde_json::Value) -> Result<()
     let temporary = root.join(format!(".s3-enrollment-{}", uuid::Uuid::new_v4()));
     let mut file = fs::File::create_new(&temporary)?;
     file.write_all(&serde_json::to_vec(&value)?)?;
-    file.sync_all()?;
-    fs::rename(&temporary, root.join(name))?;
-    fs::File::open(root)?.sync_all()?;
+    crate::temporary::commit_synced_file(file, &temporary, &root.join(name))?;
     Ok(())
 }
 
@@ -237,20 +206,17 @@ async fn start_configured_installation(
 ) -> Result<()> {
     fs::create_dir_all(root)?;
     let repository = config.repository(INSTALLATION_ID)?;
-    let staging = root.join(format!(".s3-installation-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&staging)?;
-    let _cleanup = Staging(staging.clone());
+    let temporary = TemporaryDirectory::create(root, ".s3-installation-")?;
+    let staging = &temporary.0;
     let destination = root.join("konae.sqlite");
     let restored = staging.join("restored.sqlite");
     let mut recovery = if config.bootstrap {
-        seed_with_pending_enrollment(root, config, &repository, &staging, &destination, &restored)
-            .await?
-    } else {
-        repository.begin_recovery(&restored, claim).await?
-    };
+        seed_with_pending_enrollment(root, config, &repository, staging, &destination, &restored)
+.await? } else { repository.begin_recovery(&restored, claim).await? };
     recovery.verify_lease().await?;
     enroll(root, &config)?;
-    quarantine_previous_installation(root)?;
+    quarantine_database(root, ".s3-installation-quarantine", &destination)?;
+    fs::File::open(root)?.sync_all()?;
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(INSTALLATION_ID.into(), destination, repository, database)?;
@@ -265,10 +231,7 @@ async fn seed_with_pending_enrollment(
     destination: &Path,
     restored: &Path,
 ) -> Result<Recovery> {
-    ensure!(
-        destination.is_file(),
-        "Migrate or initialize konae.sqlite before storage bootstrap."
-    );
+    ensure!(destination.is_file(), "Migrate or initialize konae.sqlite before storage bootstrap.");
     let seed = staging.join("seed.sqlite");
     SqliteSnapshot::pin(destination)?.materialize(&seed, || Ok(()))?;
     write_enrollment(root, config, true)?;
@@ -276,59 +239,40 @@ async fn seed_with_pending_enrollment(
         .context("Bootstrap did not finish. Retry bootstrap only if no head was created; otherwise unset KONAE_STORAGE_BOOTSTRAP and recover.")
 }
 
-fn quarantine_previous_installation(root: &Path) -> Result<()> {
-    let quarantine = root
-        .join(".s3-installation-quarantine")
-        .join(uuid::Uuid::new_v4().to_string());
+pub(super) fn quarantine_database(root: &Path, folder: &str, database: &Path) -> Result<()> {
+    let quarantine = root.join(folder).join(uuid::Uuid::new_v4().to_string());
     fs::create_dir_all(&quarantine)?;
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let name = format!("konae.sqlite{suffix}");
-        let previous = root.join(&name);
+    ensure!(database.file_name().is_some(), "Auxiliary path has no filename.");
+    for previous in konae_backup::sqlite_files::paths(database) {
         if previous.try_exists()? {
-            fs::rename(previous, quarantine.join(name))?;
+            let name = previous.file_name().context("Auxiliary path has no filename.")?;
+            fs::rename(&previous, quarantine.join(name))?;
         }
     }
-    fs::File::open(root)?.sync_all()?;
     Ok(())
 }
 
 pub fn begin_app_enrollment(root: &Path, app_id: &str) -> Result<()> {
-    ensure!(
-        valid_app_identity(app_id),
-        "Invalid storage app ID."
-    );
+    ensure!(valid_app_identity(app_id), "Invalid storage app ID.");
     let connection = super::open_read_write(&root.join("konae.sqlite"))?;
     connection.execute_batch("CREATE TABLE IF NOT EXISTS installation_storage_pending_apps (app_id TEXT PRIMARY KEY NOT NULL)")?;
-    connection.execute(
-        "INSERT OR IGNORE INTO installation_storage_pending_apps(app_id) VALUES (?1)",
-        [app_id],
-    )?;
+    connection.execute("INSERT OR IGNORE INTO installation_storage_pending_apps(app_id) VALUES (?1)", [app_id])?;
     connection.verify_read()
 }
 
 pub fn pending_app_enrollments(root: &Path) -> Result<Vec<String>> {
     let connection = super::open_read_only(&crate::installation::database::path(root))?;
     let apps = list_catalog(&connection, AppCatalog::Pending)?;
-    connection.verify_read()?;
-    Ok(apps)
+    connection.verified_read(apps)
 }
 
 pub fn register_app(root: &Path, app_id: &str) -> Result<()> {
-    ensure!(
-        valid_app_identity(app_id),
-        "Invalid storage app ID."
-    );
+    ensure!(valid_app_identity(app_id), "Invalid storage app ID.");
     let mut connection = super::open_read_write(&root.join("konae.sqlite"))?;
     let transaction = connection.transaction()?;
     transaction.execute_batch("CREATE TABLE IF NOT EXISTS installation_storage_apps (app_id TEXT PRIMARY KEY NOT NULL); CREATE TABLE IF NOT EXISTS installation_storage_pending_apps (app_id TEXT PRIMARY KEY NOT NULL);")?;
-    transaction.execute(
-        "INSERT OR IGNORE INTO installation_storage_apps(app_id) VALUES (?1)",
-        [app_id],
-    )?;
-    transaction.execute(
-        "DELETE FROM installation_storage_pending_apps WHERE app_id=?1",
-        [app_id],
-    )?;
+    transaction.execute("INSERT OR IGNORE INTO installation_storage_apps(app_id) VALUES (?1)", [app_id])?;
+    transaction.execute("DELETE FROM installation_storage_pending_apps WHERE app_id=?1", [app_id])?;
     transaction.commit()?;
     connection.verify_read()
 }
@@ -361,13 +305,7 @@ impl AppCatalog {
 }
 
 pub(crate) fn delete_app(db: &rusqlite::Connection, app: &str) -> Result<()> {
-    for catalog in [AppCatalog::Confirmed, AppCatalog::Pending] {
-        let table = catalog.table();
-        if crate::table_exists(db, table)? {
-            db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
-        }
-    }
-    Ok(())
+    crate::app_data::clear_existing_app_rows(db, &[AppCatalog::Confirmed.table(), AppCatalog::Pending.table()], app)
 }
 
 fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Result<Vec<String>> {
@@ -377,30 +315,16 @@ fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Resul
         [table],
         |row| row.get(0),
     )?;
-    let apps = if exists {
-        connection
-            .prepare(&format!("SELECT app_id FROM {table} ORDER BY app_id"))?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?
-    } else {
-        Vec::new()
-    };
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let sql = format!("SELECT app_id FROM {table} ORDER BY app_id");
+    let apps = crate::query_rows(connection, &sql, [], |row| row.get::<_, String>(0))?;
     for id in &apps {
-        ensure!(
-            crate::runtime::valid_app_id(id),
-            "Invalid app ID in installation storage catalog."
-        );
+        ensure!(crate::runtime::valid_app_id(id), "Invalid app ID in installation storage catalog.");
     }
     Ok(apps)
 }
-
-struct Staging(std::path::PathBuf);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,27 +346,11 @@ mod tests {
     #[test]
     fn configuration_requires_explicit_storage_and_refuses_legacy_mixture() -> Result<()> {
         assert!(StorageConfig::parse(&|_| None)?.is_none());
-        assert!(
-            StorageConfig::parse(&|n| (n == "KONAE_FILES_S3_BUCKET").then(|| "legacy".into()))?
-                .is_none()
-        );
+        assert!(StorageConfig::parse(&|n| (n == "KONAE_FILES_S3_BUCKET").then(|| "legacy".into()))?.is_none());
         assert!(StorageConfig::parse(&settings)?.is_some());
         assert!(
-            StorageConfig::parse(&|n| if n == "KONAE_DURABILITY_APP_ID" {
-                Some("app_test".into())
-            } else {
-                settings(n)
-            })
-            .is_err()
-        );
-        assert!(
-            StorageConfig::parse(&|n| if n == "KONAE_STORAGE_SECRET" {
-                None
-            } else {
-                settings(n)
-            })
-            .is_err()
-        );
+            StorageConfig::parse(&|n| if n == "KONAE_DURABILITY_APP_ID" { Some("app_test".into()) } else { settings(n) }).is_err());
+        assert!(StorageConfig::parse(&|n| if n == "KONAE_STORAGE_SECRET" { None } else { settings(n) }).is_err());
         Ok(())
     }
 
@@ -469,7 +377,7 @@ mod tests {
     fn catalog_snapshot_keeps_an_app_visible_while_its_enrollment_is_confirmed() -> Result<()> {
         let root = std::env::temp_dir().join(format!("konae-storage-catalog-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Staging(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let database = crate::installation::database::path(&root);
         rusqlite::Connection::open(&database)?.execute_batch("PRAGMA journal_mode=WAL;")?;
         let app = "app_pending";
@@ -494,8 +402,7 @@ mod tests {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3."
-        );
+            "Test requires loopback S3.");
         let mut config = StorageConfig {
             bootstrap: true,
             s3: S3Settings {
@@ -508,10 +415,9 @@ mod tests {
             },
             key: Arc::new(CopyKey::derive("isolated installation storage test secret")),
         };
-        let root =
-            std::env::temp_dir().join(format!("konae-recover-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-recover-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Staging(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let original = root.join("original");
         fs::create_dir(&original)?;
         let path = original.join("konae.sqlite");
@@ -531,19 +437,15 @@ mod tests {
             readers.push(tokio::spawn(async move {
                 barrier.wait().await;
                 let connection = super::super::open_read_write(&path)?;
-                let count: i64 =
-                    connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
+                let count: i64 = connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
                 ensure!(count == 1, "Concurrent opener saw unexpected rows.");
-                connection.verify_read()
-            }));
+                connection.verify_read() }));
         }
         tokio::time::timeout(Duration::from_secs(30), async move {
             for reader in readers {
                 reader.await??;
             }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
+            Ok::<_, anyhow::Error>(()) }).await??;
         let app_path = original.join("app.sqlite");
         let seed = original.join("app-seed.sqlite");
         rusqlite::Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;
@@ -569,6 +471,13 @@ mod tests {
             transaction.commit()?;
             connection.verify_read()?;
         }
+        {
+            let mut connection = super::super::open_read_write(&path)?;
+            connection.attach_protected(&app_path, "app")?;
+            connection.execute("INSERT INTO main.fixture VALUES ('both-main')", [])?;
+            connection.execute("INSERT INTO app.fixture VALUES ('both-attached')", [])?;
+            connection.verify_read()?;
+        }
         begin_app_enrollment(&original, "app_test")?;
         assert_eq!(pending_app_enrollments(&original)?, vec!["app_test"]);
         assert_eq!(list_apps(&original)?, vec!["app_test"]);
@@ -576,20 +485,11 @@ mod tests {
         assert!(pending_app_enrollments(&original)?.is_empty());
         assert_eq!(list_apps(&original)?, vec!["app_test"]);
         let source_repository = config.repository(INSTALLATION_ID)?;
-        let reference = source_repository
-            .put_source_object(b"source fixture")
-            .await?;
-        assert_eq!(
-            source_repository.read_source_object(&reference).await?,
-            b"source fixture"
-        );
+        let reference = source_repository.put_source_object(b"source fixture").await?;
+        assert_eq!(source_repository.read_source_object(&reference).await?, b"source fixture");
         config.bootstrap = false;
         let second = root.join("second");
-        assert!(
-            start_configured_installation(&second, &AppRecovery::default(), &config, HeadClaim::WhenFree)
-                .await
-                .is_err()
-        );
+        assert!(start_configured_installation(&second, &AppRecovery::default(), &config, HeadClaim::WhenFree).await.is_err());
         stores.mark_unavailable("app_test");
         assert!(stores.ensure_available("app_test").is_err());
         stores.verify_available(INSTALLATION_ID).await?;
@@ -600,11 +500,17 @@ mod tests {
         let empty = root.join("empty");
         start_configured_installation(&empty, &recovered, &config, HeadClaim::WhenFree).await?;
         let connection = super::super::open_read_only(&empty.join("konae.sqlite"))?;
-        let rows: i64 =
-            connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
-        assert_eq!(rows, 3);
+        let rows: i64 = connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
+        assert_eq!(rows, 4);
+        let value: String = connection.query_row("SELECT value FROM fixture WHERE value = 'both-main'", [], |row| row.get(0))?;
+        assert_eq!(value, "both-main");
         connection.verify_read()?;
         drop(connection);
+        let restored_app = empty.join("app-restored.sqlite");
+        let _app = Database::recover(config.repository("app_test")?, restored_app.clone()).await?;
+        let connection = rusqlite::Connection::open_with_flags(&restored_app, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let value: String = connection.query_row("SELECT value FROM fixture WHERE value = 'both-attached'", [], |row| row.get(0))?;
+        assert_eq!(value, "both-attached");
         drop(recovered);
         Ok(())
     }

@@ -3,7 +3,7 @@ use crate::{CopyKey, ENCRYPTION, MANIFEST, Manifest, ManifestCache, ManifestFile
 use crate::reader::{manifest_cache_key, read_manifest_cached};
 use crate::writer::check_legacy_blobs;
 use anyhow::{Context, Result, ensure};
-use aws_sdk_s3::{Client as S3Client, primitives::ByteStream};
+use aws_sdk_s3::{Client as S3Client, operation::put_object::builders::PutObjectFluentBuilder, primitives::ByteStream};
 use ring::aead::NONCE_LEN;
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, path::Path};
@@ -40,15 +40,13 @@ pub async fn send_to_s3(
     });
     if let Some(previous) = &previous { check_legacy_blobs(previous, legacy)?; }
     let previous_files: HashMap<&str, &ManifestFile> = previous.as_ref().map(|manifest| {
-        manifest.files.iter().map(|file| (file.path.as_str(), file)).collect()
-    }).unwrap_or_default();
+        manifest.files.iter().map(|file| (file.path.as_str(), file)).collect() }).unwrap_or_default();
     let mut next = manifest.clone();
     next.version = 2;
     for file in &mut next.files {
         let home = previous_files.get(file.path.as_str())
             .filter(|old| old.size == file.size && old.sha256 == file.sha256)
-            .and_then(|old| old.home_copy.as_deref().or(previous_id.as_deref()))
-            .unwrap_or(id);
+.and_then(|old| old.home_copy.as_deref().or(previous_id.as_deref())).unwrap_or(id);
         file.home_copy = Some(home.to_owned());
     }
     let stored = match key {
@@ -66,10 +64,7 @@ pub async fn send_to_s3(
             bytes = key.seal(id, &file.path, bytes)?;
         }
         let request = s3
-            .put_object()
-            .bucket(bucket)
-            .key(format!("{prefix}{id}/{}", file.path))
-            .body(ByteStream::from(bytes));
+.put_object().bucket(bucket).key(format!("{prefix}{id}/{}", file.path)).body(ByteStream::from(bytes));
         uploads.spawn(async move { request.send().await.map(|_| ()).map_err(anyhow::Error::from) });
     }
     while let Some(result) = uploads.join_next().await {
@@ -81,11 +76,7 @@ pub async fn send_to_s3(
             .with_context(|| format!("Could not verify {} in S3 copy {home}", file.path))?;
     }
     s3.put_object()
-        .bucket(bucket)
-        .key(format!("{prefix}{id}/{MANIFEST}"))
-        .body(ByteStream::from(manifest_bytes))
-        .send()
-        .await?;
+.bucket(bucket).key(format!("{prefix}{id}/{MANIFEST}")).body(ByteStream::from(manifest_bytes)).send().await?;
     cache.insert(manifest_cache_key(&source, id), Ok(stored));
     Ok(())
 }
@@ -127,8 +118,7 @@ pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current:
     let complete = groups
         .iter()
         .filter(|(_, keys)| keys.iter().any(|key| key.ends_with(&manifest_suffix)))
-        .map(|(id, _)| id.clone())
-        .collect::<Vec<_>>();
+.map(|(id, _)| id.clone()).collect::<Vec<_>>();
     let expired = expired_copies(&complete, now);
     let mut keep = complete.iter().filter(|id| !expired.contains(id)).cloned().collect::<HashSet<_>>();
     keep.insert(current.to_owned());
@@ -162,8 +152,7 @@ pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current:
     let cache_prefix = format!("{bucket}/{}", normalize_prefix(prefix));
     cache.retain(|key, _| {
         let Some(id) = key.strip_prefix(&cache_prefix) else { return true };
-        parse_copy_id(id).is_none() || keep.contains(id)
-    });
+        parse_copy_id(id).is_none() || keep.contains(id) });
     Ok(expired.len())
 }
 
@@ -203,4 +192,28 @@ pub(crate) async fn list_s3_objects(s3: &S3Client, bucket: &str, prefix: &str) -
 pub async fn read_s3_bytes(s3: &S3Client, bucket: &str, key: &str) -> Result<Vec<u8>> {
     let object = s3.get_object().bucket(bucket).key(key).send().await?;
     Ok(object.body.collect().await?.into_bytes().to_vec())
+}
+
+pub fn put_if_current(request: PutObjectFluentBuilder, etag: Option<&str>) -> PutObjectFluentBuilder {
+    match etag {
+        Some(etag) => request.if_match(etag),
+        None => request.if_none_match("*"),
+    }
+}
+
+pub fn s3_status<E>(error: &aws_sdk_s3::error::SdkError<E>) -> Option<u16> {
+    Some(error.raw_response()?.status().as_u16())
+}
+
+pub(crate) async fn read_bounded_s3_body(
+    mut body: ByteStream, limit: usize, limit_exceeded: impl FnOnce() -> anyhow::Error,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.try_next().await? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(limit_exceeded());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }

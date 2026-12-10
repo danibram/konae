@@ -31,8 +31,7 @@ fn report(label: &str, mut samples: Vec<Duration>) {
         "{label}: n={n} p50={:.3}ms p95={:.3}ms p99={:.3}ms",
         percentile(&mut samples, 0.5),
         percentile(&mut samples, 0.95),
-        percentile(&mut samples, 0.99)
-    );
+        percentile(&mut samples, 0.99));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -76,8 +75,7 @@ async fn sqlite_bench() {
             for i in 0..200 {
                 samples.push(run(&state, &list, vec![SqlValue::Text(format!("user{}", (reader * 7 + i) % 200))]).await);
             }
-            samples
-        }));
+            samples }));
     }
     let writer = {
         let (state, insert) = (state.clone(), insert.clone());
@@ -86,9 +84,7 @@ async fn sqlite_bench() {
             for i in 0..300 {
                 samples.push(run(&state, &insert, vec![SqlValue::Text(format!("user{}", i % 200))]).await);
             }
-            samples
-        })
-    };
+            samples }) };
     let mut reads = Vec::new();
     for reader in readers {
         reads.extend(reader.await.unwrap());

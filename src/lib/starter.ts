@@ -1,8 +1,69 @@
 import type { MiniAppProject } from "./types";
 import { createDefaultManifest, withVisibility } from "../deployments/manifest";
-import { appStyles, escapeHtmlSource } from "./templates/shared";
+import { addItemSource, appStyles, escapeHtmlSource } from "./templates/shared";
 
 const starterStyles = appStyles();
+
+const listActions = (access: "anonymous" | "authenticated") => ({
+  version: 1,
+  actions: {
+    "tasks.list": {
+      kind: "query",
+      access,
+      statement: "SELECT id, title, done, created_at FROM tasks ORDER BY created_at DESC LIMIT 100",
+      bindings: [],
+    },
+    "tasks.create": {
+      kind: "mutation",
+      access,
+      statement: "INSERT INTO tasks (title, done, created_at) VALUES (?, 0, ?)",
+      bindings: [
+        { source: "input", key: "title", type: "string", maxLength: 200 },
+        { source: "kernel", field: "now" },
+      ],
+    },
+    "tasks.toggle": {
+      kind: "mutation",
+      access,
+      statement: "UPDATE tasks SET done = CASE done WHEN 0 THEN 1 ELSE 0 END WHERE id = ?",
+      bindings: [{ source: "input", key: "id", type: "number" }] } } });
+
+const taskForm = ({ hidden = false } = {}) => `  <form id="task-form" class="ui-composer"${hidden ? " hidden" : ""}>
+    <input id="task-input" placeholder="Add one small thing…" autocomplete="off" required>
+    <button id="add-task" type="button" class="ui-button ui-button-primary" aria-label="Add task">Add</button>
+  </form>`;
+
+const taskFields = `const form = document.querySelector('#task-form');
+const input = document.querySelector('#task-input');
+const addButton = document.querySelector('#add-task');
+const list = document.querySelector('#tasks');
+const count = document.querySelector('#count');
+const identity = document.querySelector('#identity');`;
+
+function loadTasksSource({ emptyMessage, showId = false }: { emptyMessage: string; showId?: boolean }): string {
+  const idColumn = showId
+    ? `      '<div class="ui-list-end">#' + escapeHtml(task.id) + '</div>' +\n`
+    : "";
+  return `async function loadTasks() {
+  const tasks = await miniapp.actions.call('tasks.list');
+  count.textContent = tasks.length + (tasks.length === 1 ? ' item' : ' items');
+  list.innerHTML = tasks.length ? tasks.map(task =>
+    '<article class="ui-list-item task ' + (task.done ? 'done' : '') + '"' + (task.done ? ' data-done' : '') + '>' +
+      '<span class="ui-list-lead"><button class="ui-tick" data-id="' + escapeHtml(task.id) + '" aria-label="Toggle task" aria-pressed="' + (task.done ? 'true' : 'false') + '"></button></span>' +
+      '<div class="ui-list-main"><p>' + escapeHtml(task.title) + '</p></div>' +
+${idColumn}    '</article>'
+  ).join('') : '<p class="ui-list-empty">${emptyMessage}</p>';
+}`;
+}
+
+const taskFormListeners = `form.addEventListener('submit', (event) => event.preventDefault());
+addButton.addEventListener('click', addTask);
+input.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    void addTask();
+  }
+});`;
 
 export const starterProject: MiniAppProject = {
   id: "app_tiny_tasks",
@@ -23,10 +84,7 @@ export const starterProject: MiniAppProject = {
     <div id="identity" class="ui-identity">Guest</div>
   </header>
 
-  <form id="task-form" class="ui-composer">
-    <input id="task-input" placeholder="Add one small thing…" autocomplete="off" required>
-    <button id="add-task" type="button" class="ui-button ui-button-primary" aria-label="Add task">Add</button>
-  </form>
+${taskForm()}
 
   <section>
     <div class="ui-section-head"><span>Today</span><span id="count"></span></div>
@@ -42,26 +100,11 @@ export const starterProject: MiniAppProject = {
 </main>`,
     "styles.css": starterStyles,
     "app.js": `
-const form = document.querySelector('#task-form');
-const input = document.querySelector('#task-input');
-const addButton = document.querySelector('#add-task');
-const list = document.querySelector('#tasks');
-const count = document.querySelector('#count');
-const identity = document.querySelector('#identity');
+${taskFields}
 const fileInput = document.querySelector('#file-input');
 const fileShelf = document.querySelector('#files');
 
-async function loadTasks() {
-  const tasks = await miniapp.actions.call('tasks.list');
-  count.textContent = tasks.length + (tasks.length === 1 ? ' item' : ' items');
-  list.innerHTML = tasks.length ? tasks.map(task =>
-    '<article class="ui-list-item task ' + (task.done ? 'done' : '') + '"' + (task.done ? ' data-done' : '') + '>' +
-      '<span class="ui-list-lead"><button class="ui-tick" data-id="' + escapeHtml(task.id) + '" aria-label="Toggle task" aria-pressed="' + (task.done ? 'true' : 'false') + '"></button></span>' +
-      '<div class="ui-list-main"><p>' + escapeHtml(task.title) + '</p></div>' +
-      '<div class="ui-list-end">#' + escapeHtml(task.id) + '</div>' +
-    '</article>'
-  ).join('') : '<p class="ui-list-empty">Nothing here yet. Anyone with this link sees the same list.</p>';
-}
+${loadTasksSource({ emptyMessage: "Nothing here yet. Anyone with this link sees the same list.", showId: true })}
 
 async function loadFiles() {
   const files = await miniapp.files.list();
@@ -76,22 +119,9 @@ async function loadFiles() {
 
 ${escapeHtmlSource}
 
-async function addTask() {
-  const title = input.value.trim();
-  if (!title) return;
-  await miniapp.actions.call('tasks.create', { title });
-  input.value = '';
-  await loadTasks();
-}
+${addItemSource("task")}
 
-form.addEventListener('submit', (event) => event.preventDefault());
-addButton.addEventListener('click', addTask);
-input.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    void addTask();
-  }
-});
+${taskFormListeners}
 
 fileInput.addEventListener('change', async () => {
   const file = fileInput.files[0];
@@ -130,46 +160,14 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at INTEGER NOT NULL
 );
 `,
-    "actions.json": `{
-  "version": 1,
-  "actions": {
-    "tasks.list": {
-      "kind": "query",
-      "access": "anonymous",
-      "statement": "SELECT id, title, done, created_at FROM tasks ORDER BY created_at DESC LIMIT 100",
-      "bindings": []
-    },
-    "tasks.create": {
-      "kind": "mutation",
-      "access": "anonymous",
-      "statement": "INSERT INTO tasks (title, done, created_at) VALUES (?, 0, ?)",
-      "bindings": [
-        { "source": "input", "key": "title", "type": "string", "maxLength": 200 },
-        { "source": "kernel", "field": "now" }
-      ]
-    },
-    "tasks.toggle": {
-      "kind": "mutation",
-      "access": "anonymous",
-      "statement": "UPDATE tasks SET done = CASE done WHEN 0 THEN 1 ELSE 0 END WHERE id = ?",
-      "bindings": [
-        { "source": "input", "key": "id", "type": "number" }
-      ]
-    }
-  }
-}
-`,
-  },
-};
+    "actions.json": `${JSON.stringify(listActions("anonymous"), null, 2)}\n`,
+  } };
 
 export function cloneStarter(): MiniAppProject {
   return {
     ...starterProject,
     directories: [...starterProject.directories],
-    files: { ...starterProject.files },
-    manifest: createDefaultManifest(),
-    updatedAt: Date.now(),
-  };
+    files: {...starterProject.files }, manifest: createDefaultManifest(), updatedAt: Date.now() };
 }
 
 export const plainListPurpose = "A private list. People with an app account add rows and tick them off.";
@@ -181,40 +179,8 @@ export function purposeLine(description: string): string {
 
 const escapeText = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] as string);
 
-const plainListActions = {
-  version: 1,
-  actions: {
-    "tasks.list": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT id, title, done, created_at FROM tasks ORDER BY created_at DESC LIMIT 100",
-      bindings: [],
-    },
-    "tasks.create": {
-      kind: "mutation",
-      access: "authenticated",
-      statement: "INSERT INTO tasks (title, done, created_at) VALUES (?, 0, ?)",
-      bindings: [
-        { source: "input", key: "title", type: "string", maxLength: 200 },
-        { source: "kernel", field: "now" },
-      ],
-    },
-    "tasks.toggle": {
-      kind: "mutation",
-      access: "authenticated",
-      statement: "UPDATE tasks SET done = CASE done WHEN 0 THEN 1 ELSE 0 END WHERE id = ?",
-      bindings: [{ source: "input", key: "id", type: "number" }],
-    },
-  },
-};
-
 const plainListScript = `
-const form = document.querySelector('#task-form');
-const input = document.querySelector('#task-input');
-const addButton = document.querySelector('#add-task');
-const list = document.querySelector('#tasks');
-const count = document.querySelector('#count');
-const identity = document.querySelector('#identity');
+${taskFields}
 const signIn = document.querySelector('#sign-in');
 const listSection = document.querySelector('#list');
 const status = document.querySelector('#status');
@@ -226,16 +192,7 @@ function showError(error) {
   status.dataset.tone = 'danger';
 }
 
-async function loadTasks() {
-  const tasks = await miniapp.actions.call('tasks.list');
-  count.textContent = tasks.length + (tasks.length === 1 ? ' item' : ' items');
-  list.innerHTML = tasks.length ? tasks.map(task =>
-    '<article class="ui-list-item task ' + (task.done ? 'done' : '') + '"' + (task.done ? ' data-done' : '') + '>' +
-      '<span class="ui-list-lead"><button class="ui-tick" data-id="' + escapeHtml(task.id) + '" aria-label="Toggle task" aria-pressed="' + (task.done ? 'true' : 'false') + '"></button></span>' +
-      '<div class="ui-list-main"><p>' + escapeHtml(task.title) + '</p></div>' +
-    '</article>'
-  ).join('') : '<p class="ui-list-empty">Nothing here yet.</p>';
-}
+${loadTasksSource({ emptyMessage: "Nothing here yet." })}
 
 async function start() {
   const session = await miniapp.auth.session();
@@ -249,28 +206,12 @@ async function start() {
   if (signedIn) await loadTasks();
 }
 
-async function addTask() {
-  const title = input.value.trim();
-  if (!title) return;
-  try {
-    status.textContent = '';
-    await miniapp.actions.call('tasks.create', { title });
-    input.value = '';
-    await loadTasks();
-  } catch (error) { showError(error); }
-}
+${addItemSource("task", { showErrors: true })}
 
 signIn.addEventListener('click', async () => {
   try { await miniapp.auth.signIn(); await start(); } catch (error) { showError(error); }
 });
-form.addEventListener('submit', (event) => event.preventDefault());
-addButton.addEventListener('click', addTask);
-input.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    void addTask();
-  }
-});
+${taskFormListeners}
 
 list.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-id]');
@@ -300,10 +241,7 @@ export function plainListProject(base: MiniAppProject, description = ""): MiniAp
   <p class="ui-lede">${escapeText(purpose)}</p>
   <p id="status" class="ui-status" role="status" aria-live="polite"></p>
 
-  <form id="task-form" class="ui-composer" hidden>
-    <input id="task-input" placeholder="Add one small thing…" autocomplete="off" required>
-    <button id="add-task" type="button" class="ui-button ui-button-primary" aria-label="Add task">Add</button>
-  </form>
+${taskForm({ hidden: true })}
 
   <section id="list" hidden>
     <div class="ui-section-head"><span>List</span><span id="count"></span></div>
@@ -320,9 +258,6 @@ export function plainListProject(base: MiniAppProject, description = ""): MiniAp
       "styles.css": starterStyles,
       "app.js": plainListScript,
       "schema.sql": starterProject.files["schema.sql"],
-      "actions.json": `${JSON.stringify(plainListActions, null, 2)}\n`,
-    },
-    manifest: withVisibility(base.manifest, "private"),
-    updatedAt: Date.now(),
-  };
+      "actions.json": `${JSON.stringify(listActions("authenticated"), null, 2)}\n`,
+    }, manifest: withVisibility(base.manifest, "private"), updatedAt: Date.now() };
 }

@@ -3,7 +3,7 @@ import { withPrivateNotes } from "../private-notes";
 import type { MiniAppProject } from "../types";
 import { defaultModuleStates } from "../app-folder";
 import { sourcesUseActions, sourcesUseAuth } from "../module-use";
-import { templateChoices, type TemplateChoice, type TemplateId } from "./catalog";
+import type { TemplateId } from "./catalog";
 import { digestTemplate } from "./digest";
 import { formTemplate } from "./form";
 import { galleryTemplate } from "./gallery";
@@ -44,7 +44,5 @@ export function applyTemplate(base: MiniAppProject, id: TemplateId): MiniAppProj
     directories: [],
     files: { ...source.files },
     modules: applyModules(source.files, source.visibility),
-    manifest: withVisibility(base.manifest, source.visibility),
-    updatedAt: Date.now(),
-  };
+    manifest: withVisibility(base.manifest, source.visibility), updatedAt: Date.now() };
 }

@@ -1,3 +1,4 @@
+import { ignoreMissingFile } from "./optional-file";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -33,16 +34,38 @@ const previousGeneratedWrappers = new Set([
   "f2a67c881262818cf390ad01b704e49ab5232f4e8c546af78db20cec80351b16", // v0.6.0 and v0.7.0
 ]);
 
-function isGeneratedWrapper(source: FolderEntry["contents"] | undefined) {
+const previousManagedWrappers = new Set([
+  "9d53938293d437750b7fdb145700730c63b3a3348fa832d6b6eea1871506e4ef",
+  "3269c785d5ad8d680eb1e590741334d313d2dd4a0a83bb4c7f5ba2faee6716d9",
+  "1ec39b8ffc89e064de79a3573c65d5269235f4f81f999bbc1236f8738aa6273e",
+  "9e16a0dab0a53f31373a820e2d0356893ad11403bb4b74edfaf56965000d3bf0",
+  "9a347bf722426dd369c20a91e3ba8df640f895083c4f2d18fea5ef776694e787",
+  "591a63927772dad9474b04a570e95a019aef1648a5dffd656f00465f465fea03",
+  "00e499cc22ec5f280024b122911eae268a0ac9705da01cf2db54b7d7e849795e",
+  "18fce8eee1090ba90d5132caaa6a3d744ae7c8efca0efcb1e6dfdb6b9f755c0c",
+  "a83ef3485dcb3933c4a88d1e8dd3aaa374979ed14800bf2b5a67e5f323e2d27c",
+  "2477d0950809ed0247b3341355cf502170ad1395ef7ff198e63f721930b6eb16",
+  "57fe05878bac474e1511b48dec80cf843025ca3521b0e0692e6b28e873f5f1b1",
+  "ac23b8ffe1ddf4374033d4ee2031a6a82ce6fdc5b1e9d5c12df77174d0dd394d",
+  "cf61d49306e95fe3b192ba73ab33ba06fd1e06bf282b27c1e6393c348765dada",
+  "eb0f923447918e8d62655323be55d135cd5d59bf295e26a78df760b9669a8d47",
+  "1bc250bd8471769aeac8c495e5ead223523ca3b8844f3ed56e7b7b939bcb6736",
+  "557479ecd0861216fedbb73cd1222c32fedd426c4286ed73aeee6c4a5b372a53",
+  "81abfcf17ce291c704d5aac67c6bfa3d9aa4ed515b0055d6ca0af6f69c68d2e1",
+  "5c88f1d8d392e80549ca3aab88dcfcb0d8d761531c7d6a8d5e9ac63e108ef48b",
+  "bda7f5435dad546ec2e73313490d6faa022b358f6d6a0be5c0697abc8be83008",
+  "e20e85bfe7d954b043543d01e23cf2647de7505ae7f5abb1e5f0ceca23e3bbd0"]);
+
+function isGeneratedWrapper(source: FolderEntry["contents"] | undefined, includeLegacy = false) {
   if (typeof source !== "string") return false;
   const text = source.replaceAll("\r\n", "\n");
-  return text === generatedBuildScript() || previousGeneratedWrappers.has(createHash("sha256").update(text).digest("hex"));
+  if (text === generatedBuildScript()) return true;
+  const digest = createHash("sha256").update(text).digest("hex");
+  return previousManagedWrappers.has(digest) || includeLegacy && previousGeneratedWrappers.has(digest);
 }
 
 export async function readJson<T>(file: string): Promise<T | undefined> {
-  const contents = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  const contents = await readFile(file, "utf8").catch(ignoreMissingFile);
   return contents === undefined ? undefined : JSON.parse(contents);
 }
 
@@ -51,10 +74,8 @@ async function rootRecipe(root: string): Promise<{ kind: RootRecipe; wrapper?: b
   if (!scripts?.build) return { kind: "standard" };
   if (scripts.build !== generatedBuildCommand) return { kind: "legacy" };
   const hasHooks = Boolean(scripts.prebuild || scripts.postbuild);
-  const script = await readFile(path.join(root, "scripts/build.mjs"), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  const wrapper = isGeneratedWrapper(script);
+  const script = await readFile(path.join(root, "scripts/build.mjs"), "utf8").catch(ignoreMissingFile);
+  const wrapper = isGeneratedWrapper(script, true);
   return wrapper && !hasHooks ? { kind: "generated" } : { kind: "legacy", wrapper };
 }
 
@@ -71,14 +92,13 @@ export async function resolveBuildRecipe(root: string, source: SourceFiles, opti
     return {
       kind,
       producers: { pages: kind === "legacy" ? "recipe" : "konae", server: wrapper ? "recipe" : "konae", types: wrapper ? "recipe" : "konae" },
-      projection: [],
-    };
+      projection: [] };
   }
   const projection = buildProjectEntries(source, declaration);
   const pkg: RootPackage = JSON.parse(source.files["build/package.json"]);
   const authored = projection.find(entry => entry.path === "scripts/build.mjs");
   const wrapper = pkg.scripts?.build === generatedBuildCommand
-    && (!authored || authored.contents === generatedBuildScript());
+    && (!authored || isGeneratedWrapper(authored.contents));
   const nativeInstall = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies]
     .some(dependencies => dependencies && Object.keys(dependencies).length);
   return {
@@ -92,8 +112,7 @@ export function buildDependencyRoots(source: SourceFiles, projection: readonly F
   const root = (path: string) => projection.find(entry => entry.path === path)?.contents;
   const inputs = [
     { dir: "app" as const, manifest: app("package.json"), lock: app("package-lock.json") },
-    { dir: "." as const, manifest: root("package.json"), lock: root("package-lock.json") },
-  ];
+    { dir: "." as const, manifest: root("package.json"), lock: root("package-lock.json") }];
   return inputs.flatMap(({ dir, manifest, lock }) => {
     if (manifest === undefined && lock === undefined) return [];
     if (typeof manifest !== "string" || (lock !== undefined && typeof lock !== "string")) {

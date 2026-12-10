@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
-data="${KONAE_DATA_DIR:-/kernel}"
+case "${0##*/}" in
+  konae-entrypoint|konae-entrypoint.sh)
+    data="${KONAE_DATA_DIR:-/data}"
+    set -- /usr/local/bin/konae
+    ;;
+  *)
+    data="${KONAE_DATA_DIR:-/kernel}"
+    set -- /usr/local/lib/konae/kernel "$@"
+    ;;
+esac
 export KONAE_FUNCTIONS_RUNNER_KIND="${KONAE_FUNCTIONS_RUNNER_KIND-wasm}"
 case "$KONAE_FUNCTIONS_RUNNER_KIND" in
   wasm)
@@ -13,10 +22,16 @@ case "$KONAE_FUNCTIONS_RUNNER_KIND" in
     ;;
 esac
 if [ "$(id -u)" = 0 ]; then
-  mkdir -p "$data/apps"
-  owner="$(stat -c %u:%g "$data"/apps/*/ 2>/dev/null | head -n 1 || true)"
-  case "$owner" in ""|0:*) owner=10001:10001 ;; esac
-  chown "$owner" "$data" "$data/apps"
+  if [ "$1" = /usr/local/bin/konae ]; then
+    owner=konae:konae
+    mkdir -p "$data"
+    chown "$owner" "$data"
+  else
+    mkdir -p "$data/apps"
+    owner="$(stat -c %u:%g "$data"/apps/*/ 2>/dev/null | head -n 1 || true)"
+    case "$owner" in ""|0:*) owner=10001:10001 ;; esac
+    chown "$owner" "$data" "$data/apps"
+  fi
   chmod 0700 "$data"
   export HOME="$data"
   if [ "$KONAE_FUNCTIONS_RUNNER_KIND" = wasm ]; then
@@ -28,7 +43,7 @@ if [ "$(id -u)" = 0 ]; then
     esac
   fi
   if [ -n "${KONAE_FUNCTIONS_RUNNER:-}" ] && [ "${KONAE_FUNCTIONS_DEVELOPMENT:-0}" != "1" ]; then
-    if [ "$KONAE_FUNCTIONS_RUNNER_KIND" = deno ] && [ -z "${KONAE_FUNCTIONS_CGROUP:-}" ]; then
+    if [ "$1" = /usr/local/lib/konae/kernel ] && [ "$KONAE_FUNCTIONS_RUNNER_KIND" = deno ] && [ -z "${KONAE_FUNCTIONS_CGROUP:-}" ]; then
       cgroup_mount=/sys/fs/cgroup
       if grep -qx "$$" "$cgroup_mount/cgroup.procs" 2>/dev/null; then
         cgroup_root=$cgroup_mount
@@ -65,8 +80,8 @@ if [ "$(id -u)" = 0 ]; then
     exec setpriv --reuid="${owner%%:*}" --regid="${owner##*:}" --clear-groups \
       --bounding-set=-all,+setuid,+setgid,+kill \
       --inh-caps=+setuid,+setgid,+kill --ambient-caps=+setuid,+setgid,+kill \
-      -- /usr/local/lib/konae/kernel "$@"
+      -- "$@"
   fi
-  exec setpriv --reuid="${owner%%:*}" --regid="${owner##*:}" --clear-groups --inh-caps=-all -- /usr/local/lib/konae/kernel "$@"
+  exec setpriv --reuid="${owner%%:*}" --regid="${owner##*:}" --clear-groups --inh-caps=-all -- "$@"
 fi
-exec /usr/local/lib/konae/kernel "$@"
+exec "$@"

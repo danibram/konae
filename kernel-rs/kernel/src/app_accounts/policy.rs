@@ -81,9 +81,7 @@ impl SignupPolicy {
 
     pub fn from_input(mode: SignupMode, entries: &[String]) -> std::result::Result<Self, String> {
         if entries.len() > MAX_ALLOWLIST_ENTRIES {
-            return Err(format!(
-                "The allowlist holds at most {MAX_ALLOWLIST_ENTRIES} entries."
-            ));
+            return Err(format!("The allowlist holds at most {MAX_ALLOWLIST_ENTRIES} entries."));
         }
         let mut allowlist: Vec<String> = Vec::new();
         for entry in entries {
@@ -99,14 +97,9 @@ impl SignupPolicy {
                         && !domain.ends_with('.')
                         && domain
                             .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
-                }
-                None => auth::normalize_email(&entry).is_ok(),
-            };
+.all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)) } None => auth::normalize_email(&entry).is_ok(), };
             if !valid {
-                return Err(format!(
-                    "{entry} is not an email address or an @domain entry."
-                ));
+                return Err(format!("{entry} is not an email address or an @domain entry."));
             }
             if !allowlist.contains(&entry) {
                 allowlist.push(entry);
@@ -147,19 +140,17 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
         find_project_deployment(deployments, id).ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))
     };
     let current = served(&*state.deployments.read().await)?;
-    let _project = AppLock::Project.acquire(state, &current.project_id, true).await;
-    let _publication = AppLock::Publication.acquire(state, &current.id, true).await;
+    let _publication = AppLock::lock_project_publication(state, &current.project_id, &current.id, true).await;
     let mut updated = served(&*state.deployments.read().await)?;
     let previous = updated.signup_policy.mode;
     let entries = entries.as_deref().unwrap_or(&updated.signup_policy.allowlist);
     updated.signup_policy = SignupPolicy::from_input(mode, entries).map_err(anyhow::Error::msg)?;
     persist_deployment(state, &updated).await?;
-    state.deployments.write().await.insert(updated.hostname.clone(), updated.clone());
+    crate::deployments::register_deployment(state, &updated).await;
     let mut value = signup_policy_value(&updated);
     value["previousMode"] = json!(previous);
     Ok(value)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

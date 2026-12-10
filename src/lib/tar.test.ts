@@ -5,8 +5,7 @@ test("round-trips extended paths and preserves the following USTAR entry", async
   const entries = [
     { path: `app/${"a".repeat(105)}.json`, contents: "ascii" },
     { path: `app/${"é".repeat(70)}.txt`, contents: "unicode" },
-    { path: "app/index.html", contents: "<main>Fixture</main>" },
-  ];
+    { path: "app/index.html", contents: "<main>Fixture</main>" }];
   const archive = createTar(entries);
   const decoder = new TextDecoder();
   expect(readTar(archive).map(({ path, contents }) => ({ path, contents: decoder.decode(contents) }))).toEqual(entries);

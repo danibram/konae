@@ -20,7 +20,5 @@ test("schema transformation plans show row counts, limits and SQL without callin
     "The Kernel applies these data transformations:",
     "  seed.tasks changes 0 rows (limit 100). SQL is skipped for the fresh database.",
     "    INSERT INTO tasks (id) VALUES (1);",
-    "The Kernel runs these schema statements in one transaction:",
-    "  CREATE TABLE tasks (id INTEGER PRIMARY KEY);",
-  ]);
+    "The Kernel runs these schema statements in one transaction:", "  CREATE TABLE tasks (id INTEGER PRIMARY KEY);"]);
 });

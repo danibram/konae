@@ -23,8 +23,7 @@ test.skipIf(!process.env.KONAE_RUN_LOCAL_DEV_INTEGRATION)("dev pins the web and 
       const headers = new Headers(init?.headers);
       headers.set("host", `${settings.slug}.localhost:${port}`);
       return fetch(input, { ...init, headers });
-    },
-  });
+    } });
 
   async function response(route: string) {
     const url = `http://127.0.0.1:${port}${route}`;
@@ -56,8 +55,7 @@ test.skipIf(!process.env.KONAE_RUN_LOCAL_DEV_INTEGRATION)("dev pins the web and 
   try {
     await put("konae.json", JSON.stringify({
       ...settings, visibility: "public", signupPolicy: { mode: "open", allowlist: [] },
-      modules: { ...settings.modules, ...(runner ? { functions: { on: true } } : {}) },
-    }));
+      modules: {...settings.modules,...(runner ? { functions: { on: true } } : {}) } }));
     await put("app/index.html", "<main>page-a</main>");
     await mkdir(path.join(root, "app/public"), { recursive: true });
     await put("app/public/status.txt", "asset-a");
@@ -65,8 +63,7 @@ test.skipIf(!process.env.KONAE_RUN_LOCAL_DEV_INTEGRATION)("dev pins the web and 
     if (runner) {
       await mkdir(path.join(root, "app/functions"));
       await put("app/functions.json", JSON.stringify({ version: 1, functions: {
-        hello: { entry: "functions/hello.js", access: "anonymous", mount: "/api/hello", methods: ["GET"], actions: [] },
-      } }));
+        hello: { entry: "functions/hello.js", access: "anonymous", mount: "/api/hello", methods: ["GET"], actions: [] } } }));
       await put("app/functions/hello.js", functionSource("function-a"));
     }
 
@@ -87,9 +84,7 @@ test.skipIf(!process.env.KONAE_RUN_LOCAL_DEV_INTEGRATION)("dev pins the web and 
     await symlink(root, alias, "dir");
     await localKernel(root, settings, { build: false });
     const started = Bun.spawn([process.execPath, "run", cli, "dev", "--reset", "--dir", alias, "--port", String(port), "--events-port", "0"], {
-      env: { ...process.env, KONAE_FUNCTIONS_WASM_CACHE: cache },
-      stdout: "pipe", stderr: "pipe",
-    });
+      env: {...process.env, KONAE_FUNCTIONS_WASM_CACHE: cache }, stdout: "pipe", stderr: "pipe" });
     child = started;
     output = [started.stdout, started.stderr].map(async stream => {
       const decoder = new TextDecoder();
@@ -122,9 +117,7 @@ test.skipIf(!process.env.KONAE_RUN_LOCAL_DEV_INTEGRATION)("dev pins the web and 
     if (runner) await put("app/functions/hello.js", functionSource("function-c"));
     await waitForContent("page-c");
     await assertHandler("function-c");
-    expect(await runtime.call("actions_invoke", { name: "tasks.list" })).toEqual([
-      expect.objectContaining({ title: "keep this row" }),
-    ]);
+    expect(await runtime.call("actions_invoke", { name: "tasks.list" })).toEqual([ expect.objectContaining({ title: "keep this row" })]);
     expect(await (await response("/status.txt")).text()).toBe("asset-a");
     await put("app/public/status.txt", "asset-b");
     await waitForContent("asset-b", "/status.txt");

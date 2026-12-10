@@ -23,7 +23,6 @@ pub const TRANSFERS_DATABASE: &str = crate::installation::database::FILE;
 
 pub fn store(state: &AppState) -> Result<crate::installation::database::ProtectedConnection> {
     let db = crate::installation::database::open_path(state.data_root.join(TRANSFERS_DATABASE))?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, principal TEXT NOT NULL, body TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS file_receipts(transfer_id TEXT PRIMARY KEY, principal TEXT NOT NULL, request_hash TEXT NOT NULL, body TEXT NOT NULL);")?;
@@ -47,17 +46,14 @@ pub fn transfer(state: &AppState, principal: &str, a: &Value) -> Result<Value> {
 }
 
 pub fn owned_transfer(state: &AppState, principal: &str, a: &Value) -> Result<Option<Value>> {
-    let id = a["transferId"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Transfer ID required."))?;
+    let id = a["transferId"].as_str().ok_or_else(|| anyhow::anyhow!("Transfer ID required."))?;
     transfer_path(state, id)?;
     let body: Option<String> = store(state)?
         .query_row(
             "SELECT body FROM transfers WHERE id=?1 AND principal=?2 AND expires>?3",
             params![id, principal, now_ms()],
             |r| r.get(0),
-        )
-        .optional()?;
+).optional()?;
     body.map(|value| serde_json::from_str(&value).map_err(Into::into)).transpose()
 }
 
@@ -65,18 +61,11 @@ pub fn owned_transfer(state: &AppState, principal: &str, a: &Value) -> Result<Op
 async fn cleanup_transfers(state: &AppState) -> Result<()> {
     let ids = {
         let db = store(state)?;
-        let mut query = db.prepare("SELECT id,principal,body FROM transfers WHERE expires<=?1")?;
-        query
-            .query_map([now_ms()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
+        crate::query_rows(&db, "SELECT id,principal,body FROM transfers WHERE expires<=?1", [now_ms()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)) })? };
     for (id, principal, body) in ids {
         if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(&format!("transfer:{id}"))
-        {
-            continue;
+.contains_key(&format!("transfer:{id}")) { continue;
         }
         let _ = tokio::fs::remove_file(transfer_path(state, &id)?).await;
         if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true) {
@@ -91,10 +80,7 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
                 }
             }
         }
-        store(state)?.execute(
-            "DELETE FROM transfers WHERE id=?1 AND expires<=?2",
-            params![id, now_ms()],
-        )?;
+        store(state)?.execute("DELETE FROM transfers WHERE id=?1 AND expires<=?2", params![id, now_ms()])?;
     }
     Ok(())
 }
@@ -147,22 +133,15 @@ async fn publish_transfer(state: &AppState, principal: &str, value: Value, paylo
     )?;
     anyhow::ensure!(
         count < per_principal && total < limit,
-        "Too many active transfers. Cancel completed transfers before starting another."
-    );
+        "Too many active transfers. Cancel completed transfers before starting another.");
     let id = Uuid::new_v4().to_string();
     let expires = now_ms() + ttl;
     let path = transfer_path(state, &id)?;
     let materialized = match payload {
         Payload::Empty => {
             std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-            true
-        }
-        Payload::Download(source) => {
-            std::fs::rename(source, &path)?;
-            true
-        }
-        Payload::DirectUpload => false,
-    };
+            true } Payload::Download(source) => { std::fs::rename(source, &path)?;
+            true } Payload::DirectUpload => false, };
     if let Err(failure) = db.execute(
         "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
         params![id, principal, value.to_string(), expires],
@@ -192,91 +171,54 @@ pub async fn build_download(state: &AppState, principal: &str, bytes: &[u8], pro
 async fn download_bytes(
     state: &AppState, principal: &str, bytes: &[u8], project: Option<&str>, build: bool,
 ) -> Result<Value> {
-    anyhow::ensure!(
-        bytes.len() <= MAX_TRANSFER,
-        "Download exceeds transfer limit."
-    );
-    let (scratch, mut file) = ScratchDownload::create(state).await?;
+    anyhow::ensure!(bytes.len() <= MAX_TRANSFER, "Download exceeds transfer limit.");
+    let (scratch, mut file) = stage_download(&state.data_root).await?;
     file.write_all(bytes).await?;
     file.flush().await?;
     drop(file);
     publish_download(state, principal, json!({
         "size":bytes.len(),"sha256":digest(bytes),"projectId":project,"buildDownload":build
-    }), &scratch.0).await
+    }), scratch.path()).await
 }
 
-struct ScratchDownload(PathBuf);
-
-impl ScratchDownload {
-    async fn create(state: &AppState) -> Result<(Self, tokio::fs::File)> {
-        let directory = state.data_root.join("transfers");
-        tokio::fs::create_dir_all(&directory).await?;
-        let path = directory.join(format!(".download-{}", Uuid::new_v4()));
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-        Ok((Self(path), tokio::fs::File::from_std(file)))
-    }
-}
-
-impl Drop for ScratchDownload {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+async fn stage_download(root: &Path) -> Result<(crate::temporary::TemporaryFile, tokio::fs::File)> {
+    let directory = root.join("transfers");
+    tokio::fs::create_dir_all(&directory).await?;
+    let path = directory.join(format!(".download-{}", Uuid::new_v4()));
+    let (scratch, file) = crate::temporary::TemporaryFile::create(path)?;
+    Ok((scratch, tokio::fs::File::from_std(file)))
 }
 
 pub async fn download_body(state: &AppState, principal: &str, body: Body) -> Result<Value> {
-    use futures_util::StreamExt;
-    use sha2::Digest;
-    let (scratch, mut output) = ScratchDownload::create(state).await?;
-    let mut hasher = sha2::Sha256::new();
-    let mut size = 0u64;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        hasher.update(&chunk);
-        output.write_all(&chunk).await?;
-        size += chunk.len() as u64;
-    }
+    let (scratch, mut output) = stage_download(&state.data_root).await?;
+    let (size, sha256) = crate::body_file::write(body, &mut output, u64::MAX).await?;
     output.flush().await?;
     drop(output);
     publish_download(state, principal, json!({
-        "size":size,"sha256":hex::encode(hasher.finalize()),"projectId":null
-    }), &scratch.0).await
+        "size":size,"sha256":sha256,"projectId":null
+    }), scratch.path()).await
 }
 
 
 pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Body) -> Result<Value> {
-    use futures_util::StreamExt;
-    use sha2::Digest;
-
     let path = transfer_path(state, id)?;
     let _guard = database_lock(state, &format!("transfer:{id}")).await;
     let transfer = transfer(state, principal, &json!({"transferId": id}))?;
     anyhow::ensure!(
         transfer["direction"] == "upload" && transfer["complete"] != true && transfer["directUpload"] != true,
-        "Transfer is immutable."
-    );
+        "Transfer is immutable.");
     let size = transfer["size"].as_u64().unwrap_or(0);
     let mut file = tokio::io::BufWriter::with_capacity(CHUNK, tokio::fs::File::create(&path).await?);
-    let mut hasher = sha2::Sha256::new();
-    let mut written = 0u64;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        written += chunk.len() as u64;
-        anyhow::ensure!(written <= size, "Upload size or SHA-256 mismatch.");
-        hasher.update(&chunk);
-        file.write_all(&chunk).await?;
-    }
+    let (written, sha256) = crate::body_file::write(body, &mut file, size).await?;
     file.flush().await?;
     file.get_ref().sync_data().await?;
-    complete_upload(state, id, transfer, written, hex::encode(hasher.finalize()))
+    complete_upload(state, id, transfer, written, sha256)
 }
 
 fn complete_upload(state: &AppState, id: &str, mut transfer: Value, size: u64, sha256: String) -> Result<Value> {
     anyhow::ensure!(
         transfer["size"].as_u64() == Some(size) && transfer["sha256"] == sha256,
-        "Upload size or SHA-256 mismatch."
-    );
+        "Upload size or SHA-256 mismatch.");
     transfer["complete"] = json!(true);
     let updated = store(state)?.execute(
         "UPDATE transfers SET body=?1 WHERE id=?2 AND expires>?3",
@@ -302,8 +244,7 @@ pub async fn transfer_call(
                 let limit = crate::package::component_limit(component, &state.files.limits)?;
                 anyhow::ensure!(
                     (1..=limit).contains(&size),
-                    "Transfer size is outside the limit of {limit} bytes for the {component} component."
-                );
+                    "Transfer size is outside the limit of {limit} bytes for the {component} component.");
             }
             None if runtime => anyhow::ensure!(
                 (1..=state.files.limits.max_file_bytes).contains(&size),
@@ -311,13 +252,7 @@ pub async fn transfer_call(
             ),
             None => crate::size::check_owner_upload_bytes(size).map_err(anyhow::Error::msg)?,
         }
-        anyhow::ensure!(
-            hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "Invalid SHA-256 checksum."
-        );
+        anyhow::ensure!(crate::is_lower_sha256(hash), "Invalid SHA-256 checksum.");
         let direct = runtime && a["name"].is_string();
         let mut body = json!({"direction":"upload","size":size,"sha256":hash,"complete":false,"projectId":a["projectId"]});
         if !runtime && let Some(conversation) = a["agentBuildConversation"].as_str() {
@@ -346,35 +281,23 @@ pub async fn transfer_call(
     let id = a["transferId"].as_str().unwrap();
     let path = transfer_path(state, id)?;
     let _guard = database_lock(state, &format!("transfer:{id}")).await;
-    if name == "transfer_cancel" && !principal.starts_with("runtime:") {
-        if owned_transfer(state, principal, a)?.is_none() {
-            return Ok(json!({"ok":true}));
+    if name == "transfer_cancel" {
+        let delete_record = || -> Result<()> {
+            store(state)?.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", params![id, principal])?;
+            Ok(()) };
+        if principal.starts_with("runtime:") {
+            transfer(state, principal, a)?;
+            delete_record()?;
+            let _ = tokio::fs::remove_file(path).await;
+        } else if owned_transfer(state, principal, a)?.is_some() {
+            crate::optional_file(tokio::fs::remove_file(path).await)?;
+            delete_record()?;
         }
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => {}
-            Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error_value) => return Err(error_value.into()),
-        }
-        store(state)?.execute(
-            "DELETE FROM transfers WHERE id=?1 AND principal=?2",
-            params![id, principal],
-        )?;
         return Ok(json!({"ok":true}));
     }
     let t = transfer(state, principal, a)?;
-    anyhow::ensure!(
-        t["directUpload"] != true || name == "transfer_cancel",
-        "This upload uses its temporary PUT URL."
-    );
+    anyhow::ensure!(t["directUpload"] != true, "This upload uses its temporary PUT URL.");
     match name {
-        "transfer_cancel" => {
-            store(state)?.execute(
-                "DELETE FROM transfers WHERE id=?1 AND principal=?2",
-                params![id, principal],
-            )?;
-            let _ = tokio::fs::remove_file(path).await;
-            Ok(json!({"ok":true}))
-        }
         "transfer_status" => Ok(
             json!({"transferId":id,"offset":tokio::fs::metadata(path).await?.len(),"complete":t["complete"],"size":t["size"],"sha256":t["sha256"]}),
         ),
@@ -392,34 +315,22 @@ pub async fn transfer_call(
             )
         }
         "transfer_write" => {
-            anyhow::ensure!(
-                t["direction"] == "upload" && t["complete"] != true,
-                "Transfer is immutable."
-            );
+            anyhow::ensure!(t["direction"] == "upload" && t["complete"] != true, "Transfer is immutable.");
             let encoded = a["data"].as_str().unwrap();
             let bytes = decode_base64(encoded)?;
             anyhow::ensure!(
                 !bytes.is_empty() && bytes.len() <= chunk_bytes(principal) && encode_base64(&bytes) == encoded,
-                "Invalid base64 block."
-            );
+                "Invalid base64 block.");
             let offset = a["offset"].as_u64().unwrap();
             let size = t["size"].as_u64().unwrap();
-            let mut file = tokio::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)
-                .await?;
+            let mut file = tokio::fs::OpenOptions::new().read(true).write(true).open(path).await?;
             let length = file.metadata().await?.len();
             anyhow::ensure!(
                 offset <= length && offset + bytes.len() as u64 <= size,
-                "Invalid block offset or size."
-            );
+                "Invalid block offset or size.");
             file.seek(std::io::SeekFrom::Start(offset)).await?;
             if offset < length {
-                anyhow::ensure!(
-                    offset + bytes.len() as u64 <= length,
-                    "Retry overlaps the upload head."
-                );
+                anyhow::ensure!(offset + bytes.len() as u64 <= length, "Retry overlaps the upload head.");
                 let mut previous = vec![0; bytes.len()];
                 file.read_exact(&mut previous).await?;
                 anyhow::ensure!(previous == bytes, "Retry does not match the stored block.");
@@ -431,14 +342,12 @@ pub async fn transfer_call(
         }
         "transfer_complete" => {
             anyhow::ensure!(t["direction"] == "upload", "Not an upload.");
-            let (size, sha256) =
-                tokio::task::spawn_blocking(move || crate::copies::checksum_file(&path)).await??;
+            let (size, sha256) = tokio::task::spawn_blocking(move || crate::copies::checksum_file(&path)).await??;
             complete_upload(state, id, t, size, sha256)
         }
         _ => anyhow::bail!("Unknown transfer tool."),
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -522,8 +431,7 @@ mod tests {
         assert_eq!(send(alice, changed).await.unwrap_err().to_string(), "Upload size or SHA-256 mismatch.");
         // The retry starts over, so the earlier bytes leave nothing behind.
         let frames: Vec<_> = bytes.chunks(CHUNK / 3).map(|chunk| {
-            Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(chunk))
-        }).collect();
+            Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(chunk)) }).collect();
         let done = receive_body(&state, alice, id, Body::from_stream(futures_util::stream::iter(frames))).await.unwrap();
         assert_eq!(done["complete"], true);
         assert_eq!(tokio::fs::read(transfer_path(&state, id).unwrap()).await.unwrap(), bytes);
@@ -545,8 +453,7 @@ mod tests {
         let body = Body::from_stream(futures_util::stream::once(async move {
             receiving.send(()).unwrap();
             body_released.await.unwrap();
-            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(bytes))
-        }));
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(bytes)) }));
 
         let (first, second) = tokio::join!(receive_body(&state, principal, id, body), async {
             receive_started.await.unwrap();
@@ -554,8 +461,7 @@ mod tests {
             let attempt = std::future::poll_fn(|context| std::task::Poll::Ready(second.as_mut().poll(context))).await;
             assert!(attempt.is_pending());
             finish_body.send(()).unwrap();
-            second.await
-        });
+            second.await });
 
         assert_eq!(first.unwrap()["complete"], true);
         assert_eq!(second.unwrap_err().to_string(), "Transfer is immutable.");
@@ -597,8 +503,7 @@ mod tests {
         }
         assert!(
             new_transfer(&state, "runtime:app-a:user-0", body()).await.is_err(),
-            "one app user holds at most {per_user} transfers"
-        );
+            "one app user holds at most {per_user} transfers");
         for user in 1..MAX_DEPLOYMENT_TRANSFERS / per_user {
             for _ in 0..per_user {
                 new_transfer(&state, &format!("runtime:app-a:user-{user}"), body()).await.unwrap();

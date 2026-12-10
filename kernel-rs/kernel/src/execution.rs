@@ -78,9 +78,7 @@ impl Default for Dispatcher {
                     limits,
                     ready: Mutex::default(),
                     changed: tokio::sync::Notify::new(),
-                }))
-            })
-            .collect();
+                })) }).collect();
         Self { queues }
     }
 }
@@ -109,9 +107,7 @@ impl Dispatcher {
                     .then(|| {
                         queue.apps.iter().position(|app| {
                             queue.active.get(app).copied().unwrap_or_default() < limits.per_app.get()
-                        })
-                    })
-                    .flatten();
+                        }) }).flatten();
                 if let Some(app) = eligible.and_then(|index| queue.apps.remove(index)) {
                     queue.queued.remove(&app);
                     *queue.active.entry(app.clone()).or_default() += 1;
@@ -145,6 +141,47 @@ impl Dispatcher {
     }
 }
 
+pub(crate) enum TimerOnWake {
+    Cancel,
+    Keep,
+}
+
+pub(crate) enum NextTurn {
+    Disabled,
+    Idle,
+    Rescan,
+    Retry,
+    RetryAt(Instant),
+    CheckAt(Instant),
+}
+
+pub(crate) async fn serve_serial_work(
+    state: &crate::AppState,
+    resource: WorkResource,
+    timer_on_wake: TimerOnWake,
+    process: impl AsyncFn(&crate::AppState, &str) -> NextTurn,
+) {
+    let mut timers = AppTimers::default();
+    loop {
+        let turn = state.dispatcher.next_due_turn(resource, &mut timers).await;
+        let app = turn.app();
+        if matches!(timer_on_wake, TimerOnWake::Cancel) {
+            timers.cancel(app);
+        }
+        let next = process(state, app).await;
+        if matches!(next, NextTurn::Idle | NextTurn::Rescan | NextTurn::CheckAt(_)) {
+            timers.reset_retries(app);
+        }
+        match next {
+            NextTurn::Disabled => timers.remove(app),
+            NextTurn::Idle => {}
+            NextTurn::Rescan => state.dispatcher.wake(resource, app),
+            NextTurn::Retry => timers.schedule_retry(app.to_owned(), Instant::now()),
+            NextTurn::RetryAt(deadline) | NextTurn::CheckAt(deadline) => timers.schedule(app.to_owned(), deadline),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AppTimers {
     deadlines: BTreeMap<String, Instant>,
@@ -153,10 +190,7 @@ pub struct AppTimers {
 
 impl AppTimers {
     pub fn schedule(&mut self, app: String, deadline: Instant) {
-        self.deadlines
-            .entry(app)
-            .and_modify(|old| *old = (*old).min(deadline))
-            .or_insert(deadline);
+        self.deadlines.entry(app).and_modify(|old| *old = (*old).min(deadline)).or_insert(deadline);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -185,11 +219,7 @@ impl AppTimers {
 
     fn take_due(&mut self, now: Instant) -> Vec<String> {
         let due: Vec<String> = self
-            .deadlines
-            .iter()
-            .filter(|(_, deadline)| **deadline <= now)
-            .map(|(app, _)| app.clone())
-            .collect();
+.deadlines.iter().filter(|(_, deadline)| **deadline <= now).map(|(app, _)| app.clone()).collect();
         for app in &due {
             self.deadlines.remove(app);
         }
@@ -357,10 +387,7 @@ impl<'a> PermittedOperation<'a> {
             }
             (Actor::Human(_), "scheduled") | (Actor::Job { .. }, "authenticated")
             | (Actor::ApiKey(_) | Actor::SignedRequest, "authenticated" | "scheduled") => {
-                Err(AuthorizationError::ActorNotAllowed)
-            }
-            _ => Err(AuthorizationError::InvalidAccess),
-        }?;
+                Err(AuthorizationError::ActorNotAllowed) } _ => Err(AuthorizationError::InvalidAccess), }?;
         Ok(AuthorizedAction { actor })
     }
 }
@@ -386,8 +413,7 @@ impl ExecutionMode {
         };
         if mode.is_test() && !super::is_local_host(bind) {
             anyhow::bail!(
-                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1."
-            );
+                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1.");
         }
         Ok(mode)
     }
@@ -398,99 +424,48 @@ pub const TEST_CAPABILITY_VERSION: u8 = 1;
 pub fn capabilities() -> serde_json::Value {
     serde_json::json!({"executionTest": TEST_CAPABILITY_VERSION, "schemaTransforms": 1})
 }
-
 #[cfg(test)]
 mod context_tests {
     use super::*;
 
     #[test]
     fn context_pins_app_release_actor_and_operation_allowlist() {
-        let human = Context::new(
-            "app-a",
-            "release-7",
-            Actor::Human("user-1".into()),
-            ["orders.read".into()],
-        );
+        let human = Context::new("app-a", "release-7", Actor::Human("user-1".into()), ["orders.read".into()]);
         assert_eq!(human.app, "app-a");
         assert_eq!(human.release, "release-7");
-        assert!(
-            human
-                .authorize_action("orders.read", "authenticated")
-                .is_ok()
-        );
-        assert_eq!(
-            human.authorize_action("orders.write", "authenticated"),
-            Err(AuthorizationError::OperationNotAllowed)
-        );
-        assert_eq!(
-            Context::new(
-                "app-b",
-                "release-7",
-                Actor::Human("user-1".into()),
-                ["orders.read".into()]
-            )
-            .app,
-            "app-b"
-        );
-        assert_eq!(
-            human.authorize_action("orders.read", "scheduled"),
-            Err(AuthorizationError::ActorNotAllowed)
-        );
+        assert!(human.authorize_action("orders.read", "authenticated").is_ok());
+        assert_eq!(human.authorize_action("orders.write", "authenticated"), Err(AuthorizationError::OperationNotAllowed));
+        assert_eq!(Context::new("app-b", "release-7", Actor::Human("user-1".into()), ["orders.read".into()]).app, "app-b");
+        assert_eq!(human.authorize_action("orders.read", "scheduled"), Err(AuthorizationError::ActorNotAllowed));
     }
 
     #[test]
     fn anonymous_and_job_authority_remain_distinct() {
         let anonymous = Context::new("app", "r1", Actor::Anonymous, ["public.read".into()]);
-        assert!(
-            anonymous
-                .authorize_action("public.read", "anonymous")
-                .is_ok()
-        );
-        assert_eq!(
-            anonymous.authorize_action("public.read", "authenticated"),
-            Err(AuthorizationError::AuthenticationRequired)
-        );
+        assert!(anonymous.authorize_action("public.read", "anonymous").is_ok());
+        assert_eq!(anonymous.authorize_action("public.read", "authenticated"), Err(AuthorizationError::AuthenticationRequired));
         let job = Context::new(
             "app",
             "r1",
-            Actor::Job {
-                id: "cron:daily".into(),
-                authority: JobAuthority::ScheduledFunction,
-            },
+            Actor::Job { id: "cron:daily".into(), authority: JobAuthority::ScheduledFunction, },
             ["daily.run".into()],
         );
         assert!(job.authorize_action("daily.run", "scheduled").is_ok());
-        assert_eq!(
-            job.authorize_action("daily.run", "authenticated"),
-            Err(AuthorizationError::ActorNotAllowed)
-        );
+        assert_eq!(job.authorize_action("daily.run", "authenticated"), Err(AuthorizationError::ActorNotAllowed));
         let forged_name = Context::new(
             "app",
             "r1",
-            Actor::Job {
-                id: "schedule:daily.run".into(),
-                authority: JobAuthority::CallContinuation,
-            },
+            Actor::Job { id: "schedule:daily.run".into(), authority: JobAuthority::CallContinuation, },
             ["daily.run".into()],
         );
-        assert_eq!(
-            forged_name.authorize_action("daily.run", "authenticated"),
-            Err(AuthorizationError::ActorNotAllowed)
-        );
+        assert_eq!(forged_name.authorize_action("daily.run", "authenticated"), Err(AuthorizationError::ActorNotAllowed));
         let scheduled_action = Context::new(
             "app",
             "r1",
-            Actor::Job {
-                id: "daily.run".into(),
-                authority: JobAuthority::ScheduledAction,
-            },
+            Actor::Job { id: "daily.run".into(), authority: JobAuthority::ScheduledAction, },
             ["daily.run".into()],
         );
-        assert!(
-            scheduled_action
-                .authorize_action("daily.run", "authenticated")
-                .is_ok()
-        );
+        assert!(scheduled_action.authorize_action("daily.run", "authenticated").is_ok());
     }
 
     #[test]
@@ -504,10 +479,7 @@ mod context_tests {
             let action = context.authorize_action(operation, "anonymous").unwrap();
             assert_eq!(action.binding_id(), expected_binding);
             assert_eq!(action.account_id(), None);
-            assert_eq!(
-                context.authorize_action(operation, "authenticated"),
-                Err(AuthorizationError::ActorNotAllowed)
-            );
+            assert_eq!(context.authorize_action(operation, "authenticated"), Err(AuthorizationError::ActorNotAllowed));
         }
     }
 }
@@ -550,23 +522,15 @@ mod tests {
     #[tokio::test]
     async fn inventory_with_more_than_2048_apps_keeps_every_app_ready() {
         let dispatcher = Dispatcher::default();
-        let path =
-            std::env::temp_dir().join(format!("konae-dispatcher-{}.sqlite", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("konae-dispatcher-{}.sqlite", uuid::Uuid::new_v4()));
         let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch("CREATE TABLE work (app TEXT PRIMARY KEY, pending INTEGER NOT NULL);")
-            .unwrap();
+        db.execute_batch("CREATE TABLE work (app TEXT PRIMARY KEY, pending INTEGER NOT NULL);").unwrap();
         for index in 0..2048 + 37 {
-            db.execute("INSERT INTO work VALUES (?1, 1)", [format!("app-{index}")])
-                .unwrap();
+            db.execute("INSERT INTO work VALUES (?1, 1)", [format!("app-{index}")]).unwrap();
         }
         let scan = || -> Vec<String> {
             db.prepare("SELECT app FROM work WHERE pending=1 ORDER BY app")
-                .unwrap()
-                .query_map([], |row| row.get(0))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap()
-        };
+.unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap() };
         for app in scan() {
             dispatcher.wake(WorkResource::Calls, app);
         }
@@ -575,8 +539,7 @@ mod tests {
         while handled.len() < 2048 + 37 {
             let app = dispatcher.next(WorkResource::Calls).await;
             handled.insert(app.clone());
-            db.execute("UPDATE work SET pending=0 WHERE app=?1", [&app])
-                .unwrap();
+            db.execute("UPDATE work SET pending=0 WHERE app=?1", [&app]).unwrap();
         }
         assert_eq!(handled.len(), 2048 + 37);
         assert!(handled.contains("app-2084"));
@@ -592,34 +555,16 @@ mod tests {
         timers.schedule("app-a".into(), now + std::time::Duration::from_secs(20));
         timers.schedule("app-a".into(), now + std::time::Duration::from_secs(40));
         timers.schedule("app-b".into(), now + std::time::Duration::from_secs(25));
-        assert_eq!(
-            timers.next_deadline(),
-            Some(now + std::time::Duration::from_secs(20))
-        );
-        assert_eq!(
-            timers.take_due(now + std::time::Duration::from_secs(21)),
-            vec!["app-a"]
-        );
-        assert_eq!(
-            timers.next_deadline(),
-            Some(now + std::time::Duration::from_secs(25))
-        );
+        assert_eq!(timers.next_deadline(), Some(now + std::time::Duration::from_secs(20)));
+        assert_eq!(timers.take_due(now + std::time::Duration::from_secs(21)), vec!["app-a"]);
+        assert_eq!(timers.next_deadline(), Some(now + std::time::Duration::from_secs(25)));
         timers.schedule_retry("app-a".into(), now);
-        assert_eq!(
-            timers.next_deadline(),
-            Some(now + std::time::Duration::from_secs(5))
-        );
+        assert_eq!(timers.next_deadline(), Some(now + std::time::Duration::from_secs(5)));
         timers.take_due(now + std::time::Duration::from_secs(5));
         timers.schedule_retry("app-a".into(), now);
-        assert_eq!(
-            timers.next_deadline(),
-            Some(now + std::time::Duration::from_secs(10))
-        );
+        assert_eq!(timers.next_deadline(), Some(now + std::time::Duration::from_secs(10)));
         timers.remove("app-a");
-        assert_eq!(
-            timers.next_deadline(),
-            Some(now + std::time::Duration::from_secs(25))
-        );
+        assert_eq!(timers.next_deadline(), Some(now + std::time::Duration::from_secs(25)));
     }
 
     #[tokio::test]
@@ -643,41 +588,16 @@ mod tests {
 
     #[test]
     fn execution_mode_defaults_to_live_and_rejects_unknown_or_reachable_test_mode() {
-        assert_eq!(
-            ExecutionMode::parse(None, "0.0.0.0").unwrap(),
-            ExecutionMode::Live
-        );
-        assert_eq!(
-            ExecutionMode::parse(Some("live"), "0.0.0.0").unwrap(),
-            ExecutionMode::Live
-        );
-        assert_eq!(
-            ExecutionMode::parse(Some("test"), "127.0.0.1").unwrap(),
-            ExecutionMode::Test
-        );
-        assert_eq!(
-            ExecutionMode::parse(Some("test"), "::1").unwrap(),
-            ExecutionMode::Test
-        );
-        assert!(
-            ExecutionMode::parse(Some("other"), "127.0.0.1")
-                .unwrap_err()
-                .to_string()
-                .contains("Use live or test")
-        );
-        assert!(
-            ExecutionMode::parse(Some("test"), "0.0.0.0")
-                .unwrap_err()
-                .to_string()
-                .contains("requires a loopback")
-        );
+        assert_eq!(ExecutionMode::parse(None, "0.0.0.0").unwrap(), ExecutionMode::Live);
+        assert_eq!(ExecutionMode::parse(Some("live"), "0.0.0.0").unwrap(), ExecutionMode::Live);
+        assert_eq!(ExecutionMode::parse(Some("test"), "127.0.0.1").unwrap(), ExecutionMode::Test);
+        assert_eq!(ExecutionMode::parse(Some("test"), "::1").unwrap(), ExecutionMode::Test);
+        assert!(ExecutionMode::parse(Some("other"), "127.0.0.1").unwrap_err().to_string().contains("Use live or test"));
+        assert!(ExecutionMode::parse(Some("test"), "0.0.0.0").unwrap_err().to_string().contains("requires a loopback"));
     }
 
     #[test]
     fn capabilities_publish_the_supported_test_policy_version() {
-        assert_eq!(
-            capabilities(),
-            serde_json::json!({"executionTest": 1, "schemaTransforms": 1})
-        );
+        assert_eq!(capabilities(), serde_json::json!({"executionTest": 1, "schemaTransforms": 1}));
     }
 }

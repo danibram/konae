@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { sourceDigest } from "../src/deployments/source-digest-identity";
 import { skippedName } from "../src/lib/source-rules";
-import { sourceFilesFrom, type SourceFiles } from "../src/lib/source-files";
+import { SOURCES_FOLDER, sourceFilesFrom, type SourceFiles } from "../src/lib/source-files";
 
 export type SourceTree = SourceFiles & { directories: string[] };
 
-export async function readSourceTree(directory: string, declared?: SourceFiles["encodings"]): Promise<SourceTree> {
+export async function readSourceTree(directory: string, declared?: SourceFiles["encodings"], { includeAll = false } = {}): Promise<SourceTree> {
   const directories: string[] = [];
   const files: [string, Uint8Array][] = [];
   await visit("");
@@ -15,7 +15,7 @@ export async function readSourceTree(directory: string, declared?: SourceFiles["
 
   async function visit(prefix: string) {
     for (const entry of await readdir(path.join(directory, prefix), { withFileTypes: true })) {
-      if (skippedName(entry.name)) continue;
+      if (!includeAll && skippedName(entry.name)) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         directories.push(relative);
@@ -25,6 +25,10 @@ export async function readSourceTree(directory: string, declared?: SourceFiles["
       }
     }
   }
+}
+
+export async function createSourceDirectories(root: string, directories: readonly string[] = []) {
+  for (const directory of directories) await mkdir(path.join(root, SOURCES_FOLDER, directory), { recursive: true });
 }
 
 export async function fingerprintSourceTree(tree: SourceTree) {

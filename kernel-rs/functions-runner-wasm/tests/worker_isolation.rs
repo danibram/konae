@@ -1,7 +1,4 @@
-use konae_functions_executor::{
-    Budget, MemoryPolicy, Worker,
-    protocol::{Input, WorkerLimits},
-};
+use konae_functions_executor::{ Budget, MemoryPolicy, Worker, protocol::{Input, WorkerLimits}, };
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
 
@@ -50,36 +47,19 @@ fn try_worker_with_limits(
     timeout: Duration,
     limits: WorkerLimits,
 ) -> anyhow::Result<Worker> {
-    #[cfg(feature = "starling-runner")]
     {
-        let components = bundle
-            .sources()
-            .map(|source| {
-                let native = source.with_extension("cwasm");
+        let components = bundle.sources().map(|source| { let native = source.with_extension("cwasm");
                 if !native.exists() {
                     let portable = source.with_extension("wasm");
                     let reply = prepare(&source, &portable);
                     assert_eq!(reply["status"], "ok", "{reply}");
                     let output = std::process::Command::new(RUNNER)
-                        .arg("--compile-component")
-                        .arg(&native)
-                        .stdin(fs::File::open(portable).unwrap())
-                        .output()
-                        .unwrap();
-                    assert!(
-                        output.status.success(),
-                        "{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
+.arg("--compile-component").arg(&native).stdin(fs::File::open(portable).unwrap()).output().unwrap();
+                    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
                     use std::os::unix::fs::PermissionsExt;
-                    assert_eq!(
-                        fs::metadata(&native).unwrap().permissions().mode() & 0o777,
-                        0o600
-                    );
+                    assert_eq!(fs::metadata(&native).unwrap().permissions().mode() & 0o777, 0o600);
                 }
-                (function_name(&source), fs::File::open(native).unwrap())
-            })
-            .collect();
+                (function_name(&source), fs::File::open(native).unwrap()) }).collect();
         let runner = starling_launcher(bundle);
         Worker::spawn_prepared_with_policy(
             &runner,
@@ -88,10 +68,6 @@ fn try_worker_with_limits(
             limits,
             MemoryPolicy::DevelopmentPolling,
         )
-    }
-    #[cfg(feature = "quickjs-runner")]
-    {
-        spawn_source_worker(bundle, timeout, limits)
     }
 }
 
@@ -104,10 +80,7 @@ fn spawn_source_worker(
     timeout: Duration,
     limits: WorkerLimits,
 ) -> anyhow::Result<Worker> {
-    let bundles = bundle
-        .sources()
-        .map(|path| (function_name(&path), fs::read_to_string(path).unwrap()))
-        .collect();
+    let bundles = bundle.sources().map(|path| (function_name(&path), fs::read_to_string(path).unwrap())).collect();
     Worker::spawn_with_policy(
         Path::new(RUNNER),
         &bundles,
@@ -117,46 +90,26 @@ fn spawn_source_worker(
     )
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn runtime_requires_prepared_components() {
     let bundle = Bundle::new("export function handle() { return new Response('ok'); }");
     let outcome = spawn_source_worker(&bundle, Duration::from_secs(2), WorkerLimits::default());
-    let error = outcome
-        .err()
-        .expect("StarlingMonkey accepted an unprepared bundle");
-    assert_ne!(
-        konae_functions_executor::error_code(&error),
-        "deadline_exceeded"
-    );
+    let error = outcome.err().expect("StarlingMonkey accepted an unprepared bundle");
+    assert_ne!(konae_functions_executor::error_code(&error), "deadline_exceeded");
 }
 
-#[cfg(feature = "starling-runner")]
 fn prepare(source: &Path, portable: &Path) -> Value {
-    let helper = std::env::var_os("KONAE_FUNCTIONS_PREPARER")
-        .expect("Set KONAE_FUNCTIONS_PREPARER to the built Rust helper");
+    let helper = std::env::var_os("KONAE_FUNCTIONS_PREPARER").expect("Set KONAE_FUNCTIONS_PREPARER to the built Rust helper");
     let output = std::process::Command::new(helper)
-        .args(["prepare", "--input"])
-        .arg(source)
-        .arg("--output")
-        .arg(portable)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+.args(["prepare", "--input"]).arg(source).arg("--output").arg(portable).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-#[cfg(feature = "starling-runner")]
 fn starling_launcher(bundle: &Bundle) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
-    let Some(seed) = std::env::var_os("KONAE_STARLING_TEST_SEED") else {
-        return RUNNER.into();
-    };
+    let Some(seed) = std::env::var_os("KONAE_STARLING_TEST_SEED") else { return RUNNER.into(); };
     let seed: u64 = seed.to_str().unwrap().parse().unwrap();
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let launcher = bundle.path().join("worker");
@@ -164,10 +117,7 @@ fn starling_launcher(bundle: &Bundle) -> std::path::PathBuf {
         &launcher,
         format!(
             "#!/bin/sh\nexport KONAE_STARLING_TEST_SEED={seed}\nexec {} \"$@\"\n",
-            quote(RUNNER)
-        ),
-    )
-    .unwrap();
+            quote(RUNNER))).unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
     launcher
 }
@@ -203,7 +153,6 @@ fn invoke_function(
     })
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn module_clients_save_scan_and_render_binary_resources() {
     let timeout = Duration::from_secs(10);
@@ -211,20 +160,15 @@ fn module_clients_save_scan_and_render_binary_resources() {
     fixtures::verify_module_save(&mut worker, input("/", "alice"), timeout);
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn module_clients_use_binary_resources_and_close_readers() {
     let timeout = Duration::from_secs(10);
     let mut worker = worker(&Bundle::new(fixtures::MODULE_CLIENTS), timeout);
     let legacy = invoke(&mut worker, input("/legacy", "alice"), timeout).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&legacy.body).unwrap(),
-        json!({"files": false})
-    );
+    assert_eq!(serde_json::from_str::<Value>(&legacy.body).unwrap(), json!({"files": false}));
     fixtures::verify_module_clients(&mut worker, input("/", "alice"), timeout);
 }
 
-#[cfg(feature = "starling-runner")]
 fn expected_random_pair(seed: u64) -> Value {
     let mut state = (seed ^ (seed >> 32)) as u32;
     if state == 0 {
@@ -239,8 +183,7 @@ fn expected_random_pair(seed: u64) -> Value {
         state ^= state >> 17;
         state ^= state << 5;
         let low = state >> 6;
-        (high as f64 * 67108864.0 + low as f64) / 9007199254740992.0
-    };
+        (high as f64 * 67108864.0 + low as f64) / 9007199254740992.0 };
     json!([next(), next()])
 }
 
@@ -249,32 +192,14 @@ fn handler_throw_reports_text_and_reuses_worker() {
     let bundle = Bundle::new(fixtures::HANDLER_THROW);
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
-    let error = invoke(
-        &mut worker,
-        input("/throw", "alice"),
-        Duration::from_secs(2),
-    )
-    .unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "handler_error"
-    );
-    assert!(
-        konae_functions_executor::error_detail(&error)
-            .unwrap()
-            .contains("handler exploded")
-    );
+    let error = invoke(&mut worker, input("/throw", "alice"), Duration::from_secs(2)).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "handler_error");
+    assert!(konae_functions_executor::error_detail(&error).unwrap().contains("handler exploded"));
     assert_eq!(worker.pid(), Some(pid));
     assert!(worker.is_synchronized());
-    assert_eq!(
-        invoke(&mut worker, input("/warm", "alice"), Duration::from_secs(2))
-            .unwrap()
-            .body,
-        "warm"
-    );
+    assert_eq!(invoke(&mut worker, input("/warm", "alice"), Duration::from_secs(2)).unwrap().body, "warm");
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn handler_error_detail_is_bounded_and_uses_portable_frames() {
     let bundle = Bundle::new(
@@ -282,10 +207,7 @@ fn handler_error_detail_is_bounded_and_uses_portable_frames() {
     );
     let mut worker = worker(&bundle, Duration::from_secs(5));
     let error = invoke(&mut worker, input("/", "alice"), Duration::from_secs(5)).unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "handler_error"
-    );
+    assert_eq!(konae_functions_executor::error_code(&error), "handler_error");
     let detail = konae_functions_executor::error_detail(&error).unwrap();
     assert!(detail.len() <= 4096, "detail was {} bytes", detail.len());
     assert!(detail.starts_with("TypeError:"));
@@ -299,76 +221,42 @@ fn invoke_selects_the_named_bundle() {
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
     for (function, expected) in [("orders", "orders"), ("users", "users")] {
-        let output = invoke_function(
-            &mut worker,
-            function,
-            input("/", "alice"),
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let output = invoke_function(&mut worker, function, input("/", "alice"), Duration::from_secs(2)).unwrap();
         assert_eq!(output.body, expected);
         assert_eq!(worker.pid(), Some(pid));
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn six_distinct_components_share_one_worker() {
-    let names = [
-        "orders",
-        "customers",
-        "inventory",
-        "shipments",
-        "invoices",
-        "returns",
-    ];
-    let sources =
-        names.map(|name| format!("export function handle() {{ return new Response('{name}'); }}"));
-    let entries: Vec<_> = names
-        .into_iter()
-        .zip(sources.iter().map(String::as_str))
-        .collect();
+    let names = [ "orders", "customers", "inventory", "shipments", "invoices", "returns", ];
+    let sources = names.map(|name| format!("export function handle() {{ return new Response('{name}'); }}"));
+    let entries: Vec<_> = names.into_iter().zip(sources.iter().map(String::as_str)).collect();
     let bundle = Bundle::with_sources(&entries);
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
     for name in names.into_iter().chain(["orders", "orders"]) {
-        let output = invoke_function(
-            &mut worker,
-            name,
-            input("/", "alice"),
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let output = invoke_function(&mut worker, name, input("/", "alice"), Duration::from_secs(2)).unwrap();
         assert_eq!(200, output.status);
         assert_eq!(name, output.body);
         assert_eq!(Some(pid), worker.pid());
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn alternating_functions_stay_loaded_in_one_worker() {
     let bundle = Bundle::with_sources(fixtures::NAMED_BUNDLES);
     let mut worker = worker(&bundle, Duration::from_secs(2));
     for _ in 0..3 {
         for function in ["orders", "users"] {
-            let output = invoke_function(
-                &mut worker,
-                function,
-                input("/", "alice"),
-                Duration::from_secs(2),
-            )
-            .unwrap();
+            let output = invoke_function(&mut worker, function, input("/", "alice"), Duration::from_secs(2)).unwrap();
             assert_eq!(output.body, function);
         }
     }
     worker.shutdown().unwrap();
     let diagnostics = worker.diagnostics();
     for function in ["orders", "users"] {
-        let loads = diagnostics
-            .lines()
-            .filter(|line| *line == format!("konae-functions-runner-wasm: loaded {function}"))
-            .count();
+        let loads = diagnostics.lines().filter(|line| *line == format!("konae-functions-runner-wasm: loaded {function}")).count();
         assert_eq!(1, loads, "{function} loaded {loads} times:\n{diagnostics}");
     }
 }
@@ -378,22 +266,11 @@ fn static_import_is_refused_before_module_evaluation() {
     let bundle = Bundle::new(
         "import './unused.mjs'; globalThis.marker = true; export function handle() { return new Response('ran'); }",
     );
-    #[cfg(feature = "starling-runner")]
     {
         let portable = bundle.path().join("orders.wasm");
         let reply = prepare(&bundle.path().join("orders.mjs"), &portable);
         assert_eq!(reply["status"], "bundle_contract");
         assert!(!portable.exists());
-    }
-    #[cfg(feature = "quickjs-runner")]
-    {
-        let error = spawn_source_worker(&bundle, Duration::from_secs(2), WorkerLimits::default())
-            .err()
-            .expect("QuickJS accepted an import");
-        assert_eq!(
-            konae_functions_executor::error_code(&error),
-            "function_import_forbidden"
-        );
     }
 }
 
@@ -407,8 +284,7 @@ fn dynamic_import_is_refused_before_loading_the_dependency() {
         &mut local_worker,
         input("/", "alice"),
         Duration::from_secs(2),
-    )
-    .unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
+).unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
     assert_eq!(output.body, "blocked");
 }
 
@@ -423,21 +299,11 @@ fn globals_and_context_capabilities_do_not_cross_requests() {
         let output = invoke(&mut worker, input("/", actor), Duration::from_secs(2))
             .unwrap_or_else(|error| panic!("{error}; {}", worker.diagnostics()));
         let body: Value = serde_json::from_str(&output.body).unwrap();
-        assert_eq!(
-            body,
-            json!({
-                "count": 1,
-                "actor": actor,
-                "actionCall": "function",
-                "hasData": false,
-                "hasGenericCall": false
-            })
-        );
+        assert_eq!(body, json!({ "count": 1, "actor": actor, "actionCall": "function", "hasData": false, "hasGenericCall": false }));
         assert_eq!(worker.pid(), Some(pid));
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn snapshot_clock_uses_one_build_time_and_live_handler_time() {
     let bundle = Bundle::new(
@@ -456,66 +322,34 @@ fn snapshot_clock_uses_one_build_time_and_live_handler_time() {
     "#,
     );
     let mut worker = worker(&bundle, Duration::from_secs(5));
-    let first: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/", "alice"), Duration::from_secs(5))
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let first: Value = serde_json::from_str(&invoke(&mut worker, input("/", "alice"), Duration::from_secs(5)).unwrap().body).unwrap();
     std::thread::sleep(Duration::from_millis(5));
     let second: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/", "alice"), Duration::from_secs(5))
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+        &invoke(&mut worker, input("/", "alice"), Duration::from_secs(5)).unwrap().body).unwrap();
     assert_eq!(first["counter"], 1);
     assert_eq!(second["counter"], 1);
     for value in [&first, &second] {
         assert_eq!(value["buildNow"], value["buildDate"]);
         assert_eq!(value["explicit"], 0);
         assert!(value["handlerNow"].as_i64().unwrap() >= value["buildNow"].as_i64().unwrap());
-        assert!(
-            value["handlerNow"]
-                .as_i64()
-                .unwrap()
-                .abs_diff(value["handlerDate"].as_i64().unwrap())
-                <= 5
-        );
+        assert!(value["handlerNow"].as_i64().unwrap().abs_diff(value["handlerDate"].as_i64().unwrap()) <= 5);
     }
     assert_eq!(first["buildNow"], second["buildNow"]);
     assert_eq!(first["buildCall"], second["buildCall"]);
     assert!(second["handlerNow"].as_i64().unwrap() > first["handlerNow"].as_i64().unwrap());
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn random_seed_resets_each_invocation_and_worker() {
     unsafe { std::env::set_var("KONAE_STARLING_TEST_SEED", "305419896") };
-    let bundle = Bundle::new(
-        "export function handle() { return Response.json([Math.random(), Math.random()]); }",
-    );
+    let bundle = Bundle::new("export function handle() { return Response.json([Math.random(), Math.random()]); }");
     let timeout = Duration::from_secs(5);
     let mut first_worker = worker(&bundle, timeout);
-    let first: Value = serde_json::from_str(
-        &invoke(&mut first_worker, input("/", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
-    let second: Value = serde_json::from_str(
-        &invoke(&mut first_worker, input("/", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let first: Value = serde_json::from_str(&invoke(&mut first_worker, input("/", "alice"), timeout).unwrap().body).unwrap();
+    let second: Value = serde_json::from_str(&invoke(&mut first_worker, input("/", "alice"), timeout).unwrap().body).unwrap();
     let mut second_worker = worker(&bundle, timeout);
     let first_in_second_worker: Value = serde_json::from_str(
-        &invoke(&mut second_worker, input("/", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+        &invoke(&mut second_worker, input("/", "alice"), timeout).unwrap().body).unwrap();
     unsafe { std::env::remove_var("KONAE_STARLING_TEST_SEED") };
 
     let seed = 305419896;
@@ -524,7 +358,6 @@ fn random_seed_resets_each_invocation_and_worker() {
     assert_eq!(first_in_second_worker, expected_random_pair(seed));
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn web_api_clones_and_microtasks_match_the_contract() {
     let bundle = Bundle::new(
@@ -567,12 +400,7 @@ fn web_api_clones_and_microtasks_match_the_contract() {
     );
     let mut worker = worker(&bundle, Duration::from_secs(5));
     let timeout = Duration::from_secs(5);
-    let buffered: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/buffered", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let buffered: Value = serde_json::from_str(&invoke(&mut worker, input("/buffered", "alice"), timeout).unwrap().body).unwrap();
     assert_eq!(buffered["original"], "é");
     assert_eq!(buffered["copy"], "é");
     assert_eq!(buffered["originalStatus"], 201);
@@ -580,30 +408,14 @@ fn web_api_clones_and_microtasks_match_the_contract() {
     assert_eq!(buffered["originalHeader"], Value::Null);
     assert_eq!(buffered["copyHeader"], "yes");
 
-    let streamed: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/stream", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let streamed: Value = serde_json::from_str(&invoke(&mut worker, input("/stream", "alice"), timeout).unwrap().body).unwrap();
     assert_eq!(streamed, json!({"left": "AB", "right": "AB"}));
-    assert_eq!(
-        invoke(&mut worker, input("/used", "alice"), timeout)
-            .unwrap()
-            .body,
-        "TypeError"
-    );
-    let globals: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/globals", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    assert_eq!(invoke(&mut worker, input("/used", "alice"), timeout).unwrap().body, "TypeError");
+    let globals: Value = serde_json::from_str(&invoke(&mut worker, input("/globals", "alice"), timeout).unwrap().body).unwrap();
     assert_eq!(globals["order"], json!(["sync", "micro"]));
     assert_eq!(globals["structuredClone"], "function");
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn buffered_responses_preserve_bytes_and_body_overrides() {
     let bundle = Bundle::new(
@@ -642,7 +454,6 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let bundle = Bundle::new(
@@ -700,74 +511,27 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let mut worker = worker(&bundle, Duration::from_secs(5));
     let timeout = Duration::from_secs(5);
 
-    let crypto: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/crypto", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
-    assert_eq!(
-        crypto["digest"],
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
+    let crypto: Value = serde_json::from_str(&invoke(&mut worker, input("/crypto", "alice"), timeout).unwrap().body).unwrap();
+    assert_eq!(crypto["digest"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     assert_eq!(crypto["verified"], true);
     assert_eq!(crypto["key"], true);
     assert_eq!(crypto["random"].as_array().unwrap().len(), 16);
     assert_eq!(crypto["uuid"].as_str().unwrap().len(), 36);
-    let crypto_next: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/crypto", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let crypto_next: Value = serde_json::from_str(&invoke(&mut worker, input("/crypto", "alice"), timeout).unwrap().body).unwrap();
     assert_ne!(crypto["random"], crypto_next["random"]);
 
-    let timer: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/timer", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let timer: Value = serde_json::from_str(&invoke(&mut worker, input("/timer", "alice"), timeout).unwrap().body).unwrap();
     assert!(timer["elapsed"].as_f64().unwrap() >= 20.0);
     assert!(timer["wallElapsed"].as_f64().unwrap() >= 20.0);
     assert_eq!(
-        serde_json::from_str::<Value>(
-            &invoke(&mut worker, input("/interval", "alice"), timeout)
-                .unwrap()
-                .body
-        )
-        .unwrap()["count"],
-        3
-    );
-    let pending = invoke(
-        &mut worker,
-        input("/pending", "alice"),
-        Duration::from_millis(50),
-    )
-    .unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&pending),
-        "deadline_exceeded"
-    );
-    assert_eq!(
-        invoke(&mut worker, input("/retire", "alice"), timeout)
-            .unwrap()
-            .body,
-        "retired"
-    );
-    let after: Value = serde_json::from_str(
-        &invoke(&mut worker, input("/after", "alice"), timeout)
-            .unwrap()
-            .body,
-    )
-    .unwrap();
-    assert_eq!(
-        after,
-        json!({"timer": "function", "retired": false, "intervalRetired": false})
-    );
+        serde_json::from_str::<Value>(&invoke(&mut worker, input("/interval", "alice"), timeout).unwrap().body).unwrap()["count"], 3);
+    let pending = invoke(&mut worker, input("/pending", "alice"), Duration::from_millis(50)).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&pending), "deadline_exceeded");
+    assert_eq!(invoke(&mut worker, input("/retire", "alice"), timeout).unwrap().body, "retired");
+    let after: Value = serde_json::from_str(&invoke(&mut worker, input("/after", "alice"), timeout).unwrap().body).unwrap();
+    assert_eq!(after, json!({"timer": "function", "retired": false, "intervalRetired": false}));
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn webcrypto_vectors_match_on_each_invocation() {
     let source = fixtures::webcrypto_vectors();
@@ -779,22 +543,14 @@ fn webcrypto_vectors_match_on_each_invocation() {
         ("/vectors", "passed"),
     ] {
         let reply = invoke(&mut worker, input(path, "alice"), timeout).unwrap_or_else(|error| {
-            panic!(
-                "{path}: {error:#}; detail={:?}",
-                konae_functions_executor::error_detail(&error)
-            )
-        });
+            panic!("{path}: {error:#}; detail={:?}", konae_functions_executor::error_detail(&error)) });
         assert_eq!(reply.body, expected, "{path}");
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn request_webcrypto_imports_fixture_jwks_and_verifies_signatures() {
-    let keys: Value = serde_json::from_str(
-        &fs::read_to_string("../../spikes/node-compat/test-jwks.json").unwrap(),
-    )
-    .unwrap();
+    let keys: Value = serde_json::from_str(&fs::read_to_string("../../spikes/node-compat/test-jwks.json").unwrap()).unwrap();
     let source = r#"
       const keys = __KEYS__;
       export async function handle() {
@@ -825,14 +581,9 @@ fn request_webcrypto_imports_fixture_jwks_and_verifies_signatures() {
     let response = invoke(&mut worker, input("/jwk", "alice"), Duration::from_secs(15)).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&response.body).unwrap(),
-        json!({
-            "ES256": {"nativeKeys": true, "verified": true},
-            "RS256": {"nativeKeys": true, "verified": true},
-        })
-    );
+        json!({ "ES256": {"nativeKeys": true, "verified": true}, "RS256": {"nativeKeys": true, "verified": true}, }));
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn caught_top_level_timer_and_crypto_effects_refuse_preparation() {
     for source in [
@@ -843,18 +594,8 @@ fn caught_top_level_timer_and_crypto_effects_refuse_preparation() {
         "crypto.getRandomValues(new Uint8Array(1)); export function handle() {}",
         "try { crypto.getRandomValues(new Uint8Array(1)); } catch {} export function handle() {}",
         "try { await crypto.subtle.digest('SHA-256', new Uint8Array(1)); } catch {} export function handle() {}",
-    ] {
-        let bundle = Bundle::new(source);
-        let reply = prepare(
-            &bundle.path().join("orders.mjs"),
-            &bundle.path().join("orders.wasm"),
-        );
-        assert!(
-            reply["diagnostic"]
-                .as_str()
-                .is_some_and(|diagnostic| !diagnostic.is_empty()),
-            "{reply}"
-        );
+    ] { let bundle = Bundle::new(source); let reply = prepare(&bundle.path().join("orders.mjs"), &bundle.path().join("orders.wasm"));
+        assert!(reply["diagnostic"].as_str().is_some_and(|diagnostic| !diagnostic.is_empty()), "{reply}");
         assert_eq!(reply["status"], "init_effect", "{reply}");
     }
 }
@@ -866,22 +607,11 @@ fn wasmtime_epoch_reuses_a_synchronized_worker_after_a_loop() {
     );
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
-    let error = invoke(
-        &mut worker,
-        input("/spin", "alice"),
-        Duration::from_millis(100),
-    )
-    .unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "deadline_exceeded"
-    );
+    let error = invoke(&mut worker, input("/spin", "alice"), Duration::from_millis(100)).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "deadline_exceeded");
     assert_eq!(worker.pid(), Some(pid));
     let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&output.body).unwrap(),
-        json!({"alive": true})
-    );
+    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"alive": true}));
     assert_eq!(worker.pid(), Some(pid));
 }
 
@@ -898,21 +628,15 @@ fn cooperative_cancellation_reuses_the_runner_worker() {
         assert_eq!(operation, "action");
         callback_entered = true;
         budget.cancel();
-        Err("cancelled".into())
-    };
+        Err("cancelled".into()) };
 
-    let error = worker
-        .invoke_with("orders", input("/cancel", "alice"), &budget, &mut callback)
-        .unwrap_err();
+    let error = worker.invoke_with("orders", input("/cancel", "alice"), &budget, &mut callback).unwrap_err();
     assert!(callback_entered);
     assert_eq!(konae_functions_executor::error_code(&error), "cancelled");
     assert_eq!(worker.pid(), Some(pid));
 
     let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&output.body).unwrap(),
-        json!({"alive": true})
-    );
+    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"alive": true}));
     assert_eq!(worker.pid(), Some(pid));
 }
 
@@ -921,20 +645,13 @@ fn no_instance_outlives_its_request() {
     let bundle = Bundle::new(&fixtures::holds_memory("new Uint8Array(32 << 20).fill(7)"));
     let mut worker = worker(&bundle, Duration::from_secs(5));
     let pid = worker.pid().unwrap();
-    let body = |worker: &mut Worker, path| {
-        invoke(worker, input(path, "alice"), Duration::from_secs(5))
-            .unwrap()
-            .body
-    };
+    let body = |worker: &mut Worker, path| { invoke(worker, input(path, "alice"), Duration::from_secs(5)).unwrap().body };
     assert_eq!(body(&mut worker, "/"), "0");
     let idle_kib = fixtures::resident_kib(pid);
     assert_eq!(body(&mut worker, "/hold"), fixtures::HELD_BYTES.to_string());
     let limit_kib = idle_kib + fixtures::HELD_BYTES / 2048;
     let after_kib = fixtures::resident_kib_within(pid, limit_kib);
-    assert!(
-        after_kib <= limit_kib,
-        "worker kept {after_kib} KiB after the reply; {idle_kib} KiB before it"
-    );
+    assert!(after_kib <= limit_kib, "worker kept {after_kib} KiB after the reply; {idle_kib} KiB before it");
     assert_eq!(body(&mut worker, "/"), "0");
     assert_eq!(worker.pid(), Some(pid));
 }
@@ -970,8 +687,7 @@ fn no_host_apis_or_raw_ipc_imports_are_visible_to_javascript() {
         &mut local_worker,
         input("/", "alice"),
         Duration::from_secs(2),
-    )
-    .unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
+).unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
     assert_eq!(output.body, "[]");
 }
 
@@ -979,18 +695,10 @@ fn no_host_apis_or_raw_ipc_imports_are_visible_to_javascript() {
 fn executor_refuses_a_worker_over_its_resident_memory_budget() {
     let bundle = Bundle::new("export function handle() { return new Response('ok'); }");
     let timeout = Duration::from_secs(5);
-    let limits = WorkerLimits {
-        heap_bytes: 1024 * 1024,
-        rss_bytes: 1024 * 1024,
-        ..WorkerLimits::default()
-    };
+    let limits = WorkerLimits { heap_bytes: 1024 * 1024, rss_bytes: 1024 * 1024,..WorkerLimits::default() };
     let error = try_worker_with_limits(&bundle, timeout, limits)
-        .and_then(|mut worker| invoke(&mut worker, input("/", "alice"), timeout))
-        .unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "worker_memory_limit"
-    );
+.and_then(|mut worker| invoke(&mut worker, input("/", "alice"), timeout)).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "worker_memory_limit");
 }
 
 #[test]
@@ -1006,10 +714,7 @@ fn linear_memory_limit_refuses_a_large_allocation() {
     );
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let error = invoke(&mut worker, input("/", "alice"), Duration::from_secs(2)).unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "worker_memory_limit"
-    );
+    assert_eq!(konae_functions_executor::error_code(&error), "worker_memory_limit");
 }
 
 #[test]
@@ -1020,26 +725,12 @@ fn response_limit_refuses_an_oversized_body() {
     let timeout = Duration::from_secs(10);
     let mut worker = worker(&bundle, timeout);
     let limit = WorkerLimits::default().response_bytes;
-    let result = invoke(
-        &mut worker,
-        input(&format!("/?size={limit}"), "alice"),
-        timeout,
-    )
-    .unwrap();
+    let result = invoke(&mut worker, input(&format!("/?size={limit}"), "alice"), timeout).unwrap();
     assert_eq!(result.body.len(), limit);
-    let error = invoke(
-        &mut worker,
-        input(&format!("/?size={}", limit + 1), "alice"),
-        timeout,
-    )
-    .unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "response_too_large"
-    );
+    let error = invoke(&mut worker, input(&format!("/?size={}", limit + 1), "alice"), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "response_too_large");
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn reply_chunks_fit_guest_memory_and_preserve_limits() {
     let bundle = Bundle::new(
@@ -1083,37 +774,23 @@ fn reply_chunks_fit_guest_memory_and_preserve_limits() {
             assert!(chunk.iter().all(|&byte| byte == b'a' + (index % 26) as u8));
         }
     }
-    let split = invoke(&mut worker, input("/split", ""), timeout)
-        .unwrap_or_else(|error| panic!("{error}; {}", worker.diagnostics()));
+    let split = invoke(&mut worker, input("/split", ""), timeout).unwrap_or_else(|error| panic!("{error}; {}", worker.diagnostics()));
     assert_eq!(split.body, "🦊");
     let bom = invoke(&mut worker, input("/bom", ""), timeout).unwrap();
     assert_eq!(bom.body, "ok");
     let framing = invoke(&mut worker, input("/framing", ""), timeout).unwrap();
     assert_eq!(
         framing.headers,
-        vec![
-            ("content-length".into(), "1".into()),
-            ("content-type".into(), "text/plain;charset=UTF-8".into()),
-        ]
-    );
-    let malformed_bundle =
-        Bundle::new(&fs::read_to_string(bundle.path().join("orders.mjs")).unwrap());
-    let mut malformed_worker =
-        worker_with_limits(&malformed_bundle, timeout, WorkerLimits::default());
+        vec![ ("content-length".into(), "1".into()), ("content-type".into(), "text/plain;charset=UTF-8".into()), ]);
+    let malformed_bundle = Bundle::new(&fs::read_to_string(bundle.path().join("orders.mjs")).unwrap());
+    let mut malformed_worker = worker_with_limits(&malformed_bundle, timeout, WorkerLimits::default());
     let malformed = invoke(&mut malformed_worker, input("/malformed", ""), timeout).unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&malformed),
-        "invalid_response"
-    );
+    assert_eq!(konae_functions_executor::error_code(&malformed), "invalid_response");
     let mut oversized_worker = worker_with_limits(&bundle, timeout, WorkerLimits::default());
     let error = invoke(&mut oversized_worker, input("/?size=2097153", ""), timeout).unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "response_too_large"
-    );
+    assert_eq!(konae_functions_executor::error_code(&error), "response_too_large");
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn reply_limit_and_cancel_are_independent_of_the_http_envelope() {
     let bundle = Bundle::new(
@@ -1130,10 +807,7 @@ fn reply_limit_and_cancel_are_independent_of_the_http_envelope() {
     "#,
     );
     let timeout = Duration::from_secs(10);
-    let limits = WorkerLimits {
-        response_bytes: 1024 * 1024,
-        ..WorkerLimits::default()
-    };
+    let limits = WorkerLimits { response_bytes: 1024 * 1024,..WorkerLimits::default() };
     let mut worker = worker_with_limits(&bundle, timeout, limits.clone());
     let exact = invoke(&mut worker, input("/?size=1048576", ""), timeout)
         .unwrap_or_else(|error| panic!("{error}; {}", worker.diagnostics()));
@@ -1142,26 +816,16 @@ fn reply_limit_and_cancel_are_independent_of_the_http_envelope() {
         .unwrap_or_else(|error| panic!("{error}; {}", worker.diagnostics()));
     assert_eq!(text.body.len(), 1024 * 1024);
     let over = invoke(&mut worker, input("/?size=1048577", ""), timeout).unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&over),
-        "response_too_large"
-    );
+    assert_eq!(konae_functions_executor::error_code(&over), "response_too_large");
     let mut cancel_worker = worker_with_limits(&bundle, timeout, limits);
     let cancel = invoke(&mut cancel_worker, input("/cancel", ""), timeout).unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&cancel),
-        "response_too_large"
-    );
+    assert_eq!(konae_functions_executor::error_code(&cancel), "response_too_large");
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn body_chunks_keep_their_bytes_under_the_default_heap() {
     use konae_functions_executor::{RequestBody, RequestBodyChunk};
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::{ Arc, Mutex, atomic::{AtomicBool, Ordering}, };
 
     struct Upload(Mutex<usize>, AtomicBool);
     const LENGTH: usize = 100_000_000;
@@ -1207,10 +871,7 @@ fn body_chunks_keep_their_bytes_under_the_default_heap() {
     let timeout = Duration::from_secs(180);
     let mut worker = worker(&bundle, timeout);
     let body = Arc::new(Upload(Mutex::new(0), AtomicBool::new(false)));
-    let request = Input {
-        method: "POST".into(),
-        ..input("/", "")
-    };
+    let request = Input { method: "POST".into(),..input("/", "") };
     let result = worker
         .invoke_with_body(
             "orders",
@@ -1223,31 +884,21 @@ fn body_chunks_keep_their_bytes_under_the_default_heap() {
             panic!(
                 "After {} bytes: {error:#}, detail={:?}",
                 body.0.lock().unwrap(),
-                konae_functions_executor::error_detail(&error)
-            )
-        });
+                konae_functions_executor::error_detail(&error)) });
     assert_eq!(
         serde_json::from_str::<Value>(&result.body).unwrap(),
         json!({
             "total": LENGTH,
             "first": 0,
             "last": (LENGTH - 1) / 65536 % 256,
-            "checksum": (0..LENGTH)
-                .fold(0u32, |sum, index| sum.wrapping_add(((index / 65536) % 256) as u32))
-        })
-    );
+            "checksum": (0..LENGTH).fold(0u32, |sum, index| sum.wrapping_add(((index / 65536) % 256) as u32)) }));
 }
 
 #[test]
 #[ignore = "run under /usr/bin/time to record peak RSS for a selected response size"]
 fn response_memory_probe() {
-    let size = std::env::var("KONAE_RESPONSE_PROBE_BYTES")
-        .unwrap()
-        .parse::<usize>()
-        .unwrap();
-    let bundle = Bundle::new(&format!(
-        "export function handle() {{ return new Response('x'.repeat({size})); }}"
-    ));
+    let size = std::env::var("KONAE_RESPONSE_PROBE_BYTES").unwrap().parse::<usize>().unwrap();
+    let bundle = Bundle::new(&format!("export function handle() {{ return new Response('x'.repeat({size})); }}"));
     let mut worker = worker(&bundle, Duration::from_secs(10));
     let pid = worker.pid().unwrap();
     let sampling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1261,10 +912,7 @@ fn response_memory_probe() {
                 .output()
             {
                 if let Ok(kib) = String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .parse::<usize>()
-                {
-                    peak.fetch_max(kib, std::sync::atomic::Ordering::Relaxed);
+.trim().parse::<usize>() { peak.fetch_max(kib, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -1275,16 +923,9 @@ fn response_memory_probe() {
     sampler.join().unwrap();
     if size <= 2 * 1024 * 1024 {
         assert_eq!(result.unwrap().body.len(), size);
-    } else {
-        assert_eq!(
-            konae_functions_executor::error_code(&result.unwrap_err()),
-            "response_too_large"
-        );
+    } else { assert_eq!(konae_functions_executor::error_code(&result.unwrap_err()), "response_too_large");
     }
-    eprintln!(
-        "response_probe_bytes={size} peak_worker_rss_kib={}",
-        peak_kib.load(std::sync::atomic::Ordering::Relaxed)
-    );
+    eprintln!("response_probe_bytes={size} peak_worker_rss_kib={}", peak_kib.load(std::sync::atomic::Ordering::Relaxed));
 }
 
 #[test]
@@ -1326,47 +967,32 @@ fn web_apis_preserve_utf8_and_form_data_files() {
         &mut local_worker,
         input("/", "alice"),
         Duration::from_secs(2),
-    )
-    .unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
+).unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
     assert_eq!(
         serde_json::from_str::<Value>(&output.body).unwrap(),
         json!({
             "name": "Madrid 🦊", "filename": "binary.bin", "type": "application/octet-stream",
-            "binary": [0, 255], "aborted": true, "utf8": "🇪🇸"
-        })
-    );
+            "binary": [0, 255], "aborted": true, "utf8": "🇪🇸" }));
     let output = invoke(
         &mut local_worker,
         input("/raw", "alice"),
         Duration::from_secs(2),
-    )
-    .unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
+).unwrap_or_else(|error| panic!("{error}; {}", local_worker.diagnostics()));
     assert_eq!(
         serde_json::from_str::<Value>(&output.body).unwrap(),
-        json!({"name": "Madrid 🦊", "filename": "binary.bin", "type": "application/octet-stream", "binary": [0, 255]})
-    );
+        json!({"name": "Madrid 🦊", "filename": "binary.bin", "type": "application/octet-stream", "binary": [0, 255]}));
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn both_runners_follow_the_portable_web_contract() {
-    let bundles = Bundle::new(include_str!(
-        "../../functions-runner/tests/fixtures/function-contract.js"
-    ));
+    let bundles = Bundle::new(include_str!("../../functions-runner/tests/fixtures/function-contract.js"));
     let timeout = Duration::from_secs(5);
     let mut instance = worker(&bundles, timeout);
     let output = invoke(&mut instance, input("/", "alice"), timeout).unwrap();
     drop(instance);
     assert_eq!(
         serde_json::from_str::<Value>(&output.body).unwrap(),
-        json!({
-            "initializedAt": 0,
-            "fetch": "function",
-            "wasm": "undefined",
-            "requestSignal": true,
-            "appSignal": "fixture"
-        })
-    );
+        json!({ "initializedAt": 0, "fetch": "function", "wasm": "undefined", "requestSignal": true, "appSignal": "fixture" }));
     let mut headers = worker(&bundles, timeout);
     let headers_output = invoke(&mut headers, input("/headers-methods", "alice"), timeout)
         .unwrap_or_else(|error| panic!("{error}; {}", headers.diagnostics()));
@@ -1375,22 +1001,15 @@ fn both_runners_follow_the_portable_web_contract() {
         json!({
             "get": true, "patch": true, "post": true, "getBody": true, "header": true,
             "emptyName": true, "spaceName": true, "nonAscii": true, "cr": true, "lf": true,
-            "nul": true, "signal": true, "cloneAborted": true, "contentType": true, "copied": true
-        })
-    );
+            "nul": true, "signal": true, "cloneAborted": true, "contentType": true, "copied": true }));
     for (path, code) in [
         ("/fetch", "unsupported_runtime_api"),
         ("/timeout", "unsupported_runtime_api"),
         ("/invalid-response", "invalid_response"),
     ] {
         let mut instance = worker(&bundles, timeout);
-        let error = invoke(&mut instance, input(path, "alice"), timeout)
-            .expect_err(&format!("{path} succeeded"));
-        assert_eq!(
-            konae_functions_executor::error_code(&error),
-            code,
-            "{path}: {error:#}"
-        );
+        let error = invoke(&mut instance, input(path, "alice"), timeout).expect_err(&format!("{path} succeeded"));
+        assert_eq!(konae_functions_executor::error_code(&error), code, "{path}: {error:#}");
     }
 
     use konae_functions_executor::{RequestBody, RequestBodyChunk};
@@ -1448,12 +1067,7 @@ fn both_runners_follow_the_portable_web_contract() {
             vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
             json!({"from": true}),
         ),
-        (
-            "/body?mode=clone",
-            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
-            json!({"clone": true}),
-        ),
-    ];
+        ("/body?mode=clone", vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()], json!({"clone": true})), ];
     for (path, parts, expected) in cases {
         let mut request = input(path, "alice");
         request.method = "POST".into();
@@ -1464,12 +1078,7 @@ fn both_runners_follow_the_portable_web_contract() {
                 Arc::new(Chunks(Mutex::new(parts))),
                 &Budget::new(timeout),
                 &mut |_, _| Err("forbidden".into()),
-            )
-            .unwrap_or_else(|error| panic!("{path}: {error}; {}", bodies.diagnostics()));
-        assert_eq!(
-            serde_json::from_str::<Value>(&output.body).unwrap(),
-            expected,
-            "{path}"
-        );
+).unwrap_or_else(|error| panic!("{path}: {error}; {}", bodies.diagnostics()));
+        assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), expected, "{path}");
     }
 }

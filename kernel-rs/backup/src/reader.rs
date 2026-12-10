@@ -47,9 +47,7 @@ impl Source {
                 .await?
                 .iter()
                 .filter_map(|key| key[prefix.len()..].strip_suffix(&format!("/{MANIFEST}")).map(str::to_owned))
-                .filter(|id| parse_copy_id(id).is_some())
-                .collect(),
-        };
+.filter(|id| parse_copy_id(id).is_some()).collect(), };
         ids.sort();
         Ok(ids)
     }
@@ -113,9 +111,7 @@ pub fn manifest_cache_key(source: &Source, copy: &str) -> String {
 #[cfg(feature = "s3")]
 pub(crate) async fn read_manifest_cached(source: &Source, copy: &str, cache: &mut ManifestCache) -> Result<std::result::Result<Manifest, String>> {
     let cache_key = manifest_cache_key(source, copy);
-    if let Some(manifest) = cache.get(&cache_key) {
-        return Ok(manifest.clone());
-    }
+    if let Some(manifest) = cache.get(&cache_key) { return Ok(manifest.clone()); }
     let manifest = read_manifest(source, copy).await?;
     cache.insert(cache_key, manifest.clone());
     Ok(manifest)
@@ -164,8 +160,7 @@ pub async fn newest_authentic_copy(source: &Source, key: &CopyKey, report: &mut 
             if manifest.encryption.is_none() {
                 return Err(not_encrypted(copy));
             }
-            check_sealed(copy, &manifest, Some(key)).map_err(|error| format!("{error:#}"))
-        });
+            check_sealed(copy, &manifest, Some(key)).map_err(|error| format!("{error:#}")) });
         match verdict {
             Ok(()) => return Ok(copy.clone()),
             Err(reason) => {
@@ -194,8 +189,7 @@ pub async fn verified_bytes(source: &Source, copy: &str, manifest: &Manifest, fi
     ensure!(
         bytes.len() as u64 == file.size && hex::encode(Sha256::digest(&bytes)) == file.sha256,
         "Copy {copy} is damaged: {} does not match its checksum. Nothing was installed.",
-        file.path
-    );
+        file.path);
     Ok(bytes)
 }
 
@@ -224,10 +218,7 @@ impl<'a> CopyReader<'a> {
         key: Option<&'a CopyKey>,
         scope: &dyn PathScope,
     ) -> Result<Self> {
-        ensure!(
-            !id.is_empty() && !id.contains('/') && id != "." && id != "..",
-            "The copy ID is invalid."
-        );
+        ensure!(!id.is_empty() && !id.contains('/') && id != "." && id != "..", "The copy ID is invalid.");
         let manifest = read_manifest(source, id)
             .await
             .with_context(|| format!("Copy {id} has no manifest.json, so it is incomplete or missing."))?
@@ -272,7 +263,6 @@ impl<'a> CopyReader<'a> {
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

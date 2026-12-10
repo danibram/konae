@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { build } from "esbuild";
 
 const root = path.resolve(import.meta.dir, "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -87,9 +88,7 @@ export function renderBundles() {
   const clean = read("src/components/ui/variant-clean.css");
   const common = [
     filter(section(system, ":root {", ".ui-button {")),
-    filter(section(system, "@keyframes ui-skeleton-shimmer", ".boot-gap")),
-    filter(ui),
-  ].join("\n");
+    filter(section(system, "@keyframes ui-skeleton-shimmer", ".boot-gap")), filter(ui)].join("\n");
   const cleanOnly = filter([section(clean, "[data-ds=\"clean\"] {", '[data-ds="clean"] .account-home'), section(clean, '[data-ds="clean"] .ui-title')].join("\n").replaceAll('[data-ds="clean"]', ":root"));
   const brutalFonts = ":root { --ds-font: \"Bricolage Grotesque\", ui-sans-serif, system-ui, sans-serif; --ds-mono: \"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, monospace; }";
   const header = (fonts: string) => `@import url('https://fonts.googleapis.com/css2?${fonts}&display=swap');\n`;
@@ -102,4 +101,20 @@ export function renderBundles() {
 export function renderAppUi(): string {
   const { brutal, clean } = renderBundles();
   return `export const appUiStyles = {\n  brutal: ${JSON.stringify(brutal)},\n  clean: ${JSON.stringify(clean)},\n} as const;\n\nexport type AppUiVariant = keyof typeof appUiStyles;\n`;
+}
+
+export async function renderSqlDemo(): Promise<string> {
+  const [fingerprint] = read("src/lib/sql-checks.generated.mjs").split("\n", 1);
+  const { outputFiles: [bundle] } = await build({
+    stdin: {
+      contents: [
+        'export { limitIndex, unboundedQueryReason } from "./src/lib/query-bound";',
+        'export { sqlTokens } from "./src/lib/sql-tokens";',
+      ].join("\n"),
+      resolveDir: root,
+      sourcefile: "sql-demo",
+    },
+    banner: { js: fingerprint },
+    bundle: true, minify: true, platform: "browser", format: "esm", write: false });
+  return bundle.text;
 }

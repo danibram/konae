@@ -69,15 +69,11 @@ async fn resolve_with<I: IntoIterator<Item = SocketAddr>>(
     let addresses = timeout(Duration::from_secs(3), lookup)
         .await
         .context("DNS lookup timed out")
-        .and_then(|result| result.context("DNS lookup failed"))
-        .map_err(LookupUnavailable)?;
+.and_then(|result| result.context("DNS lookup failed")).map_err(LookupUnavailable)?;
     let mut address = None;
     for item in addresses {
         if let SocketAddr::V4(item) = item {
-            ensure!(
-                public(*item.ip()),
-                "The npm registry resolved to a non-public IPv4 address."
-            );
+            ensure!(public(*item.ip()), "The npm registry resolved to a non-public IPv4 address.");
             address.get_or_insert(item);
         }
     }
@@ -102,11 +98,7 @@ async fn transfer(
         }
         if remaining
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(n as u64)
-            })
-            .is_err()
-        {
-            over_limit.cancel();
+                left.checked_sub(n as u64) }).is_err() { over_limit.cancel();
             return Ok(());
         }
         destination.write_all(&chunk[..n]).await?;
@@ -129,13 +121,7 @@ async fn connection(
     let (remote_read, remote_write) = upstream.split();
     tokio::try_join!(
         transfer(guest_read, remote_write, &budget.upload, &budget.over_limit),
-        transfer(
-            remote_read,
-            guest_write,
-            &budget.download,
-            &budget.over_limit
-        ),
-    )?;
+        transfer(remote_read, guest_write, &budget.download, &budget.over_limit))?;
     Ok(())
 }
 
@@ -164,7 +150,6 @@ pub(super) async fn serve(listener: UnixListener, address: SocketAddrV4) -> Resu
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,33 +176,24 @@ mod tests {
     #[tokio::test]
     async fn lookup_failure_is_distinct_from_an_unsafe_or_unusable_answer() {
         let error = resolve_with(async {
-            Err::<[SocketAddr; 0], _>(std::io::Error::other("temporary DNS failure"))
-        })
-        .await
-        .unwrap_err();
+            Err::<[SocketAddr; 0], _>(std::io::Error::other("temporary DNS failure")) }).await.unwrap_err();
         assert!(error.is::<LookupUnavailable>());
         for answer in [
             vec!["104.16.0.30:443", "127.0.0.1:443"],
             vec!["[2001:4860::1]:443"],
             vec![],
         ] {
-            let addresses: Vec<SocketAddr> =
-                answer.iter().map(|addr| addr.parse().unwrap()).collect();
+            let addresses: Vec<SocketAddr> = answer.iter().map(|addr| addr.parse().unwrap()).collect();
             let error = resolve_with(async { Ok(addresses) }).await.unwrap_err();
             assert!(!error.is::<LookupUnavailable>());
         }
         let address: SocketAddr = "104.16.0.30:443".parse().unwrap();
-        assert_eq!(
-            SocketAddr::V4(resolve_with(async { Ok([address]) }).await.unwrap()),
-            address
-        );
+        assert_eq!(SocketAddr::V4(resolve_with(async { Ok([address]) }).await.unwrap()), address);
     }
 
     #[tokio::test]
     async fn lookup_deadline_is_an_availability_failure() {
-        let error = resolve_with(std::future::pending::<std::io::Result<[SocketAddr; 0]>>())
-            .await
-            .unwrap_err();
+        let error = resolve_with(std::future::pending::<std::io::Result<[SocketAddr; 0]>>()).await.unwrap_err();
         assert!(error.is::<LookupUnavailable>());
         assert!(error.to_string().contains("timed out"));
     }
@@ -227,14 +203,7 @@ mod tests {
         let (mut client, mut relay) = UnixStream::pair().unwrap();
         let limit = tokio_util::sync::CancellationToken::new();
         client.write_all(b"hello").await.unwrap();
-        transfer(
-            &mut relay,
-            &mut tokio::io::sink(),
-            &AtomicU64::new(4),
-            &limit,
-        )
-        .await
-        .unwrap();
+        transfer(&mut relay, &mut tokio::io::sink(), &AtomicU64::new(4), &limit).await.unwrap();
         assert!(limit.is_cancelled());
     }
 }

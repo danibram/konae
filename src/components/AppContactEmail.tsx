@@ -1,8 +1,7 @@
 import { Mail } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { isSettingChanged, readContactEmail, setContactEmail, type ContactEmailState } from "../deployments/client";
-import { useLoadingHold } from "./loading-hold";
-import { isSignedOutError } from "./owner-session";
+import { useCallback, useState, type FormEvent } from "react";
+import { readContactEmail, setContactEmail, type ContactEmailState } from "../deployments/client";
+import { usePublishedSetting } from "./use-published-setting";
 import { Badge, Button, Field, Input, LoadingBlock } from "./ui";
 
 export function missingContactSentence(state: ContactEmailState | null) {
@@ -11,69 +10,29 @@ export function missingContactSentence(state: ContactEmailState | null) {
 }
 
 export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: string; onSignedOut: () => void }) {
-  const [state, setState] = useState<ContactEmailState | null>(null);
   const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [reload, setReload] = useState(0);
-  const errorRef = useRef<HTMLParagraphElement>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
-  useEffect(() => {
-    let current = true;
-    setError("");
-    readContactEmail(deploymentId).then((value) => {
-      if (!current) return;
-      setState(value);
-      setEmail(value.contactEmail ?? "");
-    }, (cause) => {
-      if (!current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) onSignedOut();
-    });
-    return () => { current = false; };
-  }, [deploymentId, reload, onSignedOut]);
+  const updateEmail = useCallback((value: ContactEmailState | null) => { if (value) setEmail(value.contactEmail ?? ""); }, []);
+  const { state, busy, pending, error, errorRef, save: saveSetting, setError, retry } =
+    usePublishedSetting(deploymentId, readContactEmail, onSignedOut, { onRead: updateEmail });
 
-  const save = async (next: string | null) => {
+  const save = (next: string | null) => {
     if (busy) return;
-    setBusy(true);
-    setError("");
     setNotice("");
-    let awaitingObservation = false;
-    try {
-      const written = await setContactEmail(deploymentId, next, state?.contactEmail ?? null);
-      awaitingObservation = true;
-      const readBack = await readContactEmail(deploymentId);
-      if (!alive.current) return;
-      if (readBack.deploymentId !== written.deploymentId || readBack.deploymentId !== deploymentId) {
-        throw new Error("The contact email does not show the change yet. Reload the app settings and check it again.");
-      }
-      awaitingObservation = false;
-      setState(readBack);
-      setEmail(readBack.contactEmail ?? "");
-      if (readBack.contactEmail !== written.contactEmail) {
-        throw new Error("The contact email does not show the change yet. Reload the app settings and check it again.");
-      }
-      setNotice(readBack.contactEmail ? "Saved." : "Contact email removed.");
-    } catch (cause) {
-      if (!alive.current) return;
-      if (awaitingObservation) setState(null);
-      if (isSettingChanged(cause)) {
-        try {
-          const readBack = await readContactEmail(deploymentId);
-          if (alive.current) { setState(readBack); setEmail(readBack.contactEmail ?? ""); }
-        } catch (readError) {
-          if (alive.current) {
-            setState(null);
-            if (isSignedOutError(readError)) onSignedOut();
+    const notObserved = "The contact email does not show the change yet. Reload the app settings and check it again.";
+    return saveSetting(
+      () => setContactEmail(deploymentId, next, state?.contactEmail ?? null),
+      {
+        prepare(observed, written) {
+          if (observed.deploymentId !== written.deploymentId || observed.deploymentId !== deploymentId) {
+            throw new Error(notObserved);
           }
-        }
-      }
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) onSignedOut();
-    } finally { if (alive.current) setBusy(false); }
+          return observed;
+        },
+        confirm(observed, written) {
+          if (observed.contactEmail !== written.contactEmail) throw new Error(notObserved);
+          setNotice(observed.contactEmail ? "Saved." : "Contact email removed.");
+        } });
   };
 
   const submit = (event: FormEvent) => {
@@ -83,13 +42,12 @@ export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: s
   };
 
   const missing = missingContactSentence(state);
-  const pending = useLoadingHold(!state && !error);
   const kept = "It is kept in konae.json, so an export carries it.";
   return <section className="domain-step" aria-label="Contact email" aria-busy={busy || !state}>
     <header className="domain-heading"><Mail size={20} /><h3>Contact email</h3></header>
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
     {pending && <LoadingBlock label="Reading the contact email" rows={1} />}
-    {!state && error && <Button onClick={() => setReload((value) => value + 1)}>Retry loading</Button>}
+    {!state && error && <Button onClick={retry}>Retry loading</Button>}
     {state && !pending && <>
       {missing && <div className="domain-status"><Badge tone="warning">Notices not sent</Badge></div>}
       <p>{missing ?? (state.contactEmail ? `Notices to the owner go to ${state.contactEmail}. ${kept}` : `Where the app sends a notice to its owner. ${kept}`)}</p>

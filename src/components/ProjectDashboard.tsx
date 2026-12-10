@@ -12,6 +12,7 @@ import { useSourceDigests } from "../deployments/source-digest";
 import { groupProjects, listOrder, nameFromDescription, projectEntries, uniqueName, type ProjectEntry, type ProjectSort } from "./project-list";
 import { exactTime } from "../lib/relative-time";
 import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates/catalog";
+import { message as errorText } from "./access-requests";
 import "./project-list.css";
 
 type Props = {
@@ -20,8 +21,7 @@ type Props = {
   ownerSession: OwnerSession;
   missing: ProjectMetadata[];
   notice?: string;
-  onDeleteMissing: (project: ProjectMetadata, name: string) => Promise<void>;
-  onDeleteProject?: (project: ProjectMetadata, name: string) => Promise<void>;
+  onDeleteProject: (project: ProjectEntry, name: string) => Promise<void>;
   onOpenProject: (projectId: string, entry?: "preview" | "agent" | "code") => void;
   onCreateProject: (name: string, template: TemplateId | "scratch", description?: string) => Promise<void>;
   modelConnected?: boolean;
@@ -31,7 +31,7 @@ type Props = {
 
 const plainClick = (event: MouseEvent) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
-export function ProjectDashboard({ projects, deployments, ownerSession, missing, notice, onDeleteMissing, onDeleteProject, onOpenProject, onCreateProject, modelConnected, returnFocusTo }: Props) {
+export function ProjectDashboard({ projects, deployments, ownerSession, missing, notice, onDeleteProject, onOpenProject, onCreateProject, modelConnected, returnFocusTo }: Props) {
   const entries = useMemo(() => projectEntries(projects, missing, deployments), [projects, missing, deployments]);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<ProjectSort>("edited");
@@ -82,12 +82,11 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
       URL.revokeObjectURL(url);
       toast(exportedMessage(result.filename, Boolean(entry.deployment), result.sourcesAhead, result.sourcesOnly));
     } catch (error) {
-      toast(`Export failed: ${error instanceof Error ? error.message : String(error)}`, "danger");
+      toast(`Export failed: ${errorText(error)}`, "danger");
     } finally {
       setExporting("");
     }
   };
-  const deleteHandler = deleting ? (deleting.sourceError ? onDeleteMissing : onDeleteProject) : undefined;
   const focusAfterDelete = (removed: ProjectEntry) => {
     const order = listOrder(entries).filter((entry) => groups.published.includes(entry) || groups.drafts.includes(entry));
     const at = order.findIndex((entry) => entry.id === removed.id);
@@ -146,7 +145,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
                     entry={entry}
                     onOpen={(door) => open(entry, door)}
                     onCopy={copyAddress}
-                    onDelete={entry.sourceError ? () => setDeleting(entry) : onDeleteProject ? () => setDeleting(entry) : undefined}
+                    onDelete={() => setDeleting(entry)}
                     onExport={entry.sourceError ? undefined : () => void exportApp(entry)}
                     exporting={exporting === entry.id}
                     undeployed={undeployed(entry)}
@@ -157,11 +156,11 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
             </>}
         </section>
       </main>
-      {deleting && deleteHandler && <DeleteProjectDialog
+      {deleting && <DeleteProjectDialog
         project={deleting}
         published={Boolean(deleting.deployment)}
         onClose={() => setDeleting(null)}
-        onDelete={deleteHandler}
+        onDelete={onDeleteProject}
         onDeleted={(name) => { toast(`${name} deleted`); focusAfterDelete(deleting); }}
         onExport={deleting.sourceError ? undefined : () => void exportApp(deleting)}
         exporting={exporting === deleting.id}
@@ -187,13 +186,12 @@ function ProjectCard({ entry, onOpen, onCopy, onDelete, onExport, exporting = fa
   undeployed?: boolean;
   onOpen: (door: "preview" | "agent" | "code") => void;
   onCopy: (url: string) => void;
-  onDelete?: () => void;
+  onDelete: () => void;
   onExport?: () => void;
   exporting?: boolean;
 }) {
   const { deployment } = entry;
   const editedTime = useRelativeTime(entry.editedAt);
-  const opens = true;
   const href = `/app/${encodeURIComponent(entry.id)}`;
   const items: MenuItem[] = [
     ...[
@@ -205,13 +203,10 @@ function ProjectCard({ entry, onOpen, onCopy, onDelete, onExport, exporting = fa
       { label: "Usage", icon: <BarChart3 size={14} />, onSelect: () => window.location.assign(`/usage?deployment=${encodeURIComponent(deployment.id)}`) },
     ] : []),
     ...(onExport ? [{ label: exporting ? "Exporting…" : "Export app folder", icon: <Download size={14} />, disabled: exporting, onSelect: onExport }] : []),
-    ...(onDelete ? [{ label: "Delete…", icon: <Trash2 size={14} />, danger: true, onSelect: onDelete }] : []),
-  ];
-  return <li className="project-card-item" data-opens={opens || undefined} data-project-id={entry.id}>
+    { label: "Delete…", icon: <Trash2 size={14} />, danger: true, onSelect: onDelete }];
+  return <li className="project-card-item" data-opens="true" data-project-id={entry.id}>
     <h3>
-      {opens
-        ? <a className="project-card-link" href={href} onClick={(event) => { if (!plainClick(event)) return; event.preventDefault(); onOpen("preview"); }}>{entry.name}</a>
-        : <span>{entry.name}</span>}
+      <a className="project-card-link" href={href} onClick={(event) => { if (!plainClick(event)) return; event.preventDefault(); onOpen("preview"); }}>{entry.name}</a>
     </h3>
     {entry.purpose
       ? <p className="project-card-purpose">{entry.purpose}</p>
@@ -328,7 +323,7 @@ function DeleteProjectDialog({ project, published, onClose, onDelete, onDeleted,
   project: ProjectEntry;
   published: boolean;
   onClose: () => void;
-  onDelete: (project: ProjectMetadata, name: string) => Promise<void>;
+  onDelete: (project: ProjectEntry, name: string) => Promise<void>;
   onDeleted: (name: string) => void;
   onExport?: () => void;
   exporting?: boolean;
@@ -344,11 +339,11 @@ function DeleteProjectDialog({ project, published, onClose, onDelete, onDeleted,
     setBusy(true);
     setFailure("");
     try {
-      await onDelete({ id: project.id, name: project.name, slug: "" }, typed);
+      await onDelete(project, typed);
       onDeleted(project.name);
       onClose();
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
+      setFailure(errorText(error));
       setBusy(false);
     }
   };

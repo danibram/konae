@@ -62,17 +62,13 @@ async fn invoke(
     let program = match super::program_cache::get(&state.data_root, &deployment) {
         Ok(value) => value,
         Err(_) => {
-            return Err(ActionFailure::Internal(
-                "Stored action program is invalid.".to_owned(),
-            ));
+            return Err(ActionFailure::Internal("Stored action program is invalid.".to_owned()));
         }
     };
     let action = match program.program.actions.get(&name) {
         Some(value) => value,
         None => {
-            return Err(ActionFailure::Missing(
-                "Server action not declared.".to_owned(),
-            ));
+            return Err(ActionFailure::Missing("Server action not declared.".to_owned()));
         }
     };
     let deferred = invocation.deferred;
@@ -86,30 +82,20 @@ async fn invoke(
     if invocation.app_mcp
         && (!modules::is_on(&deployment.modules, "mcp") || !pinned_mcp_query(action))
     {
-        return Err(ActionFailure::Forbidden(
-            "Action is not a published authenticated MCP query.".to_owned(),
-        ));
+        return Err(ActionFailure::Forbidden("Action is not a published authenticated MCP query.".to_owned()));
     }
     if action.access == "scheduled" {
-        return Err(ActionFailure::Forbidden(format!(
-            "Action {name} runs only inside a scheduled Function."
-        )));
+        return Err(ActionFailure::Forbidden(format!("Action {name} runs only inside a scheduled Function.")));
     }
     let private = is_private(deployment);
     if let Some(route) = http::route_only(&name, action, private) {
-        return Err(ActionFailure::Forbidden(format!(
-            "Action {name} answers only on its HTTP route, {route}."
-        )));
+        return Err(ActionFailure::Forbidden(format!("Action {name} answers only on its HTTP route, {route}.")));
     }
     if let Some(call) = program.continuation_owner(&name) {
-        return Err(ActionFailure::Forbidden(format!(
-            "Action {name} runs only after the call {call} answers."
-        )));
+        return Err(ActionFailure::Forbidden(format!("Action {name} runs only after the call {call} answers.")));
     }
     if action.schedule.is_some() && action.http.is_none() {
-        return Err(ActionFailure::Forbidden(format!(
-            "Action {name} runs only on its schedule."
-        )));
+        return Err(ActionFailure::Forbidden(format!("Action {name} runs only on its schedule.")));
     }
     let actor = session.await?;
     if action.access == "granted" {
@@ -128,26 +114,17 @@ async fn invoke(
     let authorized = match execution.authorize_action(&name, &action.access) {
         Ok(authorized) => authorized,
         Err(crate::execution::AuthorizationError::AuthenticationRequired) => {
-            return Err(ActionFailure::Unauthorized(
-                "authentication-required".to_owned(),
-            ));
+            return Err(ActionFailure::Unauthorized("authentication-required".to_owned()));
         }
         Err(_) => {
-            return Err(ActionFailure::Forbidden(
-                "action-actor-not-allowed".to_owned(),
-            ));
+            return Err(ActionFailure::Forbidden("action-actor-not-allowed".to_owned()));
         }
     };
 
     if private && actor.is_none() {
-        return Err(ActionFailure::Unauthorized(
-            "authentication-required".to_owned(),
-        ));
+        return Err(ActionFailure::Unauthorized("authentication-required".to_owned()));
     }
-    let params = match resolve_bindings(action, &input, authorized.binding_id()) {
-        Ok(value) => value,
-        Err(message) => return Err(ActionFailure::Invalid(message)),
-    };
+    let params = match resolve_bindings(action, &input, authorized.binding_id()) { Ok(v) => v, Err(message) => return Err(ActionFailure::Invalid(message)) };
 
     if action.kind == "call" {
         let _guard = action_lock(state, &deployment.id, "call").await;
@@ -157,16 +134,10 @@ async fn invoke(
             &name,
             &input,
             invocation.traceparent,
-        )
-        .await;
+).await;
         if response.is_ok() && !enter::entered(actor.as_ref()) {
             if let Some(user) = actor.as_ref() {
-                usage::count_account(
-                    &state.data_root,
-                    &deployment.id,
-                    &user.user_id,
-                    usage::AccountKind::Action,
-                );
+                usage::count_account(&state.data_root, &deployment.id, &user.user_id, usage::AccountKind::Action);
             }
         }
         return response;
@@ -189,9 +160,7 @@ async fn invoke(
             }
         } else {
             let lock = action_lock(state, &deployment.id, &action.kind).await;
-            let permit = state.guards.statement_permit(&deployment.id)
-                .await
-                .map_err(ActionFailure::Busy)?;
+            let permit = state.guards.statement_permit(&deployment.id).await.map_err(ActionFailure::Busy)?;
             let execution = if verify_read_response {
                 SqlExecution::QueryForResponse
             } else if action.notify.is_some() || action.issue.is_some() {
@@ -206,12 +175,8 @@ async fn invoke(
                     documents_rule: action.issue.as_ref().and_then(|issue| {
                         serde_json::to_string(program.raw["actions"].get(&issue.download)?).ok()
                     }),
-                })
-            } else {
-                SqlExecution::Standard
-            };
-            lock.run_sql(action, params, permit, execution).await
-        };
+                }) } else { SqlExecution::Standard };
+            lock.run_sql(action, params, permit, execution).await };
         let actor_id = authorized.binding_id();
 
         let counted = !enter::entered(actor.as_ref());
@@ -219,29 +184,15 @@ async fn invoke(
             Ok(ran) => match guard::outcome(&name, action, &ran.answer) {
                 guard::Outcome::Refused(message) => {
                     if counted {
-                        usage::execution(
-                            &state.data_root,
-                            &deployment.id,
-                            &name,
-                            "runtime",
-                            "refused",
-                        );
-                        usage::count(
-                            &state.data_root,
-                            &deployment.id,
-                            usage::Operation::Refused(name.clone()),
-                        );
+                        usage::execution(&state.data_root, &deployment.id, &name, "runtime", "refused");
+                        usage::count(&state.data_root, &deployment.id, usage::Operation::Refused(name.clone()));
                     }
                     Err(ActionFailure::Forbidden(message))
                 }
                 changed => {
                     if counted {
                         usage::execution(&state.data_root, &deployment.id, &name, "runtime", "ok");
-                        usage::count(
-                            &state.data_root,
-                            &deployment.id,
-                            usage::Operation::Action(name.clone()),
-                        );
+                        usage::count(&state.data_root, &deployment.id, usage::Operation::Action(name.clone()));
                         if let Some(account) = actor_id {
                             usage::count_account(
                                 &state.data_root,
@@ -278,15 +229,10 @@ async fn invoke(
                 if counted {
                     usage::execution(&state.data_root, &deployment.id, &name, "runtime", "failed");
                 }
-                Err(ActionFailure::Invalid(error_value.to_string()))
-            }
-        }
-    })
-    .await;
+                Err(ActionFailure::Invalid(error_value.to_string())) } } }).await;
     *database_read = verify_read_response;
     result.unwrap_or_else(|failure| Err(ActionFailure::Internal(failure.to_string())))
 }
-
 #[cfg(test)]
 mod pinned_tests {
     use super::pinned_mcp_query;
@@ -298,8 +244,7 @@ mod pinned_tests {
             "mcp":{"description":"Read published rows."}
         })).unwrap();
         let replacement: crate::actions::ActionDefinition = serde_json::from_value(serde_json::json!({
-            "kind":"mutation","access":"authenticated","statement":"DELETE FROM notes","bindings":[]
-        })).unwrap();
+            "kind":"mutation","access":"authenticated","statement":"DELETE FROM notes","bindings":[] })).unwrap();
         assert!(pinned_mcp_query(&published));
         assert!(!pinned_mcp_query(&replacement));
     }

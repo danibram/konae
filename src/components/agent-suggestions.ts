@@ -1,4 +1,4 @@
-import { parseServerActionSource, type ServerActionDefinition } from "../kernel/actions";
+import { actionsForDisplay, type ServerActionDefinition } from "../kernel/actions";
 
 type SuggestionFacts = {
   files: Record<string, string | undefined>;
@@ -32,21 +32,10 @@ const candidates: { sentence: string; done: (actions: ServerActionDefinition[], 
   },
   {
     sentence: "Add a search box above the list.",
-    done: (actions) => actions.some((action) => /search/.test(action.name)),
-  },
-];
-
-function suggestedActionFacts(source: string | undefined): ServerActionDefinition[] {
-  if (source === undefined) return [];
-  try {
-    return Object.values(parseServerActionSource(source).actions);
-  } catch {
-    return [];
-  }
-}
+    done: (actions) => actions.some((action) => /search/.test(action.name)) }];
 
 export function suggestedChanges(facts: SuggestionFacts, count = 3): string[] {
-  const actions = suggestedActionFacts(facts.files["actions.json"]);
+  const actions = actionsForDisplay(facts.files["actions.json"]);
   if (actions.some((action) => action.name.startsWith("messages."))) {
     return [
       ...(!actions.some((action) => action.notify) ? ["Email me when someone sends a message."] : []),

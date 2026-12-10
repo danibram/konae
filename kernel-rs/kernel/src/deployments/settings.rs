@@ -181,8 +181,7 @@ impl Settings {
             sign_in_methods: deployment.sign_in_methods.clone(),
             contact_email: deployment.contact_email.clone(),
             modules: deployment.modules.clone(),
-            ..Self::new(&deployment.id, &deployment.project_name, &deployment.slug, &deployment.manifest)
-        };
+..Self::new(&deployment.id, &deployment.project_name, &deployment.slug, &deployment.manifest) };
         settings.released = Some(released_settings(deployment));
         settings.sync_auth_options();
         settings

@@ -73,11 +73,7 @@ const actions = {
     },
     "notes.mine": {
       kind: "query", access: "authenticated",
-      statement: "SELECT body FROM notes WHERE owner_id = ?1 LIMIT 50",
-      bindings: [{ source: "actor", field: "id" }],
-    },
-  },
-};
+      statement: "SELECT body FROM notes WHERE owner_id = ?1 LIMIT 50", bindings: [{ source: "actor", field: "id" }] } } };
 const schema = "CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, external_id TEXT NOT NULL, total REAL NOT NULL);\nCREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL);";
 
 function release(id: string, files: Record<string, string>, initial: object = {}) {
@@ -85,8 +81,7 @@ function release(id: string, files: Record<string, string>, initial: object = {}
     const project = { id, name: id, slug: id.replaceAll("_", "-"), manifest: { version: 1, visibility: "private" } };
     const transfer = await owner.upload(new TextEncoder().encode(JSON.stringify({
       project: { ...project, files }, visibility: "private", ...initial,
-      artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Orders</main>" } },
-    })), id);
+      artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Orders</main>" } } })), id);
     try {
       const observed = await owner.call<{ sourcesRevision: number }>("project_inspect", { projectId: id });
       const plan = await owner.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });
@@ -102,8 +97,7 @@ function signed(body: string, at = Math.floor(Date.now() / 1000), key = secret, 
 function route(pathname: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}, on = host) {
   return fetch(url + pathname, {
     method: init.method ?? "GET", body: init.body, redirect: "manual",
-    headers: { host: on, "x-forwarded-for": freshAddress(), ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers },
-  });
+    headers: { host: on, "x-forwarded-for": freshAddress(),...(init.body ? { "content-type": "application/json" } : {}),...init.headers } });
 }
 
 async function json(response: Response) {
@@ -118,10 +112,7 @@ async function startKernel() {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
       KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
       KONAE_DATA_DIR: root, KONAE_SETUP_KEY: setupKey, KONAE_HOST_SUFFIX: "localhost",
-      KONAE_TRUSTED_PROXIES: "127.0.0.1",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
+      KONAE_TRUSTED_PROXIES: "127.0.0.1" }, stdout: "ignore", stderr: "inherit" });
   let ready = false;
   for (let attempt = 0; attempt < 100; attempt++) {
     if (kernel.exitCode !== null) throw Error("HTTP route test Kernel stopped before startup. Set KONAE_HTTP_TEST_PORT to a free port.");
@@ -140,9 +131,7 @@ beforeAll(async () => {
   url = `http://127.0.0.1:${port}`;
   await startKernel();
   const response = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@routes.test", password, setupKey }),
-  });
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "owner@routes.test", password, setupKey }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!.split(";")[0];
   owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
@@ -152,11 +141,7 @@ beforeAll(async () => {
   await owner.call("project_create", { projectId: "http_routes", name: "HTTP routes" });
 }, 120_000);
 
-afterAll(async () => {
-  kernel?.kill();
-  if (kernel) await kernel.exited;
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
 
 describe("HTTP routes", () => {
   test("a release naming an unset secret is refused, then publishes once the owner sets it", async () => {
@@ -246,8 +231,7 @@ describe("HTTP routes", () => {
 
   test("an API key is a service actor bound to the actions it names", async () => {
     const issued = await owner.call<{ keyId: string; key: string }>("api_keys_create", {
-      projectId: deploymentId, name: "Order sync", actions: ["notes.add", "orders.receive"], files: ["private"],
-    });
+      projectId: deploymentId, name: "Order sync", actions: ["notes.add", "orders.receive"], files: ["private"] });
     expect(issued.key).toStartWith("lbk_");
     const bearer = { authorization: `Bearer ${issued.key}` };
     const note = await json(await route("/api/notes", { method: "POST", body: JSON.stringify({ body: "from a program" }), headers: bearer }));

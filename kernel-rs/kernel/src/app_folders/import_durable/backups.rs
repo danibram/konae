@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use rusqlite::{OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, path::Path};
 
 use crate::{AppState, DatabaseBackup, app_recovery::StorageConfig, layout};
@@ -11,16 +11,12 @@ pub(crate) struct DurableBackup {
     pub package: String,
 }
 
-fn decode(app: String, id: String, json: String, package: String) -> Result<DurableBackup> {
+fn decode((app, id, json, package): BackupFields) -> Result<DurableBackup> {
     ensure!(
         crate::runtime::valid_app_id(&app) && uuid::Uuid::parse_str(&id).is_ok(),
-        "Invalid durable app backup identity."
-    );
+        "Invalid durable app backup identity.");
     let record: DatabaseBackup = serde_json::from_str(&json)?;
-    ensure!(
-        record.id == id && record.key == id,
-        "Backup reference belongs to another backup."
-    );
+    ensure!(record.id == id && record.key == id, "Backup reference belongs to another backup.");
     Ok(DurableBackup {
         app,
         record,
@@ -28,10 +24,27 @@ fn decode(app: String, id: String, json: String, package: String) -> Result<Dura
     })
 }
 
+type BackupFields = (String, String, String, String);
+
+fn fields(row: &Row<'_>) -> rusqlite::Result<BackupFields> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+}
+
+fn open_backups(path: &Path) -> Result<crate::app_recovery::ProtectedConnection> {
+    Ok(crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+}
+
+fn read_backups<T: Default>(
+    db: crate::app_recovery::ProtectedConnection,
+    read: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    let result = if crate::table_exists(&db, "installation_app_import_backups")? {
+        read(&db)? } else { T::default() };
+    db.verified_read(result)
+}
+
 pub(crate) fn catalogue(root: &Path) -> Result<Vec<DurableBackup>> {
-    read_catalogue(root, |path| {
-        Ok(crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)
-    })
+    read_catalogue(root, open_backups)
 }
 
 fn read_catalogue(
@@ -42,48 +55,16 @@ fn read_catalogue(
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let db = open(&path)?;
-    if !crate::table_exists(&db, "installation_app_import_backups")? {
-        db.verify_read()?;
-        return Ok(Vec::new());
-    }
-    let rows = db
-        .prepare("SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id")?
-        .query_map([], |row| Ok((
-            row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?, row.get::<_, String>(3)?,
-        )))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    db.verify_read()?;
-    rows.into_iter()
-        .map(|row| decode(row.0, row.1, row.2, row.3))
-        .collect()
+    let sql = "SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id";
+    let rows = read_backups(open(&path)?, |db| Ok(crate::query_rows(db, sql, [], fields)?))?;
+    rows.into_iter().map(decode).collect()
 }
 
 pub(crate) fn reference(root: &Path, app: &str, id: &str) -> Result<Option<DurableBackup>> {
-    let db = crate::installation::database::open_with_flags(
-        crate::installation::database::path(root),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    if !crate::table_exists(&db, "installation_app_import_backups")? {
-        db.verify_read()?;
-        return Ok(None);
-    }
-    let row = db
-        .query_row(
-            "SELECT app_id, backup_id, record, package FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2",
-            params![app, id],
-            |row| Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            )),
-        )
-        .optional()?;
-    db.verify_read()?;
-    row.map(|row| decode(row.0, row.1, row.2, row.3))
-        .transpose()
+    let sql = "SELECT app_id, backup_id, record, package FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2";
+    read_backups(open_backups(&crate::installation::database::path(root))?, |db| {
+        Ok(db.query_row(sql, params![app, id], fields).optional()?)
+    })?.map(decode).transpose()
 }
 
 pub(crate) async fn prepare_for_copy(
@@ -92,14 +73,11 @@ pub(crate) async fn prepare_for_copy(
     mut reserve: impl FnMut(u64) -> Result<()>,
 ) -> Result<Vec<DurableBackup>> {
     let entries = catalogue(&state.data_root)?
-        .into_iter()
-        .filter(|entry| state.app_recovery.protects(&entry.app))
-        .collect::<Vec<_>>();
+.into_iter().filter(|entry| state.app_recovery.protects(&entry.app)).collect::<Vec<_>>();
     if entries.is_empty() {
         return Ok(entries);
     }
-    let config =
-        StorageConfig::from_env()?.context("Backup references require installation storage.")?;
+    let config = StorageConfig::from_env()?.context("Backup references require installation storage.")?;
     let repository = config.repository("installation")?;
     for entry in &entries {
         reserve(entry.record.size_bytes)?;
@@ -116,15 +94,8 @@ pub(crate) async fn prepare_for_copy(
             )
             .await
             .with_context(|| {
-                format!(
-                    "Cannot prepare backup {} of app {} for the copy.",
-                    entry.record.id, entry.app
-                )
-            })?;
-        fs::write(
-            directory.join(format!("{}.json", entry.record.id)),
-            serde_json::to_vec(&entry.record)?,
-        )?;
+                format!("Cannot prepare backup {} of app {} for the copy.", entry.record.id, entry.app) })?;
+        fs::write(directory.join(format!("{}.json", entry.record.id)), serde_json::to_vec(&entry.record)?)?;
         crate::copies::history::add_empty_copy_marker(&directory, &entry.record.id)?;
         crate::copies::history::checked_record(&directory, &entry.record.id)?;
     }
@@ -133,12 +104,9 @@ pub(crate) async fn prepare_for_copy(
 
 pub(crate) fn references_match(state: &AppState, expected: &[DurableBackup]) -> Result<bool> {
     let current = read_catalogue(&state.data_root, crate::app_recovery::open_read_for_copy)?
-        .into_iter()
-        .filter(|entry| state.app_recovery.protects(&entry.app))
-        .collect::<Vec<_>>();
+.into_iter().filter(|entry| state.app_recovery.protects(&entry.app)).collect::<Vec<_>>();
     Ok(current == expected)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,7 +115,7 @@ mod tests {
     fn missing_backup_catalogue_is_empty() -> Result<()> {
         let root = std::env::temp_dir().join(format!("backup-catalogue-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root)?;
-        let _cleanup = super::super::Cleanup(root.clone());
+        let _cleanup = crate::temporary::TemporaryDirectory(root.clone());
         assert!(catalogue(&root)?.is_empty());
         rusqlite::Connection::open(crate::installation::database::path(&root))?;
         assert!(catalogue(&root)?.is_empty());
@@ -161,7 +129,7 @@ mod tests {
     fn changed_backup_references_invalidate_a_prepared_copy() -> Result<()> {
         let root = std::env::temp_dir().join(format!("backup-references-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root)?;
-        let _cleanup = super::super::Cleanup(root.clone());
+        let _cleanup = crate::temporary::TemporaryDirectory(root.clone());
         let app = "app_copy_fixture";
         let id = "00000000-0000-4000-8000-000000000001";
         let record = DatabaseBackup {
@@ -185,10 +153,7 @@ mod tests {
         let captured = catalogue(&root)?;
         assert!(references_match(&state, &captured)?);
 
-        db.execute(
-            "DELETE FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2",
-            rusqlite::params![app, id],
-        )?;
+        db.execute("DELETE FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2", rusqlite::params![app, id])?;
         assert!(!references_match(&state, &captured)?);
         Ok(())
     }

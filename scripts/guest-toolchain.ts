@@ -41,10 +41,7 @@ export const buildProfile = {
     recipe: recipeResource.sha256,
   },
   imageDigest: manifest.distro.sha256,
-  architecture: "arm64",
-  libc: "glibc",
-  limits: { memoryMiB: guestMemoryMiB, pids: guestPids },
-} as const;
+  architecture: "arm64", libc: "glibc", limits: { memoryMiB: guestMemoryMiB, pids: guestPids } } as const;
 
 export const toolchainDigest = sha256(JSON.stringify({ manifest, recipe: recipeResource, buildProfile }));
 

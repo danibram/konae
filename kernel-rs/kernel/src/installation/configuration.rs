@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::database;
 use crate::app_recovery::StorageConfig;
+use crate::temporary::TemporaryDirectory;
 
 const FILES: &[&str] = &["ftp.json", "mcp-app-clients.json", "mail-key"];
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -31,27 +32,16 @@ fn install(connection: &Connection) -> Result<()> {
 }
 
 fn validate(snapshot: &Snapshot) -> Result<()> {
-    ensure!(
-        snapshot.version == 1,
-        "Unsupported installation configuration snapshot."
-    );
+    ensure!(snapshot.version == 1, "Unsupported installation configuration snapshot.");
     ensure!(
         !snapshot.files.contains_key("ftps.json"),
         "Saved configuration contains legacy ftps.json. Convert it explicitly to ftp.json and confirm a new snapshot; the saved bytes have not been changed."
     );
     let mut total = 0usize;
     for (name, bytes) in &snapshot.files {
-        ensure!(
-            FILES.contains(&name.as_str()),
-            "Unknown installation configuration filename."
-        );
-        total = total
-            .checked_add(bytes.len())
-            .context("Installation configuration is too large.")?;
-        ensure!(
-            total <= MAX_BYTES,
-            "Installation configuration exceeds 64 MiB."
-        );
+        ensure!(FILES.contains(&name.as_str()), "Unknown installation configuration filename.");
+        total = total.checked_add(bytes.len()).context("Installation configuration is too large.")?;
+        ensure!(total <= MAX_BYTES, "Installation configuration exceeds 64 MiB.");
         if name != "mail-key" {
             serde_json::from_slice::<serde_json::Value>(bytes)
                 .with_context(|| format!("Installation configuration {name} is not valid JSON."))?;
@@ -63,8 +53,7 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
 fn capture(root: &Path) -> Result<Snapshot> {
     ensure!(
         !root.join("ftps.json").try_exists()?,
-        "Legacy ftps.json must be explicitly renamed or converted to ftp.json before confirming configuration."
-    );
+        "Legacy ftps.json must be explicitly renamed or converted to ftp.json before confirming configuration.");
     let mut files = BTreeMap::new();
     let mut remaining = MAX_BYTES;
     for name in FILES {
@@ -74,18 +63,10 @@ fn capture(root: &Path) -> Result<Snapshot> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        ensure!(
-            metadata.is_file(),
-            "Installation configuration {name} must be a regular file."
-        );
+        ensure!(metadata.is_file(), "Installation configuration {name} must be a regular file.");
         let mut bytes = Vec::new();
-        fs::File::open(&path)?
-            .take((remaining + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() <= remaining,
-            "Installation configuration exceeds 64 MiB."
-        );
+        fs::File::open(&path)?.take((remaining + 1) as u64).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= remaining, "Installation configuration exceeds 64 MiB.");
         remaining -= bytes.len();
         files.insert((*name).to_owned(), bytes);
     }
@@ -96,10 +77,7 @@ fn capture(root: &Path) -> Result<Snapshot> {
 
 pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     let snapshot = capture(root)?;
-    let reference = config
-        .repository("installation")?
-        .put_source_object(&serde_json::to_vec(&snapshot)?)
-        .await?;
+    let reference = config.repository("installation")?.put_source_object(&serde_json::to_vec(&snapshot)?).await?;
     let mut connection = database::open(root)?;
     let transaction = connection.transaction()?;
     install(&transaction)?;
@@ -114,36 +92,23 @@ pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
         [],
         |row| row.get(0),
     )?;
-    ensure!(
-        observed == reference,
-        "Installation configuration reference was not retained."
-    );
+    ensure!(observed == reference, "Installation configuration reference was not retained.");
     connection.verify_read()
 }
 
 fn saved_reference(root: &Path) -> Result<Option<String>> {
-    let connection = database::open_with_flags(
-        database::path(root),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    let connection = database::open_with_flags(database::path(root), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let reference = if crate::table_exists(&connection, "installation_configuration")? {
         Some(connection.query_row(
             "SELECT reference FROM installation_configuration WHERE id=1",
             [],
             |row| row.get::<_, String>(0),
-        ).optional()?.context("Installation configuration reference is missing.")?)
-    } else {
-        None
-    };
-    connection.verify_read()?;
-    Ok(reference)
+).optional()?.context("Installation configuration reference is missing.")?) } else { None };
+    connection.verified_read(reference)
 }
 
 async fn load(config: &StorageConfig, reference: &str) -> Result<Snapshot> {
-    let bytes = config
-        .repository("installation")?
-        .read_source_object(reference)
-        .await?;
+    let bytes = config.repository("installation")?.read_source_object(reference).await?;
     serde_json::from_slice(&bytes).context("Invalid saved installation configuration.")
 }
 
@@ -180,24 +145,13 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     );
     for name in FILES {
         if let Ok(metadata) = fs::symlink_metadata(root.join(name)) {
-            ensure!(
-                metadata.is_file(),
-                "Installation configuration {name} must be a regular file."
-            );
+            ensure!(metadata.is_file(), "Installation configuration {name} must be a regular file.");
         }
     }
-    let staging = root.join(format!(".installation-config-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&staging)?;
-    let _cleanup = Staging(staging.clone());
+    let temporary = TemporaryDirectory::create(root, ".installation-config-")?;
+    let staging = &temporary.0;
     for (name, bytes) in &snapshot.files {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(staging.join(name))?;
+        let mut file = crate::private_file_options().write(true).create_new(true).open(staging.join(name))?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
@@ -214,53 +168,28 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     }
     for (name, bytes) in &snapshot.files {
         fs::rename(staging.join(name), root.join(name))?;
-        ensure!(
-            fs::read(root.join(name))? == *bytes,
-            "Restored installation configuration differs."
-        );
+        ensure!(fs::read(root.join(name))? == *bytes, "Restored installation configuration differs.");
     }
     fs::File::open(root)?.sync_all()?;
     Ok(())
 }
-
-struct Staging(std::path::PathBuf);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn root() -> Staging {
+    fn root() -> TemporaryDirectory {
         let root = std::env::temp_dir().join(format!("konae-config-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
-        Staging(root)
+        TemporaryDirectory(root)
     }
 
     #[test]
     fn legacy_ftp_is_detected_without_discarding_local_or_saved_bytes() -> Result<()> {
         let root = root();
         fs::write(root.0.join("ftps.json"), b"legacy bytes")?;
-        assert!(
-            capture(&root.0)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("ftps.json")
-        );
-        let legacy = Snapshot {
-            version: 1,
-            files: BTreeMap::from([("ftps.json".into(), b"legacy saved bytes".to_vec())]),
-        };
-        assert!(
-            materialize(&root.0, &legacy)
-                .unwrap_err()
-                .to_string()
-                .contains("Convert it explicitly")
-        );
+        assert!(capture(&root.0).err().unwrap().to_string().contains("ftps.json"));
+        let legacy = Snapshot { version: 1, files: BTreeMap::from([("ftps.json".into(), b"legacy saved bytes".to_vec())]), };
+        assert!(materialize(&root.0, &legacy).unwrap_err().to_string().contains("Convert it explicitly"));
         assert_eq!(fs::read(root.0.join("ftps.json"))?, b"legacy bytes");
         assert!(!root.0.join("ftp.json").exists());
         Ok(())
@@ -283,15 +212,9 @@ mod tests {
         let root = root();
         fs::write(root.0.join("ftp.json"), b"{}")?;
         fs::write(root.0.join("mcp-app-clients.json"), b"{}")?;
-        let snapshot = Snapshot {
-            version: 1,
-            files: BTreeMap::from([("ftp.json".into(), b"{\"bind\":\"saved\"}".to_vec())]),
-        };
+        let snapshot = Snapshot { version: 1, files: BTreeMap::from([("ftp.json".into(), b"{\"bind\":\"saved\"}".to_vec())]), };
         materialize(&root.0, &snapshot)?;
-        assert_eq!(
-            fs::read(root.0.join("ftp.json"))?,
-            snapshot.files["ftp.json"]
-        );
+        assert_eq!(fs::read(root.0.join("ftp.json"))?, snapshot.files["ftp.json"]);
         assert!(!root.0.join("mcp-app-clients.json").exists());
         materialize(&root.0, &snapshot)?;
         Ok(())
@@ -311,13 +234,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(recovered.0.join("mail-key"))?
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
+            assert_eq!(fs::metadata(recovered.0.join("mail-key"))?.permissions().mode() & 0o777, 0o600);
         }
         Ok(())
     }
@@ -326,10 +243,7 @@ mod tests {
     fn invalid_snapshot_does_not_replace_local_files() -> Result<()> {
         let root = root();
         fs::write(root.0.join("ftp.json"), b"{}")?;
-        let snapshot = Snapshot {
-            version: 1,
-            files: BTreeMap::from([("../escape".into(), b"{}".to_vec())]),
-        };
+        let snapshot = Snapshot { version: 1, files: BTreeMap::from([("../escape".into(), b"{}".to_vec())]), };
         assert!(materialize(&root.0, &snapshot).is_err());
         assert_eq!(fs::read(root.0.join("ftp.json"))?, b"{}");
         Ok(())
@@ -342,8 +256,7 @@ mod tests {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3."
-        );
+            "Test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: true,
             s3: crate::file_store::S3Settings {
@@ -362,10 +275,7 @@ mod tests {
         let recovered = root();
         let saved = b"{\"bind\":\"original\"}";
         fs::write(original.0.join("ftp.json"), saved)?;
-        fs::write(
-            original.0.join("mcp-app-clients.json"),
-            b"{\"version\":1,\"clients\":[]}",
-        )?;
+        fs::write(original.0.join("mcp-app-clients.json"), b"{\"version\":1,\"clients\":[]}")?;
         let mail_key = b"original-internal-mail-key-fixture";
         fs::write(original.0.join("mail-key"), mail_key)?;
         preserve(&original.0, &config).await?;
@@ -378,28 +288,16 @@ mod tests {
         assert!(preserve(&original.0, &config).await.is_err());
         assert_eq!(saved_reference(&original.0)?, reference);
         fs::copy(database::path(&original.0), database::path(&recovered.0))?;
-        fs::write(
-            recovered.0.join("mail-key"),
-            b"replacement-key-generated-before-restore",
-        )?;
+        fs::write(recovered.0.join("mail-key"), b"replacement-key-generated-before-restore")?;
         restore(&recovered.0, &config).await?;
         assert_eq!(fs::read(recovered.0.join("mail-key"))?, mail_key);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(recovered.0.join("mail-key"))?
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
+            assert_eq!(fs::metadata(recovered.0.join("mail-key"))?.permissions().mode() & 0o777, 0o600);
         }
         assert_eq!(fs::read(recovered.0.join("ftp.json"))?, saved);
-        assert_eq!(
-            fs::read(recovered.0.join("mcp-app-clients.json"))?,
-            b"{\"version\":1,\"clients\":[]}"
-        );
+        assert_eq!(fs::read(recovered.0.join("mcp-app-clients.json"))?, b"{\"version\":1,\"clients\":[]}");
         Ok(())
     }
 }

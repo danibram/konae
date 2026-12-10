@@ -3,7 +3,6 @@ import {
   Activity,
   BarChart3,
   Box,
-  ChevronDown,
   CircleAlert,
   Code2,
   Database,
@@ -27,12 +26,7 @@ import {
   RotateCcw,
   Settings2,
   ShieldCheck,
-  Smartphone,
-  Sparkles,
-  Trash2,
-  UserRound,
-  Wifi,
-} from "lucide-react";
+  Smartphone, Sparkles, Trash2, UserRound, Wifi } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PROVIDERS, defaultSessionConfig } from "./agent/catalog";
@@ -50,7 +44,7 @@ import type { CandidateProject } from "./deployments/source-digest-identity";
 import { freezeEditorCandidate, useProjectBuilds } from "./components/useProjectBuilds";
 import { buildAgentClient, observeBuildEffect } from "./mcp/build-agent-client";
 import { ProjectCrumb } from "./components/ProjectCrumb";
-import { switcherProjects } from "./components/project-list";
+import { switcherProjects, type ProjectEntry } from "./components/project-list";
 import { suggestedChanges } from "./components/agent-suggestions";
 import "./components/workbench.css";
 import { AgentPanel } from "./components/AgentPanel";
@@ -64,7 +58,7 @@ import { panelIds, stack, stageLayout, type LayoutState, type PanelId } from "./
 import { inTextEntry, shortcutFor } from "./ui/shortcuts";
 import { DeployDialog } from "./components/DeployDialog";
 import { SchemaChangeDialog } from "./components/SchemaChangeDialog";
-import { isReviewedReleasePlan, publishReviewedProject, readRelease, readReviewedRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type ReleasePlan, type SchemaChange } from "./deployments/release";
+import { isReviewedReleasePlan, publishReviewedProject, readRelease, readReviewedRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type PublishedRelease, type SchemaChange } from "./deployments/release";
 import { ExplorerTree } from "./components/ExplorerTree";
 import { ActionContractView } from "./components/ActionContractView";
 import { useActionContract } from "./components/useActionContract";
@@ -76,26 +70,27 @@ import { usePreviewProblems } from "./components/usePreviewProblems";
 import { ProjectDashboard } from "./components/ProjectDashboard";
 import { NotFound } from "./components/NotFound";
 import { deployProject, HostedDatabaseClient, readModuleStates, type DeploymentReceipt, type SignupMode } from "./deployments/client";
-import { McpError, platformMcp, type AgentExecution } from "./mcp/client";
+import { McpError, observeAgentCall, platformMcp, type AgentExecution } from "./mcp/client";
 import { checkFunctionCandidate } from "./mcp/function-candidate";
 import type { DurableEffectReceipt } from "./agent/durable-storage";
 import { readReleaseFacts } from "./deployments/release-facts";
 import type { DeploymentVisibility, RuntimeActionAccess } from "./deployments/manifest";
-import { parseServerActionSource } from "./kernel/actions";
+import { emptyActionSource, parseServerActionSource } from "./kernel/actions";
 import { parseRoute, pushRoute } from "./lib/routing";
 import { defaultTemplate, type TemplateId } from "./lib/templates";
 import { cloneStarter } from "./lib/starter";
-import type { MiniAppProject, ProjectFile } from "./lib/types";
-import { isEncoded, sourceBytes, textFiles } from "./lib/source-files";
+import type { MiniAppProject } from "./lib/types";
+import { changedSourcePaths, isEncoded, sourceBytes, textFiles, type SourceFiles } from "./lib/source-files";
 import { formatBytes } from "./lib/usage";
-import { createDirectory, createFile, normalizeProjectPath, protectedProjectPaths, removePath } from "./lib/project-files";
-import { actionReadout, emptyActionProgram, refusedSpot } from "./components/action-readiness";
+import { createDirectory, createFile, normalizeProjectPath, pathContains, protectedProjectPaths, removePath, renamedPath } from "./lib/project-files";
+import { actionReadout, refusedSpot } from "./components/action-readiness";
+import { message as errorText } from "./components/access-requests";
 import { loadWorkspaceState, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
 import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
 import { createPreviewDocument } from "./runtime/preview";
-import { buildProjectInBrowser, compileProjectInBrowser } from "./runtime/browser-build";
+import { buildPreviewProject, buildProjectInBrowser } from "./runtime/browser-build";
 import { useRuntimeBridge } from "./runtime/useRuntimeBridge";
-import { ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTICE } from "./runtime/proposal-host";
+import { previewHostSource, ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTICE } from "./runtime/proposal-host";
 
 const WhatHappenedView = heldLazy(() => import("./components/WhatHappenedView").then((module) => module.WhatHappenedView));
 const CapabilityWorkspace = heldLazy(() => import("./components/CapabilityWorkspace").then((module) => module.CapabilityWorkspace));
@@ -106,13 +101,11 @@ const LocalHistoryAttachmentDialog = lazy(() => import("./components/LocalHistor
 type EditorFile = string;
 type StagedRecoveryReview = { checkpointId: string; reason: string; files: Array<{ path: string; base?: string; candidate?: string }> };
 
-function stagedCheckpointDiff(base: { files: Record<string, string>; encodings?: Record<string, "base64"> }, scratch: { files: Record<string, string>; encodings?: Record<string, "base64"> }) {
-  const paths = new Set([...Object.keys(base.files), ...Object.keys(scratch.files)]);
-  return [...paths].sort().filter((path) => base.files[path] !== scratch.files[path] || base.encodings?.[path as never] !== scratch.encodings?.[path as never]).map((path) => ({
+function stagedCheckpointDiff(base: SourceFiles, scratch: SourceFiles) {
+  return changedSourcePaths(base, scratch).sort().map((path) => ({
     path,
     ...(Object.hasOwn(base.files, path) ? { base: base.files[path] } : {}),
-    ...(Object.hasOwn(scratch.files, path) ? { candidate: scratch.files[path] } : {}),
-  }));
+...(Object.hasOwn(scratch.files, path) ? { candidate: scratch.files[path] } : {}) }));
 }
 
 const knownFileMeta: Record<string, { label: string; icon: typeof FileText; language: string }> = {
@@ -120,14 +113,10 @@ const knownFileMeta: Record<string, { label: string; icon: typeof FileText; lang
   "styles.css": { label: "styles.css", icon: FileText, language: "CSS" },
   "app.js": { label: "app.js", icon: FileJson2, language: "JAVASCRIPT" },
   "schema.sql": { label: "SQL", icon: Database, language: "SQL" },
-  "actions.json": { label: "actions.json", icon: ShieldCheck, language: "SERVER ACTIONS" },
-};
-
-const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl+";
+  "actions.json": { label: "actions.json", icon: ShieldCheck, language: "SERVER ACTIONS" } };
 
 type PublicationReadback = {
-  receipt: DeploymentReceipt | null;
-  observed: boolean;
+  observed: { receipt: DeploymentReceipt; sourcesRevision: number } | null;
   message: string;
   readBack: (initial?: boolean) => Promise<void>;
 };
@@ -183,11 +172,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const screen = route.screen;
   const [activeFile, setActiveFile] = useState<EditorFile>("app.js");
   const [selectedPath, setSelectedPath] = useState("app.js");
-  const [newEntry, setNewEntry] = useState<"file" | "folder" | null>(null);
-  const [newEntryPath, setNewEntryPath] = useState("");
-  const [treeError, setTreeError] = useState("");
-  const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
+  const [treeEdit, setTreeEdit] = useState<{ kind: "file" | "folder" | "rename"; path: string; error?: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
@@ -242,28 +227,23 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   if (hostLifecycleRef.current?.projectId !== project.id) {
     hostLifecycleRef.current = {
       projectId: project.id,
-      lifecycle: new ProposalHostLifecycle(project.id, {
-        schema: project.files["schema.sql"],
-        actions: project.files["actions.json"],
-        search: previewSearchSource(project),
-        fileAccess: project.modules?.files?.fileAccess as "app-users" | undefined,
-      }),
-    };
+      lifecycle: new ProposalHostLifecycle(project.id, previewHostSource(project, previewSearchSource(project))) };
   }
   const hostLifecycle = hostLifecycleRef.current.lifecycle;
   useEffect(() => hostLifecycle.retain(), [hostLifecycle]);
   useEffect(() => {
     if (!appliedPreview) return;
-    void hostLifecycle.updateAppliedSource({
-      schema: appliedPreview.files["schema.sql"],
-      actions: appliedPreview.files["actions.json"],
-      search: previewSearchSource(appliedPreview),
-      fileAccess: appliedPreview.modules?.files?.fileAccess as "app-users" | undefined,
-    });
+    void hostLifecycle.updateAppliedSource(previewHostSource(appliedPreview, previewSearchSource(appliedPreview)));
   }, [hostLifecycle, appliedPreview?.files["schema.sql"], appliedPreview?.files["actions.json"], appliedPreview?.files["search.json"], appliedPreview?.modules?.search?.on, appliedPreview?.modules?.files?.fileAccess]);
   const workspaceRef = useRef({ projects, project, deployments, publishing });
   const synchronized = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
   const serverSnapshots = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
+  function recordSavedSnapshot(saved: MiniAppProject) {
+    const snapshot = JSON.stringify(saved);
+    synchronized.current.set(saved.id, snapshot);
+    serverSnapshots.current.set(saved.id, snapshot);
+  }
+
   const conflictedRevision = useRef<number | null>(null);
   const previewBuildVersion = useRef(0);
   const workspaceGeneration = useRef(0);
@@ -418,7 +398,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       try {
         persistWorkspace(projects, project.id, deployments, workspaceStorage);
       } catch (error) {
-        setSaveError(error instanceof Error ? error.message : String(error));
+        setSaveError(errorText(error));
       }
     }, 350);
     return () => window.clearTimeout(timeout);
@@ -441,7 +421,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           if (error instanceof SaveSupersededError) return;
           failedSave.current = true;
           failedProjects.current.add(item.id);
-          setSaveError(error instanceof Error ? error.message : String(error));
+          setSaveError(errorText(error));
         }).finally(() => {
           pendingSaves.current--;
           if (pendingSaves.current === 0 && !failedSave.current) setSaved(true);
@@ -451,72 +431,84 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return () => window.clearTimeout(timeout);
   }, [projects, publishing, sources, saveAttempt]);
 
+  const installPreviewFrame = (compiled: MiniAppProject) => {
+    setPreviewProject(compiled);
+    setPreviewEpoch((value) => value + 1);
+  };
+  const draftStillMatches = (snapshot: MiniAppProject) => JSON.stringify(projectRef.current) === JSON.stringify(snapshot);
+
+  const installReloadedSources = (loaded: MiniAppProject, compiled: Awaited<ReturnType<typeof compilePreviewSnapshot>>) => {
+    recordSavedSnapshot(loaded);
+    failedProjects.current.delete(loaded.id);
+    failedSave.current = failedProjects.current.size > 0;
+    setSaveError("");
+    setProject(loaded);
+    setProjects((current) => current.map((item) => item.id === loaded.id ? loaded : item));
+    if (compiled) installPreviewFrame(compiled);
+    setSourceConflict(false);
+    conflictedRevision.current = null;
+  };
+
+  const showReloadConflict = (revision: number, draftChanged = false) => {
+    conflictedRevision.current = revision;
+    setSourceConflict(true);
+    if (draftChanged) setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
+  };
+
+  type ReloadStep = "read" | "compile" | "verify";
+  const reloadSavedSources = async (id: string, checks: {
+    current: (step: ReloadStep) => boolean;
+    onDraftChange: (revision: number, step: ReloadStep) => void;
+    onRevisionChange?: () => void;
+    cancelOnFailure?: boolean;
+  }) => {
+    let pending = false;
+    try {
+      const latest = await sources.reload(id);
+      pending = true;
+      const abort = (step: ReloadStep) => {
+        sources.cancelReload(id);
+        checks.onDraftChange(latest.revision, step);
+      };
+      if (!latest.project || !checks.current("read")) return abort("read");
+      const compiled = await compilePreviewSnapshot(latest.project);
+      if (!checks.current("compile")) return abort("compile");
+      const currentRevision = await sources.inspectRevision(id);
+      if (!checks.current("verify")) return abort("verify");
+      if (currentRevision !== latest.revision) {
+        sources.cancelReload(id);
+        conflictedRevision.current = null;
+        checks.onRevisionChange?.();
+        return;
+      }
+      sources.acceptReload(id, latest);
+      pending = false;
+      installReloadedSources(latest.project, compiled);
+    } catch (error) {
+      if (pending || checks.cancelOnFailure) sources.cancelReload(id);
+      throw error;
+    }
+  };
+
   useEffect(() => {
     if (!activeDeployment || route.screen !== "editor" || !sources.isLoaded(project.id)) return;
     let active = true;
     const check = async () => {
-      let reloadPending = false;
       try {
         const revision = await sources.inspectRevision(project.id);
         if (!active || revision === sources.revision(project.id) || conflictedRevision.current === revision) return;
         const clean = JSON.stringify(projectRef.current) === serverSnapshots.current.get(project.id);
         if (!clean) {
-          conflictedRevision.current = revision;
-          setSourceConflict(true);
+          showReloadConflict(revision);
           return;
         }
         const baseline = JSON.stringify(projectRef.current);
-        const latest = await sources.reload(project.id);
-        reloadPending = true;
-        if (!active || !latest.project || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
-          sources.cancelReload(project.id);
-          if (active && projectRef.current.id === project.id) {
-            conflictedRevision.current = latest.revision;
-            setSourceConflict(true);
-          }
-          return;
-        }
-        const compiled = await compilePreviewSnapshot(latest.project);
-        if (!active || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
-          sources.cancelReload(project.id);
-          if (active && projectRef.current.id === project.id) {
-            conflictedRevision.current = latest.revision;
-            setSourceConflict(true);
-          }
-          return;
-        }
-        const currentRevision = await sources.inspectRevision(project.id);
-        if (!active || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
-          sources.cancelReload(project.id);
-          if (active && projectRef.current.id === project.id) {
-            conflictedRevision.current = latest.revision;
-            setSourceConflict(true);
-            setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
-          }
-          return;
-        }
-        if (currentRevision !== latest.revision) {
-          sources.cancelReload(project.id);
-          conflictedRevision.current = null;
-          return;
-        }
-        sources.acceptReload(project.id, latest);
-        reloadPending = false;
-        serverSnapshots.current.set(project.id, JSON.stringify(latest.project));
-        synchronized.current.set(project.id, JSON.stringify(latest.project));
-        failedProjects.current.delete(project.id);
-        failedSave.current = failedProjects.current.size > 0;
-        setSaveError("");
-        setProject(latest.project);
-        setProjects((current) => current.map((item) => item.id === project.id ? latest.project! : item));
-        if (compiled) {
-          setPreviewProject(compiled);
-          setPreviewEpoch((value) => value + 1);
-        }
-        setSourceConflict(false);
-        conflictedRevision.current = null;
+        const selected = () => active && projectRef.current.id === project.id;
+        await reloadSavedSources(project.id, {
+          current: () => selected() && JSON.stringify(projectRef.current) === baseline,
+          onDraftChange: (revision, step) => { if (selected()) showReloadConflict(revision, step === "verify"); },
+        });
       } catch (error) {
-        if (reloadPending) sources.cancelReload(project.id);
         if (active && isSignedOutError(error)) refreshOwnerSession();
       }
     };
@@ -529,58 +521,16 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const id = project.id;
     const generation = workspaceGeneration.current;
     const baseline = JSON.stringify(projectRef.current);
+    const selected = () => projectRef.current.id === id;
+    const sameGeneration = () => generation === workspaceGeneration.current;
     try {
-      const latest = await sources.reload(id);
-      if (!latest.project || projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
-        sources.cancelReload(id);
-        if (projectRef.current.id === id) {
-          conflictedRevision.current = latest.revision;
-          setSourceConflict(true);
-          setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
-        }
-        return;
-      }
-      const compiled = await compilePreviewSnapshot(latest.project);
-      if (projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
-        sources.cancelReload(id);
-        conflictedRevision.current = latest.revision;
-        setSourceConflict(true);
-        setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
-        return;
-      }
-      const currentRevision = await sources.inspectRevision(id);
-      if (generation !== workspaceGeneration.current || projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
-        sources.cancelReload(id);
-        if (generation === workspaceGeneration.current && projectRef.current.id === id) {
-          conflictedRevision.current = latest.revision;
-          setSourceConflict(true);
-          setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
-        }
-        return;
-      }
-      if (currentRevision !== latest.revision) {
-        sources.cancelReload(id);
-        conflictedRevision.current = null;
-        setSourceConflict(true);
-        return;
-      }
-      sources.acceptReload(id, latest);
-      serverSnapshots.current.set(id, JSON.stringify(latest.project));
-      synchronized.current.set(id, JSON.stringify(latest.project));
-      failedProjects.current.delete(id);
-      failedSave.current = failedProjects.current.size > 0;
-      setSaveError("");
-      setProject(latest.project);
-      setProjects((current) => current.map((item) => item.id === id ? latest.project! : item));
-      if (compiled) {
-        setPreviewProject(compiled);
-        setPreviewEpoch((value) => value + 1);
-      }
-      setSourceConflict(false);
-      conflictedRevision.current = null;
+      await reloadSavedSources(id, {
+        current: (step) => (step !== "verify" || sameGeneration()) && selected() && JSON.stringify(projectRef.current) === baseline,
+        onDraftChange: (revision, step) => {
+          if (step === "compile" || selected() && (step === "read" || sameGeneration())) showReloadConflict(revision, true);
+        }, onRevisionChange: () => setSourceConflict(true), cancelOnFailure: true });
     } catch (error) {
-      sources.cancelReload(id);
-      setSaveError(`Could not reload saved sources: ${error instanceof Error ? error.message : String(error)}`);
+      setSaveError(`Could not reload saved sources: ${errorText(error)}`);
     }
   };
 
@@ -600,11 +550,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const action = shortcutFor({
-        key: event.key,
-        metaKey: event.metaKey,
-        ctrlKey: event.ctrlKey,
-        inTextEntry: inTextEntry(event.target),
-      });
+        key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, inTextEntry: inTextEntry(event.target) });
       if (!action) return;
       event.preventDefault();
       if (action.kind === "run") {
@@ -638,67 +584,47 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     document.querySelector(".compact-file-list [aria-current='page']")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [compact, shownSection, activeFile]);
 
+  const selectFile = (file: string) => {
+    setActiveFile(file);
+    setSelectedPath(file);
+  };
+
   const updateFile = (value: string) => {
     if (contractOpen) return;
     setProject((current) => isEncoded(current, activeFile) ? current : {
-      ...current,
-      updatedAt: Date.now(),
-      files: { ...current.files, [activeFile]: value },
-    });
+...current, updatedAt: Date.now(), files: {...current.files, [activeFile]: value } });
   };
 
-  const addTreeEntry = () => {
-    if (!newEntry) return;
-    if (!newEntryPath.trim()) {
-      setTreeError(newEntry === "file" ? "Enter a file path, for example src/tasks.js." : "Enter a folder path, for example src/features.");
+  const startNewEntry = (kind: "file" | "folder") => {
+    const path = project.directories.includes(selectedPath) ? `${selectedPath}/` : "";
+    setTreeEdit({ kind, path });
+  };
+
+  const startRename = () => {
+    if (!selectedPath || protectedProjectPaths.has(selectedPath)) return;
+    setTreeEdit({ kind: "rename", path: selectedPath });
+  };
+
+  const submitTreeEdit = () => {
+    if (!treeEdit) return;
+    const { kind, path } = treeEdit;
+    if (kind !== "rename" && !path.trim()) {
+      setTreeEdit({ ...treeEdit, error: kind === "file" ? "Enter a file path, for example src/tasks.js." : "Enter a folder path, for example src/features." });
       return;
     }
     try {
       const current = projectRef.current;
       const tree = { files: current.files, directories: current.directories, encodings: current.encodings };
-      const next = newEntry === "file" ? createFile(tree, newEntryPath) : createDirectory(tree, newEntryPath);
-      const path = normalizeProjectPath(newEntryPath) ?? "";
+      const next = kind === "rename" ? renamePath(tree, selectedPath, path)
+        : kind === "file" ? createFile(tree, path) : createDirectory(tree, path);
+      const destination = normalizeProjectPath(path) ?? (kind === "rename" ? selectedPath : "");
       setProject({ ...current, ...next, updatedAt: Date.now() });
-      if (newEntry === "file") setActiveFile(path);
-      setSelectedPath(path);
-      setNewEntry(null);
-      setNewEntryPath("");
-      setTreeError("");
+      if (kind === "file") setActiveFile(destination);
+      if (kind === "rename") setActiveFile((file) => renamedPath(file, selectedPath, destination));
+      setSelectedPath(destination);
+      setTreeEdit(null);
     } catch (error) {
-      setTreeError(error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const startNewEntry = (kind: "file" | "folder") => {
-    const folder = project.directories.includes(selectedPath) ? `${selectedPath}/` : "";
-    setRenaming(false);
-    setNewEntry(kind);
-    setNewEntryPath(folder);
-    setTreeError("");
-  };
-
-  const startRename = () => {
-    if (!selectedPath || protectedProjectPaths.has(selectedPath)) return;
-    setNewEntry(null);
-    setRenaming(true);
-    setRenameValue(selectedPath);
-    setTreeError("");
-  };
-
-  const renameSelectedPath = () => {
-    try {
-      const current = projectRef.current;
-      const from = selectedPath;
-      const next = renamePath({ files: current.files, directories: current.directories, encodings: current.encodings }, from, renameValue);
-      const to = normalizeProjectPath(renameValue) ?? from;
-      const moved = (path: string) => path === from ? to : path.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : path;
-      setProject({ ...current, ...next, updatedAt: Date.now() });
-      setActiveFile((file) => moved(file));
-      setSelectedPath(to);
-      setRenaming(false);
-      setTreeError("");
-    } catch (error) {
-      setTreeError(error instanceof Error ? error.message : String(error));
+      setTreeEdit({ ...treeEdit, error: errorText(error) });
     }
   };
 
@@ -708,9 +634,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setProject({
       ...current,
       ...removePath({ files: current.files, directories: current.directories, encodings: current.encodings }, path),
-      updatedAt: Date.now(),
-    });
-    if (activeFile === path || activeFile.startsWith(`${path}/`)) setActiveFile("app.js");
+      updatedAt: Date.now() });
+    if (pathContains(path, activeFile)) setActiveFile("app.js");
     setSelectedPath("app.js");
     setPendingDelete(null);
   };
@@ -720,16 +645,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setFailedPreviewProjectId("");
     setOperationError("");
     try {
-      const compiled = await compileProjectInBrowser(snapshot);
-      if (version !== previewBuildVersion.current) return null;
-      return {
-        ...snapshot,
-        files: { ...snapshot.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script },
-      };
+      const compiled = await buildPreviewProject(snapshot);
+      return version === previewBuildVersion.current ? compiled : null;
     } catch (error) {
       if (version === previewBuildVersion.current) {
         setFailedPreviewProjectId(snapshot.id);
-        setOperationError(`Build failed: ${error instanceof Error ? error.message : String(error)}`);
+        setOperationError(`Build failed: ${errorText(error)}`);
       }
       return null;
     }
@@ -737,8 +658,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const isCurrentProjectSelection = (projectId: string, version: number) =>
     version === projectSelectionVersion.current
-    && routeRef.current.screen === "editor"
-    && routeRef.current.projectId === projectId;
+    && routeRef.current.screen === "editor" && routeRef.current.projectId === projectId;
 
   const invalidateProjectSelection = () => {
     projectSelectionVersion.current++;
@@ -748,52 +668,59 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     retryLoadController.current = null;
   };
 
+  const resetProjectControls = (file: EditorFile) => {
+    setThreadResetToken((token) => token + 1);
+    selectFile(file);
+    setDatabaseTarget(null);
+  };
+
   const acceptProjectSelection = (loadedProject: MiniAppProject, selectionVersion: number, fromSourceLoad = false) => {
     if (!isCurrentProjectSelection(loadedProject.id, selectionVersion)) return;
     activeProjectSelection.current = loadedProject.id;
     if (fromSourceLoad) {
       setProjects((current) => current.map((item) => item.id === loadedProject.id ? loadedProject : item));
-      synchronized.current.set(loadedProject.id, JSON.stringify(loadedProject));
-      serverSnapshots.current.set(loadedProject.id, JSON.stringify(loadedProject));
+      recordSavedSnapshot(loadedProject);
     }
     setProject(loadedProject);
     void compilePreviewSnapshot(loadedProject).then((compiled) => {
       if (compiled && activeProjectSelection.current === loadedProject.id
         && isCurrentProjectSelection(loadedProject.id, selectionVersion)
         && projectRef.current.id === loadedProject.id
-        && JSON.stringify(projectRef.current) === JSON.stringify(loadedProject)) {
-        setPreviewProject(compiled);
-        setPreviewEpoch((value) => value + 1);
-      }
+        && draftStillMatches(loadedProject)) installPreviewFrame(compiled);
     });
-    setThreadResetToken((token) => token + 1);
-    setActiveFile("app.js");
-    setSelectedPath("app.js");
-    setDatabaseTarget(null);
+    resetProjectControls("app.js");
     setLoadingProjectId("");
     setProjectLoadError("");
   };
 
+  const loadProjectSelection = async (id: string, version: number, signal: AbortSignal) => {
+    const current = () => !signal.aborted && isCurrentProjectSelection(id, version);
+    try {
+      const loadedProject = await sources.loadProject(id, signal);
+      if (!current()) return;
+      if (loadedProject) acceptProjectSelection(loadedProject, version, true);
+      else setProjectLoadError("This project no longer has saved sources.");
+    } catch (error) {
+      if (current()) setProjectLoadError(errorText(error));
+    }
+  };
+
   const runPreview = ({ show: reveal = false }: { show?: boolean } = {}) => {
-    setOperationError("");
     const snapshot = project;
     void compilePreviewSnapshot(snapshot)
       .then((compiled) => {
-        if (!compiled || JSON.stringify(projectRef.current) !== JSON.stringify(snapshot)) return;
-        setPreviewProject(compiled);
-        setPreviewEpoch((value) => value + 1);
+        if (!compiled || !draftStillMatches(snapshot)) return;
+        installPreviewFrame(compiled);
         if (reveal && shownSection !== "code") show("preview");
-      })
-      .catch((error) => setOperationError(`Build failed: ${error instanceof Error ? error.message : String(error)}`));
+      });
   };
 
   useEffect(() => {
     if (sources.hasSources(project.id)) return;
     let cancelled = false;
-    setOperationError("");
     const snapshot = project;
     void compilePreviewSnapshot(snapshot).then((compiled) => {
-      if (!cancelled && compiled && projectRef.current.id === snapshot.id && JSON.stringify(projectRef.current) === JSON.stringify(snapshot)) setPreviewProject(compiled);
+      if (!cancelled && compiled && projectRef.current.id === snapshot.id && draftStillMatches(snapshot)) setPreviewProject(compiled);
     });
     return () => { cancelled = true; previewBuildVersion.current++; };
   }, [project.id, sources]);
@@ -823,16 +750,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     sources,
     active: screen === "editor" && route.projectId === project.id && sources.isLoaded(project.id) && !loadingProjectId,
     onSaved(before, next) {
-      const snapshot = JSON.stringify(next);
-      serverSnapshots.current.set(next.id, snapshot);
-      synchronized.current.set(next.id, snapshot);
+      recordSavedSnapshot(next);
       if (projectRef.current !== before) return;
       projectRef.current = next;
       setProject(next);
       agentRef.current?.reseed(next.files, next.encodings);
       toast("Dependency changes saved.");
-    },
-  });
+    } });
 
   const durableRecoveryStaging = (import.meta.env.DEV || import.meta.env.VITE_KONAE_DURABLE_STAGING === "true")
     && new URLSearchParams(window.location.search).get("agent") === "durable-recovery";
@@ -864,7 +788,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           const restoreSeed = stagedRestoreSeedRef.current;
           let dispositionAfterInitialize: import("./agent/durable-checkpoints").CheckpointStatus | null = null;
           let recoveredSavedReadback: { revision: number; project: MiniAppProject } | undefined;
-          let lateApplyCandidate: any = null;
+          let lateApplyCandidate: import("./agent/durable-checkpoints").CheckpointRead | null = null;
           if (stagingRecovery) {
             const [{ createDurableConversation, readDurableConversation, readLatestDurableCheckpoint, listDurableConversations, readDurableLease, openDurableStorage, readDurableBlob }, { openDurableHistory }, { createCheckpointDraft, recoverCheckpoint, reconcileInterruptedApply }, { ToolResultEntry }] = await Promise.all([
               import("./agent/durable-storage"), import("./agent/durable-engine"), import("./agent/durable-checkpoints"), import("@earendil-works/pi-durable"),
@@ -887,19 +811,32 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             const observedAtOpen = await sources.observeSaved(projectId);
             if (!current()) return null;
             if (!observedAtOpen.project) throw new Error("Saved sources could not be read for proposal recovery.");
-            const savedRevision = observedAtOpen.revision;
+            const { revision: savedRevision, project: savedProject } = observedAtOpen;
             const restoreSeedAtOpen = stagedRestoreSeedRef.current;
             if (restoreSeedAtOpen && restoreSeedAtOpen.sourceRevision !== savedRevision) throw new Error("Saved sources changed while restoring this checkpoint. Its candidate remains in the parent history; restore again against the current source base.");
-            recoveredSavedReadback = { revision: observedAtOpen.revision, project: observedAtOpen.project };
-            sources.markPublished(projectId, savedRevision, observedAtOpen.project);
-            setProject(observedAtOpen.project);
-            projectRef.current = observedAtOpen.project;
-            selectedProject = observedAtOpen.project;
-            let base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-            let committedScratch = { ...base.files };
-            let committedEncodings = base.encodings ?? {};
-            let pendingScratch = { ...committedScratch };
-            let pendingEncodings = committedEncodings;
+            recoveredSavedReadback = { revision: savedRevision, project: savedProject };
+            sources.markPublished(projectId, savedRevision, savedProject);
+            setProject(savedProject);
+            projectRef.current = savedProject;
+            selectedProject = savedProject;
+            const snapshot = ({ files, encodings }: SourceFiles): SourceFiles => ({ files: { ...files }, encodings });
+            let base = snapshot(savedProject);
+            let committedScratch = base;
+            let pendingScratch = committedScratch;
+            const resetScratch = (files: SourceFiles) => {
+              committedScratch = snapshot(files);
+              pendingScratch = committedScratch;
+            };
+            const restoreScratch = (candidate: SourceFiles) => {
+              recoveredEncodings = candidate.encodings ?? {};
+              recoveredFiles = textFiles({ files: candidate.files, encodings: recoveredEncodings });
+              recoveredBinaryFiles = Object.fromEntries(Object.entries(candidate.files).filter(([path]) => isEncoded(candidate, path)));
+              resetScratch(candidate);
+            };
+            const resetBase = (source: SourceFiles) => {
+              base = snapshot(source);
+              resetScratch(base);
+            };
             let inspectedNativeSnapshot: import("./agent/durable-storage").NativeBatchSnapshot | undefined;
             const readNativePrefix = async (id: string, throughSequence: number) => {
               const history = await openDurableHistory(projectId, id, ownerSession.ownerId);
@@ -927,85 +864,49 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                   if (recovered.readable) setRestoredProposalReview({
                     sourceRevision: recovered.sourcesRevision,
                     files: stagedCheckpointDiff(recovered.base, recovered.scratch),
-                    provenance: restoreProvenance,
-                  });
+                    provenance: restoreProvenance });
                 }
                 historicalGate = recovered.historicalGate as import("./agent/contracts").ValidationResult | undefined;
                 candidateId = recovered.candidateId;
-                if (recovered.readable && latest.sequence === info.lastSeq) {
-                  if (recovered.status === "applied-unsaved" || recovered.status === "apply-unknown") lateApplyCandidate = recovered;
-                  let acceptedSavedApply = false;
-                  if ((recovered.status === "applied-unsaved" || recovered.status === "apply-unknown") && recovered.stale) {
-                    const outcome = await reconcileInterruptedApply(recovered, { revision: observedAtOpen.revision, files: observedAtOpen.project });
-                    if (outcome === "saved") {
-                      checkpointStatus = "saved";
+                const interruptedApply = recovered.status === "applied-unsaved" || recovered.status === "apply-unknown";
+                const interruptedConflict = "The interrupted Apply conflicts with current saved sources. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
+                let staleReason: string | undefined;
+                if (!recovered.readable || latest.sequence !== info.lastSeq) {
+                  staleReason = recovered.error ?? "Saved sources or conversation history advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
+                } else {
+                  const reconcileApply = () => reconcileInterruptedApply(recovered, { revision: savedRevision, files: savedProject });
+                  if (interruptedApply) lateApplyCandidate = recovered;
+                  if (recovered.stale) {
+                    if (!interruptedApply) {
+                      staleReason = "Saved sources advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
+                    } else if (await reconcileApply() === "saved") {
                       dispositionAfterInitialize = "saved";
-                      lateApplyCandidate = recovered;
-                      acceptedSavedApply = true;
-                      durableSourceRevisionRef.current = observedAtOpen.revision;
-                      base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-                      committedScratch = { ...base.files };
-                      committedEncodings = base.encodings ?? {};
-                      pendingScratch = { ...committedScratch };
-                      pendingEncodings = committedEncodings;
-                    } else {
-                      parentCheckpointId = latest.checkpointId;
-                      const reason = "The interrupted Apply conflicts with current saved sources. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
-                      setStaleRecoveryReview({ checkpointId: latest.checkpointId, reason, files: stagedCheckpointDiff(recovered.base, recovered.scratch) });
-                      setOperationError(reason);
-                      setDurableApplyBlocked(true);
-                      requiresLinkedAttempt = true;
-                      conversationId = "";
-                      info = null;
-                    }
-                  } else if (recovered.stale) {
-                    parentCheckpointId = latest.checkpointId;
-                    const reason = "Saved sources advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
-                    setStaleRecoveryReview({ checkpointId: latest.checkpointId, reason, files: stagedCheckpointDiff(recovered.base, recovered.scratch) });
-                    setOperationError(reason);
-                    setDurableApplyBlocked(true);
-                    requiresLinkedAttempt = true;
-                    conversationId = "";
-                    info = null;
-                  }
-                  if (info && !acceptedSavedApply) {
+                      checkpointStatus = dispositionAfterInitialize;
+                      durableSourceRevisionRef.current = savedRevision;
+                      resetBase(savedProject);
+                    } else staleReason = interruptedConflict;
+                  } else {
                     if (["working", "proposal", "applied-unsaved", "apply-unknown"].includes(recovered.status)) {
-                      recoveredEncodings = recovered.scratch.encodings ?? {};
-                      recoveredBinaryFiles = Object.fromEntries(Object.entries(recovered.scratch.files).filter(([path]) => recovered.scratch.encodings?.[path as never] === "base64"));
-                      recoveredFiles = Object.fromEntries(Object.entries(recovered.scratch.files).filter(([path]) => recovered.scratch.encodings?.[path as never] !== "base64"));
-                      committedScratch = { ...recovered.scratch.files };
-                      pendingScratch = { ...committedScratch };
-                      committedEncodings = recovered.scratch.encodings ?? {};
-                      pendingEncodings = committedEncodings;
+                      restoreScratch(recovered.scratch);
                       checkpointStatus = recovered.status;
                       durableSourceRevisionRef.current = recovered.sourcesRevision;
                     }
-                    const sourceText = textFiles(observedAtOpen.project);
-                    if (recovered.status === "proposal" || recovered.status === "applied-unsaved" || recovered.status === "apply-unknown" || JSON.stringify(recovered.scratch.files) !== JSON.stringify(sourceText)) {
+                    if (recovered.status === "proposal" || interruptedApply || JSON.stringify(recovered.scratch.files) !== JSON.stringify(textFiles(savedProject))) {
                       recoveredProposalRef.current = true;
                       setOperationError(RECOVERED_PREVIEW_RESET_NOTICE);
                     }
-                    if (recovered.status === "applied-unsaved" || recovered.status === "apply-unknown") {
-                      const result = await reconcileInterruptedApply(recovered, { revision: observedAtOpen.revision, files: observedAtOpen.project });
-                      if (result === "saved") { checkpointStatus = "saved"; dispositionAfterInitialize = "saved"; lateApplyCandidate = recovered; }
-                      else if (result === "unchanged") { checkpointStatus = "proposal"; dispositionAfterInitialize = "proposal"; }
-                      else {
-                        parentCheckpointId = latest.checkpointId;
-                        const reason = "The interrupted Apply conflicts with current saved sources. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
-                        setStaleRecoveryReview({ checkpointId: latest.checkpointId, reason, files: stagedCheckpointDiff(recovered.base, recovered.scratch) });
-                        setOperationError(reason);
-                        setDurableApplyBlocked(true);
-                        requiresLinkedAttempt = true;
-                        conversationId = "";
-                        info = null;
-                      }
+                    if (interruptedApply) {
+                      if (await reconcileApply() === "unchanged") {
+                        dispositionAfterInitialize = "proposal";
+                        checkpointStatus = dispositionAfterInitialize;
+                      } else staleReason = interruptedConflict;
                     }
                   }
-                } else {
+                }
+                if (staleReason !== undefined) {
                   parentCheckpointId = latest.checkpointId;
-                  const reason = recovered.error ?? "Saved sources or conversation history advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
-                  setStaleRecoveryReview({ checkpointId: latest.checkpointId, reason, files: stagedCheckpointDiff(recovered.base, recovered.scratch) });
-                  setOperationError(reason);
+                  setStaleRecoveryReview({ checkpointId: latest.checkpointId, reason: staleReason, files: stagedCheckpointDiff(recovered.base, recovered.scratch) });
+                  setOperationError(staleReason);
                   setDurableApplyBlocked(true);
                   requiresLinkedAttempt = true;
                   conversationId = "";
@@ -1014,15 +915,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               } else if (info.lastSeq === 0) {
                 parentCheckpointId = stagedParentCheckpointRef.current ?? undefined;
                 parentConversationId = stagedParentConversationRef.current ?? undefined;
-                if (restoreSeed) {
-                  recoveredFiles = Object.fromEntries(Object.entries(restoreSeed.candidate).filter(([path]) => restoreSeed.encodings?.[path] !== "base64"));
-                  recoveredBinaryFiles = Object.fromEntries(Object.entries(restoreSeed.candidate).filter(([path]) => restoreSeed.encodings?.[path] === "base64"));
-                  recoveredEncodings = restoreSeed.encodings ?? {};
-                  committedScratch = { ...restoreSeed.candidate };
-                  committedEncodings = restoreSeed.encodings ?? {};
-                  pendingScratch = { ...restoreSeed.candidate };
-                  pendingEncodings = committedEncodings;
-                }
+                if (restoreSeed) restoreScratch({ files: restoreSeed.candidate, encodings: restoreSeed.encodings });
                 durableSourceRevisionRef.current = savedRevision;
                 checkpointStatus = "working";
               } else {
@@ -1052,17 +945,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               setStaleRecoveryReview(null);
               setDurableApplyBlocked(false);
               durableSourceRevisionRef.current = savedRevision;
-              base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-              committedScratch = { ...base.files };
-              committedEncodings = base.encodings ?? {};
-              pendingScratch = { ...committedScratch };
-              pendingEncodings = committedEncodings;
+              resetBase(observedAtOpen.project);
               checkpointStatus = "working";
-              if (parentCheckpointId) {
-                const updated = new URL(window.location.href);
-                updated.searchParams.set("conversation", conversationId);
-                history.replaceState(null, "", updated);
-              }
+              if (parentCheckpointId) showRecoveryConversation(conversationId);
             }
             localStorage.setItem(key, conversationId);
             activeConversationId = conversationId;
@@ -1087,10 +972,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               if (lease.unresolvedEffects) {
                 const pending = (await durableStorage.readDurableEffects(projectId, conversationId, ownerSession.ownerId)).find((effect) => effect.state === "unknown" && effect.tool === "project_sources_save");
                 if (!pending || !lateApplyCandidate) throw new Error("An admitted or ambiguous write needs its documented read-back and reconciliation before this project can continue.");
-                const observed = await sources.observeSaved(projectId, {
-                  projectId, conversationId, executorId: pending.executorId, generation: pending.generation,
-                  callId: crypto.randomUUID(), observesCallId: pending.callId,
-                });
+                const observed = await sources.observeSaved(projectId, observeAgentCall({ ...pending, projectId, conversationId }));
                 if (!observed.project) throw new Error("The authorized source read-back did not return the saved project. Its outcome remains unknown; no save was replayed.");
                 const { reconcileInterruptedApply } = await import("./agent/durable-checkpoints");
                 const applyOutcome = await reconcileInterruptedApply(lateApplyCandidate, { revision: observed.revision, files: observed.project });
@@ -1099,20 +981,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 dispositionAfterInitialize = checkpointStatus;
                 durableSourceRevisionRef.current = observed.revision;
                 recoveredSavedReadback = { revision: observed.revision, project: observed.project };
-                base = { files: { ...observed.project.files }, encodings: observed.project.encodings };
-                committedScratch = { ...base.files };
-                committedEncodings = base.encodings ?? {};
-                pendingScratch = { ...committedScratch };
-                pendingEncodings = committedEncodings;
+                resetBase(observed.project);
                 lease = await durableStorage.readDurableLease(projectId, conversationId, ownerSession.ownerId);
               }
               if (lease.unresolvedEffects) throw new Error("An admitted or ambiguous write needs read-back and reconciliation before this project can continue.");
               const storage = await openDurableStorage({
                 projectId, conversationId, ownerId: ownerSession.ownerId, executorId,
-                nativeSnapshot: inspectedNativeSnapshot,
-                onLeaseLost: (error) => {
-                  leaseLost = true;
-                  setOperationError(`Shared execution is stopping. ${error instanceof Error ? error.message : String(error)}`);
+                nativeSnapshot: inspectedNativeSnapshot, onLeaseLost: (error) => { leaseLost = true;
+                  setOperationError(`Shared execution is stopping. ${errorText(error)}`);
                   agentRef.current?.interrupt();
                 },
                 onAcknowledged(sequence) { acknowledgedSequence = sequence; },
@@ -1120,23 +996,18 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                   const currentRevision = await sources.inspectRevision(projectId);
                   if (currentRevision !== (durableSourceRevisionRef.current ?? savedRevision)) throw new Error("Saved sources changed during this conversation. Start a linked attempt from the current revision before continuing.");
                   if (writes.some((write: any) => write.type === "entry" && write.value?.kind === ToolResultEntry.kind)) {
-                    committedScratch = { ...pendingScratch };
-                    committedEncodings = pendingEncodings;
+                    committedScratch = pendingScratch;
                   }
-                  const committedFiles = { files: committedScratch, encodings: committedEncodings };
                   const input = await createCheckpointDraft({
                     projectId, sourcesRevision: durableSourceRevisionRef.current ?? savedRevision,
-                    base, scratch: committedFiles,
-                    modelView: committedFiles, modelContext: { sequence }, nativeSequence: sequence,
+                    base, scratch: committedScratch,
+                    modelView: committedScratch, modelContext: { sequence }, nativeSequence: sequence,
                     validationSettings: { modules: selectedProject.modules ?? {} },
                     historicalGate, ...(candidateId ? { candidateId } : {}),
                     status: checkpointStatus, ...(parentCheckpointId ? { parentCheckpointId } : {}),
-                    ...(parentConversationId ? { parentConversationId } : {}),
-                    ...(restoreProvenance ? { restoreProvenance } : {}),
-                  });
+...(parentConversationId ? { parentConversationId } : {}),...(restoreProvenance ? { restoreProvenance } : {}) });
                   return input;
-                },
-              });
+                } });
               const replayedSequence = (storage as any).hydratedSequence as number;
               const nativeSequence = await (storage as any).lastSequence();
               if (replayedSequence !== expectedSequence || nativeSequence !== expectedSequence) throw new Error("Conversation history changed while opening its checkpoint. Reload recovery before continuing.");
@@ -1156,11 +1027,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 ? { projectId, conversationId: activeConversationId, executorId: activeExecutorId, generation: activeGeneration }
                 : null,
               onMutation(files: Record<string, string>, encodings?: MiniAppProject["encodings"]) {
-                pendingScratch = { ...files };
-                pendingEncodings = encodings ?? {};
-              },
-              onValidation(result: import("./agent/contracts").ValidationResult) {
-                historicalGate = result;
+                pendingScratch = snapshot({ files, encodings });
+              }, onValidation(result: import("./agent/contracts").ValidationResult) { historicalGate = result;
                 checkpointStatus = result.ok ? "proposal" : "working";
                 if (result.ok) candidateId ??= crypto.randomUUID();
               },
@@ -1168,25 +1036,22 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 checkpointStatus = status;
                 if (status === "saved" && saved) {
                   durableSourceRevisionRef.current = saved.revision;
-                  base = { files: { ...saved.project.files }, encodings: saved.project.encodings };
-                  committedScratch = { ...base.files };
-                  committedEncodings = base.encodings ?? {};
+                  resetBase(saved.project);
                 } else {
-                  committedScratch = { ...files };
-                  committedEncodings = encodings ?? {};
+                  resetScratch({ files, encodings });
                 }
-                pendingScratch = { ...committedScratch };
-                pendingEncodings = committedEncodings;
               },
               onSavedSourceReadback(revision: number, saved: MiniAppProject) {
                 durableSourceRevisionRef.current = revision;
-                base = { files: { ...saved.files }, encodings: saved.encodings };
-                committedScratch = { ...pendingScratch };
-                committedEncodings = pendingEncodings;
-              },
-            };
+                base = snapshot(saved);
+                committedScratch = pendingScratch;
+              } };
           }
-          const options: KonaeAgentOptions & { isCurrent: () => boolean } = {
+          const freezeScratch = (candidate: MiniAppProject) => freezeEditorCandidate(candidate, {
+            ownerId: ownerSession.ownerId,
+            baseRevision: sources.revision(candidate.id) ?? 0,
+            deploymentId: deploymentsRef.current[candidate.id]?.id });
+          const commonOptions: Omit<KonaeAgentOptions, "platform" | "releaseFacts"> & { isCurrent: () => boolean } = {
             isCurrent: current,
             liveDatabase: () => hostLifecycleRef.current!.lifecycle.appliedHost.exportDatabase(),
             sourceFiles: () => projectRef.current,
@@ -1203,26 +1068,22 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               return managedBuild.agentBuild(projectRef.current, client, request, signal, durableSourceRevisionRef.current ?? undefined);
             },
             functionPreparation: async (files, encodings) => {
-              const base = projectRef.current;
-              const candidate = materializeScratchProject(base, { files, encodings });
+              const candidate = materializeScratchProject(projectRef.current, { files, encodings });
               const { buildProjectInBrowser } = await import("./runtime/browser-build");
               const built = await buildProjectInBrowser(candidate);
               if (!built.serverArtifact) return { status: "accepted" as const, scratchRevision: "no-functions", buildFingerprint: "no-functions" };
-              const scratch = await freezeEditorCandidate(candidate, { ownerId: ownerSession.ownerId, baseRevision: sources.revision(base.id) ?? 0, deploymentId: deploymentsRef.current[base.id]?.id });
-              return checkFunctionCandidate((name, args, signal) => platformMcp.call(name, args, signal), base.id, scratch.candidateDigest, built.serverArtifact);
+              const scratch = await freezeScratch(candidate);
+              return checkFunctionCandidate((name, args, signal) => platformMcp.call(name, args, signal), candidate.id, scratch.candidateDigest, built.serverArtifact);
             },
             previewTest: async (files, test, signal, encodings) => {
               const { runPreviewTest } = await import("./agent/preview-test");
               const candidate = materializeScratchProject(projectRef.current, { files, encodings });
-              const frozen = await freezeEditorCandidate(candidate, {
-                ownerId: ownerSession.ownerId, baseRevision: sources.revision(candidate.id) ?? 0,
-                deploymentId: deploymentsRef.current[candidate.id]?.id,
-              });
+              const frozen = await freezeScratch(candidate);
               const report = await runPreviewTest(frozen.project, hostLifecycleRef.current!.lifecycle.appliedHost, test, signal);
               return { ...report, revision: frozen.candidateDigest };
-            },
-            releaseFacts: async () => {
-              const current = projectRef.current;
+            } };
+          const options: KonaeAgentOptions = {
+...commonOptions, releaseFacts: async () => { const current = projectRef.current;
               const deploymentId = deploymentsRef.current[current.id]?.id;
               const facts = await readReleaseFacts(current.id, deploymentId);
               const modules = deploymentId ? await readModuleStates(deploymentId) : current.modules;
@@ -1259,32 +1120,19 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                     ? await platformMcp.callForAgent<{ can?: Record<string, unknown> }>("session_inspect", {}, execution)
                     : await platformMcp.call<{ can?: Record<string, unknown> }>("session_inspect");
                   if (inspect.can?.publish !== true) return { status: "failed", error: "session_inspect.can.publish is no longer granted. The Deploy dialog was not opened." };
-                } catch (error) { return { status: "failed", error: error instanceof Error ? error.message : String(error) }; }
+                } catch (error) { return { status: "failed", error: errorText(error) }; }
                 if (!current()) return { status: "declined" };
                 return new Promise<PublishOutcome>((resolve) => {
                   settleAgentPublish({ status: "declined" });
                   agentPublishRequest.current = { callId: callId ?? crypto.randomUUID(), shared: stagingRecovery, resolve };
-                  resolvePlatformConfirmation.current?.(false);
-                  resolvePlatformConfirmation.current = null;
-                  setPlatformConfirmation(null);
+                  settlePlatformConfirmation(false);
                   showDeployDialog();
                 });
-              },
-              onChanged: () => setDomainVersion((version) => version + 1),
-            },
-          };
+              }, onChanged: () => setDomainVersion((version) => version + 1) } };
           const handle = stagingRecovery
             ? createDurableKonaeAgent(selectedProject, selectedConfig, keyStore, { ...options, ...durableRecoveryOptions, isCurrent: current })
             : stagingDurable
-            ? createDurableKonaeAgent(selectedProject, selectedConfig, keyStore, {
-              isCurrent: current,
-              liveDatabase: options.liveDatabase,
-              previewErrors: options.previewErrors,
-              sourceFiles: options.sourceFiles,
-              functionPreparation: options.functionPreparation,
-              previewTest: options.previewTest,
-              managedBuild: options.managedBuild,
-            })
+            ? createDurableKonaeAgent(selectedProject, selectedConfig, keyStore, commonOptions)
             : createKonaeAgent(selectedProject, selectedConfig, keyStore, options);
           if (stagingRecovery) await handle.initialize?.();
           if (!current()) { handle.dispose(); return null; }
@@ -1300,7 +1148,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           return handle;
         })
         .catch((error) => {
-          if (stagingRecovery && agentLoad.current === initialization) setOperationError(error instanceof Error ? error.message : String(error));
+          if (stagingRecovery && agentLoad.current === initialization) setOperationError(errorText(error));
           return null;
         });
       agentLoad.current = initialization;
@@ -1322,6 +1170,21 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return () => { active = false; };
   }, [pendingDurableContinue, durableRecoveryStaging]);
 
+  const showRecoveryConversation = (conversationId: string, agentMode?: "durable-recovery") => {
+    const url = new URL(window.location.href);
+    if (agentMode) url.searchParams.set("agent", agentMode);
+    url.searchParams.set("conversation", conversationId);
+    history.replaceState(null, "", url);
+  };
+
+  const resetRecoveryAgent = () => {
+    agentRef.current?.dispose();
+    agentRef.current = null;
+    agentLoad.current = null;
+    setAgent(null);
+    setThreadResetToken((token) => token + 1);
+  };
+
   const beginDurableContinue = (conversationId: string) => {
     if (!durableRecoveryStaging) return;
     if (!durableKeyReady) {
@@ -1331,42 +1194,47 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
     void platformMcp.call<{ can?: Record<string, unknown> }>("session_inspect", {}).then((session) => {
       if (session.can?.read !== true) throw new Error("Current session_inspect.can.read permission is not granted. History remains readable; continuation did not start.");
-      const updated = new URL(window.location.href);
-      updated.searchParams.set("agent", "durable-recovery");
-      updated.searchParams.set("conversation", conversationId);
-      history.replaceState(null, "", updated);
+      showRecoveryConversation(conversationId, "durable-recovery");
       const executorKey = `konae:durable-executor:${ownerSession.ownerId}:${project.id}`;
       if (!localStorage.getItem(executorKey)) localStorage.setItem(executorKey, crypto.randomUUID());
-      agentRef.current?.dispose();
-      agentRef.current = null;
-      agentLoad.current = null;
-      setAgent(null);
-      setThreadResetToken((token) => token + 1);
+      resetRecoveryAgent();
       setOperationError("");
       setDurableApplyBlocked(false);
       setPendingDurableContinue(conversationId);
-    }).catch((error) => setOperationError(error instanceof Error ? error.message : String(error)));
+    }).catch((error) => setOperationError(errorText(error)));
+  };
+
+  const recoveryReadTool = async (effect: DurableEffectReceipt) => {
+    const guide = await platformMcp.call<{ readBack?: { map?: Record<string, unknown> } }>("platform_guide", { topic: "rules" });
+    const documented = guide.readBack?.map?.[effect.tool];
+    return documented === "release_read" && !effect.intent?.planId ? "project_inspect" : documented;
+  };
+
+  const effectReadIsCurrent = (isCurrent: () => boolean) =>
+    isCurrent() && projectRef.current.id === project.id && ownerSessionRef.current.ownerId === ownerSession.ownerId;
+
+  const checkEffectPermissions = (current: () => boolean, refusal: string, session: { can?: Record<string, unknown> }) => {
+    if (!current()) throw new Error(`The selected owner, project or conversation changed. ${refusal}`);
+    if (session.can?.read !== true) throw new Error(`Current session_inspect.can.read permission is not granted. ${refusal}`);
+    return session.can;
   };
 
   const prepareDurableEffectRead = async (conversationId: string, effect: DurableEffectReceipt, sql: string | undefined, isCurrent: () => boolean) => {
-    const current = () => isCurrent() && projectRef.current.id === project.id && ownerSessionRef.current.ownerId === ownerSession.ownerId;
+    const current = () => effectReadIsCurrent(isCurrent);
     if (!current()) throw new Error("The selected owner, project or conversation changed. Choose the effect again before reading it.");
     if (effect.state !== "unknown") throw new Error("The effect is still running or has already been resolved. Refresh history before continuing.");
     const session = await platformMcp.call<{ can?: Record<string, unknown> }>("session_inspect", {});
+    const permissions = checkEffectPermissions(current, "No read-back was sent.", session);
+    const expectedRead = await recoveryReadTool(effect);
     if (!current()) throw new Error("The selected owner, project or conversation changed. No read-back was sent.");
-    if (session.can?.read !== true) throw new Error("Current session_inspect.can.read permission is not granted. No read-back was sent.");
-    const guide = await platformMcp.call<{ readBack?: { map?: Record<string, unknown> } }>("platform_guide", { topic: "rules" });
-    if (!current()) throw new Error("The selected owner, project or conversation changed. No read-back was sent.");
-    const documentedRead = guide.readBack?.map?.[effect.tool];
-    const expectedRead = documentedRead === "release_read" && !effect.intent?.planId ? "project_inspect" : documentedRead;
     if (typeof expectedRead !== "string") throw new Error("platform_guide rules does not document a read-back for this effect. Its outcome remains unresolved.");
     if (expectedRead === "project_sources_read") throw new Error("Source Apply keeps its existing source-based reconciliation flow. Use Check saved source outcome for that effect.");
     const supported = new Set(["app_invitations_list", "database_execute", "project_inspect", "release_read", "modules_read", "path_read", "domain_read"]);
     if (!supported.has(expectedRead)) throw new Error(`The documented ${expectedRead} read-back is not available in this owner action. Its outcome remains unresolved.`);
-    if (expectedRead === "app_invitations_list" && session.can?.manage_users !== true) throw new Error("Current session_inspect.can.manage_users permission is not granted for app_invitations_list. No read-back was sent.");
+    if (expectedRead === "app_invitations_list" && permissions.manage_users !== true) throw new Error("Current session_inspect.can.manage_users permission is not granted for app_invitations_list. No read-back was sent.");
     let args: Record<string, unknown>;
     if (expectedRead === "database_execute") {
-      if (session.can?.write !== true) throw new Error("Current session_inspect.can.write permission is not granted for database_execute SQL. No read-back was sent.");
+      if (permissions.write !== true) throw new Error("Current session_inspect.can.write permission is not granted for database_execute SQL. No read-back was sent.");
       const { isBoundedReadOnlySelect } = await import("./agent/platform-tools");
       if (!current()) throw new Error("The selected owner, project or conversation changed. No read-back was sent.");
       if (typeof sql !== "string" || !isBoundedReadOnlySelect(sql)) throw new Error("Enter one read-only SELECT with a numeric LIMIT from 1 to 1000 that inspects the affected rows.");
@@ -1387,29 +1255,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   };
 
   const confirmDurableEffectRead = async (conversationId: string, effect: DurableEffectReceipt, read: { tool: string; args: Record<string, unknown> }, isCurrent: () => boolean) => {
-    const current = () => isCurrent() && projectRef.current.id === project.id && ownerSessionRef.current.ownerId === ownerSession.ownerId;
+    const current = () => effectReadIsCurrent(isCurrent);
     if (!current()) throw new Error("The selected owner, project or conversation changed. No observation was recorded.");
     if (effect.state !== "unknown") throw new Error("The receipt is no longer awaiting observation. Refresh history before confirming.");
     const session = await platformMcp.call<{ can?: Record<string, unknown> }>("session_inspect", {});
+    const permissions = checkEffectPermissions(current, "No observation was recorded.", session);
+    if (read.tool === "database_execute" && permissions.write !== true) throw new Error("Current session_inspect.can.write permission is not granted for database_execute SQL. No observation was recorded.");
+    const expectedRead = await recoveryReadTool(effect);
     if (!current()) throw new Error("The selected owner, project or conversation changed. No observation was recorded.");
-    if (session.can?.read !== true) throw new Error("Current session_inspect.can.read permission is not granted. No observation was recorded.");
-    if (read.tool === "database_execute" && session.can?.write !== true) throw new Error("Current session_inspect.can.write permission is not granted for database_execute SQL. No observation was recorded.");
-    const guide = await platformMcp.call<{ readBack?: { map?: Record<string, unknown> } }>("platform_guide", { topic: "rules" });
-    if (!current()) throw new Error("The selected owner, project or conversation changed. No observation was recorded.");
-    const documentedRead = guide.readBack?.map?.[effect.tool];
-    const expectedRead = documentedRead === "release_read" && !effect.intent?.planId ? "project_inspect" : documentedRead;
     if (expectedRead !== read.tool) throw new Error("platform_guide rules changed. Refresh the evidence before confirming this observation.");
-    if (read.tool === "app_invitations_list" && session.can?.manage_users !== true) throw new Error("Current session_inspect.can.manage_users permission is not granted. No observation was recorded.");
+    if (read.tool === "app_invitations_list" && permissions.manage_users !== true) throw new Error("Current session_inspect.can.manage_users permission is not granted. No observation was recorded.");
     const expectedProjectId = project.id;
     if (read.args.projectId !== expectedProjectId) throw new Error("The read-back arguments no longer target the open project.");
-    const result = await platformMcp.callForAgent(read.tool, read.args, {
-      projectId: project.id,
-      conversationId,
-      executorId: effect.executorId,
-      generation: effect.generation,
-      callId: crypto.randomUUID(),
-      observesCallId: effect.callId,
-    });
+    const execution = observeAgentCall({ ...effect, projectId: expectedProjectId, conversationId });
+    const result = await platformMcp.callForAgent(read.tool, read.args, execution);
     if (!current()) throw new Error("The selected owner, project or conversation changed while recording the observation. Reopen its history to inspect the receipt.");
     return result;
   };
@@ -1447,19 +1306,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       }
       return;
     }
-    let active = true;
     if (sources.hasSources(target.id) && !sources.isLoaded(target.id)) {
       setLoadingProjectId(target.id);
       setProjectLoadError("");
       const controller = new AbortController();
-      void sources.loadProject(target.id, controller.signal).then((loadedProject) => {
-        if (active && loadedProject) acceptProjectSelection(loadedProject, selectionVersion, true);
-        else if (active && isCurrentProjectSelection(target.id, selectionVersion)) setProjectLoadError("This project no longer has saved sources.");
-      }).catch((error) => { if (active && isCurrentProjectSelection(target.id, selectionVersion)) setProjectLoadError(error instanceof Error ? error.message : String(error)); });
-      return () => { active = false; controller.abort(); };
+      void loadProjectSelection(target.id, selectionVersion, controller.signal);
+      return () => controller.abort();
     }
     acceptProjectSelection(target, selectionVersion);
-    return () => { active = false; };
   }, [route, projects, project.id, sources]);
 
   const arrival = useRef<PanelId>(initialEntry);
@@ -1479,6 +1333,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     if (compact && target === "agent") requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById("agent-start")?.focus()));
   }, [route]);
 
+  const installRecoverySources = (id: string, revision: number, saved: MiniAppProject) => {
+    sources.markPublished(id, revision, saved);
+    projectRef.current = saved;
+    setProject(saved);
+  };
+
   const startLinkedRecoveryAttempt = async () => {
     const review = staleRecoveryReview;
     if (!review || !review.checkpointId || !durableRecoveryStaging) return;
@@ -1486,28 +1346,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const observed = await sources.observeSaved(project.id);
       if (!observed.project) throw new Error("Current saved sources could not be read for the linked attempt.");
       const { createDurableConversation } = await import("./agent/durable-storage");
-      sources.markPublished(project.id, observed.revision, observed.project);
-      projectRef.current = observed.project;
-      setProject(observed.project);
+      installRecoverySources(project.id, observed.revision, observed.project);
       const created = await createDurableConversation(project.id, ownerSession.ownerId);
       stagedParentCheckpointRef.current = review.checkpointId;
       const key = `konae:durable-recovery:${ownerSession.ownerId}:${project.id}`;
       localStorage.setItem(key, created.id);
-      const updated = new URL(window.location.href);
-      updated.searchParams.set("conversation", created.id);
-      history.replaceState(null, "", updated);
-      agentRef.current?.dispose();
-      agentRef.current = null;
-      agentLoad.current = null;
-      setAgent(null);
-      setThreadResetToken((token) => token + 1);
+      showRecoveryConversation(created.id);
+      resetRecoveryAgent();
       setOperationError("");
       const handle = await ensureAgent();
       if (!handle) throw new Error("The linked attempt could not be initialized.");
       setStaleRecoveryReview(null);
       setDurableApplyBlocked(false);
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
+      setOperationError(errorText(error));
     }
   };
 
@@ -1553,9 +1405,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const freshLease = await readDurableLease(expectedProjectId, parentConversationId, expectedOwnerId);
       if (freshLease.live || freshLease.unresolvedEffects) throw new Error("Project execution state changed while restoring. No branch was created; resolve the current lease or write first.");
       if (!selectionIsCurrent()) throw new Error("The owner or project changed while the checkpoint was being restored. No branch was created.");
-      sources.markPublished(expectedProjectId, rechecked.revision, rechecked.project);
-      projectRef.current = rechecked.project;
-      setProject(rechecked.project);
+      installRecoverySources(expectedProjectId, rechecked.revision, rechecked.project);
       const created = await createDurableConversation(expectedProjectId, expectedOwnerId, fetch, `Restore from ${parentConversationId.slice(0, 8)}`);
       createdConversationId = created.id;
       if (!selectionIsCurrent()) throw new Error("The owner or project changed before the restored branch could be opened.");
@@ -1566,20 +1416,17 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         candidate: { ...recovered.scratch.files },
         encodings: recovered.scratch.encodings,
         sourceRevision: rechecked.revision,
-        provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence },
-      };
+        provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence } };
       const key = `konae:durable-recovery:${expectedOwnerId}:${expectedProjectId}`;
       localStorage.setItem(key, created.id);
-      const updated = new URL(window.location.href);
-      updated.searchParams.set("conversation", created.id);
-      history.replaceState(null, "", updated);
+      showRecoveryConversation(created.id);
       setDurableHistoryOpen(false);
-      agentRef.current?.dispose(); agentRef.current = null; agentLoad.current = null; setAgent(null); setThreadResetToken((token) => token + 1);
+      resetRecoveryAgent();
       if (!selectionIsCurrent()) throw new Error("The owner or project changed before the restored branch could be activated.");
       const handle = await ensureAgent();
       if (!handle) throw new Error("The restored proposal branch could not be initialized.");
       if (!selectionIsCurrent()) throw new Error("The owner or project changed while opening the restored branch.");
-      setRestoredProposalReview({ sourceRevision: rechecked.revision, files: stagedCheckpointDiff({ files: rechecked.project.files, encodings: rechecked.project.encodings }, recovered.scratch), provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence } });
+      setRestoredProposalReview({ sourceRevision: rechecked.revision, files: stagedCheckpointDiff(rechecked.project, recovered.scratch), provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence } });
       setOperationError(`Restored as a new proposal from checkpoint ${checkpointId}. Its files are compared with current saved revision ${rechecked.revision}; only candidate files changed. External outcomes and records remain in the parent conversation.`);
     } catch (error) {
       if (createdConversationId) {
@@ -1589,7 +1436,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           if (created.lastSeq === 0) await deleteDurableConversation(expectedProjectId, createdConversationId, expectedOwnerId);
         } catch {}
       }
-      setOperationError(error instanceof Error ? error.message : String(error));
+      setOperationError(errorText(error));
     } finally {
       restoreInFlightRef.current = false;
     }
@@ -1606,7 +1453,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         throw new Error("A browser still holds the project writer lease. Use Conversation history → Ask it to stop and release, then choose Redo again.");
       }
       await restoreDurableCheckpoint(provenance.parentConversationId, provenance.parentCheckpointId, provenance.parentSequence);
-    } catch (error) { setOperationError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setOperationError(errorText(error)); }
   };
 
   const applyAgentProposal = async (proposal: AgentProposal): Promise<boolean | { applied: false; message: string; preserveProposal: true }> => {
@@ -1629,7 +1476,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       try { await agentRef.current.recordDisposition("applied-unsaved", proposal.files); }
       catch (error) {
         setDurableApplyBlocked(true);
-        const message = `Apply was not sent because its checkpoint was not acknowledged. The saved sources are unchanged. ${error instanceof Error ? error.message : String(error)}`;
+        const message = `Apply was not sent because its checkpoint was not acknowledged. The saved sources are unchanged. ${errorText(error)}`;
         setOperationError(message);
         return { applied: false, preserveProposal: true, message };
       }
@@ -1645,8 +1492,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const { reconcileInterruptedApply } = await import("./agent/durable-checkpoints");
       const reconciled = await reconcileInterruptedApply(
         { sourcesRevision: expectedRevision, base: { files: project.files, encodings: project.encodings }, scratch: { files: next.files, encodings: next.encodings } },
-        observed?.project ? { revision: observed.revision, files: observed.project } : null,
-      );
+        observed?.project ? { revision: observed.revision, files: observed.project } : null);
       if (reconciled !== "saved" || !observed?.project || (revision !== null && observed.revision !== revision)) {
         const disposition = reconciled === "unchanged" ? "proposal" : reconciled === "conflict" ? "stale" : "apply-unknown";
         let dispositionError: unknown;
@@ -1663,24 +1509,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             }
           } catch {}
           const reason = "Saved sources changed while Apply was in flight. The old candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
-          setStaleRecoveryReview({ checkpointId, reason, files: stagedCheckpointDiff({ files: project.files, encodings: project.encodings }, { files: next.files, encodings: next.encodings }) });
+          setStaleRecoveryReview({ checkpointId, reason, files: stagedCheckpointDiff(project, next) });
           setDurableApplyBlocked(true);
-          sources.markPublished(project.id, observed.revision, observed.project);
-          projectRef.current = observed.project;
-          setProject(observed.project);
+          installRecoverySources(project.id, observed.revision, observed.project);
           setPreviewProject(observed.project);
-          const observedSnapshot = JSON.stringify(observed.project);
-          synchronized.current.set(project.id, observedSnapshot);
-          serverSnapshots.current.set(project.id, observedSnapshot);
+          recordSavedSnapshot(observed.project);
           setOperationError(reason);
           message = reason;
         } else if (reconciled === "unknown" || dispositionError) {
           setDurableApplyBlocked(true);
-          message = `Apply outcome is unobserved. Do not retry until current saved sources have been read back and the conversation checkpoint is reconciled. ${saveError instanceof Error ? saveError.message : saveError ? String(saveError) : ""}${dispositionError instanceof Error ? ` ${dispositionError.message}` : ""}`;
+          message = `Apply outcome is unobserved. Do not retry until current saved sources have been read back and the conversation checkpoint is reconciled. ${saveError ? errorText(saveError) : ""}${dispositionError ? ` ${errorText(dispositionError)}` : ""}`;
           setOperationError(message);
         } else {
           setDurableApplyBlocked(false);
-          message = `Apply was not saved; read-back confirms the base revision is still current, so the proposal remains ready for review. ${saveError instanceof Error ? saveError.message : saveError ? String(saveError) : ""}`;
+          message = `Apply was not saved; read-back confirms the base revision is still current, so the proposal remains ready for review. ${saveError ? errorText(saveError) : ""}`;
           setOperationError(message);
         }
         return { applied: false, preserveProposal: true, message };
@@ -1691,17 +1533,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setDurableApplyBlocked(false);
       setStaleRecoveryReview(null);
       try { await agentRef.current.recordDisposition("saved", proposal.files, { revision: observed.revision, project: observed.project }); }
-      catch (error) { setOperationError(`Saved sources were read back at revision ${observed.revision}, but the saved lifecycle checkpoint did not receive acknowledgement. Recovery will reconcile it on reopen. ${error instanceof Error ? error.message : String(error)}`); }
-      const snapshot = JSON.stringify(next);
-      synchronized.current.set(project.id, snapshot);
-      serverSnapshots.current.set(project.id, snapshot);
+      catch (error) { setOperationError(`Saved sources were read back at revision ${observed.revision}, but the saved lifecycle checkpoint did not receive acknowledgement. Recovery will reconcile it on reopen. ${errorText(error)}`); }
+      recordSavedSnapshot(next);
     }
-    const hostApplied = await hostLifecycle.applyProposal(approvedPreview.id, {
-      schema: next.files["schema.sql"],
-      actions: next.files["actions.json"],
-      search: previewSearchSource(next),
-      fileAccess: next.modules?.files?.fileAccess as "app-users" | undefined,
-    });
+    const hostApplied = await hostLifecycle.applyProposal(approvedPreview.id, previewHostSource(next, previewSearchSource(next)));
     if (!hostApplied) return false;
     setProposalPreview(null);
     setProposalPreparation(null);
@@ -1721,48 +1556,31 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     keyStore,
     threadResetToken,
     keyVersion,
-    onApply: applyAgentProposal,
-    onDiscard: async () => {
-      const proposal = agentRef.current?.proposal();
+    onApply: applyAgentProposal, onDiscard: async () => { const proposal = agentRef.current?.proposal();
       try {
         if (proposal && agentRef.current?.recordDisposition) await agentRef.current.recordDisposition("discarded", proposal.files);
         else agentRef.current?.discard();
       } catch (error) {
-        const message = `Discard could not be saved to conversation history. The proposal and Preview remain available. ${error instanceof Error ? error.message : String(error)}`;
+        const message = `Discard could not be saved to conversation history. The proposal and Preview remain available. ${errorText(error)}`;
         setOperationError(message);
         throw new Error(message);
       }
       await hostLifecycle.discardProposal(proposalPreview?.id);
       setProposalPreview(null);
       setProposalPreparation(null);
-    },
-    providers: PROVIDERS,
-    draftKey: project.id,
-    draftStorage: workspaceStorage,
-  });
+    }, providers: PROVIDERS, draftKey: project.id, draftStorage: workspaceStorage });
 
   useEffect(() => {
     const proposal = agentThread.state.proposal;
-    if (staleRecoveryReview) {
+    const clearPreview = () => {
       void hostLifecycle.discardProposal(proposalPreview?.id);
       setProposalPreview(null);
       setProposalPreparation(null);
-      return;
-    }
-    if (agentThread.footer.kind !== "validated" || !proposal) {
-      void hostLifecycle.discardProposal(proposalPreview?.id);
-      setProposalPreview(null);
-      setProposalPreparation(null);
-      return;
-    }
+    };
+    if (staleRecoveryReview || agentThread.footer.kind !== "validated" || !proposal) return clearPreview();
     if (proposalPreview?.proposal === proposal && hostLifecycle.isProposalReady(proposalPreview.id)) return;
     const candidate = proposalPreviewProject(project, proposal);
-    if (!candidate) {
-      void hostLifecycle.discardProposal(proposalPreview?.id);
-      setProposalPreview(null);
-      setProposalPreparation(null);
-      return;
-    }
+    if (!candidate) return clearPreview();
     let current = true;
     setProposalPreview(null);
     setProposalPreparation({ proposal });
@@ -1771,27 +1589,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const recoveredCandidate = recoveredProposalRef.current;
     void (async () => {
       try {
-        const compiled = await compileProjectInBrowser(candidate);
+        const compiled = await buildPreviewProject(candidate);
         if (!current) return;
         const prepareHost = recoveredCandidate ? hostLifecycle.prepareRecoveredProposal.bind(hostLifecycle) : hostLifecycle.prepareProposal.bind(hostLifecycle);
-        const host = await prepareHost(id, {
-          schema: candidate.files["schema.sql"],
-          actions: candidate.files["actions.json"],
-          search: previewSearchSource(candidate),
-          fileAccess: candidate.modules?.files?.fileAccess as "app-users" | undefined,
-        });
+        const host = await prepareHost(id, previewHostSource(candidate, previewSearchSource(candidate)));
         if (!host || !current) {
           await hostLifecycle.discardProposal(id);
           return;
         }
-        setProposalPreview({
-          id,
-          proposal,
-          project: {
-            ...candidate,
-            files: { ...candidate.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script },
-          },
-        });
+        setProposalPreview({ id, proposal, project: compiled });
         setProposalPreparation(null);
         if (recoveredCandidate) {
           recoveredProposalRef.current = false;
@@ -1799,7 +1605,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         }
         setStage("preview");
       } catch (error) {
-        if (current) setProposalPreparation({ proposal, error: error instanceof Error ? error.message : String(error) });
+        if (current) setProposalPreparation({ proposal, error: errorText(error) });
         await hostLifecycle.discardProposal(id);
       }
     })();
@@ -1811,9 +1617,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const activeProposalPreview = proposalPreview?.project.id === project.id
     && proposalPreview.proposal === agentThread.state.proposal
-    && hostLifecycle.isProposalReady(proposalPreview.id)
-    ? proposalPreview
-    : null;
+    && hostLifecycle.isProposalReady(proposalPreview.id) ? proposalPreview : null;
   const activePreviewProject = activeProposalPreview?.project ?? appliedPreview;
   const activeRuntimeHost = activeProposalPreview ? hostLifecycle.proposalHost ?? hostLifecycle.appliedHost : hostLifecycle.appliedHost;
   const hostRef = useRuntimeBridge(previewFrame, activeRuntimeHost);
@@ -1832,8 +1636,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setProject(fresh);
     setPreviewProject(fresh);
     setThreadResetToken((token) => token + 1);
-    setActiveFile("app.js");
-    setSelectedPath("app.js");
+    selectFile("app.js");
   };
 
   const exportProject = async () => {
@@ -1847,7 +1650,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       toast(exportedMessage(result.filename, Boolean(activeDeployment), result.sourcesAhead, result.sourcesOnly));
       if (result.sourcesAhead) setExportAhead(true);
     } catch (error) {
-      setOperationError(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
+      setOperationError(`Export failed: ${errorText(error)}`);
     } finally {
       setExporting(false);
     }
@@ -1855,11 +1658,16 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const exportDatabase = async () => {
     const bytes = databaseTarget === "deployed" && deployedDatabase
-      ? await deployedDatabase.exportDatabase()
-      : await hostRef.current.exportDatabase();
+      ? await deployedDatabase.exportDatabase() : await hostRef.current.exportDatabase();
     const suffix = databaseTarget === "deployed" ? ".deployed" : "";
     downloadBlob(new Blob([bytes as BlobPart], { type: "application/vnd.sqlite3" }), `${project.slug}${suffix}.sqlite`);
   };
+
+  function settlePlatformConfirmation(confirmed: boolean) {
+    resolvePlatformConfirmation.current?.(confirmed);
+    resolvePlatformConfirmation.current = null;
+    setPlatformConfirmation(null);
+  }
 
   function settleAgentPublish(outcome: PublishOutcome, request = agentPublishRequest.current) {
     if (!request || agentPublishRequest.current !== request) return;
@@ -1869,7 +1677,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   function showDeployDialog() {
     const pending = pendingPublications.current.get(project.id);
-    setDeployment(pending?.observed ? pending.receipt : null);
+    setDeployment(pending?.observed?.receipt ?? null);
     setDeployError(pending?.message ?? "");
     setDeployErrorCode(undefined);
     setDeployOpen(true);
@@ -1891,9 +1699,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }
 
   function recordPublicationReadbackFailure(projectId: string, pending: PublicationReadback, error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
-    pending.message = pending.observed && pending.receipt
-      ? `Deployment ${pending.receipt.url} was confirmed and read back. Do not repeat release. The project source baseline still needs reconciliation: ${detail}`
+    const detail = errorText(error);
+    pending.message = pending.observed
+      ? `Deployment ${pending.observed.receipt.url} was confirmed and read back. Do not repeat release. The project source baseline still needs reconciliation: ${detail}`
       : detail;
     pendingPublications.current.set(projectId, pending);
     if (projectRef.current.id === projectId) {
@@ -1960,42 +1768,29 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           }
           return platformMcp.call<T>(name, args, signal);
         },
-        upload: platformMcp.upload.bind(platformMcp),
-        cancel: platformMcp.cancel.bind(platformMcp),
-      } : undefined;
-      let plan: ReleasePlan;
-      let receipt: DeploymentReceipt | null;
-      let confirmedSourcesRevision: number | null = null;
-      try {
-        let published;
+        upload: platformMcp.upload.bind(platformMcp), cancel: platformMcp.cancel.bind(platformMcp) } : undefined;
+      const publish = async (): Promise<PublishedRelease<DeploymentReceipt>> => {
         if (reviewed) {
-          published = await publishReviewedProject(fencedClient ?? platformMcp, {
+          return publishReviewedProject(fencedClient ?? platformMcp, {
             projectId: project.id, review: reviewed, readCurrent: () => managedBuild.readCurrent(project), confirm: confirmSchema,
           });
-        } else {
-          const deployment = deploymentsRef.current[project.id];
-          const buildProject = deployment
-            ? { ...project, modules: await readModuleStates(deployment.id) }
-            : project;
-          const artifact = await buildProjectInBrowser(buildProject);
-          const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
-          published = await deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient);
         }
-        plan = published.plan;
-        receipt = published.receipt;
-        confirmedSourcesRevision = published.sourcesRevision;
-      } catch (error) {
+        const deployment = deploymentsRef.current[project.id];
+        const buildProject = deployment ? { ...project, modules: await readModuleStates(deployment.id) } : project;
+        const artifact = await buildProjectInBrowser(buildProject);
+        const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
+        return deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient);
+      };
+      const { plan, receipt, sourcesRevision } = await publish().catch((error: unknown) => {
         if (!(error instanceof ReleaseOutcomeUnknown)) throw error;
-        plan = error.plan;
-        receipt = null;
-      }
+        return { plan: error.plan, receipt: null, sourcesRevision: null };
+      });
       const sameSharedBase = () => sharedAgent !== null && agentRef.current === sharedAgent
         && projectRef.current.id === project.id && sharedBaseRevision === observedSourcesRevision
         && durableSourceRevisionRef.current === sharedBaseRevision;
       const reconcileSharedSources = agentPublish || sameSharedBase();
       const readback: PublicationReadback = {
-        receipt,
-        observed: confirmedSourcesRevision !== null,
+        observed: receipt && sourcesRevision !== null ? { receipt, sourcesRevision } : null,
         message: "",
         async readBack(initial = false) {
           if (!readback.observed) {
@@ -2010,18 +1805,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               if (effect.state !== "observed" && fencedClient) client = fencedClient;
             }
             const observed = isReviewedReleasePlan(plan)
-              ? await readReviewedRelease(client, plan)
-              : await readRelease<DeploymentReceipt>(client, plan);
+              ? await readReviewedRelease(client, plan) : await readRelease<DeploymentReceipt>(client, plan);
             if (!observed) throw new ReleaseOutcomeUnknown(plan, "Konae has no confirmed receipt for this plan yet.");
-            if (readback.receipt && !matchesDeploymentReceipt(readback.receipt, observed.receipt)) {
+            if (receipt && !matchesDeploymentReceipt(receipt, observed.receipt)) {
               throw new Error("Published deployment did not match the release receipt.");
             }
-            readback.receipt = observed.receipt;
-            confirmedSourcesRevision = observed.sourcesRevision;
-            readback.observed = true;
+            readback.observed = observed;
           }
-          const record = readback.receipt;
-          if (!record || confirmedSourcesRevision === null) throw new Error("The confirmed release receipt is missing.");
+          const { receipt: record, sourcesRevision: confirmedSourcesRevision } = readback.observed;
           const currentRelease = await platformMcp.call<{ deployment: DeploymentReceipt | null; sourcesRevision: number }>("project_inspect", { projectId: project.id });
           const live = currentRelease.deployment;
           setDeployments((current) => {
@@ -2048,31 +1839,28 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           }
           const { initialSettings, ...savedProject }: CandidateProject = project;
           const releasedProject = { ...savedProject, manifest: record.manifest };
-          const releasedSnapshot = JSON.stringify(releasedProject);
           sources.markPublished(project.id, confirmedSourcesRevision, releasedProject);
-          serverSnapshots.current.set(project.id, releasedSnapshot);
-          synchronized.current.set(project.id, releasedSnapshot);
+          recordSavedSnapshot(releasedProject);
           const original = JSON.stringify(project);
           setProject((current) => current.id === project.id && JSON.stringify(current) === original ? releasedProject : current);
           setProjects((current) => current.map((item) => item.id === project.id && JSON.stringify(item) === original ? releasedProject : item));
           if (projectRef.current.id === project.id) setExportAhead(false);
           pendingPublications.current.delete(project.id);
-        },
-      };
+        } };
       publication = readback;
       await readback.readBack(true);
-      const record = readback.receipt;
+      const record = readback.observed?.receipt;
       if (!record) throw new Error("The confirmed release receipt is missing.");
       settleAgentPublish({ status: "published", url: record.url, visibility: record.manifest.visibility }, request);
     } catch (error) {
       if (error instanceof SchemaChangeDeclined) return;
       if (isSignedOutError(error)) refreshOwnerSession();
-      const detail = error instanceof Error ? error.message : String(error);
+      const detail = errorText(error);
       setDeployError(detail);
       setDeployErrorCode(error instanceof McpError ? error.refusal?.code : undefined);
       if (publication) {
         const message = recordPublicationReadbackFailure(project.id, publication, error);
-        const record = publication.observed ? publication.receipt : null;
+        const record = publication.observed?.receipt;
         settleAgentPublish(record
           ? { status: "published", url: record.url, visibility: record.manifest.visibility }
           : { status: "failed", error: message }, request);
@@ -2106,15 +1894,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     retryLoadController.current = controller;
     const selectionVersion = ++projectSelectionVersion.current;
     setProjectLoadError("");
-    void sources.loadProject(projectId, controller.signal).then((loadedProject) => {
-      if (!isCurrentProjectSelection(projectId, selectionVersion)) return;
-      if (loadedProject) acceptProjectSelection(loadedProject, selectionVersion, true);
-      else setProjectLoadError("This project no longer has saved sources.");
-    }).catch((error) => {
-      if (!controller.signal.aborted && isCurrentProjectSelection(projectId, selectionVersion)) {
-        setProjectLoadError(error instanceof Error ? error.message : String(error));
-      }
-    }).finally(() => {
+    void loadProjectSelection(projectId, selectionVersion, controller.signal).finally(() => {
       if (retryLoadController.current === controller) retryLoadController.current = null;
     });
   };
@@ -2125,10 +1905,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     arrival.current = entry === "code" ? "code" : entry === "agent" ? "agent" : "preview";
     if (!sources.hasSources(projectId) || sources.isLoaded(projectId)) {
       setProject(next);
-      setThreadResetToken((token) => token + 1);
-      setActiveFile(entry === "code" ? "app.js" : "index.html");
-      setSelectedPath(entry === "code" ? "app.js" : "index.html");
-      setDatabaseTarget(null);
+      resetProjectControls(entry === "code" ? "app.js" : "index.html");
     }
     openEditorRoute(next.id);
   };
@@ -2138,37 +1915,27 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     try {
       const { project: next, entry } = await createSavedProject(workspaceStorage, sources, projects, name, template, description);
       onWorkspaceNotice("");
-      const snapshot = JSON.stringify(next);
-      serverSnapshots.current.set(next.id, snapshot);
-      synchronized.current.set(next.id, snapshot);
+      recordSavedSnapshot(next);
       setProjects((current) => [...current, next]);
       if (projectSelectionVersion.current !== selection || routeRef.current.screen !== "projects") return;
       arrival.current = entry;
       setProject(next);
       setPreviewProject(next);
-      setThreadResetToken((token) => token + 1);
-      setActiveFile("app.js");
-      setSelectedPath("app.js");
-      setDatabaseTarget(null);
+      resetProjectControls("app.js");
       openEditorRoute(next.id);
     } catch (cause) {
-      onWorkspaceNotice(cause instanceof Error ? cause.message : String(cause));
+      onWorkspaceNotice(errorText(cause));
     }
   };
 
-  const deleteMissingProject = async (item: ProjectMetadata, name: string) => {
+  const deleteProject = async (item: ProjectEntry, name: string) => {
     await sources.deleteProject(item.id, name);
-    setMissing((current) => current.filter((entry) => entry.id !== item.id));
-    setDeployments((current) => {
-      const { [item.id]: _removed, ...rest } = current;
-      return rest;
-    });
-  };
-
-  const deleteEditableProject = async (item: ProjectMetadata, name: string) => {
-    await sources.deleteProject(item.id, name);
-    synchronized.current.delete(item.id);
-    setProjects((current) => current.filter((entry) => entry.id !== item.id));
+    if (item.sourceError) {
+      setMissing((current) => current.filter((entry) => entry.id !== item.id));
+    } else {
+      synchronized.current.delete(item.id);
+      setProjects((current) => current.filter((entry) => entry.id !== item.id));
+    }
     setDeployments((current) => {
       const { [item.id]: _removed, ...rest } = current;
       return rest;
@@ -2178,7 +1945,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const setActionAccess = (name: string, access: RuntimeActionAccess) => {
     let parsed: { actions?: Record<string, { access?: string }> };
     try {
-      parsed = JSON.parse(project.files["actions.json"] ?? emptyActionProgram);
+      parsed = JSON.parse(project.files["actions.json"] ?? emptyActionSource);
     } catch {
       setOperationError("actions.json is not valid JSON, so who can run it cannot be changed from here.");
       return;
@@ -2186,18 +1953,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     if (!parsed.actions?.[name]) return;
     parsed.actions[name].access = access;
     const source = JSON.stringify(parsed, null, 2);
-    let program;
     try {
-      program = parseServerActionSource(source);
+      parseServerActionSource(source);
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
+      setOperationError(errorText(error));
       return;
     }
     const next = {
-      ...project,
-      files: { ...project.files, "actions.json": source },
-      updatedAt: Date.now(),
-    };
+...project, files: {...project.files, "actions.json": source }, updatedAt: Date.now() };
     setProject(next);
     setPreviewProject(next);
   };
@@ -2211,7 +1974,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   if (route.screen === "not-found") return <NotFound what={route.what} path={route.path} />;
 
   if (screen === "projects") {
-    return <><ProjectDashboard projects={projects} deployments={deployments} ownerSession={ownerSession} missing={missing} notice={workspaceNotice} onDeleteMissing={deleteMissingProject} onDeleteProject={deleteEditableProject} onOpenProject={openProject} onCreateProject={createProject} modelConnected={agentThread.live} returnFocusTo={leftProject.current} />
+    return <><ProjectDashboard projects={projects} deployments={deployments} ownerSession={ownerSession} missing={missing} notice={workspaceNotice} onDeleteProject={deleteProject} onOpenProject={openProject} onCreateProject={createProject} modelConnected={agentThread.live} returnFocusTo={leftProject.current} />
       {localAttachment !== null && <Suspense fallback={null}><LocalHistoryAttachmentDialog attachment={localAttachment} projects={projects} sources={sources} ownerId={ownerSession.ownerId} onClose={() => { (window as { konaeLocalAttachmentDismissed?: boolean }).konaeLocalAttachmentDismissed = true; setLocalAttachment(null); }} onAttached={(conversationId) => {
         sessionStorage.removeItem("konae:local-history-attachment:v1"); setLocalAttachment(null); toast(`Local history attached as conversation ${conversationId}. Its files remain a proposal checkpoint; saved sources were not changed.`);
       }} /></Suspense>}
@@ -2226,7 +1989,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const signInHref = platformAccessHref(window.location.pathname);
 
-  const actionsRefusal = actionReadout(project.files["actions.json"] ?? emptyActionProgram, project.manifest.visibility).refusal;
+  const actionsRefusal = actionReadout(project.files["actions.json"] ?? emptyActionSource, project.manifest.visibility).refusal;
   const quietDeploy = asCreated && agentThread.draft.trim() !== "";
   const sections: { id: PanelId; label: string; icon: typeof Code2 }[] = [
     { id: "preview", label: "Preview", icon: Play },
@@ -2235,29 +1998,24 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     { id: "data", label: "Data", icon: Database },
     { id: "auth", label: "Access", icon: UserRound },
     { id: "files", label: "Uploads", icon: FolderOpen },
-    { id: "activity", label: "What happened", icon: Activity },
-  ];
+    { id: "activity", label: "What happened", icon: Activity }];
   const navItems: TabBarItem<PanelId>[] = sections
-    .filter((section) => !(section.id === "agent" && wide))
-    .map((section) => {
-      const Icon = section.icon;
+.filter((section) => !(section.id === "agent" && wide)).map((section) => { const Icon = section.icon;
       return {
         id: section.id,
         label: section.label,
         icon: <Icon size={14} aria-hidden="true" />,
         tabId: `section-${section.id}`,
-        badge: section.id === "code" && actionsRefusal ? "refused" : undefined,
-      };
+        badge: section.id === "code" && actionsRefusal ? "refused" : undefined };
     });
   const usageHref = activeDeployment ? `/usage?deployment=${encodeURIComponent(activeDeployment.id)}` : "/usage";
 
   const reveal = show;
 
   const openRefusal = () => {
-    const source = projectRef.current.files["actions.json"] ?? emptyActionProgram;
+    const source = projectRef.current.files["actions.json"] ?? emptyActionSource;
     const spot = refusedSpot(source, actionReadout(source, projectRef.current.manifest.visibility).refusal);
-    setActiveFile("actions.json");
-    setSelectedPath("actions.json");
+    selectFile("actions.json");
     reveal("code");
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const editor = editorRef.current;
@@ -2333,6 +2091,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   });
   const canEditSelection = Boolean(selectedPath) && !protectedProjectPaths.has(selectedPath) && selectedPath !== ACTION_CONTRACT_MARKDOWN;
 
+  const renaming = treeEdit?.kind === "rename";
+  const treeInput = renaming ? "rename-project-path" : "new-project-path";
   const explorerNav = (
     <nav className="explorer-panel" id="file-list" aria-label="Project files">
       <div className="explorer-heading">
@@ -2341,19 +2101,16 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <button aria-label="Rename selected path" title="Rename selected path" disabled={!canEditSelection} onClick={startRename}><Pencil size={12} /></button>
         <button aria-label="Delete selected path" title="Delete selected path" disabled={!canEditSelection} onClick={() => setPendingDelete(selectedPath)}><Trash2 size={12} /></button>
       </div>
-      {newEntry && <div className="explorer-create">
-        <label htmlFor="new-project-path">{newEntry === "file" ? "File path" : "Folder path"}</label>
-        <input id="new-project-path" autoFocus value={newEntryPath} aria-invalid={treeError ? true : undefined} aria-describedby={treeError ? "tree-error" : undefined} placeholder={newEntry === "file" ? "src/features/tasks.ts" : "src/features"} onChange={(event) => { setNewEntryPath(event.target.value); setTreeError(""); }} onKeyDown={(event) => { if (event.key === "Enter") addTreeEntry(); if (event.key === "Escape") setNewEntry(null); }} />
-        <button onClick={addTreeEntry}>Create</button>
-        <button onClick={() => setNewEntry(null)}>Cancel</button>
-        {treeError && <span id="tree-error" role="alert">{treeError}</span>}
-      </div>}
-      {renaming && <div className="explorer-create">
-        <label htmlFor="rename-project-path">New path for {selectedPath}</label>
-        <input id="rename-project-path" autoFocus value={renameValue} aria-invalid={treeError ? true : undefined} aria-describedby={treeError ? "tree-error" : undefined} onChange={(event) => { setRenameValue(event.target.value); setTreeError(""); }} onKeyDown={(event) => { if (event.key === "Enter") renameSelectedPath(); if (event.key === "Escape") setRenaming(false); }} />
-        <button onClick={renameSelectedPath}>Rename</button>
-        <button onClick={() => setRenaming(false)}>Cancel</button>
-        {treeError && <span id="tree-error" role="alert">{treeError}</span>}
+      {treeEdit && <div className="explorer-create" key={treeInput}>
+        <label htmlFor={treeInput}>{renaming ? `New path for ${selectedPath}` : treeEdit.kind === "file" ? "File path" : "Folder path"}</label>
+        <input id={treeInput} autoFocus value={treeEdit.path}
+          aria-invalid={treeEdit.error ? true : undefined} aria-describedby={treeEdit.error ? "tree-error" : undefined}
+          placeholder={renaming ? undefined : treeEdit.kind === "file" ? "src/features/tasks.ts" : "src/features"}
+          onChange={(event) => setTreeEdit({ kind: treeEdit.kind, path: event.target.value })}
+          onKeyDown={(event) => { if (event.key === "Enter") submitTreeEdit(); if (event.key === "Escape") setTreeEdit(null); }} />
+        <button onClick={submitTreeEdit}>{renaming ? "Rename" : "Create"}</button>
+        <button onClick={() => setTreeEdit(null)}>Cancel</button>
+        {treeEdit.error && <span id="tree-error" role="alert">{treeEdit.error}</span>}
       </div>}
       <ExplorerTree
         files={explorerFiles}
@@ -2363,7 +2120,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         iconFor={(path) => fileMetaFor(path).icon}
         noteFor={(path) => path === "actions.json" ? "who may read and write" : path === "schema.sql" ? "the tables" : path === ACTION_CONTRACT_MARKDOWN ? "generated" : ""}
         onSelect={setSelectedPath}
-        onOpenFile={(file) => { setActiveFile(file); setSelectedPath(file); }}
+        onOpenFile={selectFile}
       />
     </nav>
   );
@@ -2374,7 +2131,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     icon: <Code2 size={11} />,
     actions: (
       <>
-        <select className={`file-switch ${compact && explorerFiles.length > 4 ? "is-overflow" : ""}`} aria-label="Open file" value={activeFile} onChange={(event) => { setActiveFile(event.target.value); setSelectedPath(event.target.value); }}>
+        <select className={`file-switch ${compact && explorerFiles.length > 4 ? "is-overflow" : ""}`} aria-label="Open file" value={activeFile} onChange={(event) => selectFile(event.target.value)}>
           {explorerFiles.map((file) => <option key={file} value={file}>{file}</option>)}
         </select>
         <span className="panel-meta">{activeFile === "actions.json" ? `${listedActions(activeSource)} action${listedActions(activeSource) === 1 ? "" : "s"}` : activeEncoded ? formatBytes(sourceBytes(project, activeFile).length) : `${activeMeta.language} · ${lines} lines`}</span>
@@ -2402,7 +2159,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                     type="button"
                     className={file === activeFile ? "active" : undefined}
                     aria-current={file === activeFile ? "page" : undefined}
-                    onClick={() => { setActiveFile(file); setSelectedPath(file); }}
+                    onClick={() => selectFile(file)}
                   >
                     {file}
                   </button>
@@ -2439,8 +2196,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           )}
         </div>
       </div>
-    ),
-  };
+) };
 
   const capabilityPanel = (id: "data" | "files" | "auth", label: string, icon: ReactNode): PanelRender => ({
     id,
@@ -2470,8 +2226,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           accessUndeployed={accessNotDeployed(project, activeDeployment)}
           onDeploy={showDeployDialog}
         />
-    ),
-  });
+) });
 
   const activityPanel: PanelRender = {
     id: "activity",
@@ -2487,8 +2242,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             reveal("auth");
           }}
         />
-    ),
-  };
+) };
 
   const previewTools = (
     <div className="preview-tools" role="group" aria-label="Preview">
@@ -2536,17 +2290,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             : <div className="studio-empty" role="status">{failedPreviewProjectId === project.id ? "Preview is unavailable until the build succeeds." : "Preparing preview…"}</div>}
         </div>
       </div>
-    ),
-  };
+) };
 
   const durableHistoryAvailable = Boolean(ownerSession.ownerId && project.id);
   const agentBody = <AgentPanel thread={agentThread} sessionConfig={agentSession} onOpenSettings={() => setSettingsOpen(true)} suggestions={suggestedChanges(project)} proposalReady={proposalReady} proposalError={proposalError} recoverAvailable={durableRecoveryStaging && durableKeyReady} historyAvailable={durableHistoryAvailable} staleRecovery={staleRecoveryReview} restoredProposal={restoredProposalReview} onRedoRestore={() => void redoRestoredProposal()} applyBlocked={durableApplyBlocked} onStartLinkedAttempt={() => void startLinkedRecoveryAttempt()} onOpenHistory={() => setDurableHistoryOpen(true)} />;
   const agentPanel: PanelRender = {
-    id: "agent",
-    title: "Describe",
-    icon: <Sparkles size={12} />,
-    body: agentBody,
-  };
+    id: "agent", title: "Describe", icon: <Sparkles size={12} />, body: agentBody };
   const describedRefusal = agentThread.footer.kind === "blocked" && !(rail || shownSection === "agent");
   const openDeploy = () => {
     showDeployDialog();
@@ -2558,8 +2307,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => void exportProject() },
     { label: "App settings", icon: <Settings2 size={14} />, onSelect: () => { setAppSettingsSection("addresses"); setAppSettingsOpen(true); } },
     { label: ownerSession.state === "signed-in" ? "Owner account" : "Owner sign-in", icon: <UserRound size={14} />, onSelect: () => { window.location.href = signInHref; } },
-    { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) },
-  ];
+    { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
   const crumbProjects = switcherProjects(projects, missing, deployments);
 
   return (
@@ -2685,9 +2433,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         })),
       }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); void exportProject(); }} />}
 
-      {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => { resolvePlatformConfirmation.current?.(false); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }} footer={<>
-        <Button onClick={() => { resolvePlatformConfirmation.current?.(false); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }}>Cancel</Button>
-        <Button variant="primary" onClick={() => { resolvePlatformConfirmation.current?.(true); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }}>Allow</Button>
+      {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => settlePlatformConfirmation(false)} footer={<>
+        <Button onClick={() => settlePlatformConfirmation(false)}>Cancel</Button>
+        <Button variant="primary" onClick={() => settlePlatformConfirmation(true)}>Allow</Button>
       </>}><div className="ui-dialog-body"><p style={{ overflowWrap: "anywhere" }}>{platformConfirmation.summary}</p><p>It runs as you, on this app only, through <code>{platformConfirmation.tool}</code>.</p></div></Dialog>}
 
       {managedBuild.open && <BuildConsole key={project.id} {...managedBuild.console} onClose={managedBuild.closeConsole}
@@ -2731,10 +2479,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
 const problemLabels: Record<string, string> = {
   actions: "actions.json",
-  schema: "schema.sql",
-  error: "Runtime error",
-  unhandledrejection: "Unhandled rejection",
-};
+  schema: "schema.sql", error: "Runtime error", unhandledrejection: "Unhandled rejection" };
 
 const workbenchPanels: PanelId[] = panelIds.filter((id) => id !== "explorer");
 
@@ -2851,8 +2596,7 @@ function fileMetaFor(file: string): { label: string; icon: typeof FileText; lang
   const language = extension === "ts" || extension === "tsx" ? "TYPESCRIPT"
     : extension === "css" ? "CSS"
       : extension === "json" ? "JSON"
-        : extension === "html" ? "HTML"
-          : extension === "js" || extension === "jsx" ? "JAVASCRIPT" : "TEXT";
+        : extension === "html" ? "HTML" : extension === "js" || extension === "jsx" ? "JAVASCRIPT" : "TEXT";
   return { label: file, icon: extension === "json" ? FileJson2 : extension === "html" ? FileCode2 : FileText, language };
 }
 

@@ -1,8 +1,9 @@
+import { ignoreMissingFile } from "./optional-file";
 import { mkdir, mkdtemp, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { DATA_FOLDER, SETTINGS_FILE, SOURCES_FOLDER, type AppSettings, type FolderEntry } from "../src/lib/app-folder";
-import { sourceContents } from "../src/lib/source-files";
-import type { SourceTree } from "./source-tree";
+import { folderFileEntries } from "../src/lib/source-files";
+import { createSourceDirectories, type SourceTree } from "./source-tree";
 import { writeBuildEntries } from "./standard-build";
 
 type DevBuild = { source: SourceTree; entries: FolderEntry[] };
@@ -27,15 +28,10 @@ export async function devSnapshots(root: string, appId: string) {
 
   const current = path.resolve(path.dirname(link), await readlink(link));
   const physicalRoot = await realpath(root);
-  const physicalTarget = await realpath(current).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-    return current;
-  });
+  const physicalTarget = await realpath(current).catch(ignoreMissingFile) ?? current;
   if (physicalTarget !== physicalRoot) {
-    const snapshotRoot = await realpath(snapshots).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return path.join(physicalRoot, ".konae", "dev-snapshots");
-    });
+    const snapshotRoot = await realpath(snapshots).catch(ignoreMissingFile)
+      ?? path.join(physicalRoot, ".konae", "dev-snapshots");
     const managed = path.dirname(physicalTarget) === snapshotRoot || path.dirname(current) === snapshots;
     if (!managed || !path.basename(current).startsWith("app-")) {
       throw Error(`The local Kernel for ${appId} already points to another app folder.`);
@@ -51,16 +47,10 @@ export async function devSnapshots(root: string, appId: string) {
       const directory = await mkdtemp(path.join(snapshots, "app-"));
       try {
         await mkdir(path.join(directory, SOURCES_FOLDER));
-        for (const name of build.source.directories) {
-          await mkdir(path.join(directory, SOURCES_FOLDER, name), { recursive: true });
-        }
+        await createSourceDirectories(directory, build.source.directories);
         await writeBuildEntries(directory, [
           { path: SETTINGS_FILE, contents: JSON.stringify(settings, null, 2) },
-          ...Object.keys(build.source.files).map(file => ({
-            path: `${SOURCES_FOLDER}/${file}`, contents: sourceContents(build.source, file),
-          })),
-          ...build.entries,
-        ]);
+...folderFileEntries(build.source),...build.entries]);
         await symlink(path.join(root, DATA_FOLDER), path.join(directory, DATA_FOLDER), "dir");
         await symlink(privateRoot, path.join(directory, ".konae"), "dir");
         return directory;
@@ -68,9 +58,7 @@ export async function devSnapshots(root: string, appId: string) {
         await rm(directory, { recursive: true, force: true });
         throw error;
       }
-    },
-    async activate(directory?: string) {
-      await pointAt(directory ?? root);
+    }, async activate(directory?: string) { await pointAt(directory ?? root);
       active = directory;
     },
     async discard(directory: string) {
@@ -78,10 +66,7 @@ export async function devSnapshots(root: string, appId: string) {
       await rm(directory, { recursive: true, force: true }).catch(error => {
         console.warn(`Could not remove the inactive development snapshot ${directory}.`, error);
       });
-    },
-    async close() {
-      if (active) await pointAt(root);
+    }, async close() { if (active) await pointAt(root);
       await rm(snapshots, { recursive: true, force: true });
-    },
-  };
+    } };
 }

@@ -2,7 +2,7 @@ import { platformAccessHref } from "./owner-session";
 import { Activity, Bell, CalendarClock, Mail, RefreshCw, Send, Webhook } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { actorWords, clock, dayOf, needsAction, readWhatHappened, whatHappened, type Entry, type Kind, type Place, type Read } from "../lib/what-happened";
-import { message, signedOut } from "./useConfirm";
+import { message, signedOut } from "./access-requests";
 import { Badge, Button, EmptyState, LoadingBlock, Select } from "./ui";
 import "./what-happened.css";
 
@@ -14,18 +14,12 @@ type Props = {
 const icons: Record<Kind, ReactNode> = {
   notice: <Mail size={15} />,
   call: <Send size={15} />,
-  scheduled: <CalendarClock size={15} />,
-  route: <Webhook size={15} />,
-  signal: <Bell size={15} />,
-};
+  scheduled: <CalendarClock size={15} />, route: <Webhook size={15} />, signal: <Bell size={15} /> };
 
 const badges = { success: "Done", warning: "Check", danger: "Needs action", neutral: "Noted" } as const;
 
 const places: Record<Place, string> = {
-  integrations: "Open Access > Integrations",
-  users: "Open Access > Users",
-  capsule: "Open actions.json",
-};
+  integrations: "Open Access > Integrations", users: "Open Access > Users", capsule: "Open actions.json" };
 
 export function WhatHappenedView({ deployment, onOpen }: Props) {
   const [days, setDays] = useState(7);

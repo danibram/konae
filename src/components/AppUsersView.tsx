@@ -9,13 +9,14 @@ import {
 import type { DeploymentVisibility } from "../deployments/manifest";
 import {
   batchKey, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signupModeCopy,
-  userStateView, visibilityCopy, MAX_INVITATION_BATCH, type PendingBatch,
-} from "./app-access";
+  userStateView, visibilityCopy, MAX_INVITATION_BATCH, type PendingBatch } from "./app-access";
 import { CopyLine } from "./IntegrationsView";
 import { googleRefusal, redirectUriLabel, type GoogleField } from "./app-access";
 import { Badge, Button, Card, EmptyState, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
+import { useAccessList } from "./use-access-list";
 import { useLoadingHold } from "./loading-hold";
-import { message, signedOut, useConfirm } from "./useConfirm";
+import { message, observeRequest, signedOut, useAccessAction } from "./access-requests";
+import { useConfirm } from "./useConfirm";
 import "./app-access.css";
 
 type Props = {
@@ -59,13 +60,10 @@ export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibil
 
   useEffect(() => {
     if (!deploymentId) return;
-    let current = true;
-    readMailStatus().then((status) => { if (current) setMail(status); }, (cause) => {
-      if (!current) return;
+    return observeRequest(readMailStatus(), setMail, (cause) => {
       if (signedOut(cause)) setOwnerSignedOut(true);
       else setMailError(message(cause));
     });
-    return () => { current = false; };
   }, [deploymentId]);
 
   const readiness = mailError ? { ready: false, reason: `Could not read the mail status: ${mailError}` } : mailReadiness(mail);
@@ -101,27 +99,21 @@ export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibil
 function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymentId: string; onSignedOut: () => void; onSaved: () => void }) {
   const [policy, setPolicy] = useState<SignupPolicy | null>(null);
   const policyPending = useLoadingHold(!policy);
-  const [mode, setMode] = useState<SignupMode>("invitation");
-  const [entries, setEntries] = useState("");
+  const [{ mode, entries }, setDraft] = useState<{ mode: SignupMode; entries: string }>({ mode: "invitation", entries: "" });
   const [loadError, setLoadError] = useState("");
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const { busy: saving, run: savePolicy } = useAccessAction(onSignedOut, setError);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    let current = true;
     setPolicy(null);
-    readSignupPolicy(deploymentId).then((value) => {
-      if (!current) return;
+    return observeRequest(readSignupPolicy(deploymentId), (value) => {
       setPolicy(value);
-      setMode(value.mode);
-      setEntries(value.allowlist.join("\n"));
+      setDraft({ mode: value.mode, entries: value.allowlist.join("\n") });
     }, (cause) => {
-      if (!current) return;
       if (signedOut(cause)) onSignedOut();
       else setLoadError(message(cause));
     });
-    return () => { current = false; };
   }, [deploymentId, onSignedOut]);
 
   if (loadError) return <div className="access-error" role="alert">{loadError}</div>;
@@ -130,27 +122,19 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
   const list = entries.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
   const unchanged = mode === policy.mode && (mode !== "allowlist" || list.join("\n") === policy.allowlist.join("\n"));
   const save = async () => {
-    setSaving(true);
-    setError("");
-    setSaved(false);
-    try {
+    return savePolicy(async () => {
+      setSaved(false);
       const next = await saveSignupPolicy(deploymentId, mode, mode === "allowlist" ? list : policy.allowlist);
       setPolicy(next);
-      setMode(next.mode);
-      setEntries(next.allowlist.join("\n"));
+      setDraft({ mode: next.mode, entries: next.allowlist.join("\n") });
       setSaved(true);
       onSaved();
-    } catch (cause) {
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return <>
     <Field label="Who can create an app account" help={signupModeCopy[mode].sentence}>
-      <Select value={mode} onChange={(event) => { setMode(event.target.value as SignupMode); setSaved(false); }}>
+      <Select value={mode} onChange={(event) => { const mode = event.target.value as SignupMode; setDraft((current) => ({ ...current, mode })); setSaved(false); }}>
         {signupModes.filter((value) => !signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
         <optgroup label="Advanced">
           {signupModes.filter((value) => signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
@@ -158,7 +142,7 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
       </Select>
     </Field>
     {mode === "allowlist" && <Field label="Allowed emails and domains" help="One per line, for example ana@example.com or @example.com. Up to 100 entries. Without verified email, whoever signs up first with a listed address gets it.">
-      <Textarea rows={4} value={entries} aria-invalid={Boolean(error) || undefined} onChange={(event) => { setEntries(event.target.value); setSaved(false); }} />
+      <Textarea rows={4} value={entries} aria-invalid={Boolean(error) || undefined} onChange={(event) => { const entries = event.target.value; setDraft((current) => ({ ...current, entries })); setSaved(false); }} />
     </Field>}
     {error && <div className="access-error" role="alert">{error}</div>}
     <div className="access-actions">
@@ -186,54 +170,50 @@ function GoogleSignIn({ projectId, deploymentId, onSignedOut }: { projectId: str
   }, [onSignedOut]);
 
   useEffect(() => {
-    let current = true;
     setMethods(null);
-    readSignInMethods(deploymentId).then((value) => { if (current) setMethods(value); }, (cause) => { if (current) fail(cause); });
-    return () => { current = false; };
+    return observeRequest(readSignInMethods(deploymentId), setMethods, fail);
   }, [deploymentId, fail]);
 
-  const saveClient = async () => {
+  const save = async (write: () => Promise<void>, onError: (cause: unknown) => void = fail) => {
     setSaving(true);
     setError("");
     setInvalid(undefined);
     setStatus("");
-    let saving: GoogleField | undefined;
     try {
+      await write();
+    } catch (cause) {
+      onError(cause);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveClient = () => {
+    let field: GoogleField | undefined;
+    return save(async () => {
       if (clientId.trim()) {
-        saving = "clientId";
+        field = "clientId";
         await setGoogleClientPart(projectId, GOOGLE_CLIENT_ID, clientId.trim());
         setClientId("");
       }
       if (clientSecret.trim()) {
-        saving = "clientSecret";
+        field = "clientSecret";
         await setGoogleClientPart(projectId, GOOGLE_CLIENT_SECRET, clientSecret.trim());
         setClientSecret("");
       }
-      saving = undefined;
+      field = undefined;
       setMethods(await readSignInMethods(deploymentId));
       setStatus("Saved. Konae keeps the values and never shows them again.");
-    } catch (cause) {
-      fail(cause, saving);
-      if (saving === "clientSecret") readSignInMethods(deploymentId).then(setMethods, () => {});
-    } finally {
-      setSaving(false);
-    }
+    }, (cause) => {
+      fail(cause, field);
+      if (field === "clientSecret") readSignInMethods(deploymentId).then(setMethods, () => {});
+    });
   };
 
-  const toggle = async (next: boolean) => {
-    setSaving(true);
-    setError("");
-    setInvalid(undefined);
-    setStatus("");
-    try {
-      setMethods(await saveSignInMethods(deploymentId, next));
-      setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. The sign-in page shows email and password only.");
-    } catch (cause) {
-      fail(cause);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const toggle = (next: boolean) => save(async () => {
+    setMethods(await saveSignInMethods(deploymentId, next));
+    setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. The sign-in page shows email and password only.");
+  });
 
   let body: ReactNode;
   if (!methods) body = pending ? <LoadingBlock label="Loading Google sign-in" rows={2} /> : null;
@@ -300,8 +280,8 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
     return () => cancelAnimationFrame(frame);
   }, [focusRequest]);
   const [pending, setPending] = useState<PendingBatch | null>(null);
-  const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const { busy: sending, run: sendInvitation } = useAccessAction(onSignedOut, setError);
   const [results, setResults] = useState<InvitationResult[]>([]);
   const reasonId = useId();
   const batch = parseEmailBatch(text);
@@ -310,20 +290,13 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
     if (!mailReady || sending || batch.emails.length === 0 || batch.tooMany) return;
     const next = batchKey(pending, batch.emails);
     setPending(next);
-    setSending(true);
-    setError("");
-    try {
+    return sendInvitation(async () => {
       const answer = await createAppInvitations(deploymentId, [...batch.emails].sort(), next.key);
       setResults(answer.results);
       setPending(null);
       setText("");
       onInvited();
-    } catch (cause) {
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    } finally {
-      setSending(false);
-    }
+    });
   };
 
   const help = batch.tooMany
@@ -356,38 +329,22 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
 }
 
 function InvitationList({ deploymentId, mailReady, mailReason, changed, onChanged, onSignedOut }: { deploymentId: string; mailReady: boolean; mailReason: string; changed: number; onChanged: () => void; onSignedOut: () => void }) {
-  const [rows, setRows] = useState<AppInvitation[] | null>(null);
-  const invitationsPending = useLoadingHold(!rows);
-  const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const read = useCallback(() => listAppInvitations(deploymentId, { limit: PAGE }), [deploymentId]);
+  const { list, setList, pending: invitationsPending, error, setError } = useAccessList(read, onSignedOut, changed);
+  const rows = list?.invitations ?? null;
+  const next = list?.nextCursor ?? null;
   const [loadingMore, setLoadingMore] = useState(false);
   const [resending, setResending] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const confirm = useConfirm(onSignedOut);
   const reasonId = useId();
 
-  useEffect(() => {
-    let current = true;
-    listAppInvitations(deploymentId, { limit: PAGE }).then((page) => {
-      if (!current) return;
-      setRows(page.invitations);
-      setNext(page.nextCursor);
-      setError("");
-    }, (cause) => {
-      if (!current) return;
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    });
-    return () => { current = false; };
-  }, [deploymentId, changed, onSignedOut]);
-
   const more = async () => {
     if (!next) return;
     setLoadingMore(true);
     try {
       const page = await listAppInvitations(deploymentId, { limit: PAGE, cursor: next });
-      setRows((current) => [...(current ?? []), ...page.invitations]);
-      setNext(page.nextCursor);
+      setList((current) => ({ ...page, invitations: [...(current?.invitations ?? []), ...page.invitations] }));
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -465,40 +422,24 @@ function InvitationList({ deploymentId, mailReady, mailReason, changed, onChange
 const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
   { value: "", label: "All app accounts" },
   { value: "active", label: "Active" },
-  { value: "pending", label: "Pending" },
-  { value: "suspended", label: "Suspended" },
-];
+  { value: "pending", label: "Pending" }, { value: "suspended", label: "Suspended" }];
 
 function AccountList({ deploymentId, changed, onSignedOut }: { deploymentId: string; changed: number; onSignedOut: () => void }) {
   const [filter, setFilter] = useState<"" | AppUserState>("");
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
-  const [rows, setRows] = useState<AppUser[] | null>(null);
-  const accountsPending = useLoadingHold(!rows);
-  const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
-  const confirm = useConfirm(onSignedOut);
   const cursor = cursors[cursors.length - 1];
-
-  useEffect(() => {
-    let current = true;
-    listAppUsers(deploymentId, { limit: PAGE, ...(cursor ? { cursor } : {}), ...(filter ? { state: filter } : {}) }).then((page) => {
-      if (!current) return;
-      setRows(page.users);
-      setNext(page.nextCursor);
-      setError("");
-    }, (cause) => {
-      if (!current) return;
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    });
-    return () => { current = false; };
-  }, [deploymentId, cursor, filter, changed, reload, onSignedOut]);
+  const read = useCallback(() => listAppUsers(deploymentId, {
+    limit: PAGE,
+...(cursor ? { cursor } : {}),...(filter ? { state: filter } : {}) }), [deploymentId, cursor, filter]);
+  const { list, pending: accountsPending, error, setError, reload } = useAccessList(read, onSignedOut, changed);
+  const rows = list?.users ?? null;
+  const next = list?.nextCursor ?? null;
+  const confirm = useConfirm(onSignedOut);
 
   const resume = async (user: AppUser) => {
     try {
       await resumeAppUser(deploymentId, user.userId);
-      setReload((value) => value + 1);
+      reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
       setError(message(cause));
@@ -548,7 +489,7 @@ function AccountList({ deploymentId, changed, onSignedOut }: { deploymentId: str
                         title: "Suspend this app account?",
                         description: `${user.email} is signed out now and cannot sign in until you resume the account. Its rows and password stay.`,
                         action: "Suspend app account",
-                        run: async () => { await suspendAppUser(deploymentId, user.userId); setReload((value) => value + 1); },
+                        run: async () => { await suspendAppUser(deploymentId, user.userId); reload(); },
                       })}>Suspend</Button>}
                   </td>
                 </tr>

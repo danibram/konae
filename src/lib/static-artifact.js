@@ -65,6 +65,11 @@ export function appEntry(paths) {
   return appEntries.find((entry) => held.has(entry)) ?? null;
 }
 
+export async function compileAppEntry(entry, bundle, readStyles) {
+  const { script, styles } = entry ? await bundle(entry) : { script: "", styles: "" };
+  return { script, styles: [await readStyles(), styles].filter(Boolean).join("\n") };
+}
+
 export function entryNeverRunsMessage(paths, pages, sdk = true) {
   if (!sdk) return null;
   const list = [...paths];
@@ -368,22 +373,15 @@ function* srcsetUrls(srcset) {
 }
 
 export function scanHtml(html, from, reference) {
-  for (const { tag, attributes, style } of htmlElements(html)) {
-    if (style !== undefined) scanCss(style, from, reference);
-    if (attributes.style) scanCss(attributes.style, from, reference);
-    if (tag === "script" && attributes.src !== undefined) {
-      reference(attributes.src, from, (attributes.type ?? "").toLowerCase() === "module" ? "module" : "asset");
-    } else if (tag === "link" && attributes.href !== undefined) {
-      const rels = (attributes.rel ?? "").toLowerCase().split(/\s+/);
-      if (rels.some((rel) => fetchingRels.includes(rel))) reference(attributes.href, from, rels.includes("modulepreload") ? "module" : "asset");
-    } else if (["img", "source", "video", "audio", "track", "embed"].includes(tag)) {
-      if (attributes.src !== undefined) reference(attributes.src, from, "asset");
-      if (attributes.poster !== undefined) reference(attributes.poster, from, "asset");
-      if (attributes.srcset !== undefined) {
-        for (const url of srcsetUrls(attributes.srcset)) reference(url, from, "asset");
-      }
+  walkHtml(html, (url, tag, name, rels, type) => {
+    if (name === "url" || name === "@import") reference(url, from, "asset");
+    else if (tag === "script" && name === "src") reference(url, from, type?.toLowerCase() === "module" ? "module" : "asset");
+    else if (tag === "link" && name === "href" && rels.some(rel => fetchingRels.includes(rel))) {
+      reference(url, from, rels.includes("modulepreload") ? "module" : "asset");
+    } else if (["img", "source", "video", "audio", "track", "embed"].includes(tag) && ["src", "poster", "srcset"].includes(name)) {
+      reference(url, from, "asset");
     }
-  }
+  });
 }
 
 export function scanCss(css, from, reference) {
@@ -461,7 +459,7 @@ function walkHtml(html, visit) {
     if (attributes.style !== undefined) walkCss(attributes.style, (raw, attribute) => visit(raw, tag, attribute, []));
     const rels = (attributes.rel ?? "").toLowerCase().split(/\s+/);
     for (const name of ["href", "src", "action", "formaction", "poster", "data"]) {
-      if (attributes[name] !== undefined) visit(attributes[name], tag, name, rels);
+      if (attributes[name] !== undefined) visit(attributes[name], tag, name, rels, attributes.type);
     }
     if (attributes.srcset !== undefined) {
       for (const url of srcsetUrls(attributes.srcset)) visit(url, tag, "srcset", rels);

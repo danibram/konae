@@ -1,3 +1,4 @@
+import { boundedTail } from "../lib/size";
 import documentsGuide from "../../docs/documents.md?raw";
 import fileIntakeGuide from "../../docs/file-intake.md?raw";
 import ftpsGuide from "../../docs/ftps.md?raw";
@@ -15,15 +16,9 @@ import type {
   AgentToolResult,
   CapsuleFiles,
   CapsuleValidator,
-  CapsuleWorkspace,
-  LiveDatabase,
-  LiveDatabaseExport,
-  Result,
-  ValidationResult,
-} from "./contracts";
+  CapsuleWorkspace, LiveDatabase, LiveDatabaseExport, Result, ValidationResult } from "./contracts";
 import type { ReleaseFacts } from "./release-check";
-import type { ValidationFacts } from "./contracts";
-import type { SourceFiles } from "../lib/source-files";
+import { changedSourcePaths, type SourceFiles } from "../lib/source-files";
 import { materializeScratch } from "./apply";
 import { hintForCode, refusalOf } from "../kernel/refusal";
 import { McpError, readMcpRefusal } from "../mcp/client";
@@ -34,9 +29,7 @@ const references: Record<string, string> = {
   "/reference/schema-transforms.md": schemaTransformsGuide,
   "/reference/documents.md": documentsGuide,
   "/reference/file-intake.md": fileIntakeGuide,
-  "/reference/ftps.md": ftpsGuide,
-  "/reference/mcp-app-tools.md": appMcpGuide,
-};
+  "/reference/ftps.md": ftpsGuide, "/reference/mcp-app-tools.md": appMcpGuide };
 const jsonDeclarations = ["actions.json", "functions.json", "crons.json", "file-intake.json", "ftp.json", "files.json", "search.json"];
 const gateFiles = ["schema.sql", ...jsonDeclarations];
 const gatePaths = gateFiles.map((file) => `/workspace/${file}`).join(", ");
@@ -76,10 +69,7 @@ export function capsuleToolCandidate(workspace: CapsuleWorkspace, hooks: Capsule
 
 export function createCapsuleTools(
   workspace: CapsuleWorkspace,
-  validator: CapsuleValidator,
-  hooks: CapsuleToolHooks = {},
-): AgentTool<any>[] {
-  const queue = createQueue();
+  validator: CapsuleValidator, hooks: CapsuleToolHooks = {}): AgentTool<any>[] { const queue = createQueue();
   return [
     readTool(workspace),
     editTool(workspace, queue),
@@ -88,8 +78,7 @@ export function createCapsuleTools(
     validateTool(workspace, validator, queue, hooks),
     previewTestTool(workspace, queue, hooks),
     previewErrorsTool(workspace, queue, hooks),
-    ...(hooks.managedBuild ? [buildCandidateTool(workspace, queue, hooks, hooks.managedBuild)] : []),
-  ];
+...(hooks.managedBuild ? [buildCandidateTool(workspace, queue, hooks, hooks.managedBuild)] : [])];
 }
 
 function buildCandidateTool(workspace: CapsuleWorkspace, queue: Queue, hooks: CapsuleToolHooks, managedBuild: ManagedBuild): AgentTool<any> {
@@ -116,8 +105,7 @@ function buildCandidateTool(workspace: CapsuleWorkspace, queue: Queue, hooks: Ca
         const page = { ...run, output: run.output.filter((chunk) => chunk.seq > after) };
         return result(formatBuildResult(page), page);
       });
-    },
-  });
+    } });
 }
 
 function buildCandidateRequest(
@@ -129,14 +117,10 @@ function buildCandidateRequest(
     if (buildId !== undefined || after !== undefined || waitMs !== undefined) throw new Error("Start takes only kind.");
     const candidate = capsuleToolCandidate(workspace, hooks);
     const base = hooks.sourceFiles?.();
-    const changedFiles = base
-      ? [...new Set([...Object.keys(base.files), ...Object.keys(candidate.files)])].filter((path) =>
-        base.files[path] !== candidate.files[path] || base.encodings?.[path] !== candidate.encodings[path])
-      : workspace.changedFiles();
+    const changedFiles = base ? changedSourcePaths(base, candidate) : workspace.changedFiles();
     return {
       kind, files: { ...candidate.files }, encodings: { ...candidate.encodings },
-      changedFiles, requestId: crypto.randomUUID(),
-    };
+      changedFiles, requestId: crypto.randomUUID() };
   }
   if (typeof buildId !== "string" || !buildId.trim() || buildId.length > 128) throw new Error("Read and cancel require a buildId.");
   if (kind === "cancel") {
@@ -158,18 +142,9 @@ function formatBuildResult(run: ProjectBuildRun): string {
   const json = (value: unknown) => JSON.stringify(value, (_key, item) => typeof item === "string"
     ? item.replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, (control) => "\\u" + control.charCodeAt(0).toString(16).padStart(4, "0"))
     : item);
-  const tail = <T>(items: T[], maxLength: number) => {
-    let remaining = maxLength;
-    let start = items.length;
-    while (start > 0) {
-      remaining -= json(items[start - 1]).length + 1;
-      if (remaining < 0) break;
-      start--;
-    }
-    return items.slice(start);
-  };
-  const diagnosticTail = tail(diagnostics, 5000);
-  const outputTail = tail(run.output, 12000);
+  const jsonLength = (item: unknown) => json(item).length + 1;
+  const diagnosticTail = boundedTail(diagnostics, 5000, jsonLength);
+  const outputTail = boundedTail(run.output, 12000, jsonLength);
   return json({
     buildId, candidateDigest, inputDigest, state, cancelRequested, phase, cursor, gaps,
     result: terminal && {
@@ -178,8 +153,7 @@ function formatBuildResult(run: ProjectBuildRun): string {
       buildRef: terminal.buildRef, artifactDigest: terminal.artifactDigest,
     },
     diagnostics: diagnosticTail, diagnosticsOmitted: diagnostics.length - diagnosticTail.length,
-    output: outputTail, outputOmitted: run.output.length - outputTail.length,
-  });
+    output: outputTail, outputOmitted: run.output.length - outputTail.length });
 }
 
 function readTool(workspace: CapsuleWorkspace): AgentTool<any> {
@@ -211,12 +185,8 @@ function readTool(workspace: CapsuleWorkspace): AgentTool<any> {
       const header = partial ? `${file} lines ${start + 1}-${end} of ${lines.length}\n` : "";
       return result(header + slice.join("\n"), {
         path: template || reference ? file : capsulePathFor(file),
-        startLine: start + 1,
-        endLine: end,
-        totalLines: lines.length,
-      });
-    },
-  });
+        startLine: start + 1, endLine: end, totalLines: lines.length });
+    } });
 }
 
 function editTool(workspace: CapsuleWorkspace, queue: Queue): AgentTool<any> {
@@ -255,12 +225,9 @@ function editTool(workspace: CapsuleWorkspace, queue: Queue): AgentTool<any> {
 
         const firstChangedLine = content.slice(0, found.index).split("\n").length;
         return result(`Edited ${file} at line ${firstChangedLine}.${validationReminder(file)}`, {
-          path: capsulePathFor(file),
-          firstChangedLine,
-        });
+          path: capsulePathFor(file), firstChangedLine });
       });
-    },
-  });
+    } });
 }
 
 function editJsonTool(workspace: CapsuleWorkspace, queue: Queue): AgentTool<any> {
@@ -284,8 +251,7 @@ function editJsonTool(workspace: CapsuleWorkspace, queue: Queue): AgentTool<any>
         unwrap(await workspace.env.writeFile(capsulePathFor(file), next, signal));
         return result(`Edited ${file} at ${params.changes.length} JSON paths.${validationReminder(file)}`, { path: capsulePathFor(file), pointers: params.changes.map((change) => change.pointer) });
       });
-    },
-  });
+    } });
 }
 
 function writeTool(workspace: CapsuleWorkspace, queue: Queue): AgentTool<any> {
@@ -307,12 +273,9 @@ function writeTool(workspace: CapsuleWorkspace, queue: Queue): AgentTool<any> {
         unwrap(await workspace.env.writeFile(capsulePathFor(file), params.content, signal));
         const lines = params.content.split("\n").length;
         return result(`Wrote ${file} (${lines} lines).${validationReminder(file)}`, {
-          path: capsulePathFor(file),
-          lines,
-        });
+          path: capsulePathFor(file), lines });
       });
-    },
-  });
+    } });
 }
 
 function previewTestTool(workspace: CapsuleWorkspace, queue: Queue, hooks: CapsuleToolHooks): AgentTool<any> {
@@ -341,8 +304,7 @@ function previewTestTool(workspace: CapsuleWorkspace, queue: Queue, hooks: Capsu
         const report = await hooks.previewTest!(files, test, signal, encodings);
         return result(formatPreviewReport(report), report);
       });
-    },
-  });
+    } });
 }
 
 function previewErrorsTool(workspace: CapsuleWorkspace, queue: Queue, hooks: CapsuleToolHooks): AgentTool<any> {
@@ -361,8 +323,7 @@ function previewErrorsTool(workspace: CapsuleWorkspace, queue: Queue, hooks: Cap
         if (!failures) return result("Candidate preview unavailable. No current files were executed. The flow is untested.", { scope: "unavailable" });
         return result("Applied preview only; the scratch files were not executed.\n" + (failures.length ? failures.map((failure) => `${failure.kind}: ${failure.message} (x${failure.count})\n${failure.stack}`).join("\n") : "No runtime errors reported by the applied preview."), { scope: "applied", failures });
       });
-    },
-  });
+    } });
 }
 
 function formatPreviewReport(report: PreviewTestReport): string {
@@ -398,8 +359,7 @@ function validateTool(
         hooks.onValidated?.(files, validation, encodings);
         return result(formatValidation(validation), validation);
       });
-    },
-  });
+    } });
 }
 
 export async function validateCapsuleCandidate(validator: CapsuleValidator, files: CapsuleFiles, hooks: CapsuleToolHooks = {}, encodings?: SourceFiles["encodings"]) {
@@ -411,9 +371,7 @@ export async function validateCapsuleCandidate(validator: CapsuleValidator, file
     } catch (error) {
       const refusal = refusalOf(error) ?? (error instanceof McpError
         ? error.refusal
-        : error && typeof error === "object" && "refusal" in error
-          ? readMcpRefusal(error.refusal)
-          : undefined);
+        : error && typeof error === "object" && "refusal" in error ? readMcpRefusal(error.refusal) : undefined);
       if (refusal) {
         const hint = refusal.hint ?? hintForCode(refusal.code);
         validation = { ...validation, ok: false, errors: [...validation.errors, { stage: "actions", code: refusal.code, message: refusal.message, ...(hint ? { hint } : {}) }] };
@@ -442,13 +400,6 @@ export async function readReleaseFacts(hooks: CapsuleToolHooks): Promise<Release
   }
 }
 
-export async function readValidationFacts(hooks: CapsuleToolHooks): Promise<ValidationFacts> {
-  return {
-    ...await readReleaseFacts(hooks),
-    ...(hooks.sourceFiles ? { sourceFiles: hooks.sourceFiles() } : {}),
-  };
-}
-
 function defineTool<T extends TSchema, D>(definition: AgentTool<T, D>): AgentTool<any> {
   return definition as unknown as AgentTool<any>;
 }
@@ -462,8 +413,7 @@ export function formatValidation(validation: ValidationResult): string {
   if (validation.ok) {
     if (validation.functionPreparation?.status === "pending") return `Validation passed, but function preparation is pending because the owner MCP did not answer. Keep the proposal and reconnect before Apply.${warnings}`;
     const skipped = validation.checked.includes("preview-rows")
-      ? ""
-      : " The preview-rows stage did not run, so nothing was checked against the live database.";
+      ? "" : " The preview-rows stage did not run, so nothing was checked against the live database.";
     return `Validation passed: schema, server actions and bindings are consistent.${skipped}${warnings}`;
   }
   const lines = validation.errors.map((error) => {
@@ -520,10 +470,7 @@ function createQueue(): Queue {
   let tail: Promise<unknown> = Promise.resolve();
   return <T>(run: () => Promise<T>) => {
     const next = tail.then(run, run);
-    tail = next.then(
-      () => undefined,
-      () => undefined,
-    );
+    tail = next.then(() => undefined, () => undefined);
     return next;
   };
 }

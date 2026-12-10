@@ -27,9 +27,7 @@ test("Gate refuses an invalid cron and an action that would expose the same writ
     JSON.stringify({ version: 1, actions: { "sessions.expire": definition } });
   const files = {
     "functions.json": JSON.stringify({ version: 1, functions: { cleanup: { entry: "functions/cleanup.ts", access: "scheduled", actions: ["sessions.expire"] } } }),
-    "functions/cleanup.ts": 'export const handle = () => new Response(null, { status: 204 });',
-    "actions.json": actions(action),
-  };
+    "functions/cleanup.ts": 'export const handle = () => new Response(null, { status: 204 });', "actions.json": actions(action) };
   const facts = { modules: { functions: { on: true }, actions: { on: true } } };
   const route = await gate.validate({ ...files, "actions.json": actions({ ...action, http: { method: "POST", path: "/expire" } }) }, { state: "absent" }, facts);
   expect(route.errors[0]).toMatchObject({ code: "action.scheduled-shape" });

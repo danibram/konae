@@ -1,11 +1,10 @@
 use std::{
     collections::HashSet,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
-    Form, Json, Router,
+    Extension, Form, Json, Router,
     extract::{Path as AxumPath, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -16,9 +15,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-use crate::{AppState, Deployment, auth::AuthUser, deployment_for, error, modules};
+use super::oauth_protocol::{self, valid_redirect, valid_verifier};
+use crate::{AppState, Deployment, auth::{AuthUser, now_seconds as now}, deployment_for, error, modules, own_page::escape};
 
 const STORE: &str = crate::installation::database::FILE;
 const CLIENTS: &str = "mcp-app-clients.json";
@@ -95,11 +94,11 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/.well-known/oauth-protected-resource/{*resource}",
-            get(protected_resource),
+            get(metadata).layer(Extension(Metadata::ProtectedResource)),
         )
         .route(
             "/.well-known/oauth-authorization-server/{*issuer}",
-            get(server_metadata),
+            get(metadata).layer(Extension(Metadata::AuthorizationServer)),
         )
         .route("/_konae/mcp/oauth/authorize", get(authorize).post(consent))
         .route("/_konae/mcp/oauth/signin", post(sign_in))
@@ -114,7 +113,7 @@ pub fn is_app_token(token: &str) -> bool {
 pub fn resource_url(state: &AppState, headers: &HeaderMap) -> String {
     format!(
         "{}{}/_konae/mcp",
-        app_origin(state, headers),
+        super::http::host_origin(state, headers),
         crate::path::prefix(headers).unwrap_or("")
     )
 }
@@ -122,22 +121,9 @@ pub fn resource_url(state: &AppState, headers: &HeaderMap) -> String {
 pub fn protected_resource_url(state: &AppState, headers: &HeaderMap) -> String {
     format!(
         "{}{}/.well-known/oauth-protected-resource/_konae/mcp",
-        app_origin(state, headers),
+        super::http::host_origin(state, headers),
         crate::path::prefix(headers).unwrap_or("")
     )
-}
-
-fn app_origin(state: &AppState, headers: &HeaderMap) -> String {
-    let scheme = if state.public_origin.starts_with("https://") {
-        "https"
-    } else {
-        "http"
-    };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    format!("{scheme}://{host}")
 }
 
 fn enabled(deployment: &Deployment) -> bool {
@@ -151,27 +137,14 @@ async fn locked_deployment(
     headers: &HeaderMap,
 ) -> Option<(Deployment, crate::NamedLockGuard)> {
     let observed = deployment_for(state, headers).await?;
-    let guard = crate::named_lock(state, &format!("publish:{}", observed.id), false).await;
+    let guard = crate::AppLock::Publication.acquire(state, &observed.id, false).await;
     let current = crate::deployment_by_id(state, &observed.id).await?;
     Some((current, guard))
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
-
-fn hash(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
-}
-
 fn random(prefix: &str) -> anyhow::Result<String> {
     let mut bytes = [0_u8; 32];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("Secure random generation failed."))?;
+    SystemRandom::new().fill(&mut bytes).map_err(|_| anyhow::anyhow!("Secure random generation failed."))?;
     Ok(format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes)))
 }
 
@@ -216,19 +189,16 @@ fn open_store(path: &Path) -> anyhow::Result<crate::installation::database::Prot
         std::fs::create_dir_all(parent)?;
     }
     let db = crate::installation::database::open_path(path)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS app_oauth_codes (
           code_hash TEXT PRIMARY KEY, app_id TEXT NOT NULL, client_id TEXT NOT NULL,
           user_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL,
           resource TEXT NOT NULL, scope TEXT NOT NULL, expires_at INTEGER NOT NULL,
-          consumed_at INTEGER
-        );
+          consumed_at INTEGER);
         CREATE TABLE IF NOT EXISTS app_oauth_tokens (
           token_hash TEXT PRIMARY KEY, app_id TEXT NOT NULL, client_id TEXT NOT NULL,
           user_id TEXT NOT NULL, resource TEXT NOT NULL, scope TEXT NOT NULL,
-          expires_at INTEGER NOT NULL, revoked_at INTEGER
-        );
+          expires_at INTEGER NOT NULL, revoked_at INTEGER);
         CREATE INDEX IF NOT EXISTS app_oauth_tokens_actor ON app_oauth_tokens(app_id, user_id, client_id);")?;
     Ok(db)
 }
@@ -238,10 +208,8 @@ fn client(state: &AppState, app_id: &str, client_id: &str) -> Option<ClientRegis
 }
 
 fn read_client(state: &AppState, app_id: &str, client_id: &str) -> anyhow::Result<Option<ClientRegistration>> {
-    let bytes = match std::fs::read(state.data_root.join(CLIENTS)) {
-        Ok(bytes) => bytes,
-        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(failure) => return Err(failure.into()),
+    let Some(bytes) = crate::optional_file(std::fs::read(state.data_root.join(CLIENTS)))? else {
+        return Ok(None);
     };
     let parsed: ClientFile = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(parsed.version == 1, "Unsupported app OAuth client registry version.");
@@ -267,40 +235,14 @@ fn valid_client(entry: &ClientRegistration) -> bool {
             .all(|redirect| valid_redirect(redirect))
 }
 
-fn valid_redirect(value: &str) -> bool {
-    let Ok(uri) = url::Url::parse(value) else {
-        return false;
-    };
-    uri.fragment().is_none()
-        && uri.username().is_empty()
-        && uri.password().is_none()
-        && (uri.scheme() == "https"
-            || (uri.scheme() == "http"
-                && [Some("127.0.0.1"), Some("localhost"), Some("[::1]")].contains(&uri.host_str())))
-}
-
 fn scopes(scope: &str) -> Option<Vec<String>> {
-    let values = scope
-        .split_ascii_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let values = scope.split_ascii_whitespace().map(str::to_owned).collect::<Vec<_>>();
     if values.is_empty()
         || values.len() > 32
         || values.iter().any(|value| value.len() > 100)
-        || values.iter().collect::<HashSet<_>>().len() != values.len()
-    {
-        return None;
+        || values.iter().collect::<HashSet<_>>().len() != values.len() { return None;
     }
     Some(values)
-}
-
-fn valid_pkce(request: &AuthorizeRequest) -> bool {
-    request.code_challenge_method == "S256"
-        && request.code_challenge.len() == 43
-        && request
-            .code_challenge
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
 fn validate_request(
@@ -315,7 +257,8 @@ fn validate_request(
     if request.response_type != "code"
         || request.state.is_empty()
         || request.state.len() > 500
-        || !valid_pkce(request)
+        || request.code_challenge_method != "S256"
+        || !oauth_protocol::valid_challenge(&request.code_challenge)
     {
         return Err("The authorization request must use response_type=code, state, and PKCE S256.");
     }
@@ -327,91 +270,92 @@ fn validate_request(
     if request.resource != resource_url(state, headers) {
         return Err("The resource does not match this app's MCP endpoint.");
     }
-    let requested =
-        scopes(&request.scope).ok_or("Request at least one published MCP tool scope.")?;
+    let requested = scopes(&request.scope).ok_or("Request at least one published MCP tool scope.")?;
     let tools = crate::server::runtime::published_mcp_tools(deployment);
     if requested.iter().any(|scope| {
-        !tools
-            .iter()
-            .any(|tool| tool["name"].as_str() == Some(scope))
+        !tool_names(&tools).any(|name| name == scope)
     }) {
         return Err("A requested scope is not a published MCP tool.");
     }
     Ok((registration, requested))
 }
 
-async fn protected_resource(
+#[derive(Clone, Copy)]
+enum Metadata {
+    ProtectedResource,
+    AuthorizationServer,
+}
+
+async fn metadata(
     State(state): State<AppState>,
-    AxumPath(resource): AxumPath<String>,
+    AxumPath(path): AxumPath<String>,
+    Extension(kind): Extension<Metadata>,
     headers: HeaderMap,
 ) -> Response {
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if resource != RESOURCE_PATH || !enabled(&deployment) {
+    if path != RESOURCE_PATH || !enabled(&deployment) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let resource = resource_url(&state, &headers);
-    Json(json!({"resource":resource,"authorization_servers":[resource],"scopes_supported":crate::server::runtime::published_mcp_tools(&deployment).iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>(),"bearer_methods_supported":["header"]})).into_response()
+    let tools = crate::server::runtime::published_mcp_tools(&deployment);
+    let scopes = tool_names(&tools).collect::<Vec<_>>();
+    Json(match kind {
+        Metadata::ProtectedResource => json!({"resource":resource,"authorization_servers":[resource],"scopes_supported":scopes,"bearer_methods_supported":["header"]}),
+        Metadata::AuthorizationServer => json!({"issuer":resource,"authorization_endpoint":format!("{resource}/oauth/authorize"),"token_endpoint":format!("{resource}/oauth/token"),"revocation_endpoint":format!("{resource}/oauth/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":scopes,"authorization_response_iss_parameter_supported":true}),
+    }).into_response()
 }
 
-async fn server_metadata(
-    State(state): State<AppState>,
-    AxumPath(issuer_path): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if issuer_path != RESOURCE_PATH || !enabled(&deployment) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let issuer = resource_url(&state, &headers);
-    Json(json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/oauth/authorize"),"token_endpoint":format!("{issuer}/oauth/token"),"revocation_endpoint":format!("{issuer}/oauth/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":crate::server::runtime::published_mcp_tools(&deployment).iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>(),"authorization_response_iss_parameter_supported":true})).into_response()
+fn tool_names(tools: &[Value]) -> impl Iterator<Item = &str> {
+    tools.iter().filter_map(|tool| tool["name"].as_str())
+}
+
+fn allow_grant_change(state: &AppState, deployment: &Deployment) -> Result<(), Response> {
+    state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants")
+        .map_err(|failure| error(StatusCode::CONFLICT, &failure.to_string()))
+}
+
+async fn admit_authorization(
+    state: &AppState,
+    headers: &HeaderMap,
+    request: &AuthorizeRequest,
+) -> Result<(Deployment, crate::NamedLockGuard, ClientRegistration, Vec<String>), Response> {
+    let (deployment, release) = locked_deployment(state, headers).await
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    allow_grant_change(state, &deployment)?;
+    let (registration, requested) = validate_request(state, headers, &deployment, request)
+        .map_err(|message| oauth_error(StatusCode::BAD_REQUEST, "invalid_request", message))?;
+    Ok((deployment, release, registration, requested))
 }
 
 async fn authorize(
     State(state): State<AppState>,
     Query(request): Query<AuthorizeRequest>,
     headers: HeaderMap,
-) -> Response {
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let (_, requested) = match validate_request(&state, &headers, &deployment, &request) {
-        Ok(value) => value,
-        Err(message) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", message),
-    };
-    match crate::authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(user)) => consent_page(&state, &headers, &deployment, &request, &user, &requested),
-        Ok(None) => sign_in_page(&state, &headers, &request),
-        Err(response) => response,
-    }
+) -> Result<Response, Response> {
+    let (deployment, _release, _, requested) = admit_authorization(&state, &headers, &request).await?;
+    Ok(match crate::authenticate_deployment(&state, &deployment, &headers).await? {
+        Some(user) => consent_page(&state, &headers, &deployment, &request, &user, &requested),
+        None => sign_in_page(&state, &headers, &request),
+    })
 }
 
 async fn sign_in(
     State(state): State<AppState>,
     headers: HeaderMap,
     Form(form): Form<SignInForm>,
-) -> Response {
+) -> Result<Response, Response> {
     if !crate::same_origin(&headers) {
-        return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected."));
     }
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if validate_request(&state, &headers, &deployment, &form.request).is_err() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let host = headers
-        .get(header::HOST)
-        .cloned()
-        .unwrap_or_else(|| HeaderValue::from_static("localhost"));
-    let origin = app_origin(&state, &headers);
-    let request = match Request::builder()
+    let (deployment, _release) = locked_deployment(&state, &headers).await
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    validate_request(&state, &headers, &deployment, &form.request)
+        .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let host = headers.get(header::HOST).cloned().unwrap_or_else(|| HeaderValue::from_static("localhost"));
+    let origin = super::http::host_origin(&state, &headers);
+    let request = Request::builder()
         .method("POST")
         .uri("/_konae/auth/login")
         .header(header::HOST, host)
@@ -419,70 +363,35 @@ async fn sign_in(
         .header(header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(
             json!({"email":form.email,"password":form.password}).to_string(),
-        )) {
-        Ok(request) => request,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+        )).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let response = crate::login(State(state.clone()), headers.clone(), request).await;
     if !response.status().is_success() {
-        return response;
+        return Err(response);
     }
     let query = authorize_query(&form.request);
     let location = format!("{}/oauth/authorize?{query}", resource_url(&state, &headers));
     let mut redirect = (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
     if let Some(cookie) = response.headers().get(header::SET_COOKIE) {
-        redirect
-            .headers_mut()
-            .insert(header::SET_COOKIE, cookie.clone());
+        redirect.headers_mut().insert(header::SET_COOKIE, cookie.clone());
     }
-    redirect
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    redirect
+    Ok(crate::security::no_store(redirect))
 }
 
 async fn consent(
     State(state): State<AppState>,
     headers: HeaderMap,
     Form(form): Form<ConsentForm>,
-) -> Response {
+) -> Result<Response, Response> {
     if !crate::same_origin(&headers) {
-        return error(StatusCode::FORBIDDEN, "Cross-origin authorization refused.");
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin authorization refused."));
     }
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let (registration, requested) =
-        match validate_request(&state, &headers, &deployment, &form.request) {
-            Ok(value) => value,
-            Err(message) => {
-                return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", message);
-            }
-        };
-    let user = match crate::authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(user)) => user,
-        _ => {
-            return oauth_error(
-                StatusCode::UNAUTHORIZED,
-                "login_required",
-                "Sign in to this app before approving MCP access.",
-            );
-        }
-    };
+    let (deployment, _release, registration, requested) = admit_authorization(&state, &headers, &form.request).await?;
+    let user = crate::authenticate_deployment(&state, &deployment, &headers).await.ok().flatten()
+        .ok_or_else(|| oauth_error(StatusCode::UNAUTHORIZED, "login_required", "Sign in to this app before approving MCP access."))?;
     if form.decision != "allow" {
-        return redirect_error(
-            &form.request,
-            "access_denied",
-            "The app user declined this request.",
-        );
+        return Ok(redirect_error(&form.request, "access_denied", "The app user declined this request."));
     }
-    let code = match random("kmc_") {
-        Ok(value) => value,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+    let code = random("kmc_").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let write_guard = crate::named_lock(&state, "app-oauth-store", true).await;
     let path = store_path(&state);
     let (app_id, client_id, user_id, redirect_uri, challenge, resource, scope) = (
@@ -494,89 +403,61 @@ async fn consent(
         form.request.resource.clone(),
         requested.join(" "),
     );
-    let hash_code = hash(&code);
+    let hash_code = crate::digest(code.as_bytes());
     let inserted = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let _write_guard = write_guard;
         let db = open_store(&path)?;
         db.execute("INSERT INTO app_oauth_codes(code_hash,app_id,client_id,user_id,redirect_uri,challenge,resource,scope,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)", params![hash_code,app_id,client_id,user_id,redirect_uri,challenge,resource,scope,now()+CODE_TTL])?;
-        Ok(())
-    }).await;
+        Ok(()) }).await;
     if !matches!(inserted, Ok(Ok(()))) {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
-    redirect_code(&form.request, &code)
+    Ok(redirect_code(&form.request, &code))
 }
 
 async fn token(
     State(state): State<AppState>,
     headers: HeaderMap,
     Form(form): Form<TokenForm>,
-) -> Response {
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-            "The app resource was not found.",
-        );
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
-    let Some(deployment) = crate::deployment_by_id(&state, &deployment.id).await else {
-        return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-            "The app release is unavailable.",
-        );
-    };
+) -> Result<Response, Response> {
+    let deployment = deployment_for(&state, &headers).await
+        .ok_or_else(|| invalid_grant("The app resource was not found."))?;
+    allow_grant_change(&state, &deployment)?;
+    let release = crate::AppLock::Publication.acquire(&state, &deployment.id, false).await;
+    let deployment = crate::deployment_by_id(&state, &deployment.id).await
+        .ok_or_else(|| invalid_grant("The app release is unavailable."))?;
     if form.grant_type != "authorization_code" || !enabled(&deployment) {
-        return oauth_error(
+        return Err(oauth_error(
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
             "This app accepts authorization_code grants while MCP is enabled.",
-        );
+        ));
     }
-    let registration = match read_client(&state, &deployment.id, &form.client_id) {
-        Ok(Some(registration)) => registration,
-        Ok(None) => return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_client",
-            "Unknown app OAuth client.",
-        ),
-        Err(failure) => return oauth_store_failure("token exchange client lookup", &failure),
-    };
+    let registration = read_client(&state, &deployment.id, &form.client_id)
+        .map_err(|failure| oauth_store_failure("token exchange client lookup", &failure))?
+        .ok_or_else(|| oauth_error(StatusCode::BAD_REQUEST, "invalid_client", "Unknown app OAuth client."))?;
     if !registration.redirect_uris.contains(&form.redirect_uri)
         || form.resource != resource_url(&state, &headers)
         || !valid_verifier(&form.code_verifier)
     {
-        return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-            "The code, redirect URI, resource or PKCE verifier is invalid.",
-        );
+        return Err(invalid_grant("The code, redirect URI, resource or PKCE verifier is invalid."));
     }
-    let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(form.code_verifier.as_bytes()));
-    let access = match random("kma_") {
-        Ok(value) => value,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+    let expected = oauth_protocol::challenge(&form.code_verifier);
+    let access = random("kma_").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let identity = crate::named_lock(&state, &format!("identity:{}", deployment.id), false).await;
     let store_guard = crate::named_lock(&state, "app-oauth-store", true).await;
     let path = store_path(&state);
     let identity_path = crate::layout::identity(&state.data_root, &deployment.id);
-    let code_hash = hash(&form.code);
-    let current_tools = crate::server::runtime::published_mcp_tools(&deployment)
-        .iter()
-        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
-        .collect::<HashSet<_>>();
+    let code_hash = crate::digest(form.code.as_bytes());
+    let current_tools = tool_names(&crate::server::runtime::published_mcp_tools(&deployment))
+        .map(str::to_owned).collect::<HashSet<_>>();
     let (app_id, client_id, redirect_uri, resource) = (
         deployment.id.clone(),
         form.client_id.clone(),
         form.redirect_uri.clone(),
         form.resource.clone(),
     );
-    let access_hash = hash(&access);
+    let access_hash = crate::digest(access.as_bytes());
     let verification = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String, String)>> {
         let _release = release;
         let _identity = identity;
@@ -592,22 +473,16 @@ async fn token(
         transaction.execute("UPDATE app_oauth_codes SET consumed_at=?1 WHERE code_hash=?2 AND consumed_at IS NULL", params![now(),code_hash])?;
         transaction.execute("INSERT INTO app_oauth_tokens(token_hash,app_id,client_id,user_id,resource,scope,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![access_hash,app_id,client_id,user_id,resource,scopes.join(" "),now()+TOKEN_TTL])?;
         transaction.commit()?;
-        Ok(Some((user_id, scopes.join(" "))))
-    }).await;
-    let (_user_id, scope) = match verification {
-        Ok(Ok(Some(value))) => value,
-        Ok(Ok(None)) => {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "The authorization code is invalid, expired or already used.",
-            );
-        }
-        Ok(Err(failure)) => return oauth_store_failure("token exchange", &failure),
-        Err(failure) => return oauth_store_failure("token exchange", &failure),
-    };
-    Json(json!({"access_token":access,"token_type":"Bearer","expires_in":TOKEN_TTL,"scope":scope}))
-        .into_response()
+        Ok(Some((user_id, scopes.join(" ")))) }).await;
+    let (_user_id, scope) = verification
+        .map_err(|failure| oauth_store_failure("token exchange", &failure))?
+        .map_err(|failure| oauth_store_failure("token exchange", &failure))?
+        .ok_or_else(|| invalid_grant("The authorization code is invalid, expired or already used."))?;
+    Ok(Json(json!({"access_token":access,"token_type":"Bearer","expires_in":TOKEN_TTL,"scope":scope})).into_response())
+}
+
+fn invalid_grant(message: &str) -> Response {
+    oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", message)
 }
 
 async fn revoke(
@@ -618,16 +493,14 @@ async fn revoke(
     let Some((deployment, release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::OK.into_response();
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
+    if let Err(response) = allow_grant_change(&state, &deployment) { return response; }
     match read_client(&state, &deployment.id, &form.client_id) {
         Ok(Some(_)) => {},
         Ok(None) => return StatusCode::OK.into_response(),
         Err(failure) => return oauth_store_failure("revocation client lookup", &failure),
     }
     let guard = crate::named_lock(&state, "app-oauth-store", true).await;
-    let token_hash = hash(&form.token);
+    let token_hash = crate::digest(form.token.as_bytes());
     let app_id = deployment.id;
     let client_id = form.client_id;
     let written = tokio::spawn(async move {
@@ -640,9 +513,7 @@ async fn revoke(
                     params![now(), token_hash, app_id, client_id],
                 )?;
             }
-            Ok(())
-        }).await
-    }).await;
+            Ok(()) }).await }).await;
     match written {
         Ok(Ok(())) => StatusCode::OK.into_response(),
         Ok(Err(failure)) => oauth_store_failure("revocation", &failure),
@@ -661,11 +532,7 @@ pub async fn authenticate(
     headers: &HeaderMap,
     full_catalog: &[Value],
 ) -> Result<Option<OAuthCaller>, ()> {
-    let Some(token) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-    else {
+    let Some(token) = crate::runtime::bearer(headers) else {
         return Ok(None);
     };
     if !is_app_token(token) {
@@ -675,11 +542,10 @@ pub async fn authenticate(
         return Err(());
     }
     let resource = resource_url(state, headers);
-    let identity_guard =
-        crate::named_lock(state, &format!("identity:{}", deployment.id), false).await;
+    let identity_guard = crate::named_lock(state, &format!("identity:{}", deployment.id), false).await;
     let store_guard = crate::named_lock(state, "app-oauth-store", false).await;
     let path = store_path(state);
-    let token_hash = hash(token);
+    let token_hash = crate::digest(token.as_bytes());
     let app_id = deployment.id.clone();
     let db_result = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String,String,String)>> {
         let _store_guard = store_guard;
@@ -692,28 +558,16 @@ pub async fn authenticate(
     if client(state, &deployment.id, &client_id).is_none() {
         return Err(());
     }
-    let granted = scopes(&scope)
-        .ok_or(())?
-        .into_iter()
-        .collect::<HashSet<_>>();
+    let granted = scopes(&scope).ok_or(())?.into_iter().collect::<HashSet<_>>();
     if granted.is_empty()
         || granted.iter().any(|name| {
-            !full_catalog
-                .iter()
-                .any(|tool| tool["name"].as_str() == Some(name))
-        })
-    {
-        return Err(());
+            !full_catalog.iter().any(|tool| tool["name"].as_str() == Some(name)) }) { return Err(());
     }
     let identity_path = crate::layout::identity(&state.data_root, &deployment.id);
     let user_id_for_query = user_id.clone();
     let actor = tokio::task::spawn_blocking(move || {
         crate::auth::active_user(&identity_path, &user_id_for_query)
-    })
-    .await
-    .map_err(|_| ())?
-    .map_err(|_| ())?
-    .ok_or(())?;
+    }).await.map_err(|_| ())?.map_err(|_| ())?.ok_or(())?;
     Ok(Some(OAuthCaller {
         actor,
         scopes: granted,
@@ -721,21 +575,7 @@ pub async fn authenticate(
     }))
 }
 
-fn authorize_query(request: &AuthorizeRequest) -> String {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query
-        .append_pair("response_type", &request.response_type)
-        .append_pair("client_id", &request.client_id)
-        .append_pair("redirect_uri", &request.redirect_uri)
-        .append_pair("state", &request.state)
-        .append_pair("code_challenge", &request.code_challenge)
-        .append_pair("code_challenge_method", &request.code_challenge_method)
-        .append_pair("resource", &request.resource)
-        .append_pair("scope", &request.scope);
-    query.finish()
-}
-
-fn hidden_request(request: &AuthorizeRequest) -> String {
+fn authorize_fields(request: &AuthorizeRequest) -> [(&'static str, &String); 8] {
     [
         ("response_type", &request.response_type),
         ("client_id", &request.client_id),
@@ -746,6 +586,16 @@ fn hidden_request(request: &AuthorizeRequest) -> String {
         ("resource", &request.resource),
         ("scope", &request.scope),
     ]
+}
+
+fn authorize_query(request: &AuthorizeRequest) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.extend_pairs(authorize_fields(request));
+    query.finish()
+}
+
+fn hidden_request(request: &AuthorizeRequest) -> String {
+    authorize_fields(request)
     .iter()
     .map(|(key, value)| {
         format!(
@@ -757,26 +607,12 @@ fn hidden_request(request: &AuthorizeRequest) -> String {
     .collect::<String>()
 }
 
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 fn page(body: String) -> Response {
-    let mut response = (
+    crate::security::no_store((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         body,
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    ))
 }
 
 fn sign_in_page(state: &AppState, headers: &HeaderMap, request: &AuthorizeRequest) -> Response {
@@ -801,19 +637,11 @@ fn consent_page(
 ) -> Response {
     let tools = crate::server::runtime::published_mcp_tools(deployment);
     let items = requested
-        .iter()
-        .map(|name| {
-            let tool = tools
-                .iter()
-                .find(|tool| tool["name"].as_str() == Some(name))
-                .unwrap();
+.iter().map(|name| { let tool = tools.iter().find(|tool| tool["name"].as_str() == Some(name)).unwrap();
             format!(
                 "<li><strong>{}</strong><p>{}</p></li>",
                 escape(name),
-                escape(tool["description"].as_str().unwrap_or_default())
-            )
-        })
-        .collect::<String>();
+                escape(tool["description"].as_str().unwrap_or_default())) }).collect::<String>();
     let action = format!("{}/oauth/authorize", resource_url(state, headers));
     page(format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>MCP access</title><main><h1>Allow {} to read app data?</h1><p>Signed in as {}. The client requests these read-only tools:</p><ul>{}</ul><form method=post action=\"{}\">{}<button name=decision value=allow>Allow access</button><button name=decision value=deny>Deny</button></form></main>",
@@ -825,54 +653,28 @@ fn consent_page(
     ))
 }
 
-fn valid_verifier(verifier: &str) -> bool {
-    (43..=128).contains(&verifier.len())
-        && verifier
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
-}
-
 fn redirect_code(request: &AuthorizeRequest, code: &str) -> Response {
-    let mut uri = url::Url::parse(&request.redirect_uri).unwrap();
-    uri.query_pairs_mut()
-        .append_pair("code", code)
-        .append_pair("state", &request.state)
-        .append_pair("iss", &request.resource);
-    let mut response =
-        (StatusCode::SEE_OTHER, [(header::LOCATION, uri.to_string())]).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-        .headers_mut()
-        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    response
+    let uri = url::Url::parse(&request.redirect_uri).unwrap();
+    let location = oauth_protocol::code_location(uri, code, &request.state, &request.resource);
+    uncacheable_oauth_response((StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response())
 }
 
 fn redirect_error(request: &AuthorizeRequest, code: &str, description: &str) -> Response {
-    let mut uri = match url::Url::parse(&request.redirect_uri) {
-        Ok(uri) => uri,
-        Err(_) => return oauth_error(StatusCode::BAD_REQUEST, code, description),
-    };
+    let Ok(mut uri) = url::Url::parse(&request.redirect_uri) else { return oauth_error(StatusCode::BAD_REQUEST, code, description); };
     uri.query_pairs_mut()
-        .append_pair("error", code)
-        .append_pair("error_description", description)
-        .append_pair("state", &request.state);
+.append_pair("error", code).append_pair("error_description", description).append_pair("state", &request.state);
     (StatusCode::SEE_OTHER, [(header::LOCATION, uri.to_string())]).into_response()
 }
 
 fn oauth_error(status: StatusCode, code: &str, message: &str) -> Response {
-    let mut response = (
-        status,
-        Json(json!({"error":code,"error_description":message})),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-        .headers_mut()
-        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    let body = Json(json!({"error":code,"error_description":message}));
+    uncacheable_oauth_response((status, body).into_response())
+}
+
+fn uncacheable_oauth_response(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     response
 }
 

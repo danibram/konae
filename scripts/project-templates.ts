@@ -1,9 +1,9 @@
-import { applyTemplate, templateChoices } from "../src/lib/templates";
+import { applyTemplate, defaultTemplate, templateChoices } from "../src/lib/templates";
 import { starterProject } from "../src/lib/starter";
 
 export const PROJECT_TEMPLATES_FILE = "kernel-rs/konae/src/project-templates.json";
 
-export const DEFAULT_TEMPLATE = "notes";
+export { defaultTemplate as DEFAULT_TEMPLATE };
 
 export type ProjectTemplates = {
   default: string;
@@ -18,5 +18,5 @@ export function renderProjectTemplates(): string {
     for (const [filename, source] of Object.entries(born.files).sort(([a], [b]) => a.localeCompare(b))) if (typeof source === "string") files[filename] = source;
     templates[id] = { name, sentence, visibility: born.manifest.visibility, files };
   }
-  return `${JSON.stringify({ default: DEFAULT_TEMPLATE, templates } satisfies ProjectTemplates, null, 2)}\n`;
+  return `${JSON.stringify({ default: defaultTemplate, templates } satisfies ProjectTemplates, null, 2)}\n`;
 }

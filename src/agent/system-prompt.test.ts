@@ -32,11 +32,7 @@ describe("system prompt", () => {
       "name each new action as personal or shared",
       "app/ftp.json",
       "Member destinations require auth and files",
-      "Never ask for an FTPS password in chat",
-      "ftps_device_rotate",
-      "ftps_upload_status",
-    ]) {
-      expect(prompt).toContain(fragment);
+      "Never ask for an FTPS password in chat", "ftps_device_rotate", "ftps_upload_status"]) { expect(prompt).toContain(fragment);
     }
     expect(prompt).toContain("private deployment");
     expect(prompt).toContain("On a published project, read modules_read before adding a Server Action.");
@@ -62,10 +58,7 @@ describe("system prompt", () => {
       "Never put SQL in a function",
       "no fetch",
       "Use an HTTP Server Action for a single SQL statement",
-      "StarlingMonkey is the default production runner",
-      "new Hono({ router: new TrieRouter() })",
-    ]) {
-      expect(prompt).toContain(fragment);
+      "StarlingMonkey is the default production runner", "new Hono({ router: new TrieRouter() })"]) { expect(prompt).toContain(fragment);
     }
     expect(prompt.split("# Server functions")[1].split("\n# ")[0].split("\n").length).toBeLessThan(25);
   });
@@ -90,10 +83,7 @@ describe("what the prompt says a Deployment serves", () => {
     const build = assembleStaticArtifact({
       paths: Object.keys(files),
       read: async (path: string) => files[path],
-      compile: async () => ({ styles: "", script: "" }),
-      bundle: async () => ({ script: "", styles: "" }),
-      runtime: "",
-    });
+      compile: async () => ({ styles: "", script: "" }), bundle: async () => ({ script: "", styles: "" }), runtime: "" });
     await expect(build).rejects.toThrow("about.html references /team.jpg, but the Capsule holds no team.jpg.");
     expect(prompt).toContain("never create runtime.js or public/runtime.js");
     expect(runtimeFile).toBe("runtime.js");

@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -26,8 +27,17 @@ const PDF_TEXT: (&str, &str) = ("KONAE_OCR_PDFTOTEXT_BIN", "pdftotext");
 const PDF_IMAGE: (&str, &str) = ("KONAE_OCR_PDFTOPPM_BIN", "pdftoppm");
 const TESSERACT: (&str, &str) = ("KONAE_OCR_TESSERACT_BIN", "tesseract");
 
-pub(crate) fn scan_deadline(deadline: Instant) -> Instant {
-    deadline.min(Instant::now() + MAX_SCAN_DURATION)
+pub(crate) fn bounded_scan<'a, F>(
+    deadline: Instant,
+    scan: impl FnOnce(Instant) -> F + Send + 'a,
+) -> ProcessingFuture<'a, String>
+where
+    F: Future<Output = Result<String, Error>> + Send + 'a,
+{
+    Box::pin(async move {
+        let deadline = deadline.min(Instant::now() + MAX_SCAN_DURATION);
+        timeout_at(deadline, scan(deadline)).await.map_err(|_| Error::Deadline)?
+    })
 }
 
 pub fn default_language() -> String {
@@ -52,12 +62,7 @@ pub async fn check_tools(language: &str) -> Result<Vec<String>, Error> {
     process.arg("--list-langs");
     let available = text(process, deadline).await?;
     let installed = available
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+.lines().skip(1).map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect::<Vec<_>>();
     if supports_language(&installed, language) {
         Ok(installed)
     } else {
@@ -90,11 +95,7 @@ impl ScanInput {
             || !self.language.split('+').all(|tag| {
                 !tag.is_empty()
                     && tag
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            })
-        {
-            return Err(Error::Invalid);
+.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') }) { return Err(Error::Invalid);
         }
         match self.content_type.as_str() {
             "application/pdf" => Ok("pdf"),
@@ -123,16 +124,11 @@ impl LocalOcr {
     async fn scan(&self, input: ScanInput, deadline: Instant) -> Result<String, Error> {
         let extension = input.extension()?;
         let _slot = self.slots.try_acquire().map_err(|_| Error::Limit)?;
-        let scratch = Scratch::create(&self.root)
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let scratch = Scratch::create(&self.root).await.map_err(|_| Error::Unavailable)?;
         let source = scratch.path().join(format!("source.{extension}"));
-        let mut output = tokio::fs::File::create(&source)
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let mut output = tokio::fs::File::create(&source).await.map_err(|_| Error::Unavailable)?;
         let received = tokio::io::copy(&mut input.body.take(input.size + 1), &mut output)
-            .await
-            .map_err(|_| Error::Unavailable)?;
+.await.map_err(|_| Error::Unavailable)?;
         if received != input.size {
             return Err(Error::Invalid);
         }
@@ -148,12 +144,7 @@ impl LocalOcr {
 
 impl Adapter<Scan> for LocalOcr {
     fn execute(&self, input: ScanInput, deadline: Instant) -> ProcessingFuture<'_, String> {
-        Box::pin(async move {
-            let deadline = scan_deadline(deadline);
-            timeout_at(deadline, self.scan(input, deadline))
-                .await
-                .map_err(|_| Error::Deadline)?
-        })
+        bounded_scan(deadline, |deadline| self.scan(input, deadline))
     }
 }
 
@@ -168,9 +159,7 @@ async fn pdf_text(
     let info = text(info, deadline).await?;
     let pages: u32 = info
         .lines()
-        .find_map(|line| line.strip_prefix("Pages:"))
-        .and_then(|value| value.trim().parse().ok())
-        .ok_or(Error::Invalid)?;
+.find_map(|line| line.strip_prefix("Pages:")).and_then(|value| value.trim().parse().ok()).ok_or(Error::Invalid)?;
     if pages == 0 || pages > MAX_PAGES {
         return Err(Error::Limit.into());
     }
@@ -181,28 +170,15 @@ async fn pdf_text(
         let page = page.to_string();
         let range = ["-f", &page, "-l", &page];
         let mut extract = command(PDF_TEXT, directory);
-        extract
-            .args(range)
-            .args(["-layout", "-nopgbrk"])
-            .arg(input)
-            .arg("-");
+        extract.args(range).args(["-layout", "-nopgbrk"]).arg(input).arg("-");
         let extracted = text(extract, deadline).await?;
         let page_text = if extracted.trim().is_empty() {
             let mut render = command(PDF_IMAGE, directory);
-            render
-                .args(range)
-                .args(["-scale-to", "2048", "-png", "-singlefile"])
-                .arg(input)
-                .arg(&raster);
+            render.args(range).args(["-scale-to", "2048", "-png", "-singlefile"]).arg(input).arg(&raster);
             text(render, deadline).await?;
             let recognized = image_text(directory, &image, language, deadline).await?;
-            tokio::fs::remove_file(&image)
-                .await
-                .map_err(|_| Error::Unavailable)?;
-            recognized
-        } else {
-            extracted
-        };
+            tokio::fs::remove_file(&image).await.map_err(|_| Error::Unavailable)?;
+            recognized } else { extracted };
         if !result.is_empty() {
             result.push('\n');
         }
@@ -246,18 +222,13 @@ fn command((variable, executable): (&str, &str), directory: &Path) -> Command {
                     return Err(std::io::Error::last_os_error());
                 }
             }
-            Ok(())
-        });
+            Ok(()) });
     }
     command
         .current_dir(directory)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("LC_ALL", "C")
-        .env("OMP_THREAD_LIMIT", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+.env("LC_ALL", "C").env("OMP_THREAD_LIMIT", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     command
 }
 
@@ -266,24 +237,13 @@ async fn text(mut command: Command, deadline: Instant) -> Result<String, Error> 
         let mut child = Child::spawn(&mut command).map_err(|_| Error::Unavailable)?;
         let stdout = child.take_stdout().ok_or(Error::Unavailable)?;
         let mut bytes = Vec::new();
-        stdout
-            .take(MAX_TEXT_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        stdout.take(MAX_TEXT_BYTES as u64 + 1).read_to_end(&mut bytes).await.map_err(|_| Error::Unavailable)?;
         if bytes.len() > MAX_TEXT_BYTES {
             return Err(Error::Limit);
         }
         if !child
-            .wait()
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .success()
-        {
-            return Err(Error::Unavailable);
+.wait().await.map_err(|_| Error::Unavailable)?.success() { return Err(Error::Unavailable);
         }
-        String::from_utf8(bytes).map_err(|_| Error::Unavailable)
-    })
-    .await;
+        String::from_utf8(bytes).map_err(|_| Error::Unavailable) }).await;
     result.map_err(|_| Error::Deadline)?
 }

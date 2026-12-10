@@ -12,9 +12,7 @@ const folder = createTar([{ path: SETTINGS_FILE, contents: JSON.stringify(settin
 const staticFolder = createTar([{ path: SETTINGS_FILE, contents: JSON.stringify(settings) }, { path: "app/index.html", contents: "<main>Home</main>" }]);
 const mcp = {
   call: async <T>() => ({ manifest: { contents: [] }, downloads: {}, folder: { transferId: "folder" }, sourcesAhead: false }) as T,
-  download: async (_transfer: Transfer) => folder,
-  cancel: async () => ({}),
-} as never;
+  download: async (_transfer: Transfer) => folder, cancel: async () => ({}) } as never;
 const draft = { id: "app_1", name: "Notes", slug: "notes", files: { "index.html": "<!doctype html><img src=missing.png>" }, directories: [], manifest: { visibility: "private" }, updatedAt: 0 } as never;
 
 test("a published app exports its folder even when the editor's draft does not build", async () => {
@@ -30,9 +28,7 @@ test("a published export projects downloaded sources and preserves published art
   const publishedSources = {
     "build.json": JSON.stringify({ version: 1, files: ["package.json", "package-lock.json", "scripts/app-build.mjs"] }),
     "build/package.json": '{"name":"published","scripts":{"build":"node scripts/app-build.mjs"}}',
-    "build/package-lock.json": "{}",
-    "build/scripts/app-build.mjs": 'console.log("published build");',
-  };
+    "build/package-lock.json": "{}", "build/scripts/app-build.mjs": 'console.log("published build");' };
   const releasedFunctions = parseFunctions(JSON.stringify({
     version: 1, functions: { health: { entry: "functions/health.js", mount: "/api/health", methods: ["GET"], access: "authenticated", actions: [] } },
   }));
@@ -50,23 +46,18 @@ test("a published export projects downloaded sources and preserves published art
     { path: "app/actions.json", contents: "unfinished draft" },
     { path: "dist/index.html", contents: "published artifact" },
     { path: "dist/deleted.bin", contents: new Uint8Array([0x89, 0xff]) },
-    ...await serverFolderEntries({ version: 1, abi: "konae-functions/1", manifest: releasedFunctions, bundles: { health: bundle } }),
-  ]);
+...await serverFolderEntries({ version: 1, abi: "konae-functions/1", manifest: releasedFunctions, bundles: { health: bundle } })]);
   const publishedMcp = {
     ...mcp,
     call: async () => ({ manifest: { contents: [] }, downloads: {}, folder: { transferId: "folder" }, sourcesAhead: true }),
-    download: async () => publishedFolder,
-  } as never;
+    download: async () => publishedFolder } as never;
   const newerDraft = {
     ...draft,
     files: {
       ...draft.files,
       "build.json": JSON.stringify({ version: 1, files: ["package.json", "package-lock.json", "scripts/app-build.mjs"] }),
       "build/package.json": '{"name":"draft","scripts":{"build":"node scripts/app-build.mjs"}}',
-      "build/package-lock.json": "draft lock",
-      "build/scripts/app-build.mjs": 'console.log("draft build");',
-    },
-  } as never;
+      "build/package-lock.json": "draft lock", "build/scripts/app-build.mjs": 'console.log("draft build");' } } as never;
   let builds = 0;
   const result = await createProjectExport(newerDraft, "app_1", { mcp: publishedMcp, build: async () => { builds += 1; throw Error("published export must not build the draft"); } });
   const archive = new Uint8Array(await result.blob.arrayBuffer());
@@ -95,9 +86,7 @@ test("a published export projects downloaded sources and preserves published art
 
 test("a published static app exports without actions.json", async () => {
   const staticMcp = {
-    ...mcp,
-    download: async (_transfer: Transfer) => staticFolder,
-  } as never;
+...mcp, download: async (_transfer: Transfer) => staticFolder } as never;
   const result = await createProjectExport(draft, "app_1", { mcp: staticMcp, build: async () => { throw Error("the draft is not built"); } });
   const paths = readTar(new Uint8Array(await result.blob.arrayBuffer())).map((entry) => entry.path);
   expect(paths).toContain("notes/app/index.html");
@@ -111,8 +100,7 @@ test("a broken draft recipe does not block exporting and importing the published
   const archive = createTar([
     { path: SETTINGS_FILE, contents: JSON.stringify({ ...settings, released }) },
     ...Object.entries(projectFiles).map(([path, contents]) => ({ path: `app/${path}`, contents })),
-    { path: "dist/index.html", contents: "<p>Published</p>" },
-  ]);
+    { path: "dist/index.html", contents: "<p>Published</p>" }]);
   const publishedMcp = { ...mcp, download: async () => archive } as never;
   const exported = await createProjectExport(draft, "app_1", { mcp: publishedMcp, build: async () => { throw Error("unexpected build"); } });
   const imported = readAppFolder(new Uint8Array(await exported.blob.arrayBuffer()));
@@ -127,9 +115,7 @@ test("a published function app export selects the StarlingMonkey runner in Compo
     { path: SETTINGS_FILE, contents: JSON.stringify(settings) },
     { path: "app/actions.json", contents: JSON.stringify({ version: 1, actions: {} }) },
     { path: "app/functions.json", contents: JSON.stringify({ version: 1, functions: { hello: { entry: "functions/hello.js", methods: ["GET"], mount: "/api/hello", access: "anonymous", actions: [] } } }) },
-    { path: "dist/index.html", contents: "published artifact" },
-    { path: "server/manifest.json", contents: "{}" },
-  ]);
+    { path: "dist/index.html", contents: "published artifact" }, { path: "server/manifest.json", contents: "{}" }]);
   const functionMcp = { ...mcp, download: async (_transfer: Transfer) => functionFolder } as never;
   const result = await createProjectExport(draft, "app_1", { mcp: functionMcp, build: async () => { throw Error("published export must not build the draft"); } });
   const compose = readTar(new Uint8Array(await result.blob.arrayBuffer())).find((entry) => entry.path === "notes/compose.yaml")!;
@@ -166,9 +152,7 @@ test("a draft's export writes a file that is not text as its bytes", async () =>
 test("a draft export writes only module states the owner or template chose", async () => {
   const withActions = { ...draft, modules: { seo: { on: true, canonical: "path", image: "social.png" } }, files: { ...draft.files, "actions.json": JSON.stringify({ version: 1, actions: {} }) } } as never;
   const result = await createProjectExport(withActions, undefined, {
-    mcp,
-    build: async () => ({ version: 1, entrypoint: "index.html", files: { "index.html": "<main></main>" } }) as never,
-  });
+    mcp, build: async () => ({ version: 1, entrypoint: "index.html", files: { "index.html": "<main></main>" } }) as never });
   const entry = readTar(new Uint8Array(await result.blob.arrayBuffer())).find((item) => item.path === `notes/${SETTINGS_FILE}`)!;
   const exported = JSON.parse(new TextDecoder().decode(entry.contents));
   expect(Object.keys(exported.modules).sort()).toEqual(["seo"]);
@@ -179,9 +163,7 @@ test("a draft export carries schema transform definitions in app/ and omits them
   const source = '{"version":1,"transitions":[]}';
   const withTransforms = { ...draft, files: { ...draft.files, "actions.json": JSON.stringify({ version: 1, actions: {} }), "schema-transforms.json": source } } as never;
   const result = await createProjectExport(withTransforms, undefined, {
-    mcp,
-    build: async () => ({ version: 1, entrypoint: "index.html", files: { "index.html": "<main></main>" } }) as never,
-  });
+    mcp, build: async () => ({ version: 1, entrypoint: "index.html", files: { "index.html": "<main></main>" } }) as never });
   const paths = readTar(new Uint8Array(await result.blob.arrayBuffer())).map((entry) => entry.path);
   expect(paths).toContain("notes/app/schema-transforms.json");
   expect(paths).not.toContain("notes/dist/schema-transforms.json");
@@ -217,10 +199,8 @@ test("an older export regenerates repeated projections from app/build in either 
 test("import rejects competing wrappers and declared directories that collide with files", () => {
   const contents = JSON.stringify(settings);
   expect(() => readAppFolder(createTar([
-    { path: "first/konae.json", contents }, { path: "second/konae.json", contents },
-  ]))).toThrow("Multiple app folders contain konae.json.");
+    { path: "first/konae.json", contents }, { path: "second/konae.json", contents }]))).toThrow("Multiple app folders contain konae.json.");
   expect(() => readAppFolder(createTar([
     { path: "konae.json", contents: JSON.stringify({ ...settings, directories: ["assets/empty"] }) },
-    { path: "app/assets", contents: "" },
-  ]))).toThrow('App folder path "app/assets" is both a file and a directory.');
+    { path: "app/assets", contents: "" }]))).toThrow('App folder path "app/assets" is both a file and a directory.');
 });

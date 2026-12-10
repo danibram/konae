@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use konae_backup::sqlite_files::{paths as sqlite_paths, remove_database as remove_database_files, remove_if_present as remove_file};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -56,8 +57,7 @@ impl Preparation {
         let path = marker(root, app);
         ensure!(
             !path.try_exists()?,
-            "App {app} has an unfinished local import. Restart to recover it before importing again."
-        );
+            "App {app} has an unfinished local import. Restart to recover it before importing again.");
         let preparation = Self {
             path,
             recorded: false,
@@ -77,8 +77,7 @@ impl Preparation {
         write_record(&self.path, &record)?;
         self.recorded = true;
         let Record::Ready(import) = record else {
-            unreachable!()
-        };
+            unreachable!() };
         Ok(import)
     }
 }
@@ -88,10 +87,7 @@ impl Drop for Preparation {
         if !self.recorded
             && let Err(error) = remove_record(&self.path)
         {
-            eprintln!(
-                "Could not retire the local import preparation at {}. {error:#}",
-                self.path.display()
-            );
+            eprintln!("Could not retire the local import preparation at {}. {error:#}", self.path.display());
         }
     }
 }
@@ -165,8 +161,7 @@ impl LocalImport {
                 "SELECT backup FROM installation_local_imports WHERE app=?1",
                 [&self.previous.id],
                 |row| row.get(0),
-            )
-            .optional()?;
+).optional()?;
         Ok(backup.as_deref() == Some(&self.backup))
     }
 
@@ -183,8 +178,7 @@ impl LocalImport {
         let mut previous = self.previous.clone();
         previous.released_schema.clone_from(&self.schema);
         let publication = prepare_source_restore(state, app, backup, RestorePurpose::Rollback)
-            .await?
-            .context("The local import backup has no publication.")?;
+.await?.context("The local import backup has no publication.")?;
         restore_backup_held(
             state,
             &previous,
@@ -192,8 +186,7 @@ impl LocalImport {
             Some(publication),
             RestorePurpose::Rollback,
             Some(identity),
-        )
-        .await?;
+).await?;
 
         let main = layout::database(root, app);
         if self.has_database && !self.replaces_data {
@@ -230,8 +223,7 @@ impl LocalImport {
         ] {
             ensure!(
                 snapshot.join(name).try_exists()? == expected,
-                "The local import backup does not match the record for {name}."
-            );
+                "The local import backup does not match the record for {name}.");
         }
         Ok(())
     }
@@ -293,9 +285,7 @@ pub(crate) fn in_progress(root: &Path, app: &str) -> bool {
 fn write_record(path: &Path, record: &Record) -> Result<()> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, serde_json::to_vec(record)?)?;
-    fs::File::open(&temp)?.sync_all()?;
-    fs::rename(temp, path)?;
-    fs::File::open(path.parent().unwrap())?.sync_all()?;
+    crate::temporary::commit_synced_file(fs::File::open(&temp)?, &temp, path)?;
     Ok(())
 }
 
@@ -341,8 +331,7 @@ pub(crate) async fn recover_local_imports(state: &AppState) -> Result<()> {
             let id = uuid::Uuid::parse_str(import.id())?;
             ensure!(
                 import.version == 1 && import.previous.id == app && id.to_string() == import.id(),
-                "The local import record does not match the app."
-            );
+                "The local import record does not match the app.");
             if !import.is_confirmed(&state.data_root)? {
                 let path = layout::backups(&state.data_root, &app).join(format!("{id}.json"));
                 let backup: DatabaseBackup = serde_json::from_slice(&fs::read(path)?)?;
@@ -351,19 +340,15 @@ pub(crate) async fn recover_local_imports(state: &AppState) -> Result<()> {
                         && backup.key == import.backup
                         && backup.holds.iter().any(|part| part == HOLDS_DATA)
                             == import.replaces_data,
-                    "The local import record does not match the backup."
-                );
+                    "The local import record does not match the backup.");
                 let identity = Identity::acquire(state, &app).await;
                 copies::Pending::during_local_import(
                     import.id(),
                     import.rollback(state, &backup, &identity),
-                )
-                .await?;
+).await?;
             }
             import.retire(&state.data_root)?;
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
+            Ok::<_, anyhow::Error>(()) }.await;
         result.with_context(|| format!("Could not recover the local import for app {app}."))?;
     }
     Ok(())
@@ -383,36 +368,15 @@ fn sync_tree(path: &Path) -> Result<()> {
             sync_tree(&entry?.path())?;
         }
     } else {
-        ensure!(
-            kind.is_file(),
-            "Local import requires regular files at {}.",
-            path.display()
-        );
+        ensure!(kind.is_file(), "Local import requires regular files at {}.", path.display());
     }
     fs::File::open(path)?.sync_all()?;
     Ok(())
 }
 
-fn sqlite_paths(base: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    ["", "-wal", "-shm", "-journal"]
-        .into_iter()
-        .map(move |suffix| {
-            let mut path = base.as_os_str().to_owned();
-            path.push(suffix);
-            path.into()
-        })
-}
-
 fn remove_database(base: &Path) -> io::Result<()> {
     crate::app_db::forget(base);
-    for path in sqlite_paths(base) {
-        remove_file(&path)?;
-    }
-    Ok(())
-}
-
-fn remove_file(path: &Path) -> io::Result<()> {
-    fs::remove_file(path).or_else(allow_missing)
+    remove_database_files(base)
 }
 
 fn allow_missing(error: io::Error) -> io::Result<()> {

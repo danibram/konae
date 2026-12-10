@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use anyhow::Result;
 use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
@@ -8,6 +8,52 @@ pub const MAX_LIKE_PATTERN_BYTES: i32 = 500;
 pub const MAX_APP_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_SQLITE_VALUE_BYTES: i32 = 2 * 1024 * 1024;
 
+pub fn query_rows<T>(
+    db: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    db.prepare(sql)?.query_map(params, map)?.collect()
+}
+
+pub use crate::actions::sql::quote_identifier;
+
+pub(crate) fn table_xinfo<T>(
+    db: &Connection, table: &str, map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    query_rows(db, &format!("PRAGMA table_xinfo({})", quote_identifier(table)), [], map)
+}
+
+pub fn table_column_names(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
+    db.prepare("SELECT name FROM pragma_table_info(?1)")?
+        .query_map([table], |row| row.get(0))?.collect()
+}
+
+pub(crate) fn table_has_column(db: &Connection, table: &str, name: &str) -> rusqlite::Result<bool> {
+    db.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?.exists([table, name])
+}
+
+pub fn ensure_table_columns(
+    db: &Connection, table: &'static str, additions: &[(&'static str, &'static str)],
+) -> rusqlite::Result<()> {
+    let mut existing = table_column_names(db, table)?;
+    for (column, declaration) in additions {
+        if existing.insert((*column).to_owned()) {
+            db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"), [])?;
+        }
+    }
+    Ok(())
+}
+
+pub fn exact_table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
 pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<()> {
     let page_size: u64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
     let pages = (max_bytes / page_size.max(1)).max(1);
@@ -15,31 +61,21 @@ pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<
     Ok(())
 }
 
-pub const DENIED_FUNCTIONS: &[&str] = &[
-    "load_extension",
-    "readfile",
-    "writefile",
-    "edit",
-    "fts3_tokenizer",
-];
-
-pub fn denied_function(name: &str) -> bool {
-    DENIED_FUNCTIONS.contains(&name.to_ascii_lowercase().as_str())
-}
+pub use crate::actions::sql_policy::{denied_function, DENIED_FUNCTIONS};
 
 pub fn restrict_database(db: &Connection) -> Result<()> {
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
-    configure_database_limits(db)?;
-    arm_deadline(db)?;
-    install_database_authorizer(db, None, None, false)?;
-    Ok(())
+    restrict_action_database(db, None)
 }
 
 pub(crate) fn restrict_app_database(db: &Connection, kernel_effects: Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
+    restrict_action_database(db, Some(kernel_effects))
+}
+
+fn restrict_action_database(db: &Connection, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     configure_database_limits(db)?;
     arm_deadline(db)?;
-    install_database_authorizer(db, None, Some(kernel_effects), false)?;
+    install_database_authorizer(db, None, kernel_effects, false)?;
     Ok(())
 }
 
@@ -86,19 +122,16 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
         }
         match context.action {
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if restrict_transaction => Authorization::Deny,
-        AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
-        AuthAction::CreateTable { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::CreateIndex { index_name, table_name } if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::AlterTable { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::DropTable { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::DropIndex { index_name, table_name } if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Read { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Insert { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Update { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Delete { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. } => Authorization::Deny,
-        AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => Authorization::Deny,
-        AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
+        AuthAction::Attach { .. } | AuthAction::Detach { .. }
+        | AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. }
+        | AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. }
+        | AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
+        AuthAction::CreateTable { table_name, .. } | AuthAction::AlterTable { table_name, .. }
+        | AuthAction::DropTable { table_name } | AuthAction::Read { table_name, .. }
+        | AuthAction::Insert { table_name } | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
+        AuthAction::CreateIndex { index_name, table_name } | AuthAction::DropIndex { index_name, table_name }
+            if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,
         AuthAction::Pragma { pragma_name, pragma_value: None } if pragma_name.eq_ignore_ascii_case("data_version") => Authorization::Allow,
         AuthAction::Pragma { pragma_name, .. } if !["table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check"].contains(&pragma_name.to_ascii_lowercase().as_str()) => Authorization::Deny,
         AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
@@ -128,13 +161,8 @@ pub fn use_wal(db: &Connection) {
 
 pub fn replace_database_file(replacement: &Path, path: &Path) -> std::io::Result<()> {
     super::connection::forget(path);
-    for suffix in ["-wal", "-shm"] {
-        let mut sidecar = path.as_os_str().to_owned();
-        sidecar.push(suffix);
-        match std::fs::remove_file(&sidecar) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+    for sidecar in konae_backup::sqlite_files::wal_sidecars(path) {
+        konae_backup::sqlite_files::remove_if_present(&sidecar)?;
     }
     std::fs::rename(replacement, path)
 }

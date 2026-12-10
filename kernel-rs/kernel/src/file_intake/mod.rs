@@ -10,18 +10,6 @@ pub use accept::{
     validate_function_consumers,
 };
 
-pub(crate) fn pin_declaration(
-    manifest: &mut serde_json::Value,
-    source: Option<&str>,
-) -> anyhow::Result<()> {
-    if let Some(source) = source {
-        manifest["fileIntake"] = serde_json::from_str(source)?;
-    } else if let Some(object) = manifest.as_object_mut() {
-        object.remove("fileIntake");
-    }
-    Ok(())
-}
-
 pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String, u64)>> {
     use anyhow::Context;
     if !crate::app_db::database_entry_present(database)? {
@@ -33,20 +21,12 @@ pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String
 }
 
 pub(crate) fn blob_references_from_view(connection: &rusqlite::Connection) -> anyhow::Result<Vec<(String, u64)>> {
-    let exists = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_versions')",
-        [], |row| row.get::<_, bool>(0),
-    )?;
+    let exists = crate::exact_table_exists(connection, "__konae_intake_versions")?;
     if !exists {
         return Ok(Vec::new());
     }
-    let mut statement =
-        connection.prepare("SELECT id,size FROM __konae_intake_versions ORDER BY id")?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    Ok(crate::query_rows(connection, "SELECT id,size FROM __konae_intake_versions ORDER BY id",
+        [], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
 pub(crate) use worker::spawn_worker;

@@ -1,36 +1,23 @@
 use super::*;
+use kernel::{agent_sql_is_bounded_read, agent_sql_is_read_only};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 pub(super) async fn list_effects(
     State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
-    request: Request,
-) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let active = match running_effects() {
-        Ok(value) => value,
-        Err(_) => {
-            return fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Project effect registry is unavailable.",
-            );
-        }
-    };
-    match db.prepare("SELECT call_id,executor_id,generation,tool,effect_class,state,observation_call_id,created_at,updated_at,intent,refusal FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at DESC,call_id DESC LIMIT 50") {
-        Ok(mut q)=>match q.query_map(params![owner,project,conversation],|r| {
-            let call_id: String = r.get(0)?;
-            let intent: Option<String> = r.get(9)?;
-            let stored_state: String = r.get(5)?;
-            let visible_state = if stored_state == "running" && !active.contains(&EffectKey::new(&state, &owner, &project, &call_id)) { "unknown" } else { &stored_state };
-            Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
-        }) {
-            Ok(rows)=>match rows.collect::<rusqlite::Result<Vec<_>>>() {Ok(items)=>json_response(json!({"items":items,"limit":50})),Err(e)=>internal(e)},Err(e)=>internal(e)
-        },Err(e)=>internal(e)
-    }
+    OwnerProject { owner, db }: OwnerProject,
+) -> Result<Response, Response> {
+    let active = readable_effects()?;
+    let sql = "SELECT call_id,executor_id,generation,tool,effect_class,state,observation_call_id,created_at,updated_at,intent,refusal FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at DESC,call_id DESC LIMIT 50";
+    let items = query_rows(&db, sql, params![owner, project, conversation], |r| {
+        let call_id: String = r.get(0)?;
+        let intent: Option<String> = r.get(9)?;
+        let stored_state: String = r.get(5)?;
+        let visible_state = visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
+        Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
+    }).map_err(internal)?;
+    Ok(json_response(json!({"items":items,"limit":50})))
 }
 
 #[derive(Deserialize)]
@@ -45,49 +32,31 @@ struct EffectSettlement {
 pub(super) async fn read_effect(
     State(state): State<Konae>,
     AxumPath((project, conversation, call_id)): AxumPath<(String, String, String)>,
-    request: Request,
-) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let active = match running_effects() {
-        Ok(value) => value,
-        Err(_) => {
-            return fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Project effect registry is unavailable.",
-            );
-        }
-    };
-    match db.query_row("SELECT tool,effect_class,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4",params![owner,project,conversation,call_id],|r|{
-        let stored_state: String = r.get(2)?;
-        let visible_state = if stored_state == "running" && !active.contains(&EffectKey::new(&state, &owner, &project, &call_id)) { "unknown" } else { &stored_state };
-        Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
-    }) { Ok(v)=>json_response(v),Err(_)=>fail(StatusCode::NOT_FOUND,"Effect receipt is not available.") }
+    OwnerProject { owner, db }: OwnerProject,
+) -> Result<Response, Response> {
+    let active = readable_effects()?;
+    let value = db
+        .query_row(
+            "SELECT tool,effect_class,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4",
+            params![owner, project, conversation, call_id],
+            |r| {
+                let stored_state: String = r.get(2)?;
+                let visible_state =
+                    visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
+                Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
+            },
+).map_err(|_| fail(StatusCode::NOT_FOUND, "Effect receipt is not available."))?;
+    Ok(json_response(value))
 }
 pub(super) async fn settle_effect(
     State(state): State<Konae>,
     AxumPath((project, conversation, call_id)): AxumPath<(String, String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Effect settlement exceeds 4 MiB.",
-            );
-        }
-    };
-    let input: EffectSettlement = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid effect settlement."),
-    };
+    let (input, _) = match read_json::<EffectSettlement>(
+        request, BODY_LIMIT, "Effect settlement exceeds 4 MiB.", "Invalid effect settlement.",
+).await { Ok(decoded) => decoded, Err(response) => return response, };
     if input.state != "acknowledged"
         || input.refusal.is_some()
         || input.result.is_some()
@@ -107,15 +76,9 @@ pub(super) async fn settle_effect(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     else {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "An informed acknowledgement must name the owner's decision.",
-        );
+        return fail(StatusCode::BAD_REQUEST, "An informed acknowledgement must name the owner's decision.");
     };
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(tx) => tx,
-        Err(error) => return internal(error),
-    };
+    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) { Ok(v) => v, Err(error) => return internal(error) };
     let active = match running_effects() {
         Ok(active) => active.contains(&EffectKey::new(&state, &owner, &project, &call_id)),
         Err(message) => return fail(StatusCode::SERVICE_UNAVAILABLE, &message),
@@ -132,21 +95,11 @@ pub(super) async fn settle_effect(
             call_id,
             format!("Owner acknowledged unresolved outcome: {acknowledgement}"),
             now,
-            active
-        ],
-    ) {
-        Ok(changed) => changed,
-        Err(error) => return internal(error),
-    };
+            active ]) { Ok(changed) => changed, Err(error) => return internal(error), };
     if changed == 0 {
-        return fail(
-            StatusCode::CONFLICT,
-            "Effect is already settled or unavailable.",
-        );
+        return fail(StatusCode::CONFLICT, "Effect is already settled or unavailable.");
     }
-    if let Err(error) = tx.commit() {
-        return internal(error);
-    }
+    if let Err(error) = tx.commit() { return internal(error); }
     json_response(json!({"callId":call_id,"state":input.state,"updatedAt":now}))
 }
 
@@ -182,27 +135,16 @@ impl AgentExecution<'_> {
         }
         let mut db = crate::database::store(state).map_err(|e| e.to_string())?;
         schema(&db).map_err(|e| e.to_string())?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let now = now_ms();
         let bound_project = if let Some(id) = args["projectId"].as_str() {
             Some(id.to_owned())
         } else if tool == "release_apply" {
             let plan = args["planId"].as_str().unwrap_or_default();
             tx.query_row("SELECT project FROM plans WHERE id=?1", [plan], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()
-            .map_err(|e| e.to_string())?
-        } else {
-            None
-        };
+                r.get::<_, String>(0) }).optional().map_err(|e| e.to_string())? } else { None };
         if bound_project.as_deref().is_some_and(|id| id != project) {
-            return Err(
-                "Agent MCP call refused: its project binding does not match the leased project."
-                    .into(),
-            );
+            return Err("Agent MCP call refused: its project binding does not match the leased project.".into());
         }
         let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5 AND expires_at>?6)",params![owner,project,conversation,executor,generation,now],|r|r.get(0)).unwrap_or(false);
         let staging = project_build_transfer(&tx, owner, project, conversation, tool, args, now)?;
@@ -212,12 +154,7 @@ impl AgentExecution<'_> {
             "SELECT tool,state,intent FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state IN ('unknown','running')",
             params![owner, project, conversation, original],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-        } else {
-            None
-        };
+).optional().map_err(|e| e.to_string())? } else { None };
         let authorized_observation = if let (Some(original), Some((original_tool, stored_state, intent))) =
             (observes, observed_write.as_ref())
         {
@@ -228,10 +165,7 @@ impl AgentExecution<'_> {
                 || read_project.is_some_and(|id| id != project)
                 || (read_tool_requires_project(tool) && read_project != Some(project))
             {
-                return Err(
-                    "This is not the documented read-back for the selected effect and project."
-                        .into(),
-                );
+                return Err("This is not the documented read-back for the selected effect and project.".into());
             }
             if tool == "release_read" {
                 let plan = intent.as_deref().and_then(|value| serde_json::from_str::<Value>(value).ok());
@@ -248,8 +182,7 @@ impl AgentExecution<'_> {
                     args["requestId"] == request || args["buildId"].as_str().is_some_and(|job|
                         crate::builds::open(&state.data_root).and_then(|db| crate::builds::jobs::find_by_request(&db, owner, project, request)).is_ok_and(|id| id == job))
                 } else {
-                    intent["buildId"].is_string() && intent["buildId"] == args["buildId"]
-                };
+                    intent["buildId"].is_string() && intent["buildId"] == args["buildId"] };
                 if !matches_job {
                     return Err("Build read-back must name the job admitted by this effect.".into());
                 }
@@ -262,24 +195,16 @@ impl AgentExecution<'_> {
             }
             if stored_state == "running" {
                 if running_effects()?.contains(&EffectKey::new(state, owner, project, original)) {
-                    return Err(
-                        "The original MCP write is still running; read-back is not available yet."
-                            .into(),
-                    );
+                    return Err("The original MCP write is still running; read-back is not available yet.".into());
                 }
                 tx.execute("UPDATE conversation_effects SET state='unknown',updated_at=?5 WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state='running'",params![owner,project,conversation,original,now]).map_err(|e|e.to_string())?;
             }
-            true
-        } else {
-            false
-        };
+            true } else { false };
         if observes.is_some() && !authorized_observation {
             return Err("The original effect is not awaiting its documented read-back.".into());
         }
         if !live && !authorized_observation {
-            return Err(
-                "Agent MCP call refused: project execution lease is expired or fenced.".into(),
-            );
+            return Err("Agent MCP call refused: project execution lease is expired or fenced.".into());
         }
         let running = if is_write {
             let blocked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state IN ('running','unknown'))",params![owner,project],|r|r.get(0)).unwrap_or(true);
@@ -287,7 +212,7 @@ impl AgentExecution<'_> {
                 return Err("Agent MCP write refused: a previous effect is still running or has an unknown outcome; reconcile it before continuing.".into());
             }
             let canonical = serde_json::to_vec(args).map_err(|e| e.to_string())?;
-            let hash = hex::encode(Sha256::digest(&canonical));
+            let hash = kernel::digest(&canonical);
             let intent_field = match tool {
                 "release_apply" => Some("planId"),
                 "project_build" | "project_dependencies_edit" => Some("requestId"),
@@ -302,12 +227,7 @@ impl AgentExecution<'_> {
             if metadata_bytes(&tx, owner).map_err(|e| e.to_string())? > OWNER_METADATA_LIMIT {
                 return Err("Project effect receipts reached the owner's conversation metadata quota; no MCP write was dispatched.".into());
             }
-            Some(RunningEffect::register(EffectKey::new(
-                state, owner, project, call_id,
-            ))?)
-        } else {
-            None
-        };
+            Some(RunningEffect::register(EffectKey::new(state, owner, project, call_id))?) } else { None };
         tx.commit().map_err(|error| error.to_string())?;
         Ok(AdmittedCall {
             owner: owner.to_owned(),
@@ -355,17 +275,12 @@ impl AdmittedCall {
         let now = now_ms();
         if let Some(running) = running {
             let status = if definitive_refusal {
-                "refused"
-            } else {
-                "unknown"
-            };
+                "refused" } else { "unknown" };
             let refusal = definitive_refusal.then(|| {
                 if tool == "project_sources_save" {
                     "Source revision compare-and-swap refused this write before mutation."
                 } else {
-                    "The platform definitively refused this write before mutation."
-                }
-            });
+                    "The platform definitively refused this write before mutation." } });
             let db = crate::database::store(state).map_err(|error| error.to_string())?;
             db.execute(
                 "UPDATE conversation_effects SET state=?5,refusal=?6,updated_at=?7
@@ -378,9 +293,7 @@ impl AdmittedCall {
             if let Some(original) = observes {
                 let db = crate::database::store(state).map_err(|error| error.to_string())?;
                 if !readback_matches(&db, &owner, &project, &original, &tool)? {
-                    return Err(
-                        "This read is not the documented read-back for the pending effect.".into(),
-                    );
+                    return Err("This read is not the documented read-back for the pending effect.".into());
                 }
                 let changed = db.execute(
                     "UPDATE conversation_effects SET state='observed',observation_call_id=?5,updated_at=?6
@@ -421,6 +334,14 @@ fn running_effects() -> Result<MutexGuard<'static, HashSet<EffectKey>>, String> 
     RUNNING
         .lock()
         .map_err(|_| "Agent effect registry is unavailable.".to_owned())
+}
+
+fn readable_effects() -> Result<MutexGuard<'static, HashSet<EffectKey>>, Response> {
+    running_effects().map_err(|_| fail(StatusCode::SERVICE_UNAVAILABLE, "Project effect registry is unavailable."))
+}
+
+fn visible_effect_state<'a>(active: &HashSet<EffectKey>, stored: &'a str, state: &Konae, owner: &str, project: &str, call_id: &str) -> &'a str {
+    if stored == "running" && !active.contains(&EffectKey::new(state, owner, project, call_id)) { "unknown" } else { stored }
 }
 
 struct RunningEffect {
@@ -486,9 +407,7 @@ fn readback_matches(
             "SELECT tool,intent FROM conversation_effects WHERE owner=?1 AND project=?2 AND call_id=?3",
             params![owner, project, call_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
+).optional().map_err(|e| e.to_string())?;
     Ok(write.and_then(|(tool, intent)| effect_read_back_tool(&tool, intent.as_deref())) == Some(read_tool))
 }
 
@@ -516,10 +435,7 @@ fn project_build_transfer(
     if tool == "transfer_begin" {
         return if args["projectId"] == project && args["component"].is_null()
             && args["agentBuildConversation"] == conversation {
-            Ok(true)
-        } else {
-            Err("An agent build upload must name its leased project.".into())
-        };
+            Ok(true) } else { Err("An agent build upload must name its leased project.".into()) };
     }
     let id = input.or_else(|| args["transferId"].as_str()).ok_or("Missing transfer ID.")?;
     let body: Option<String> = db.query_row(
@@ -540,8 +456,7 @@ fn project_build_transfer(
         return if staged && receipt["projectId"] == project {
             Ok(false)
         } else {
-            Err("The build source transfer must belong to this conversation and project.".into())
-        };
+            Err("The build source transfer must belong to this conversation and project.".into()) };
     }
     let download = receipt["buildDownload"] == true && matches!(tool, "transfer_read" | "transfer_status" | "transfer_cancel");
     if receipt["projectId"] == project && (staged || download) {
@@ -554,7 +469,7 @@ fn project_build_transfer(
 fn agent_tool_writes(tool: &str, args: &Value) -> bool {
     if tool == "database_execute" {
         let operation = args["operation"].as_str().unwrap_or("");
-        if matches!(operation, "inspect" | "browse" | "list-backups") {
+        if crate::mcp::database_read_operation(operation) {
             return false;
         }
         if operation == "sql" {
@@ -568,9 +483,7 @@ fn agent_tool_writes(tool: &str, args: &Value) -> bool {
         && crate::mcp::owner_tool(tool).is_some_and(|(_, definition)| {
             definition["annotations"]["readOnlyHint"] == true
                 && definition["inputSchema"]["required"]
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|field| field == "projectId"))
-        });
+.as_array().is_some_and(|required| required.iter().any(|field| field == "projectId")) });
     !documented_read
         && !matches!(
             tool,
@@ -589,42 +502,6 @@ fn agent_tool_writes(tool: &str, args: &Value) -> bool {
                 | "hostname_read"
         )
 }
-
-fn agent_sql_is_read_only(sql: &str) -> bool {
-    let statement = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
-    let lower = statement.to_ascii_lowercase();
-    let select = lower
-        .strip_prefix("select")
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(char::is_whitespace);
-    select && !statement.contains(';')
-}
-
-fn agent_sql_is_bounded_read(sql: &str) -> bool {
-    if !agent_sql_is_read_only(sql) {
-        return false;
-    }
-    let statement = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
-    let tokens = sql_tokens(statement);
-    let top: Vec<&SqlTok> = tokens.iter().filter(|token| token.depth == 0).collect();
-    let Some(index) = limit_index(&top) else {
-        return false;
-    };
-    let is_integer = |token: &SqlTok| {
-        token.kind == SqlTokKind::Symbol && token.text.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    let limit = match &top[index + 1..] {
-        [limit] => limit,
-        [limit, offset, rows] if offset.is_word("OFFSET") && is_integer(rows) => limit,
-        _ => return false,
-    };
-    is_integer(limit)
-        && limit
-            .text
-            .parse::<u32>()
-            .is_ok_and(|rows| (1..=1000).contains(&rows))
-}
-
 #[cfg(test)]
 mod agent_sql_classification_tests {
     use super::agent_sql_is_read_only;
@@ -639,10 +516,7 @@ mod agent_sql_classification_tests {
         for tool in ["transfer_read", "transfer_status"] {
             assert!(super::agent_tool_writes(tool, &transfer), "{tool}");
         }
-        assert!(super::agent_tool_writes(
-            "mail_status",
-            &super::json!({"refresh":true})
-        ));
+        assert!(super::agent_tool_writes("mail_status", &super::json!({"refresh":true})));
     }
 
     #[test]
@@ -652,44 +526,22 @@ mod agent_sql_classification_tests {
 
     #[test]
     fn refuses_multiple_statements_and_non_select_sql() {
-        assert!(!agent_sql_is_read_only(
-            "SELECT id FROM notes LIMIT 10; DELETE FROM notes"
-        ));
-        assert!(!agent_sql_is_read_only(
-            "WITH rows AS (SELECT 1) SELECT * FROM rows LIMIT 1"
-        ));
+        assert!(!agent_sql_is_read_only("SELECT id FROM notes LIMIT 10; DELETE FROM notes"));
+        assert!(!agent_sql_is_read_only("WITH rows AS (SELECT 1) SELECT * FROM rows LIMIT 1"));
         assert!(!agent_sql_is_read_only("DELETE FROM notes"));
     }
 
     #[test]
     fn effect_read_back_requires_a_numeric_bounded_limit() {
-        assert!(super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 50;"
-        ));
-        assert!(super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 10 OFFSET 40"
-        ));
+        assert!(super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 50;"));
+        assert!(super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 10 OFFSET 40"));
         assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes"));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 1001"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes -- LIMIT 10"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes /* LIMIT 10 */"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes WHERE title = 'a LIMIT 10 string'"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM (SELECT id FROM notes LIMIT 10)"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 1+1000"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 1, 1001"
-        ));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1001"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes -- LIMIT 10"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes /* LIMIT 10 */"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes WHERE title = 'a LIMIT 10 string'"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM (SELECT id FROM notes LIMIT 10)"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1+1000"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1, 1001"));
     }
 }

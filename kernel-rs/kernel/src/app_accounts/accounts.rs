@@ -1,5 +1,6 @@
 
 use crate::*;
+use super::identity::writable_identity_deployment;
 use auth::{
     AuthSession, IssuedChallenge, NewPassword, Purpose, Verification,
     deployment_scope,
@@ -72,11 +73,7 @@ impl DevelopmentMailbox {
         let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(&self.path)?.write_all(&line)?;
+        crate::private_file_options().create(true).append(true).open(&self.path)?.write_all(&line)?;
         Ok(())
     }
 }
@@ -156,12 +153,7 @@ fn signup_hint_value(deployment: &Deployment, email: &str) -> Option<String> {
 pub fn signup_hint_cookie(state: &AppState, deployment: &Deployment, email: &str) -> Option<HeaderValue> {
     let value = signup_hint_value(deployment, email)?;
     let name = signup_hint_name(state);
-    let secure = if name.starts_with("__Host-") { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
-        auth::VERIFICATION_TTL_SECONDS
-    ))
-    .ok()
+    crate::http_only_cookie(name, &value, auth::VERIFICATION_TTL_SECONDS, crate::CookieSameSite::Lax).ok()
 }
 
 pub fn signup_hint_applies(state: &AppState, deployment: &Deployment, headers: &HeaderMap, email: &str) -> bool {
@@ -224,9 +216,7 @@ pub async fn issue_and_send(
                     client: delivery.client,
                     scope: &scope,
                     creator: creator.as_deref(),
-                })
-            })
-            .await?;
+                }) }).await?;
             let worker = queue.clone();
             let issued = blocking(move || {
                 let outbox = queue.outbox(
@@ -236,9 +226,7 @@ pub async fn issue_and_send(
                     delivery.inviter.as_deref(),
                     &delivery.page,
                 );
-                issue(Some(&outbox))
-            })
-            .await?;
+                issue(Some(&outbox)) }).await?;
             worker.wake();
             Ok(issued.map(|challenge| challenge.user_id))
         }
@@ -372,10 +360,7 @@ pub async fn complete_app(
     let token = token.to_owned();
     let session = blocking(move || {
         auth.complete_challenge(purpose, &token, chosen, |email| {
-            current_deployment_admits(&deployments, &id, email)
-        })
-    })
-    .await?;
+            current_deployment_admits(&deployments, &id, email) }) }).await?;
     let operation = if purpose == Purpose::Recovery { crate::usage::Operation::Login } else { crate::usage::Operation::Signup };
     crate::usage::count(&state.data_root, &deployment.id, operation);
     Ok(session)
@@ -392,6 +377,15 @@ pub struct RecoveryRequest {
     pub email: String,
 }
 
+pub(super) async fn read_account_json<T: serde::de::DeserializeOwned>(
+    request: Request, too_large: &str, malformed: &str,
+) -> std::result::Result<T, Response> {
+    crate::server::read_json_payload(request, 4096,
+        || error(StatusCode::BAD_REQUEST, too_large),
+        || error(StatusCode::BAD_REQUEST, malformed),
+    ).await.map(|(value, _)| value)
+}
+
 pub async fn read_body<T: serde::de::DeserializeOwned>(
     state: &AppState,
     request: Request,
@@ -402,54 +396,37 @@ pub async fn read_body<T: serde::de::DeserializeOwned>(
     if !same_origin(&headers) {
         return Err(error(StatusCode::FORBIDDEN, "Cross-origin account request rejected."));
     }
-    let peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
-    let bytes = axum::body::to_bytes(request.into_body(), 4096)
-        .await
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Account request is too large."))?;
-    let body: T = serde_json::from_slice(&bytes)
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Account request is missing a field."))?;
+    let peer = crate::request_peer(&request);
+    let body = read_account_json(request, "Account request is too large.", "Account request is missing a field.").await?;
     let client = state.guards.client_ip(peer, &headers);
-    state
-        .guards
-        .auth_attempt(scope, client, &key(&body))
-        .map_err(too_many_attempts)?;
+    state.guards.auth_attempt(scope, client, &key(&body)).map_err(too_many_attempts)?;
     Ok((body, client))
 }
 
 pub fn link_sent() -> Response {
-    let mut response = (
+    crate::security::no_store((
         StatusCode::ACCEPTED,
         Json(json!({"result": {"status": "link-sent", "message": LINK_SENT}})),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    ))
 }
 
 pub fn app_session_cookie(cookie_name: &str, session: &AuthSession) -> HeaderValue {
-    HeaderValue::from_str(&format!(
-        "{cookie_name}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
-        session.token,
-        auth::SESSION_TTL_SECONDS,
-        crate::cookie_secure(cookie_name)
-    ))
-    .unwrap()
+    crate::http_only_cookie(cookie_name, &session.token, auth::SESSION_TTL_SECONDS, crate::CookieSameSite::Lax).unwrap()
 }
 
 pub fn app_session_response(cookie_name: &str, session: AuthSession) -> Response {
     let cookie = app_session_cookie(cookie_name, &session);
-    let mut response =
-        Json(json!({"result": {"user": session.user, "expiresAt": session.expires_at}})).into_response();
+    session_response(session, cookie)
+}
+
+fn session_result(session: AuthSession) -> Value {
+    json!({"user": session.user, "expiresAt": session.expires_at})
+}
+
+pub fn session_response(session: AuthSession, cookie: HeaderValue) -> Response {
+    let mut response = Json(json!({"result": session_result(session)})).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    crate::security::no_store(response)
 }
 
 pub async fn runtime_tool(
@@ -459,9 +436,7 @@ pub async fn runtime_tool(
     name: &str,
     arguments: &Value,
 ) -> Result<(Value, Option<HeaderValue>)> {
-    let deployment = deployment_for(state, headers)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+    let deployment = deployment_for(state, headers).await.ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
     state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges")?;
     let text = |key: &str| arguments[key].as_str().unwrap_or("").to_owned();
     let limit_key = if name == "auth_signup" || name == "auth_recover" { text("email") } else { "account-link".into() };
@@ -470,8 +445,7 @@ pub async fn runtime_tool(
     }
     let signed_in = |session: AuthSession| {
         let cookie = app_session_cookie(&app_cookie_name(state, &deployment.id, headers), &session);
-        (json!({"user": session.user, "expiresAt": session.expires_at}), Some(cookie))
-    };
+        (session_result(session), Some(cookie)) };
     let sent = || (json!({"status": "link-sent", "message": LINK_SENT}), None);
     let outcome = match name {
         "auth_signup" if state.accounts.verification == Verification::Required => {
@@ -488,10 +462,7 @@ pub async fn runtime_tool(
             .await
             .map(signed_in),
         "auth_reset" => complete_app(state, &deployment, Purpose::Recovery, &text("token"), &text("password"))
-            .await
-            .map(signed_in),
-        _ => anyhow::bail!("Unknown account tool."),
-    };
+.await.map(signed_in), _ => anyhow::bail!("Unknown account tool."), };
     outcome.map_err(|error_value| anyhow::anyhow!(error_value.to_string()))
 }
 
@@ -525,59 +496,60 @@ async fn app_account_page(State(state): State<AppState>, headers: HeaderMap) -> 
 }
 
 async fn app_verify(State(state): State<AppState>, request: Request) -> Response {
-    app_complete(state, request, Purpose::Verification).await
+    app_complete(state, request, Purpose::Verification).await.into_response()
 }
 
 async fn app_reset(State(state): State<AppState>, request: Request) -> Response {
-    app_complete(state, request, Purpose::Recovery).await
+    app_complete(state, request, Purpose::Recovery).await.into_response()
 }
 
-async fn app_complete(state: AppState, request: Request, purpose: Purpose) -> Response {
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let cookie_name = app_cookie_name(&state, &deployment.id, request.headers());
-    let answer: ChallengeAnswer = match read_body(&state, request, &deployment.id, |_| "account-link".into()).await {
-        Ok((answer, _)) => answer,
-        Err(response) => return response,
-    };
-    match complete_app(&state, &deployment, purpose, &answer.token, &answer.password).await {
-        Ok(session) => app_session_response(&cookie_name, session),
-        Err(error_value) => auth_error(error_value),
-    }
+async fn app_complete(state: AppState, request: Request, purpose: Purpose) -> Result<Response, Response> {
+    password_challenge(&state, request, "change app identity or challenges", async |state, deployment, answer| {
+        complete_app(state, deployment, purpose, &answer.token, &answer.password).await
+    }).await
+}
+
+pub(super) async fn password_challenge(
+    state: &AppState,
+    request: Request,
+    operation: &str,
+    apply: impl AsyncFnOnce(&AppState, &Deployment, &ChallengeAnswer) -> Result<AuthSession, AuthError>,
+) -> Result<Response, Response> {
+    let deployment = writable_identity_deployment(state, request.headers(), "Deployment not found.", operation).await?;
+    let cookie_name = app_cookie_name(state, &deployment.id, request.headers());
+    let (answer, _) = read_body(state, request, &deployment.id, |_| "account-link".into()).await?;
+    apply(state, &deployment, &answer).await
+        .map(|session| app_session_response(&cookie_name, session)).map_err(auth_error)
 }
 
 async fn app_recover(State(state): State<AppState>, request: Request) -> Response {
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
+    let deployment = match writable_identity_deployment(
+        &state, request.headers(), "Deployment not found.", "change app identity or challenges",
+    ).await {
+        Ok(deployment) => deployment,
+        Err(response) => return response,
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let (input, client): (RecoveryRequest, _) =
-        match read_body(&state, request, &deployment.id, |input: &RecoveryRequest| input.email.clone()).await {
-            Ok(input) => input,
-            Err(response) => return response,
-        };
-    match recover_app(&state, &deployment, &input.email, client).await {
-        Ok(()) => link_sent(),
-        Err(error_value) => auth_error(error_value),
-    }
+    let (input, client) = match read_body(&state, request, &deployment.id, |input: &RecoveryRequest| input.email.clone()).await {
+        Ok(input) => input,
+        Err(response) => return response,
+    };
+    recover_app(&state, &deployment, &input.email, client).await.map(|()| link_sent()).map_err(auth_error).into_response()
 }
 
-pub fn html_page(body: impl Into<Body>) -> Response {
-    let mut response = (
+pub(super) fn account_link_page(body: impl Into<Body>) -> Response {
+    (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
-        Into::<Body>::into(body),
+        body.into(),
     )
-        .into_response();
+        .into_response()
+}
+
+pub fn html_page(body: impl Into<Body>) -> Response {
+    let mut response = account_link_page(body);
     response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }

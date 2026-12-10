@@ -1,5 +1,6 @@
+import { isRecord } from "../lib/records";
 import type { Database } from "sql.js";
-import { sqlTokens } from "../lib/sql-tokens";
+import { matchesSearchPredicate } from "../lib/sql-checks";
 import { refusal } from "./refusal";
 
 export type SearchDeclaration = { table: string; columns: string[]; input: string };
@@ -17,11 +18,11 @@ export function readSearch(name: string, value: unknown, statement: string, bind
 }[]): SearchDeclaration | undefined {
   if (value === undefined || value === null) return;
   const invalid = () => refusal("search.declaration", `Action ${name} search must name an app table, one to eight distinct text columns, and one non-null string input binding.`);
-  if (typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3
-    || !("table" in value) || !identifier(value.table) || value.table.startsWith("sqlite_")
-    || !("columns" in value) || !Array.isArray(value.columns) || value.columns.length < 1 || value.columns.length > 8
+  if (!isRecord(value) || Object.keys(value).length !== 3
+    || !identifier(value.table) || value.table.startsWith("sqlite_")
+    || !Array.isArray(value.columns) || value.columns.length < 1 || value.columns.length > 8
     || !value.columns.every(identifier) || new Set(value.columns).size !== value.columns.length
-    || !("input" in value) || typeof value.input !== "string") {
+    || typeof value.input !== "string") {
     throw invalid();
   }
   const { table, columns, input } = value;
@@ -29,31 +30,10 @@ export function readSearch(name: string, value: unknown, statement: string, bind
   const binding = inputs[0];
   if (inputs.length !== 1 || binding.binding.type !== "string" || binding.binding.nullable) throw invalid();
   const position = binding.index + 1;
-  if (!matchesPredicate(statement, position)) {
+  if (!matchesSearchPredicate(statement, position)) {
     throw refusal("search.predicate", `Action ${name} must use numbered bindings and use search input ?${position} once in id IN (SELECT value FROM json_each(?${position})).`);
   }
   return { table, columns, input };
-}
-
-function matchesPredicate(statement: string, position: number): boolean {
-  const tokens = sqlTokens(statement);
-  const expected = ["id", "in", "(", "select", "value", "from", "json_each", "(", "?", String(position), ")", ")"];
-  let matches = 0;
-  for (const [index, token] of tokens.entries()) {
-    if (token.kind !== "symbol") continue;
-    if ([":", "@", "$"].includes(token.text) && tokens[index + 1]?.kind === "word") return false;
-    if (token.text !== "?") continue;
-    const number = tokens[index + 1];
-    if (number?.kind !== "symbol" || token.end !== number.start || !/^[1-9][0-9]*$/.test(number.text)) return false;
-    if (Number(number.text) !== position) continue;
-    const offset = index - 8;
-    if (offset < 0 || !expected.every((part, at) => {
-      const actual = tokens[offset + at];
-      return actual?.kind !== "string" && actual?.text.toLowerCase() === part;
-    })) return false;
-    matches += 1;
-  }
-  return matches === 1;
 }
 
 export function checkSearchSchema(db: Database, name: string, search: SearchDeclaration) {

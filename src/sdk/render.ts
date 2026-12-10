@@ -4,9 +4,7 @@ import { internalKernelModules, sdkContract, type SdkCall, type SdkContract, typ
 export const renderedPaths = {
   prompt: "src/agent/sdk-section.generated.ts",
   guide: "kernel-rs/konae/src/sdk-guide.json",
-  docs: "docs/sdk.md",
-  modules: "kernel-rs/kernel/src/modules.json",
-} as const;
+  docs: "docs/sdk.md", modules: "kernel-rs/kernel/src/modules.json" } as const;
 
 type SdkArtifactPath = (typeof renderedPaths)[keyof typeof renderedPaths];
 
@@ -128,12 +126,7 @@ export function renderPlatformGuide(contract: SdkContract = sdkContract): string
         signedOut: call.signedOut,
         tools: call.tools,
         args: call.args,
-        returns: call.returns,
-        errors: call.errors.map(guideError),
-        limits: call.limits,
-      })),
-    })),
-  };
+        returns: call.returns, errors: call.errors.map(guideError), limits: call.limits })) })) };
   return `${JSON.stringify(guide, null, 2)}\n`;
 }
 
@@ -172,11 +165,7 @@ export function renderDocs(contract: SdkContract = sdkContract): string {
     absentSentence(contract.absent),
     "",
     "Error messages below are the exact text a published app receives as `error.message`. The Editor preview column says where the preview in the editor answers differently.",
-    "",
-    "## Refusals on every call",
-    "",
-    ...errorTable(contract.errors),
-  ];
+    "", "## Refusals on every call", "",...errorTable(contract.errors)];
   for (const module of contract.modules) {
     lines.push("", `### ${docsModuleHeading(module)}`, "", module.summary);
     lines.push("", `Owner control: ${module.switch ? "the owner can change this module with module_set" : "on and not switchable yet"}. Permission: \`${module.permission}\`. Build agent: ${module.agentRule === "after-owner-confirms" ? "waits for owner confirmation" : "cannot change it"}.`);
@@ -214,10 +203,7 @@ function renderModuleManifest(contract: SdkContract): string {
     options: module.options,
     permission: module.permission,
     agentRule: module.agentRule,
-    requires: module.requires,
-    uses: module.uses,
-    ...(module.data ? { data: module.data } : {}),
-  }]));
+    requires: module.requires, uses: module.uses,...(module.data ? { data: module.data } : {}) }]));
   return `${JSON.stringify({ modules: { ...modules, ...internalKernelModules } }, null, 2)}\n`;
 }
 
@@ -225,9 +211,7 @@ export function renderAll(contract: SdkContract = sdkContract): Record<SdkArtifa
   return {
     [renderedPaths.prompt]: renderPromptModule(contract),
     [renderedPaths.guide]: renderPlatformGuide(contract),
-    [renderedPaths.docs]: renderDocs(contract),
-    [renderedPaths.modules]: renderModuleManifest(contract),
-  };
+    [renderedPaths.docs]: renderDocs(contract), [renderedPaths.modules]: renderModuleManifest(contract) };
 }
 
 export const functionAwaitSection = /<!-- BEGIN function await contract -->.*?<!-- END function await contract -->/s;
@@ -236,8 +220,7 @@ export function renderFunctionAwaitSection(): string {
   const { actions, operations } = functionContract;
   const entries = [
     ["actions.call", actions.await] as const,
-    ...Object.entries(operations).map(([name, operation]) => [name, operation.await] as const),
-  ];
+...Object.entries(operations).map(([name, operation]) => [name, operation.await] as const)];
   return [
     "<!-- BEGIN function await contract -->",
     "",
@@ -251,10 +234,5 @@ export function renderFunctionAwaitSection(): string {
       guarantee.resolves,
       "",
       guarantee.effect,
-      "",
-      guarantee.retry,
-      "",
-    ]),
-    "<!-- END function await contract -->",
-  ].join("\n");
+      "", guarantee.retry, ""]), "<!-- END function await contract -->"].join("\n");
 }

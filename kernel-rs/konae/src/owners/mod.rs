@@ -109,9 +109,7 @@ async fn creator_recover(State(state): State<Konae>, request: Request) -> Respon
         let email = input.email.clone();
         let delivery = creator_delivery(&email, client, &admission::account_link_page(&origin, None));
         issue_and_send(mail, delivery, move |outbox| auth.request_recovery_with(&email, outbox)).await?;
-        Ok::<(), AuthError>(())
-    }
-    .await;
+        Ok::<(), AuthError>(()) }.await;
     match result {
         Ok(()) => link_sent(),
         Err(error_value) => auth_error(error_value),
@@ -131,10 +129,7 @@ pub fn operator_command() -> Result<bool> {
         Some("owner-account-resume") => false,
         _ => return Ok(false),
     };
-    anyhow::ensure!(
-        args.len() == 2,
-        "Usage: konae owner-account-suspend <email> | owner-account-resume <email>"
-    );
+    anyhow::ensure!(args.len() == 2, "Usage: konae owner-account-suspend <email> | owner-account-resume <email>");
     let root = PathBuf::from(env("KONAE_DATA_DIR", "/data"));
     let _operation = suspension_lock(&root)?;
     finish_pending_suspensions(&root)?;
@@ -157,8 +152,7 @@ fn run_operator_command(root: &Path, suspend: bool, email: &str) -> Result<Strin
         let entry = super::recovery::Entry::new("creator", None, id, "suspended");
         tx.execute_batch("CREATE TABLE IF NOT EXISTS pending_owner_suspensions(owner TEXT PRIMARY KEY, entry_id TEXT NOT NULL, at INTEGER NOT NULL)")?;
         tx.execute("INSERT INTO pending_owner_suspensions VALUES (?1,?2,?3)", rusqlite::params![id, entry.id, entry.at])?;
-        Ok(())
-    })?;
+        Ok(()) })?;
     finish_pending_suspensions(root)?;
     Ok(format!(
         "Suspended owner {id}. Projects and app accounts remain available to the installation operator."
@@ -176,14 +170,13 @@ fn pending_suspensions(root: &Path) -> Result<Vec<super::recovery::Entry>> {
     let path = root.join("konae.sqlite");
     if !path.try_exists()? { return Ok(vec![]); }
     let db = kernel::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='pending_owner_suspensions')", [], |r| r.get::<_, bool>(0))? {
         return Ok(vec![]);
     }
-    Ok(db.prepare("SELECT owner, entry_id, at FROM pending_owner_suspensions")?.query_map([], |r| {
+    Ok(kernel::query_rows(&db, "SELECT owner, entry_id, at FROM pending_owner_suspensions", [], |r| {
         Ok(super::recovery::Entry { subject: r.get(0)?, id: r.get(1)?, at: r.get(2)?,
             kind: "creator".into(), state: "suspended".into(), deployment_id: None })
-    })?.collect::<rusqlite::Result<_>>()?)
+    })?)
 }
 
 pub(super) fn check_suspensions(root: &Path) -> Result<()> {
@@ -208,16 +201,11 @@ fn finish_suspension(root: &Path, entry: super::recovery::Entry) -> Result<()> {
     let mcp_path = root.join("konae.sqlite");
     if mcp_path.try_exists()? {
         let mut mcp = kernel::installation::database::open_with_flags(mcp_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        mcp.busy_timeout(std::time::Duration::from_secs(5))?;
         let transaction = mcp.transaction()?;
         if crate::table_exists(&transaction, "credentials")? {
             transaction.execute("DELETE FROM credentials WHERE owner = ?1", [&id])?;
         }
-        let has_codes: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oauth_codes')",
-            [],
-            |row| row.get(0),
-        )?;
+        let has_codes: bool = kernel::exact_table_exists(&transaction, "oauth_codes")?;
         if has_codes {
             transaction.execute("DELETE FROM oauth_codes WHERE json_extract(body, '$.owner') = ?1", [&id])?;
         }
@@ -228,7 +216,6 @@ fn finish_suspension(root: &Path, entry: super::recovery::Entry) -> Result<()> {
         .execute("DELETE FROM pending_owner_suspensions WHERE owner=?1", [&id])?;
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -243,8 +230,7 @@ mod tests {
         let creator = creator_verify(
             State(Konae::for_test(fixture.state.clone())),
             request("POST", "localhost", "/_konae/owner/verify", json!({"token": token, "password": PASSWORD})),
-        )
-        .await;
+).await;
         assert_eq!(creator.status(), StatusCode::GONE);
         assert_eq!(fixture.app_state_of(APP_HOST, "person@example.test").await, "pending");
     }
@@ -316,8 +302,7 @@ mod tests {
         assert!(mcp::authenticate_owner(&Konae::for_test(fixture.state.clone()), &owner_headers(Some(&cookie), None)).unwrap().is_none());
         assert!(mcp::authenticate_owner(&Konae::for_test(fixture.state.clone()), &owner_headers(None, Some(bearer))).unwrap().is_none());
         let credentials: i64 = crate::database::store(&Konae::for_test(fixture.state.clone())).unwrap()
-            .query_row("SELECT COUNT(*) FROM credentials WHERE owner = ?1", [&session.id], |row| row.get(0))
-            .unwrap();
+.query_row("SELECT COUNT(*) FROM credentials WHERE owner = ?1", [&session.id], |row| row.get(0)).unwrap();
         assert_eq!(credentials, 0);
         assert_eq!(owner(&fixture, "/_konae/owner/login", login.clone()).await.status(), StatusCode::FORBIDDEN);
         let sent = fixture.sent();

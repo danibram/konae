@@ -1,5 +1,4 @@
-import { limitIndex, unboundedQueryReason } from "./query-bound.ts";
-import { sqlTokens } from "./sql-tokens.ts";
+import { limitIndex, sqlTokens, unboundedQueryReason } from "./sql-demo.generated.mjs";
 import { words } from "./i18n.js";
 
 const { protocol, hostname, port, pathname } = location;

@@ -26,10 +26,8 @@ pub(super) fn resolve_existing_ancestors(path: &Path) -> Result<std::path::PathB
             continue;
         }
         resolved.push(component);
-        match resolved.symlink_metadata() {
-            Ok(_) => resolved = resolved.canonicalize()?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if crate::optional_file(resolved.symlink_metadata())?.is_some() {
+            resolved = resolved.canonicalize()?;
         }
     }
     Ok(resolved)
@@ -41,34 +39,25 @@ pub(super) fn targets(data: &Path, s3: bool, keyed: bool) -> Result<Vec<Target>>
     let remote = crate::file_store::env_var("KONAE_COPY_V3_S3");
     if let Some(directory) = directory {
         let path = std::path::absolute(directory)?;
-        let id = identity(&path)
-            .context("KONAE_COPY_V3_DIR must end in copies-v3/<32 lowercase hex digits>.")?;
-        ensure!(
-            Some(id) != remote.as_deref(),
-            "Give each v3 repository its own ID."
-        );
+        let id = identity(&path).context("KONAE_COPY_V3_DIR must end in copies-v3/<32 lowercase hex digits>.")?;
+        ensure!(Some(id) != remote.as_deref(), "Give each v3 repository its own ID.");
         let data = resolve_existing_ancestors(data)?;
         let actual = resolve_existing_ancestors(&path)?;
         for component in actual.components() {
             if let Some(name) = component.as_os_str().to_str() {
                 ensure!(
                     !name.starts_with(".partial-") && super::parse_copy_id(name).is_none(),
-                    "A legacy cleaner can remove the ancestor {name} of this v3 directory."
-                );
+                    "A legacy cleaner can remove the ancestor {name} of this v3 directory.");
             }
         }
-        ensure!(
-            identity(&actual) == Some(id),
-            "The resolved v3 directory must retain its repository ID."
-        );
+        ensure!(identity(&actual) == Some(id), "The resolved v3 directory must retain its repository ID.");
         ensure!(
             !actual.starts_with(&data)
                 && !data.starts_with(&actual)
                 && !path
                     .components()
                     .any(|part| part == std::path::Component::ParentDir),
-            "Choose a v3 repository outside the data directory."
-        );
+            "Choose a v3 repository outside the data directory.");
         targets.push(Target::BlocksDirectory(actual));
     }
     if let Some(id) = remote {
@@ -77,10 +66,7 @@ pub(super) fn targets(data: &Path, s3: bool, keyed: bool) -> Result<Vec<Target>>
             prefix: format!("copies-v3/{id}/"),
         });
     }
-    ensure!(
-        targets.is_empty() || keyed,
-        "Set KONAE_COPY_SECRET for v3 copies."
-    );
+    ensure!(targets.is_empty() || keyed, "Set KONAE_COPY_SECRET for v3 copies.");
     Ok(targets)
 }
 
@@ -101,10 +87,7 @@ pub(crate) fn source(
 }
 
 fn repository<'a>(state: &AppState, source: &'a Source) -> Result<Repository<'a>> {
-    let key = state
-        .copies
-        .key()
-        .context("Set KONAE_COPY_SECRET for v3 copies.")?;
+    let key = state.copies.key().context("Set KONAE_COPY_SECRET for v3 copies.")?;
     let (active, previous) = key.block_keys();
     Ok(Repository::new(
         source,
@@ -135,8 +118,7 @@ pub(super) async fn publish(
         state.installation.as_ref(),
         DEFAULT_PAGES,
         &cut.legacy_blobs,
-    )
-    .await?;
+).await?;
     Ok(())
 }
 
@@ -148,9 +130,7 @@ pub(super) async fn restore(
     installation: &Installation,
     staging: &Path,
 ) -> Result<Manifest> {
-    let (active, previous) = key
-        .context("Set KONAE_COPY_SECRET to open a v3 point.")?
-        .block_keys();
+    let (active, previous) = key.context("Set KONAE_COPY_SECRET to open a v3 point.")?.block_keys();
     let repo = Repository::new(source, identity, active)?.with_previous(previous);
     let point = repo.open_selected(selected, installation).await?;
     let result = repo.restore(&point, staging).await;

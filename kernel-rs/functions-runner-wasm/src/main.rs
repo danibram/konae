@@ -1,26 +1,11 @@
 mod bridge;
-#[cfg(feature = "starling-runner")]
 mod crypto;
 mod engine_config;
-#[cfg(any(
-    all(feature = "quickjs-runner", feature = "starling-runner"),
-    not(any(feature = "quickjs-runner", feature = "starling-runner"))
-))]
-compile_error!("select exactly one runner feature");
-#[cfg(feature = "quickjs-runner")]
-mod runtime;
-#[cfg(feature = "starling-runner")]
 mod starling;
 
 use anyhow::{Result, bail};
 use bridge::{Bridge, Request};
-use konae_functions_executor::{
-    self as executor, WorkerError,
-    protocol::{self, ChildMessage, ParentMessage},
-};
-#[cfg(feature = "quickjs-runner")]
-use runtime::{Compiler, Invocation};
-#[cfg(feature = "starling-runner")]
+use konae_functions_executor::protocol::{self, ChildMessage, ParentMessage};
 use starling::{Compiler, Invocation, PreparedComponents};
 use std::{
     io,
@@ -33,42 +18,26 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--function-worker") => worker(),
-        #[cfg(feature = "starling-runner")]
         Some("--functions-ipc-abi") => {
             println!("{}", protocol::ABI);
             Ok(())
         }
-        #[cfg(feature = "starling-runner")]
         Some("--native-target") => native_target(),
-        #[cfg(feature = "starling-runner")]
         Some("--compile-component") => compile_component(std::path::Path::new(
             &args
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("expected output path"))?,
         )),
-        #[cfg(feature = "quickjs-runner")]
-        Some("--engine-size") => {
-            println!("{}", runtime::EMBEDDED_QUICKJS_ENGINE.len());
-            Ok(())
-        }
         _ => bail!("expected --function-worker"),
     }
 }
 
-#[cfg(feature = "starling-runner")]
 fn native_target() -> Result<()> {
     let engine = wasmtime::Engine::new(&engine_config::starling())?;
-    println!(
-        "{}",
-        serde_json::json!({
-            "wasmtime": "38.0.4",
-            "targetFingerprint": native_fingerprint(&engine),
-        })
-    );
+    println!("{}", serde_json::json!({ "wasmtime": "38.0.4", "targetFingerprint": native_fingerprint(&engine), }));
     Ok(())
 }
 
-#[cfg(feature = "starling-runner")]
 fn native_fingerprint(engine: &wasmtime::Engine) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -76,41 +45,28 @@ fn native_fingerprint(engine: &wasmtime::Engine) -> String {
     format!("{:016x}", hash.finish())
 }
 
-#[cfg(all(test, feature = "starling-runner"))]
+#[cfg(test)]
 #[test]
 fn native_fingerprint_tracks_engine_configuration() {
     let mut config = engine_config::starling();
     let first = wasmtime::Engine::new(&config).unwrap();
-    assert_eq!(
-        native_fingerprint(&first),
-        native_fingerprint(&wasmtime::Engine::new(&config).unwrap())
-    );
+    assert_eq!(native_fingerprint(&first), native_fingerprint(&wasmtime::Engine::new(&config).unwrap()));
     config.epoch_interruption(false);
     let second = wasmtime::Engine::new(&config).unwrap();
     assert_ne!(native_fingerprint(&first), native_fingerprint(&second));
 }
 
-#[cfg(feature = "starling-runner")]
 fn compile_component(output: &std::path::Path) -> Result<()> {
     use std::io::Read;
     anyhow::ensure!(output.is_absolute(), "output path must be absolute");
     let mut bytes = Vec::new();
-    std::io::stdin()
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        bytes.len() <= 64 * 1024 * 1024,
-        "portable component exceeds 64 MiB"
-    );
+    std::io::stdin().take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= 64 * 1024 * 1024, "portable component exceeds 64 MiB");
     let engine = wasmtime::Engine::new(&engine_config::starling())?;
     let component = wasmtime::component::Component::new(&engine, &bytes)?;
     let native = component.serialize()?;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(output)?;
+    let mut file = std::fs::OpenOptions::new().mode(0o600).write(true).create_new(true).open(output)?;
     use std::io::Write;
     file.write_all(&native)?;
     file.sync_all()?;
@@ -132,7 +88,6 @@ fn worker() -> Result<()> {
         bail!("the Wasm runner requires the Wasm launch policy");
     }
     let mut input = io::stdin();
-    #[cfg(feature = "starling-runner")]
     let (abi, generation, limits, components) = match protocol::read_parent(&mut input)? {
         ParentMessage::InitPrepared {
             abi,
@@ -142,33 +97,11 @@ fn worker() -> Result<()> {
         } => (abi, generation, limits, components),
         _ => bail!("init_prepared_required"),
     };
-    #[cfg(feature = "quickjs-runner")]
-    let (abi, generation, limits, bundles) = match protocol::read_parent(&mut input)? {
-        ParentMessage::Init {
-            abi,
-            generation,
-            limits,
-            bundles,
-        } => (abi, generation, limits, bundles),
-        _ => bail!("init_required"),
-    };
-    let validation = if abi != protocol::ABI {
-        Some("worker_protocol_mismatch")
-    } else if !limits.validate() || {
-        #[cfg(feature = "starling-runner")]
+    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || {
         {
-            !PreparedComponents::accepts(&components)
+            PreparedComponents::accepts(&components)
         }
-        #[cfg(feature = "quickjs-runner")]
-        {
-            !valid_bundles(&bundles)
-        }
-    } {
-        Some("invalid_init")
-    } else {
-        None
-    };
-    if let Some(code) = validation {
+    }) {
         send(&ChildMessage::Failure {
             capability: None,
             code: code.into(),
@@ -189,54 +122,29 @@ fn worker() -> Result<()> {
         let cancel_active = |capability: &protocol::Capability| {
             let active = waiting.lock().unwrap();
             if let Some(request) = active
-                .as_ref()
-                .filter(|request| request.capability == *capability)
-            {
-                request.cancel();
+.as_ref().filter(|request| request.capability == *capability) { request.cancel();
                 interrupt.increment_epoch();
             }
         };
-        while let Ok(message) = protocol::read_parent(&mut input) {
-            match message {
-                ParentMessage::OperationResult {
-                    ref result,
-                    ref capability,
-                    ..
-                } if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded") =>
-                {
-                    cancel_active(capability);
-                    if replies_tx.try_send(message).is_err() {
-                        break;
-                    }
+        protocol::dispatch_worker_messages(
+            &mut input,
+            &replies_tx,
+            |message| {
+                let (ParentMessage::Invoke { ref capability, .. }
+                | ParentMessage::Spin { ref capability }) = message else { return false;
+                };
+                if capability.generation != invoke_generation {
+                    return false;
                 }
-                ParentMessage::OperationResult { .. }
-                | ParentMessage::BodyChunk { .. }
-                | ParentMessage::ResourceChunk { .. } => {
-                    if replies_tx.try_send(message).is_err() {
-                        break;
-                    }
-                }
-                ParentMessage::Cancel { capability } => cancel_active(&capability),
-                ParentMessage::Invoke { ref capability, .. }
-                | ParentMessage::Spin { ref capability } => {
-                    if capability.generation != invoke_generation {
-                        break;
-                    }
-                    let request = Arc::new(Request::new(capability.clone()));
-                    *waiting.lock().unwrap() = Some(request.clone());
-                    let command = match message {
-                        ParentMessage::Invoke {
-                            function, input, ..
-                        } => Command::Invoke(request, function, input),
-                        _ => Command::Spin(request),
-                    };
-                    if command_tx.try_send(command).is_err() {
-                        break;
-                    }
-                }
-                ParentMessage::Init { .. } | ParentMessage::InitPrepared { .. } => break,
-            }
-        }
+                let request = Arc::new(Request::new(capability.clone()));
+                *waiting.lock().unwrap() = Some(request.clone());
+                let command = match message {
+                    ParentMessage::Invoke {
+                        function, input, ..
+                    } => Command::Invoke(request, function, input),
+                    _ => Command::Spin(request),
+                };
+                command_tx.try_send(command).is_ok() }, |capability, _| cancel_active(capability));
         if let Some(request) = waiting.lock().unwrap().as_ref() {
             request.cancel();
             interrupt.increment_epoch();
@@ -250,28 +158,8 @@ fn worker() -> Result<()> {
             engine.increment_epoch();
         }
     });
-    #[cfg(feature = "starling-runner")]
     let mut prepared = PreparedComponents::open(components, &limits)?;
-    #[cfg(feature = "quickjs-runner")]
-    let prepared = {
-        let mut prepared = std::collections::BTreeMap::new();
-        for (name, source) in &bundles {
-            let compile_bridge = Bridge::new(
-                store_limits(limits.heap_bytes),
-                None,
-                replies.clone(),
-                0,
-                limits.response_bytes,
-            );
-            let component = Invocation::pack(&compiler, compile_bridge, &limits, source)?;
-            prepared.insert(name.clone(), component);
-        }
-        prepared
-    };
-    #[cfg(feature = "starling-runner")]
     let engine_kind = protocol::EngineKind::Starlingmonkey;
-    #[cfg(feature = "quickjs-runner")]
-    let engine_kind = protocol::EngineKind::Quickjs;
     send(&ChildMessage::Ready {
         abi,
         generation,
@@ -294,75 +182,24 @@ fn worker() -> Result<()> {
         let result = (|| {
             bridge.check()?;
             let function = input.as_ref().map(|(name, _)| name.as_str());
-            #[cfg(feature = "starling-runner")]
             let component = prepared.load(&compiler, function)?;
-            #[cfg(feature = "quickjs-runner")]
-            let component = match function {
-                Some(name) => prepared
-                    .get(name)
-                    .ok_or_else(|| WorkerError::new("invalid_function_name"))?,
-                None => prepared
-                    .values()
-                    .next()
-                    .ok_or_else(|| WorkerError::new("invalid_init"))?,
-            };
             let guest = instance.insert(Invocation::new(&compiler, bridge, &limits, component)?);
             if let Some((_, input)) = input {
-                guest.invoke(input, limits.response_bytes)
-            } else {
-                guest.spin()?;
-                bail!("unexpected_spin_result")
-            }
-        })();
+                guest.invoke(input, limits.response_bytes) } else { guest.spin()?;
+                bail!("unexpected_spin_result") } })();
         let capability = request.capability.clone();
-        let response = match result {
-            Ok(output) => ChildMessage::Reply { capability, output },
-            Err(error) => {
-                let code = worker_error_code(&error);
-                ChildMessage::Failure {
-                    capability: Some(capability),
-                    code: code.into(),
-                    detail: executor::error_detail(&error).map(str::to_owned),
-                }
-            }
-        };
+        let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
         send(&response)?;
         drop(instance);
     }
     Ok(())
 }
 
-#[cfg(feature = "quickjs-runner")]
-fn valid_bundles(bundles: &std::collections::BTreeMap<String, String>) -> bool {
-    let total = bundles.values().map(String::len).sum::<usize>();
-    !bundles.is_empty()
-        && total <= protocol::MAX_SOURCE_BYTES
-        && bundles.iter().all(|(name, source)| {
-            !name.is_empty()
-                && name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                && !source.is_empty()
-                && source.len() <= 1024 * 1024
-        })
-}
-
 fn send(message: &ChildMessage) -> io::Result<()> {
     protocol::write(&mut io::stdout(), message)
 }
 
-fn worker_error_code(error: &anyhow::Error) -> &str {
-    error
-        .downcast_ref::<WorkerError>()
-        .map(WorkerError::code)
-        .unwrap_or("worker_execution_failed")
-}
 
-#[cfg(feature = "quickjs-runner")]
-use runtime::store_limits;
-
-#[cfg(feature = "starling-runner")]
 fn store_limits(heap: usize) -> wasmtime::StoreLimits {
     wasmtime::StoreLimitsBuilder::new()
         .memory_size(heap)

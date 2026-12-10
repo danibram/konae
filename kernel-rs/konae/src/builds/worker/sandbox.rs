@@ -6,7 +6,7 @@ use std::{
         fd::AsRawFd,
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -65,10 +65,7 @@ fn mount(target: &Path, kind: Option<&str>, flags: libc::c_ulong, options: &str)
             filesystem,
             flags,
             options.as_ptr().cast(),
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error()).context(format!("Mount {}", target.display()));
+) } != 0 { return Err(io::Error::last_os_error()).context(format!("Mount {}", target.display()));
     }
     Ok(())
 }
@@ -82,10 +79,7 @@ fn make_private(path: &Path) -> Result<()> {
             std::ptr::null(),
             libc::MS_BIND,
             std::ptr::null(),
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error()).context("Bind the worker scratch directory");
+) } != 0 { return Err(io::Error::last_os_error()).context("Bind the worker scratch directory");
     }
     mount(path, None, libc::MS_PRIVATE, "")
 }
@@ -102,18 +96,13 @@ fn unmount(path: &Path) -> Result<()> {
 }
 
 fn private_dir(path: &Path) -> Result<()> {
-    fs::DirBuilder::new().mode(0o700).create(path)?;
+    kernel::private_dir_builder().create(path)?;
     Ok(())
 }
 
 pub(super) fn lock(root: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(root.join("builds/worker.lock"))?;
+    let file = kernel::private_file_options()
+.create(true).write(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(root.join("builds/worker.lock"))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error()).context("The build store already has a worker");
     }
@@ -133,8 +122,7 @@ fn owned_directory(path: &Path) -> Result<()> {
             && metadata.mode() & 0o777 == 0o700
             && metadata.uid() == unsafe { libc::geteuid() },
         "{} must be a private directory owned by the worker.",
-        path.display()
-    );
+        path.display());
     Ok(())
 }
 
@@ -143,47 +131,31 @@ fn delegated_cgroup() -> Result<PathBuf> {
     let relative = member
         .lines()
         .find_map(|line| line.strip_prefix("0::/"))
-        .filter(|value| !value.is_empty())
-        .context("The worker requires a dedicated cgroup v2 subtree.")?;
+.filter(|value| !value.is_empty()).context("The worker requires a dedicated cgroup v2 subtree.")?;
     let mut group = Path::new(CGROUP_ROOT).join(relative);
     if group.file_name() == Some(OsStr::new("konae-supervisor")) {
         group.pop();
     } else {
         let supervisor = group.join("konae-supervisor");
         fs::create_dir_all(&supervisor)?;
-        fs::write(
-            supervisor.join("cgroup.procs"),
-            std::process::id().to_string(),
-        )?;
+        fs::write(supervisor.join("cgroup.procs"), std::process::id().to_string())?;
     }
-    ensure!(
-        group != Path::new(CGROUP_ROOT),
-        "The cgroup root cannot be delegated to the worker."
-    );
+    ensure!(group != Path::new(CGROUP_ROOT), "The cgroup root cannot be delegated to the worker.");
     ensure!(
         fs::read_to_string(group.join("cgroup.procs"))?
-            .trim()
-            .is_empty(),
-        "The worker cgroup contains other processes."
-    );
+.trim().is_empty(), "The worker cgroup contains other processes.");
     fs::write(group.join("cgroup.subtree_control"), "+cpu +memory +pids")?;
     Ok(group)
 }
 
 impl Sandbox {
     pub(super) fn open(lock: File) -> Result<Self> {
-        ensure!(
-            unsafe { libc::geteuid() } != 0,
-            "Run the worker as the Konae service user."
-        );
+        ensure!(unsafe { libc::geteuid() } != 0, "Run the worker as the Konae service user.");
         let scratch = configured_path("KONAE_BUILD_WORK_DIR")?;
         owned_directory(&scratch)?;
         let cli = configured_path("KONAE_BUILD_CLI")?;
         let toolchain = configured_path("KONAE_BUILD_TOOLCHAIN_DIR")?;
-        ensure!(
-            cli.is_file() && toolchain.is_dir(),
-            "The CLI or toolchain path is invalid."
-        );
+        ensure!(cli.is_file() && toolchain.is_dir(), "The CLI or toolchain path is invalid.");
         make_private(&scratch)?;
         let cgroups = delegated_cgroup()?;
         Ok(Self {
@@ -207,8 +179,7 @@ impl Sandbox {
             let entry = entry?;
             ensure!(
                 entry.file_type()?.is_dir() && job_name(&entry.file_name()),
-                "Unexpected file in the dedicated worker scratch directory."
-            );
+                "Unexpected file in the dedicated worker scratch directory.");
             unmount(&entry.path())?;
             fs::remove_dir(entry.path())?;
         }
@@ -247,10 +218,7 @@ async fn stop_group(cgroup: &Path) -> Result<()> {
         .lines()
         .any(|line| line == "populated 0")
     {
-        ensure!(
-            Instant::now() < deadline,
-            "Build cgroup still holds processes after termination."
-        );
+        ensure!(Instant::now() < deadline, "Build cgroup still holds processes after termination.");
         sleep(Duration::from_millis(25)).await;
     }
     Ok(())
@@ -261,10 +229,7 @@ impl JobSandbox<'_> {
         for (file, value) in LIMITS {
             let path = self.cgroup.join(file);
             fs::write(&path, value)?;
-            ensure!(
-                fs::read_to_string(&path)?.trim() == value,
-                "The cgroup did not apply {file}."
-            );
+            ensure!(fs::read_to_string(&path)?.trim() == value, "The cgroup did not apply {file}.");
         }
         fs::write(self.cgroup.join("cgroup.kill"), "1")?;
         private_dir(&self.mount)?;
@@ -284,8 +249,7 @@ impl JobSandbox<'_> {
             stats.f_type == libc::TMPFS_MAGIC
                 && stats.f_blocks * stats.f_bsize as u64 == WORKSPACE_BYTES
                 && stats.f_files == WORKSPACE_INODES,
-            "The build filesystem did not apply its quotas."
-        );
+            "The build filesystem did not apply its quotas.");
         private_dir(&self.sources)?;
         private_dir(&self.work)?;
         for name in ["tmp", "home", "npm"] {
@@ -334,20 +298,11 @@ impl JobSandbox<'_> {
             .arg("/cli/konae")
             .arg("--ro-bind")
             .arg(&self.sandbox.toolchain)
-            .arg("/toolchain")
-            .arg("--bind")
-            .arg(&self.work)
-            .arg("/work")
-            .arg("--bind")
-            .arg(self.work.join("tmp"))
-            .arg("/tmp");
+.arg("/toolchain").arg("--bind").arg(&self.work).arg("/work").arg("--bind").arg(self.work.join("tmp")).arg("/tmp");
         if self.sources.join("app").is_dir() {
             cmd.arg("--ro-bind")
                 .arg(self.sources.join("app"))
-                .arg("/work/app")
-                .arg("--ro-bind")
-                .arg(self.sources.join("konae.json"))
-                .arg("/work/konae.json");
+.arg("/work/app").arg("--ro-bind").arg(self.sources.join("konae.json")).arg("/work/konae.json");
         }
         cmd.args([
             "--remount-ro",
@@ -378,11 +333,8 @@ impl JobSandbox<'_> {
             "/work/npm.sock",
             "--",
             "/cli/konae",
-        ])
-        .args(args);
-        let procs = OpenOptions::new()
-            .write(true)
-            .open(self.cgroup.join("cgroup.procs"))?;
+        ]).args(args);
+        let procs = OpenOptions::new().write(true).open(self.cgroup.join("cgroup.procs"))?;
         // Join the limited cgroup before bubblewrap or any sandbox code can run.
         unsafe {
             cmd.pre_exec(move || {
@@ -395,10 +347,7 @@ impl JobSandbox<'_> {
                     0,
                     0,
                     0,
-                ) != 0
-                    || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                {
-                    return Err(io::Error::last_os_error());
+) != 0 || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 { return Err(io::Error::last_os_error());
                 }
                 let core = libc::rlimit {
                     rlim_cur: 0,
@@ -407,8 +356,7 @@ impl JobSandbox<'_> {
                 if libc::setrlimit(libc::RLIMIT_CORE, &core) != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                Ok(())
-            });
+                Ok(()) });
         }
         Ok(cmd)
     }

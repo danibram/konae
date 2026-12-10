@@ -8,10 +8,7 @@ function memoryStorage(seed: Record<string, string> = {}): Storage {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => { values.set(key, String(value)); },
     removeItem: (key) => { values.delete(key); },
-    clear: () => { values.clear(); },
-    key: (index) => [...values.keys()][index] ?? null,
-    get length() { return values.size; },
-  } as Storage;
+    clear: () => { values.clear(); }, key: (index) => [...values.keys()][index] ?? null, get length() { return values.size; } } as Storage;
 }
 
 describe("workspace browser state", () => {

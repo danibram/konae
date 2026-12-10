@@ -1,4 +1,5 @@
-import { templateHelpers, templateStyles } from "./shared";
+import { templateCatalog } from "./catalog";
+import { actorId, kernelNow, queryWithActor, templateFiles, templatePage, templateScript, templateSession, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 export const adminCheck = "(SELECT role FROM profiles WHERE user_id = ?1) IN ('admin', 'owner')";
@@ -18,8 +19,6 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 `;
 
-const actor = { source: "actor", field: "id" };
-const now = { source: "kernel", field: "now" };
 const userId = { source: "input", key: "userId", type: "string", maxLength: 64 };
 
 const actions = {
@@ -29,14 +28,9 @@ const actions = {
       kind: "mutation",
       access: "authenticated",
       statement: "INSERT INTO profiles (user_id, display_name, role, joined_at) VALUES (?1, ?2, 'member', ?3) ON CONFLICT (user_id) DO NOTHING",
-      bindings: [actor, { source: "input", key: "displayName", type: "string", maxLength: 40 }, now],
+      bindings: [actorId, { source: "input", key: "displayName", type: "string", maxLength: 40 }, kernelNow],
     },
-    "me.get": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT user_id, display_name, role FROM profiles WHERE user_id = ?1 LIMIT 1",
-      bindings: [actor],
-    },
+    "me.get": queryWithActor("SELECT user_id, display_name, role FROM profiles WHERE user_id = ?1 LIMIT 1"),
     "posts.list": {
       kind: "query",
       access: "authenticated",
@@ -47,51 +41,37 @@ const actions = {
       kind: "mutation",
       access: "authenticated",
       statement: "INSERT INTO posts (author_id, body, created_at) VALUES (?1, ?2, ?3)",
-      bindings: [actor, { source: "input", key: "body", type: "string", maxLength: 2000 }, now],
+      bindings: [actorId, { source: "input", key: "body", type: "string", maxLength: 2000 }, kernelNow],
     },
     "posts.remove": {
       kind: "mutation",
       access: "authenticated",
       guard: "Only its author or an admin can remove a post.",
       statement: `DELETE FROM posts WHERE id = ?2 AND (author_id = ?1 OR ${adminCheck})`,
-      bindings: [actor, { source: "input", key: "id", type: "number" }],
+      bindings: [actorId, { source: "input", key: "id", type: "number" }],
     },
-    "members.list": {
-      kind: "query",
-      access: "authenticated",
-      statement: `SELECT user_id, display_name, role, joined_at FROM profiles WHERE ${adminCheck} ORDER BY display_name LIMIT 100`,
-      bindings: [actor],
-    },
+    "members.list": queryWithActor(`SELECT user_id, display_name, role, joined_at FROM profiles WHERE ${adminCheck} ORDER BY display_name LIMIT 100`),
     "members.promote": {
       kind: "mutation",
       access: "authenticated",
       guard: "Only the owner can make a member an admin.",
       statement: "UPDATE profiles SET role = 'admin' WHERE user_id = ?1 AND role = 'member' AND (SELECT role FROM profiles WHERE user_id = ?2) = 'owner'",
-      bindings: [userId, actor],
+      bindings: [userId, actorId],
     },
     "members.demote": {
       kind: "mutation",
       access: "authenticated",
       guard: "Only the owner can return an admin to member.",
       statement: "UPDATE profiles SET role = 'member' WHERE user_id = ?1 AND role = 'admin' AND (SELECT role FROM profiles WHERE user_id = ?2) = 'owner'",
-      bindings: [userId, actor],
-    },
-  },
-};
+      bindings: [userId, actorId] } } };
 
-const html = `
-<title>The clubhouse</title>
-<main class="ui-page" data-purpose="A members area. Members post, admins moderate, the owner names the admins.">
-  <header class="ui-page-header">
-    <div>
-      <p class="ui-eyebrow">Members</p>
-      <h1 class="ui-title">The clubhouse</h1>
-    </div>
-    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm" hidden>Sign in</button><button id="sign-out" class="ui-button ui-button-sm" hidden>Sign out</button></div>
-  </header>
-
-  <p id="landing" class="ui-lede" hidden>Sign in to read and write posts. The owner decides who is an admin.</p>
-  <p id="status" class="ui-status" role="status" aria-live="polite"></p>
+const html = templatePage({
+  title: "The clubhouse",
+  purpose: "A members area. Members post, admins moderate, the owner names the admins.",
+  eyebrow: "Members",
+  canSignOut: true,
+}, `  <p id="landing" class="ui-lede" hidden>Sign in to read and write posts. The owner decides who is an admin.</p>
+  ${templateStatus}
 
   <section id="member-area" hidden>
     <form id="post-form" class="ui-card ui-form">
@@ -105,11 +85,9 @@ const html = `
   <section id="staff-area" hidden>
     <div class="ui-section-head"><span>Members</span><span>Only the owner changes roles</span></div>
     <div id="members" class="ui-list"></div>
-  </section>
-</main>`;
+  </section>`);
 
-const script = `${templateHelpers}
-let me = null;
+const script = templateScript(`let me = null;
 
 async function loadPosts() {
   const posts = await miniapp.actions.call('posts.list');
@@ -133,10 +111,7 @@ async function loadMembers() {
 }
 
 async function start() {
-  const session = await miniapp.auth.session();
-  const signedIn = session.role !== 'anonymous';
-  $('#identity').textContent = signedIn ? session.name : '';
-  $('#sign-in').hidden = signedIn;
+${templateSession}
   $('#sign-out').hidden = !signedIn;
   $('#landing').hidden = signedIn;
   $('#member-area').hidden = !signedIn;
@@ -147,12 +122,7 @@ async function start() {
   $('#staff-area').hidden = me.role === 'member';
   await loadPosts();
   if (me.role !== 'member') await loadMembers();
-}
-
-$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });
-$('#sign-out').addEventListener('click', async () => { await miniapp.auth.signOut(); await start(); });
-
-$('#post-form').addEventListener('submit', async (event) => {
+}`, `$('#post-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const body = $('#post-body').value.trim();
   if (!body) return;
@@ -174,21 +144,7 @@ document.addEventListener('click', async (event) => {
     if (button.dataset.demote) await miniapp.actions.call('members.demote', { userId: button.dataset.demote });
     await start();
   } catch (error) { showError(error); }
-});
-
-try { await start(); } catch (error) { showError(error); }
-`;
+});`, { signOut: true });
 
 export const membersTemplate: TemplateSource = {
-  id: "members",
-  name: "Members with roles",
-  sentence: "People sign in and post; the owner makes some of them admins who can moderate.",
-  visibility: "private",
-  files: {
-    "index.html": html,
-    "styles.css": templateStyles,
-    "app.js": script,
-    "schema.sql": schema,
-    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
-  },
-};
+...templateCatalog.members, files: templateFiles(html, script, schema, actions) };

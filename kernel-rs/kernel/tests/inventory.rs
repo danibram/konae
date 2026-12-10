@@ -3,13 +3,7 @@ use std::{fs, process::Command};
 #[test]
 fn standalone_inventory_classifies_a_local_mail_key_without_owner_stores() {
     let root = std::env::temp_dir().join(format!("kernel-inventory-{}", uuid::Uuid::new_v4()));
-    let inspect = || {
-        Command::new(env!("CARGO_BIN_EXE_kernel"))
-            .env("KONAE_DATA_DIR", &root)
-            .arg("inventory")
-            .output()
-            .unwrap()
-    };
+    let inspect = || { Command::new(env!("CARGO_BIN_EXE_kernel")).env("KONAE_DATA_DIR", &root).arg("inventory").output().unwrap() };
     assert!(!inspect().status.success());
     assert!(!root.exists());
     fs::create_dir_all(root.join("apps")).unwrap();

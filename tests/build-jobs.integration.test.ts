@@ -14,8 +14,7 @@ let ownerId: string;
 const project: CandidateProject = {
   id: "build_jobs_test", name: "Build jobs", slug: "build-jobs", updatedAt: 1,
   manifest: { version: 1, visibility: "public" }, directories: [],
-  files: { "index.html": "<main>Saved</main>", "image.bin": "AP8=" }, encodings: { "image.bin": "base64" },
-};
+  files: { "index.html": "<main>Saved</main>", "image.bin": "AP8=" }, encodings: { "image.bin": "base64" } };
 const projectId = project.id;
 
 function heartbeat() {
@@ -37,8 +36,7 @@ beforeAll(async () => {
   await buildKernel();
   directory = await mkdtemp(path.join(tmpdir(), "konae-builds-test-"));
   kernel = await startKernel({ data: directory, port: 23800 + Math.floor(Math.random() * 500),
-    ownerEmail: "build-owner@owner.test", setupKey: "build-jobs-local-test",
-    env: { KONAE_MANAGED_BUILDS: "1" } });
+    ownerEmail: "build-owner@owner.test", setupKey: "build-jobs-local-test", env: { KONAE_MANAGED_BUILDS: "1" } });
   await kernel.stop();
   const invitation = Bun.spawnSync([kernelBinary, "owner-code-create"], { env: kernel.env });
   const code = invitation.stdout.toString().match(/shown once: (\S+)/)?.[1];
@@ -67,15 +65,12 @@ test("enabling managed builds preserves an app already using the default review 
   let installation: Kernel | undefined;
   try {
     installation = await startKernel({ data, port: 27000 + Math.floor(Math.random() * 500),
-      ownerEmail: "review-owner@example.invalid", setupKey: "review-host-fixture",
-      env: { KONAE_MANAGED_BUILDS: "0" } });
+      ownerEmail: "review-owner@example.invalid", setupKey: "review-host-fixture", env: { KONAE_MANAGED_BUILDS: "0" } });
     const project = { id: "review_host_fixture", slug: "review", name: "Review", manifest: { visibility: "public" } };
     const files = { "index.html": "<main>Existing app</main>" };
     await installation.owner.call("project_create", { projectId: project.id, slug: project.slug, name: project.name });
     const published = await release(installation.owner, {
-      project: { ...project, files }, visibility: "public",
-      artifact: { version: 1, entrypoint: "index.html", files },
-    }, project.id);
+      project: {...project, files }, visibility: "public", artifact: { version: 1, entrypoint: "index.html", files } }, project.id);
     expect(published.receipt.hostname).toBe("review.localhost");
     const readPage = async (server: Kernel) => {
       const observed = await server.owner.call("project_inspect", { projectId: project.id });
@@ -183,8 +178,7 @@ test("a conversation stages its candidate and reconciles only the admitted build
   const base = `${kernel.url}/_konae/projects/${projectId}/conversations`;
   const headers = { origin: kernel.url, cookie: kernel.ownerCookie, "content-type": "application/json", "x-konae-owner-id": ownerId };
   const create = await fetch(base, { method: "POST", headers, body: JSON.stringify({
-    id: conversationId, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title: "Build fixture",
-  }) });
+    id: conversationId, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title: "Build fixture" }) });
   expect(create.status).toBe(200);
   const claim = await fetch(`${base}/${conversationId}/claim`, { method: "POST", headers,
     body: JSON.stringify({ expectedGeneration: 0, executorId, continueExplicitly: true }) });
@@ -206,12 +200,10 @@ test("a conversation stages its candidate and reconciles only the admitted build
   await expect(call("project_build", { ...args, sourcesTransferId: outside.transferId }, "outside"))
     .rejects.toThrow("this conversation and project");
   await kernel.owner.cancel(outside.transferId);
-  await expect(call("project_build", { ...args, candidateDigest: "0".repeat(64) }, "refused"))
-    .rejects.toThrow("digest");
+  await expect(call("project_build", {...args, candidateDigest: "0".repeat(64) }, "refused")).rejects.toThrow("digest");
   await expect(call("project_build_read", { projectId, requestId }, "check-refusal")).rejects.toThrow("not found");
   const { buildId } = await call<{ buildId: string }>("project_build", {
-    ...args, sourcesTransferId: upload.transferId,
-  }, "admit");
+...args, sourcesTransferId: upload.transferId }, "admit");
   await expect(call("project_build_read", { projectId, requestId: "another-job" }, "wrong-observation", "admit")).rejects.toThrow("read-back");
   expect(await call("project_build_read", { projectId, requestId }, "observation", "admit")).toMatchObject({ buildId, state: "queued" });
   await call("project_build_cancel", { projectId, buildId }, "cancel");

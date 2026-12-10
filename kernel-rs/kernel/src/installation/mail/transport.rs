@@ -1,3 +1,4 @@
+use crate::boxed_async::boxed_async;
 use std::{future::Future, net::IpAddr, path::Path, pin::Pin, sync::Arc, time::Duration};
 
 use anyhow::Result;
@@ -71,8 +72,8 @@ impl Transport for DevelopmentTransport {
         "development"
     }
 
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-        Box::pin(async move {
+    boxed_async! {
+        async fn send<'a>(&'a self, email: &'a OutgoingEmail) -> SendOutcome {
             let written = match &email.account {
                 Some(account) => self.0.deliver(account),
                 None => self.0.append(&NoticeLine {
@@ -88,11 +89,9 @@ impl Transport for DevelopmentTransport {
                 Ok(()) => SendOutcome::Accepted { provider_id: None, delivered: true },
                 Err(error_value) => SendOutcome::Retry(format!("mailbox write failed: {error_value}")),
             }
-        })
-    }
+        }
 
-    fn preflight<'a>(&'a self, _sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async { PreflightResult::Ready })
+        async fn preflight<'a>(&'a self, _sender: &'a str) -> PreflightResult { PreflightResult::Ready }
     }
 }
 
@@ -107,9 +106,7 @@ pub struct ResendTransport {
 impl ResendTransport {
     pub fn new(api_url: &str, api_key: &str, domains_key: Option<String>, webhook_secret: Option<Vec<u8>>) -> Result<Self> {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+.timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build()?;
         Ok(Self {
             client,
             api_url: api_url.trim_end_matches('/').to_owned(),
@@ -131,8 +128,12 @@ impl Transport for ResendTransport {
         "resend"
     }
 
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-        Box::pin(async move {
+    fn webhook_secret(&self) -> Option<&[u8]> {
+        self.webhook_secret.as_deref()
+    }
+
+    boxed_async! {
+        async fn send<'a>(&'a self, email: &'a OutgoingEmail) -> SendOutcome {
             let body = json!({
                 "from": email.from,
                 "to": [email.to],
@@ -169,11 +170,9 @@ impl Transport for ResendTransport {
                 (status, _) if status >= 500 => SendOutcome::Retry(format!("Resend {status} {name}")),
                 _ => SendOutcome::Rejected(format!("Resend {status} {name}")),
             }
-        })
-    }
+        }
 
-    fn preflight<'a>(&'a self, sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async move {
+        async fn preflight<'a>(&'a self, sender: &'a str) -> PreflightResult {
             let Some(domain) = sender_domain(sender) else {
                 return PreflightResult::Refused("KONAE_MAIL_FROM has no domain.".into());
             };
@@ -183,8 +182,7 @@ impl Transport for ResendTransport {
                 Err(error_value) => {
                     return PreflightResult::Refused(format!(
                         "Resend could not be reached to check the sender domain: {}",
-                        error_value.without_url()
-                    ));
+                        error_value.without_url()));
                 }
             };
             let status = response.status().as_u16();
@@ -200,9 +198,7 @@ impl Transport for ResendTransport {
             let listed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let found = listed["data"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&domain)));
+.into_iter().flatten().find(|item| item["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&domain)));
             match found.and_then(|item| item["status"].as_str()) {
                 Some("verified") => PreflightResult::Ready,
                 Some(status) => PreflightResult::Refused(format!(
@@ -210,11 +206,7 @@ impl Transport for ResendTransport {
                 )),
                 None => PreflightResult::Refused(format!("The sender domain {domain} is not a domain of this Resend account.")),
             }
-        })
-    }
-
-    fn webhook_secret(&self) -> Option<&[u8]> {
-        self.webhook_secret.as_deref()
+        }
     }
 }
 
@@ -238,11 +230,8 @@ impl SmtpTransport {
             SmtpTls::None => {
                 anyhow::ensure!(
                     host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
-                    "KONAE_SMTP_TLS=none is only accepted for a loopback host."
-                );
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
-            }
-        };
+                    "KONAE_SMTP_TLS=none is only accepted for a loopback host.");
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host) } };
         builder = builder.port(port).timeout(Some(Duration::from_secs(30)));
         if let Some((user, password)) = credentials {
             builder = builder.credentials(Credentials::new(user, password));
@@ -294,14 +283,14 @@ impl Transport for SmtpTransport {
         })
     }
 
-    fn preflight<'a>(&'a self, _sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async move {
+    boxed_async! {
+        async fn preflight<'a>(&'a self, _sender: &'a str) -> PreflightResult {
             match self.mailer.test_connection().await {
                 Ok(true) => PreflightResult::Ready,
                 Ok(false) => PreflightResult::Refused("The SMTP server did not answer the connection check.".into()),
                 Err(error_value) => PreflightResult::Refused(format!("The SMTP connection check failed: {error_value}")),
             }
-        })
+        }
     }
 }
 
@@ -315,9 +304,7 @@ pub(super) fn transport_from_env(data_root: &Path, force_local: bool) -> Result<
     let required = |name: &str| -> Result<String> {
         std::env::var(name)
             .ok()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("{name} is required for this mail transport."))
-    };
+.filter(|value| !value.is_empty()).ok_or_else(|| anyhow::anyhow!("{name} is required for this mail transport.")) };
     let optional = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     if force_local {
         let transport: Arc<dyn Transport> = Arc::new(DevelopmentTransport(DevelopmentMailbox::new(data_root.join(TEST_MAILBOX_FILE))));
@@ -366,8 +353,7 @@ pub(super) fn transport_from_env(data_root: &Path, force_local: bool) -> Result<
     };
     anyhow::ensure!(
         sender_domain(&from).is_some() && !from.contains(['\r', '\n']),
-        "KONAE_MAIL_FROM must be an address such as 'Konae <no-reply@example.com>'."
-    );
+        "KONAE_MAIL_FROM must be an address such as 'Konae <no-reply@example.com>'.");
     Ok(Some((transport, from)))
 }
 

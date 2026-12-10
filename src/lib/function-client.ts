@@ -42,8 +42,5 @@ export function renderFunctionClientTypes(manifest: FunctionsManifest | undefine
     'declare module "./actions" {',
     "  interface KonaeMiniapp {",
     `    functions: { ${call} };`,
-    "  }",
-    "}",
-    "",
-  ].join("\n");
+    "  }", "}", ""].join("\n");
 }

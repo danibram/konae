@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  createDefaultManifest,
-  editorCapabilities,
-  normalizeManifest,
-} from "./manifest";
+  createDefaultManifest, editorCapabilities, normalizeManifest } from "./manifest";
 
 describe("deployment manifest", () => {
   test("migrates projects created before manifest v1", () => {

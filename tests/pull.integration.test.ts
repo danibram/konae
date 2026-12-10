@@ -28,8 +28,7 @@ async function start(name: string, port: number): Promise<Kernel> {
   const setupKey = `pull-integration-${name}-setup-secret`;
   const process_ = Bun.spawn([prebuiltKonae ?? "kernel-rs/target/debug/konae"], {
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))), KONAE_DATA_DIR: path.join(root, name), KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1" },
-    stdout: "ignore", stderr: "inherit",
-  });
+    stdout: "ignore", stderr: "inherit" });
   for (let attempt = 0; attempt < 100; attempt++) {
     try { if ((await fetch(`${url}/_konae/health`)).ok) break; } catch {}
     if (process_.exitCode !== null) throw Error(`The ${name} Kernel stopped.`);
@@ -409,9 +408,7 @@ describe("a file of app/ that is not text", () => {
       connects: ["https://remote.example.test"],
       runtime: {
         database: { mode: "declared-actions", actions: Object.entries(actions.actions).map(([name, action]: [string, any]) => ({ name, kind: action.kind, access: action.access })) },
-        auth: { mode: "required" }, files: { access: "deployment" },
-      },
-    };
+        auth: { mode: "required" }, files: { access: "deployment" } } };
     const upload = await origin.owner.upload(new TextEncoder().encode(JSON.stringify(source)), settings.project.id);
     try { await origin.owner.call("project_sources_save", { projectId: settings.project.id, transferId: upload.transferId, expectedRevision: saved.revision }); }
     finally { await origin.owner.cancel(upload.transferId); }

@@ -19,7 +19,7 @@ pub enum FunctionOutcome {
 }
 
 impl FunctionOutcome {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Refused => "refused",
@@ -81,40 +81,19 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             total_us INTEGER NOT NULL, queue_us INTEGER NOT NULL,
             initialization_us INTEGER NOT NULL, execution_us INTEGER NOT NULL,
             cold INTEGER NOT NULL, timed_out INTEGER NOT NULL, outcome TEXT NOT NULL,
-            error_code TEXT, error_detail TEXT
-        );
+            error_code TEXT, error_detail TEXT);
         CREATE INDEX IF NOT EXISTS function_latency_by_time ON function_latency(at);",
     )?;
-    let mut columns = db.prepare("PRAGMA table_info(function_latency)")?;
-    let names = columns
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
-    drop(columns);
-    if !names.contains("error_code") {
-        db.execute(
-            "ALTER TABLE function_latency ADD COLUMN error_code TEXT",
-            [],
-        )?;
-    }
-    if !names.contains("error_detail") {
-        db.execute(
-            "ALTER TABLE function_latency ADD COLUMN error_detail TEXT",
-            [],
-        )?;
-    }
-    db.execute(
-        "UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL",
-        [],
-    )?;
+    crate::ensure_table_columns(db, "function_latency", &[("error_code", "TEXT"), ("error_detail", "TEXT")])?;
+    db.execute("UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL", [])?;
     Ok(())
 }
 
 pub(super) fn clear_legacy_details(db: &Connection) -> Result<usize> {
-    if !exists(db)? {
+    if !Samples::Function.exists(db)? {
         return Ok(0);
     }
-    let has_detail: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('function_latency') WHERE name='error_detail')", [], |row| row.get(0))?;
-    if !has_detail {
+    if !crate::table_has_column(db, "function_latency", "error_detail")? {
         return Ok(0);
     }
     Ok(db.execute(
@@ -144,34 +123,7 @@ pub(super) fn write_action(db: &Connection, at: u64, sample: &FunctionActionTimi
 }
 
 pub(super) fn prune_actions(db: &Connection, now: u64) -> Result<()> {
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='function_action_latency')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !exists {
-        return Ok(());
-    }
-    let cutoff = now.saturating_sub(super::USAGE_DAYS as u64 * 86_400_000) as i64;
-    let removed: Option<i64> = db.query_row(
-        "SELECT MAX(at) FROM function_action_latency WHERE at < ?1 OR id IN
-        (SELECT id FROM function_action_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
-        params![cutoff, MAX_SAMPLES],
-        |row| row.get(0),
-    )?;
-    if let Some(at) = removed {
-        db.execute(
-            "INSERT INTO metric_meta(key,value) VALUES('function_action_latency_pruned_through',?1)
-            ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
-            [at],
-        )?;
-    }
-    db.execute(
-        "DELETE FROM function_action_latency WHERE at < ?1 OR id IN
-        (SELECT id FROM function_action_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
-        params![cutoff, MAX_SAMPLES],
-    )?;
-    Ok(())
+    prune_samples(db, now, Samples::Action)
 }
 
 pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<Value> {
@@ -179,25 +131,10 @@ pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) ->
     let Some(db) = snapshot else {
         return Ok(empty);
     };
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='function_action_latency')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !exists {
+    if !Samples::Action.exists(db)? {
         return Ok(empty);
     }
-    let pruned: Option<i64> = db
-        .query_row(
-            "SELECT value FROM metric_meta WHERE key='function_action_latency_pruned_through'",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    let retained_from: Option<i64> =
-        db.query_row("SELECT MIN(at) FROM function_action_latency", [], |row| {
-            row.get(0)
-        })?;
+    let (pruned, retained_from) = Samples::Action.retention_bounds(db)?;
     let mut query = db.prepare("SELECT action,version,origin,duration_us,sqlite_us,rows_read,rows_written,reply_bytes,error_code,at FROM function_action_latency WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3")?;
     let mut rows = query.query(params![from, to, MAX_SAMPLES])?;
     let mut groups: BTreeMap<
@@ -255,45 +192,69 @@ pub(super) fn write(db: &Connection, at: u64, sample: &FunctionTiming) -> Result
         sample.cold,
         sample.timed_out,
         sample.outcome.name(),
-        sample
-            .error_code
-            .as_deref()
-            .map(|value| super::truncate(value, 64)),
-        None::<&str>
-    ])?;
+        sample.error_code.as_deref().map(|value| super::truncate(value, 64)), None::<&str> ])?;
     Ok(())
 }
 
-fn exists(db: &Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='function_latency')",
-        [],
-        |row| row.get(0),
-    )?)
+#[derive(Clone, Copy)]
+enum Samples {
+    Function,
+    Action,
+}
+
+impl Samples {
+    fn retention_bounds(self, db: &Connection) -> Result<(Option<i64>, Option<i64>)> {
+        let table = self.table();
+        let pruned = db.query_row(
+            "SELECT value FROM metric_meta WHERE key=?1",
+            [format!("{table}_pruned_through")],
+            |row| row.get(0),
+        ).ok();
+        let retained_from = db.query_row(&format!("SELECT MIN(at) FROM {table}"), [], |row| row.get(0))?;
+        Ok((pruned, retained_from))
+    }
+
+    fn table(self) -> &'static str {
+        match self {
+            Self::Function => "function_latency",
+            Self::Action => "function_action_latency",
+        }
+    }
+
+    fn exists(self, db: &Connection) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
+            [self.table()],
+            |row| row.get(0),
+        )?)
+    }
 }
 
 pub(super) fn prune(db: &Connection, now: u64) -> Result<()> {
-    if !exists(db)? {
+    prune_samples(db, now, Samples::Function)
+}
+
+fn prune_samples(db: &Connection, now: u64, samples: Samples) -> Result<()> {
+    if !samples.exists(db)? {
         return Ok(());
     }
+    let table = samples.table();
     let cutoff = now.saturating_sub(super::USAGE_DAYS as u64 * 86_400_000) as i64;
+    let eligible = format!("at < ?1 OR id IN (SELECT id FROM {table} ORDER BY id DESC LIMIT -1 OFFSET ?2)");
     let removed: Option<i64> = db.query_row(
-        "SELECT MAX(at) FROM function_latency WHERE at < ?1
-         OR id IN (SELECT id FROM function_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
+        &format!("SELECT MAX(at) FROM {table} WHERE {eligible}"),
         params![cutoff, MAX_SAMPLES],
         |row| row.get(0),
     )?;
     if let Some(at) = removed {
         db.execute(
-            "INSERT INTO metric_meta(key,value) VALUES('function_latency_pruned_through',?1)
+            "INSERT INTO metric_meta(key,value) VALUES(?1,?2)
             ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
-            [at],
+            params![format!("{table}_pruned_through"), at],
         )?;
-        db.execute(
-            "DELETE FROM function_latency WHERE at < ?1
-            OR id IN (SELECT id FROM function_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
-            params![cutoff, MAX_SAMPLES],
-        )?;
+    }
+    if removed.is_some() || matches!(samples, Samples::Action) {
+        db.execute(&format!("DELETE FROM {table} WHERE {eligible}"), params![cutoff, MAX_SAMPLES])?;
     }
     Ok(())
 }
@@ -327,29 +288,13 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
     let Some(db) = snapshot else {
         return Ok(empty);
     };
-    if !exists(db)? {
+    if !Samples::Function.exists(db)? {
         return Ok(empty);
     }
-    let pruned: Option<i64> = db
-        .query_row(
-            "SELECT value FROM metric_meta WHERE key='function_latency_pruned_through'",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    let retained_from: Option<i64> =
-        db.query_row("SELECT MIN(at) FROM function_latency", [], |row| row.get(0))?;
-    let columns = {
-        let mut query = db.prepare("PRAGMA table_info(function_latency)")?;
-        query
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?
-    };
+    let (pruned, retained_from) = Samples::Function.retention_bounds(db)?;
+    let columns = crate::table_column_names(db, "function_latency")?;
     let error_fields = if columns.contains("error_code") {
-        "substr(error_code,1,64),NULL"
-    } else {
-        "NULL,NULL"
-    };
+        "substr(error_code,1,64),NULL" } else { "NULL,NULL" };
     let mut groups: BTreeMap<(String, String, i64), Group> = BTreeMap::new();
     let mut query = db.prepare(&format!(
         "SELECT substr(name,1,64),substr(version,1,128),budget_us,total_us,
@@ -360,9 +305,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
     while let Some(row) = rows.next()? {
         let budget: i64 = row.get(2)?;
         anyhow::ensure!(budget > 0, "Invalid function timing budget.");
-        let group = groups
-            .entry((row.get(0)?, row.get(1)?, budget))
-            .or_default();
+        let group = groups.entry((row.get(0)?, row.get(1)?, budget)).or_default();
         group.total.push(row.get(3)?);
         group.queue.push(row.get(4)?);
         group.initialization.push(row.get(5)?);
@@ -379,9 +322,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
         }
     }
     let mut series: Vec<Value> = groups
-        .into_iter()
-        .map(|((name, version, budget), mut group)| {
-            let total = percentiles(&mut group.total);
+.into_iter().map(|((name, version, budget), mut group)| { let total = percentiles(&mut group.total);
             json!({"name": name, "version": version, "limitMs": budget as f64 / 1000.0,
             "samples": group.total.len(), "coldStarts": group.cold, "timeouts": group.timeouts,
             "failures": group.failures, "uncertain": group.unknown, "replays": group.replays,
@@ -389,9 +330,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
             "total": total, "queue": percentiles(&mut group.queue),
             "initialization": percentiles(&mut group.initialization),
             "execution": percentiles(&mut group.execution), "lastAt": group.last_at,
-            "errorCounts": group.errors})
-        })
-        .collect();
+            "errorCounts": group.errors}) }).collect();
     series.sort_by_key(|row| std::cmp::Reverse(row["lastAt"].as_i64().unwrap_or(0)));
     let truncated = series.len() > MAX_SERIES;
     series.truncate(MAX_SERIES);
@@ -401,18 +340,16 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
         "prunedThrough": pruned, "retainedFrom": retained_from}),
     )
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{Batch, DAY_MS, Message, day, read_usage, writer};
+    use crate::usage::{Batch, DAY_MS, Event, Message, day, read_usage, writer};
     use std::sync::mpsc::sync_channel;
 
     struct Fixture(std::path::PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let folder = std::env::temp_dir()
-                .join(format!("konae-function-latency-{}", uuid::Uuid::new_v4()));
+            let folder = std::env::temp_dir().join(format!("konae-function-latency-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&folder).unwrap();
             Self(folder)
         }
@@ -449,18 +386,12 @@ mod tests {
     fn exact_percentiles_and_budget_ratio_come_from_retained_samples() {
         let fixture = Fixture::new();
         let now = 1_800_000_000_000;
-        let batch = Batch {
-            function_timings: (1..=100).map(|n| (now + n, timing(n))).collect(),
-            ..Batch::default()
-        };
+        let batch = Batch { function_timings: (1..=100).map(|n| (now + n, timing(n))).collect(),..Batch::default() };
         crate::usage::write(&fixture.0, &batch, now + 100).unwrap();
         let summary = read(Some(&fixture.database()), now as i64, now as i64 + 101).unwrap();
         let group = &summary["series"][0];
         assert_eq!(group["samples"], 100);
-        assert_eq!(
-            group["total"],
-            json!({"p50Ms":50.0,"p95Ms":95.0,"p99Ms":99.0,"maxMs":100.0})
-        );
+        assert_eq!(group["total"], json!({"p50Ms":50.0,"p95Ms":95.0,"p99Ms":99.0,"maxMs":100.0}));
         assert_eq!(group["budgetP95Percent"], 95.0);
         assert_eq!(group["queue"]["p95Ms"], 2.0);
         assert_eq!(group["initialization"]["maxMs"], 0.0);
@@ -482,10 +413,7 @@ mod tests {
         let mut new_limit = timing(30);
         new_limit.budget = Duration::from_millis(50);
         new_limit.outcome = FunctionOutcome::MutationOutcomeUnknown;
-        let batch = Batch {
-            function_timings: vec![(now, cold), (now + 1, next), (now + 2, new_limit)],
-            ..Batch::default()
-        };
+        let batch = Batch { function_timings: vec![(now, cold), (now + 1, next), (now + 2, new_limit)],..Batch::default() };
         crate::usage::write(&fixture.0, &batch, now + 2).unwrap();
         let summary = read(Some(&fixture.database()), now as i64, now as i64 + 3).unwrap();
         let groups = summary["series"].as_array().unwrap();
@@ -499,35 +427,17 @@ mod tests {
         assert_eq!(groups[2]["errorCounts"]["deadline_exceeded"], 1);
         assert!(groups[2].get("errors").is_none());
         let stored_detail: Option<String> = Connection::open(fixture.path())
-            .unwrap()
-            .query_row(
-                "SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+.unwrap().query_row("SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
         assert_eq!(stored_detail, None);
         Connection::open(fixture.path())
-            .unwrap()
-            .execute(
-                "UPDATE function_latency SET error_detail='private fixture input'",
-                [],
-            )
-            .unwrap();
+.unwrap().execute("UPDATE function_latency SET error_detail='private fixture input'", []).unwrap();
         crate::usage::write(&fixture.0, &Batch::default(), now + 3).unwrap();
         let db = Connection::open(fixture.path()).unwrap();
         let cleared: Option<String> = db
-            .query_row(
-                "SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+.query_row("SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
         assert_eq!(cleared, None);
         drop(db);
-        let safe = read(Some(&fixture.database()), now as i64, now as i64 + 3)
-            .unwrap()
-            .to_string();
+        let safe = read(Some(&fixture.database()), now as i64, now as i64 + 3).unwrap().to_string();
         assert!(!safe.contains("private fixture input"));
     }
 
@@ -578,12 +488,9 @@ mod tests {
             error_code: None,
         };
         let mut batch = Batch::default();
-        batch.function_action_timings = (0..MAX_SAMPLES + 5)
-            .map(|n| (now + n as u64, timing.clone()))
-            .collect();
+        batch.function_action_timings = (0..MAX_SAMPLES + 5).map(|n| (now + n as u64, timing.clone())).collect();
         crate::usage::write(&fixture.0, &batch, now + MAX_SAMPLES as u64 + 5).unwrap();
-        let summary =
-            read_actions(Some(&fixture.database()), now as i64, now as i64 + MAX_SAMPLES + 6).unwrap();
+        let summary = read_actions(Some(&fixture.database()), now as i64, now as i64 + MAX_SAMPLES + 6).unwrap();
         assert_eq!(summary["series"][0]["samples"], MAX_SAMPLES);
         assert_eq!(summary["samples"], MAX_SAMPLES);
         assert_eq!(summary["retainedFrom"], now as i64 + 5);
@@ -597,12 +504,11 @@ mod tests {
         let now = midnight - 5;
         let (send, receive) = sync_channel((MAX_SAMPLES + 5) as usize);
         for n in 0..MAX_SAMPLES + 5 {
-            send.send(Message::FunctionLatency {
+            send.send(Message::Record {
                 folder: fixture.0.clone(),
                 at: now + n as u64,
-                timing: timing(10),
-            })
-            .unwrap();
+                event: Event::FunctionLatency(timing(10)),
+            }).unwrap();
         }
         drop(send);
         writer(receive);
@@ -619,21 +525,10 @@ mod tests {
             json!([
                 {"day": yesterday, "kind": "function", "name": "orders", "count": 5},
                 {"day": today, "kind": "function", "name": "orders", "count": MAX_SAMPLES},
-            ])
-        );
-        assert_eq!(
-            usage["totals"],
-            json!([
-                {"kind": "function", "name": "orders", "count": MAX_SAMPLES + 5},
-            ])
-        );
+            ]));
+        assert_eq!(usage["totals"], json!([ {"kind": "function", "name": "orders", "count": MAX_SAMPLES + 5}, ]));
         let db = Connection::open(fixture.path()).unwrap();
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM function_latency", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            MAX_SAMPLES
-        );
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM function_latency", [], |r| r.get::<_, i64>(0)).unwrap(), MAX_SAMPLES);
     }
 
     #[test]
@@ -642,7 +537,7 @@ mod tests {
         crate::usage::write(&fixture.0, &Batch::default(), 1_800_000_000_000).unwrap();
         let summary = read(Some(&fixture.database()), 0, i64::MAX).unwrap();
         assert_eq!(summary["series"], json!([]));
-        assert!(!exists(&Connection::open(fixture.path()).unwrap()).unwrap());
+        assert!(!Samples::Function.exists(&Connection::open(fixture.path()).unwrap()).unwrap());
     }
 
     #[test]

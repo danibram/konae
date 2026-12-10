@@ -15,8 +15,7 @@ beforeEach(async () => {
   await mkdir(path.join(root, "app"));
   await writeFile(path.join(root, "app/index.html"), "<main>Cancellation fixture</main>");
   await writeFile(path.join(root, "konae.json"), JSON.stringify({
-    id: projectId, name: "Cancellation fixture", slug: "cancellation", visibility: "public", manifest: { version: 1 },
-  }));
+    id: projectId, name: "Cancellation fixture", slug: "cancellation", visibility: "public", manifest: { version: 1 } }));
 });
 
 afterEach(() => rm(root, { force: true, recursive: true }));
@@ -42,9 +41,7 @@ function installation(scenario: Scenario) {
           socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{"jsonrpc":');
         }
         socket.end();
-      },
-    },
-  }) : undefined;
+      } } }) : undefined;
   const client = new McpClient("http://fixture.test/mcp", {
     async fetch(_url, init) {
       const request = JSON.parse(String(init?.body));
@@ -58,32 +55,23 @@ function installation(scenario: Scenario) {
         case "session_inspect":
           return respond({ ownerId: "owner", projectIds: [projectId], managedBuilds: true, buildWorkerAvailable: true,
             can: { read: true, projectBuild: true, projectBuildRead: true } });
-        case "project_inspect":
-          return respond({ project: { id: projectId }, deployment: null, sourcesRevision: 0 });
-        case "transfer_begin":
-          transfer = { ...transfer, size: args.size, sha256: args.sha256 };
+        case "project_inspect": return respond({ project: { id: projectId }, deployment: null, sourcesRevision: 0 });
+        case "transfer_begin": transfer = {...transfer, size: args.size, sha256: args.sha256 };
           return respond(transfer);
-        case "transfer_status":
-          return respond({ ...transfer, complete: true });
-        case "transfer_write":
-          if (scenario === "interrupt upload") {
-            process.emit("SIGINT", "SIGINT");
+        case "transfer_status": return respond({...transfer, complete: true });
+        case "transfer_write": if (scenario === "interrupt upload") { process.emit("SIGINT", "SIGINT");
             init?.signal?.throwIfAborted();
           }
           return respond({ ok: true });
-        case "transfer_complete":
-        case "transfer_cancel":
-          return respond({ ok: true });
-        case "project_build":
-          identity = { ...identity, candidateDigest: args.candidateDigest };
+        case "transfer_complete": case "transfer_cancel": return respond({ ok: true });
+        case "project_build": identity = {...identity, candidateDigest: args.candidateDigest };
           if (scenario === "interrupt admission" || scenario === "interrupt lost admission") {
             process.emit("SIGINT", "SIGINT");
             init?.signal?.throwIfAborted();
             if (scenario === "interrupt lost admission") throw new TypeError("Connection closed after admission");
           }
           return respond({ ...identity, cursor: 0, state: "queued", baseRevision: 0, operation: { kind: "build", mode: "production" } });
-        case "project_build_cancel":
-          calls.push({ name, ...args });
+        case "project_build_cancel": calls.push({ name,...args });
           cancels++;
           if (cancels === 1 && scenario === "lost cancel request") throw new TypeError("Connection closed before the cancel reached the server");
           if (scenario === "unverified success") return respond({ buildId, state: "succeeded" });
@@ -113,8 +101,7 @@ function installation(scenario: Scenario) {
             lostRead = true;
             if (cut) return fetch(`http://127.0.0.1:${cut.port}`, init);
             return new Response(new ReadableStream({
-              start(controller) { controller.error(new TypeError("First cancellation read-back lost")); },
-            }));
+              start(controller) { controller.error(new TypeError("First cancellation read-back lost")); } }));
           }
           if (!cancelled) return respond({ ...page, events: [], nextCursor: 1, state: "queued" });
           const result = { ...event, seq: 2, kind: "result", status: "cancelled", cause: "cancelled", lastSeq: 2, inputDigest: identity.inputDigest };
@@ -122,8 +109,7 @@ function installation(scenario: Scenario) {
         }
         default: throw Error(`Unexpected ${name}`);
       }
-    },
-  });
+    } });
   return { client, calls, tools, close: () => cut?.stop(true) };
 }
 
@@ -158,19 +144,11 @@ test.each(scenarios)("remote cancellation handles %s", async scenario => {
       if (protocolError) expect(stderr).toHaveBeenCalledWith(expect.stringContaining(protocolError));
     } else {
       expect(events).toMatchObject([
-        { kind: "phase", phase: "queued", seq: 1, buildId },
-        { kind: "result", status: "cancelled", seq: 2, buildId },
-      ]);
+        { kind: "phase", phase: "queued", seq: 1, buildId }, { kind: "result", status: "cancelled", seq: 2, buildId }]);
       expect(stderr).not.toHaveBeenCalled();
     }
     expect(calls).toEqual(expected);
-  } finally {
-    close();
-    stdout.mockRestore();
-    stderr.mockRestore();
-    process.exitCode = exitCode ?? 0;
-  }
-});
+  } finally { close(); stdout.mockRestore(); stderr.mockRestore(); process.exitCode = exitCode ?? 0; } });
 
 test.each(["interrupt upload", "interrupt admission", "interrupt lost admission"] as const)("remote cancellation during %s", async scenario => {
   const { client, tools } = installation(scenario);
@@ -192,11 +170,7 @@ test.each(["interrupt upload", "interrupt admission", "interrupt lost admission"
       expect(tools.filter(tool => tool === "project_build_cancel")).toHaveLength(1);
       expect(results).toMatchObject([{ buildId, seq: 2 }]);
     }
-  } finally {
-    stdout.mockRestore();
-    process.exitCode = exitCode ?? 0;
-  }
-});
+  } finally { stdout.mockRestore(); process.exitCode = exitCode ?? 0; } });
 
 test("terminal output filters control bytes while JSONL retains the original text", () => {
   const printed: string[] = [];
@@ -210,7 +184,4 @@ test("terminal output filters control bytes while JSONL retains the original tex
     const jsonl = new BuildConsole(true);
     for (const fragment of fragments) jsonl.output("stdout", fragment);
     expect(printed.map(line => JSON.parse(line).text)).toEqual(fragments);
-  } finally {
-    stdout.mockRestore();
-  }
-});
+  } finally { stdout.mockRestore(); } });

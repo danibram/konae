@@ -63,25 +63,15 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Decla
     if action.kind == "query" {
         return Err(refuse(
             "notify.not-mutation",
-            format!(
-                "Action {name} is a query, so it cannot declare notify. Declare it on a mutation."
-            ),
-        ));
+            format!("Action {name} is a query, so it cannot declare notify. Declare it on a mutation.")));
     }
     if action.kind != "mutation" {
         return Err(refuse(
             "notify.not-mutation",
-            format!(
-                "Action {name} is a signal action, so it cannot declare notify. Declare it on a mutation."
-            ),
-        ));
+            format!("Action {name} is a signal action, so it cannot declare notify. Declare it on a mutation.")));
     }
     let has_input = |key: &str| {
-        action
-            .bindings
-            .iter()
-            .any(|binding| binding.source == "input" && binding.key.as_deref() == Some(key))
-    };
+        action.bindings.iter().any(|binding| binding.source == "input" && binding.key.as_deref() == Some(key)) };
     parse_declaration(name, value, has_input).map(Some)
 }
 
@@ -105,9 +95,7 @@ fn parse_declaration(
         .get("to")
         .and_then(Value::as_object)
         .filter(|to| to.len() == 1)
-        .and_then(|to| to.get("column"))
-        .and_then(Value::as_str)
-        .filter(|column| is_column_name(column));
+.and_then(|to| to.get("column")).and_then(Value::as_str).filter(|column| is_column_name(column));
     let to = match (record.get("to").and_then(Value::as_str), column) {
         (Some("owner"), _) => Recipient::Owner,
         (Some("actor"), _) => Recipient::Actor,
@@ -130,12 +118,7 @@ fn parse_declaration(
                 .and_then(|list| {
                     list.iter()
                         .map(|item| {
-                            item.as_str()
-                                .filter(|c| is_column_name(c))
-                                .map(str::to_owned)
-                        })
-                        .collect()
-                });
+                            item.as_str().filter(|c| is_column_name(c)).map(str::to_owned) }).collect() });
             match columns {
                 Some(columns)
                     if columns
@@ -163,10 +146,7 @@ fn parse_declaration(
     {
         return Err(refuse(
             "notify.subject-invalid",
-            format!(
-                "Action {name} has an invalid notify subject. Use 1 to 120 characters on one line."
-            ),
-        ));
+            format!("Action {name} has an invalid notify subject. Use 1 to 120 characters on one line.")));
     }
     let body = record["body"].as_str().unwrap_or_default();
     if body.trim().is_empty()
@@ -258,15 +238,9 @@ fn parts(
 pub fn with_returning(statement: &str, columns: &[String]) -> String {
     let tokens = crate::sql_tokens(statement);
     let end = tokens
-        .iter()
-        .find(|token| token.is_symbol(";"))
-        .map_or(statement.chars().count(), |token| token.start);
+.iter().find(|token| token.is_symbol(";")).map_or(statement.chars().count(), |token| token.start);
     let kept: String = statement.chars().take(end).collect();
-    let list = columns
-        .iter()
-        .map(|column| format!("[{column}]"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let list = columns.iter().map(|column| format!("[{column}]")).collect::<Vec<_>>().join(", ");
     format!("{}\nRETURNING {list}", kept.trim_end())
 }
 

@@ -1,55 +1,9 @@
 {
-  "program": {
-    "version": 1,
-    "actions": {
-      "attachments.destination": {
-        "kind": "query",
-        "access": "authenticated",
-        "statement": "SELECT 'patients/' || patient_id AS folder FROM file_access WHERE patient_id=?1 AND member_id=?2 AND may_upload=1 LIMIT 1",
-        "bindings": [
-          { "source": "input", "key": "patientId", "type": "string" },
-          { "source": "actor", "field": "id" }
-        ]
-      },
-      "attachments.read": {
-        "kind": "query",
-        "access": "authenticated",
-        "statement": "SELECT 1 AS allowed FROM file_access WHERE patient_id=?1 AND member_id=?2 AND may_read=1 LIMIT 1",
-        "bindings": [
-          { "source": "input", "key": "patientId", "type": "string" },
-          { "source": "actor", "field": "id" }
-        ]
-      },
-      "attachments.unscoped": {
-        "kind": "query",
-        "access": "authenticated",
-        "statement": "SELECT 1 LIMIT 1",
-        "bindings": []
-      }
-    }
-  },
+  "program": {"version":1,"actions":{"attachments.destination":{"kind":"query","access":"authenticated","statement":"SELECT 'patients/' || patient_id AS folder FROM file_access WHERE patient_id=?1 AND member_id=?2 AND may_upload=1 LIMIT 1","bindings":[{"source":"input","key":"patientId","type":"string"},{"source":"actor","field":"id"}]},"attachments.read":{"kind":"query","access":"authenticated","statement":"SELECT 1 AS allowed FROM file_access WHERE patient_id=?1 AND member_id=?2 AND may_read=1 LIMIT 1","bindings":[{"source":"input","key":"patientId","type":"string"},{"source":"actor","field":"id"}]},"attachments.unscoped":{"kind":"query","access":"authenticated","statement":"SELECT 1 LIMIT 1","bindings":[]}}},
   "cases": [
-    {
-      "case": "an actor-bound pair of queries",
-      "value": { "version": 1, "destinations": { "attachments": { "upload": "attachments.destination", "read": "attachments.read" } } }
-    },
-    {
-      "case": "a destination cannot use a caller-provided folder as its policy",
-      "value": { "version": 1, "destinations": { "attachments": { "folder": "patients/demo", "read": "attachments.read" } } },
-      "code": "files.destination-invalid",
-      "error": "files.json must declare version 1 and between 1 and 32 named destinations with an upload and a read query."
-    },
-    {
-      "case": "a destination must name an existing upload query",
-      "value": { "version": 1, "destinations": { "attachments": { "upload": "missing", "read": "attachments.read" } } },
-      "code": "files.destination-invalid",
-      "error": "Files destination attachments requires missing to be an authenticated query with an actor ID binding and no external effects."
-    },
-    {
-      "case": "a destination read query binds the current actor",
-      "value": { "version": 1, "destinations": { "attachments": { "upload": "attachments.destination", "read": "attachments.unscoped" } } },
-      "code": "files.destination-invalid",
-      "error": "Files destination attachments requires attachments.unscoped to be an authenticated query with an actor ID binding and no external effects."
-    }
+    {"case":"an actor-bound pair of queries","value":{"version":1,"destinations":{"attachments":{"upload":"attachments.destination","read":"attachments.read"}}}},
+    {"case":"a destination cannot use a caller-provided folder as its policy","value":{"version":1,"destinations":{"attachments":{"folder":"patients/demo","read":"attachments.read"}}},"code":"files.destination-invalid","error":"files.json must declare version 1 and between 1 and 32 named destinations with an upload and a read query."},
+    {"case":"a destination must name an existing upload query","value":{"version":1,"destinations":{"attachments":{"upload":"missing","read":"attachments.read"}}},"code":"files.destination-invalid","error":"Files destination attachments requires missing to be an authenticated query with an actor ID binding and no external effects."},
+    {"case":"a destination read query binds the current actor","value":{"version":1,"destinations":{"attachments":{"upload":"attachments.destination","read":"attachments.unscoped"}}},"code":"files.destination-invalid","error":"Files destination attachments requires attachments.unscoped to be an authenticated query with an actor ID binding and no external effects."}
   ]
 }

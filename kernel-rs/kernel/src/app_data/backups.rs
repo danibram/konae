@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{AppLock, AppState, Deployment, copies, database_path, import, layout, now_ms, replace_database_file};
+use crate::{AppLock, AppState, copies, database_path, deployment_by_id, import, layout, now_ms, replace_database_file};
 
 use super::locks::{lock_admin_database, lock_release_switch};
 
@@ -52,7 +52,7 @@ pub async fn list_backups(state: &AppState, id: &str) -> Result<Vec<Value>> {
 }
 
 pub async fn create_backup(state: &AppState, id: &str, label: &str) -> Result<Value> {
-    let app = deployment(state, id).await;
+    let app = deployment_by_id(state, id).await;
     let project = app.as_ref().map_or(id, |app| app.project_id.as_str());
     let _locks = lock_admin_database(state, id, project).await;
     create_backup_held(state, id, label).await
@@ -60,7 +60,7 @@ pub async fn create_backup(state: &AppState, id: &str, label: &str) -> Result<Va
 
 pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) -> Result<Value> {
     if state.app_recovery.protects(id) {
-        let deployment = deployment(state, id).await.context("Deployment not found.")?;
+        let deployment = deployment_by_id(state, id).await.context("Deployment not found.")?;
         return import::backup_data_held(state, &deployment, label).await;
     }
     let db_path = database_path(state, id);
@@ -78,23 +78,14 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
         key: format!("{backup_id}.sqlite"),
         holds: Vec::new(),
     };
-    tokio::fs::write(
-        dir.join(format!("{backup_id}.json")),
-        serde_json::to_vec(&backup)?,
-    )
-    .await?;
+    tokio::fs::write(dir.join(format!("{backup_id}.json")), serde_json::to_vec(&backup)?).await?;
     Ok(backup.view())
-}
-
-async fn deployment(state: &AppState, id: &str) -> Option<Deployment> {
-    state.deployments.read().await.values().find(|app| app.id == id).cloned()
 }
 
 async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result<DatabaseBackup> {
     if state.app_recovery.protects(id) {
         let record = import::backup_reference(&state.data_root, id, backup_id)?
-            .context("This backup has no confirmed S3 reference.")?
-            .record;
+.context("This backup has no confirmed S3 reference.")?.record;
         anyhow::ensure!(record.id == backup_id, "Backup reference belongs to another backup.");
         import::materialize_backup(state, id, &record).await?;
     }
@@ -125,16 +116,15 @@ impl<'a> BackupRestore<'a> {
     pub(super) async fn restore(self) -> Result<Value> {
         let Self { state, id, record, publication } = self;
         let backup_id = &record.id;
-        let observed = deployment(state, id).await;
+        let observed = deployment_by_id(state, id).await;
         let project = observed.as_ref().map_or(id, |app| app.project_id.as_str());
-        let _project = AppLock::Project.acquire(state, project, true).await;
-        let _publication = AppLock::Publication.acquire(state, id, true).await;
+        let _publication = AppLock::lock_project_publication(state, project, id, true).await;
         let _switch = lock_release_switch(state, id).await;
-        let active = deployment(state, id).await;
+        let active = deployment_by_id(state, id).await;
         let current = copies::history::checked_record(&backup_dir(state, id), backup_id)?;
         anyhow::ensure!(record == current, "Backup {backup_id} changed while preparing restore.");
         if !record.holds.is_empty() {
-            let deployment = deployment(state, id).await.context("Deployment not found.")?;
+            let deployment = deployment_by_id(state, id).await.context("Deployment not found.")?;
             return import::restore_held(state, &deployment, &record, publication).await;
         }
         anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
@@ -144,7 +134,7 @@ impl<'a> BackupRestore<'a> {
         let temp_path = database_path(state, id).with_extension("restore.sqlite");
         tokio::fs::write(&temp_path, &bytes).await?;
         let check = Connection::open(&temp_path)?;
-        let integrity: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let integrity = konae_backup::sqlite_files::integrity_check(&check)?;
         drop(check);
         if integrity != "ok" {
             let _ = tokio::fs::remove_file(&temp_path).await;

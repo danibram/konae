@@ -48,9 +48,7 @@ export function sourcesPayload(folder: ImportedFolder, project: { id: string; na
     ...(serverArtifact ? { serverArtifact } : {}),
     ...(folder.settings.released ? { initialReleased: folder.settings.released } : {}),
     project: { ...project, ...folder.sources, directories: folder.settings.directories ?? [], manifest: { ...folder.settings.manifest, visibility } },
-    visibility,
-    artifact: { version: 1, entrypoint: "index.html", ...dist },
-  };
+    visibility, artifact: { version: 1, entrypoint: "index.html",...dist } };
 }
 
 export async function dataManifest(folder: ImportedFolder, projectId: string): Promise<PackageManifest> {
@@ -64,6 +62,5 @@ export async function dataManifest(folder: ImportedFolder, projectId: string): P
     format: packageFormat, version: packageVersion, packageId: crypto.randomUUID(), createdAt: Date.now(),
     deploymentId: folder.settings.id, projectId, visibility: folder.settings.visibility,
     publishedRevision: 0, contents, excluded: [],
-    ...(folder.settings.released ? { released: folder.settings.released } : {}),
-  };
+...(folder.settings.released ? { released: folder.settings.released } : {}) };
 }

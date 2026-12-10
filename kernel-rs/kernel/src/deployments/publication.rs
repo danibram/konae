@@ -91,8 +91,7 @@ impl Publication {
                     "DELETE FROM installation_app_publications WHERE app_id=?1 AND pending=?2",
                     params![self.app, serde_json::to_string(self)?],
                 )? == 1,
-                "The pending app publication changed before completion."
-            );
+                "The pending app publication changed before completion.");
         }
         tx.commit()?;
         db.verify_read()
@@ -147,8 +146,7 @@ impl RecoveredPublication {
                 "SELECT pending FROM installation_app_publications WHERE app_id=?1",
                 [app],
                 |row| row.get(0),
-            )
-            .optional()?;
+).optional()?;
         db.verify_read()?;
         let Some(pending) = pending else {
             return Ok(None);
@@ -156,8 +154,7 @@ impl RecoveredPublication {
         let publication: Publication = serde_json::from_str(&pending)?;
         ensure!(
             publication.version == 1 && publication.app == app && publication.draft.is_some(),
-            "Invalid pending publication for {app}."
-        );
+            "Invalid pending publication for {app}.");
         let confirmed = publication.candidate == Candidate::read(cut, app)?;
         Ok(Some(Self {
             publication,
@@ -179,42 +176,26 @@ pub(crate) fn retire_without_cut(
         return Ok(());
     }
     let tx = db.transaction()?;
-    let apps = tx
-        .prepare("SELECT app_id FROM installation_app_publications")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let apps = crate::query_rows(&tx, "SELECT app_id FROM installation_app_publications",
+        [], |row| row.get::<_, String>(0))?;
     for app in apps {
-        ensure!(
-            !recovered.contains(&app),
-            "Recovered app {app} has an unresolved publication."
-        );
-        tx.execute(
-            "DELETE FROM installation_app_publications WHERE app_id=?1",
-            [&app],
-        )?;
+        ensure!(!recovered.contains(&app), "Recovered app {app} has an unresolved publication.");
+        tx.execute("DELETE FROM installation_app_publications WHERE app_id=?1", [&app])?;
     }
     tx.commit()?;
     db.verify_read()
 }
 
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
-    if crate::table_exists(db, "installation_app_publications")? {
-        db.execute(
-            "DELETE FROM installation_app_publications WHERE app_id=?1",
-            [app],
-        )?;
-    }
-    Ok(())
+    crate::app_data::clear_existing_app_rows(db, &["installation_app_publications"], app)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn recovery_applies_references_only_for_the_record_confirmed_by_the_app_cut() -> Result<()> {
-        let root =
-            std::env::temp_dir().join(format!("konae-pending-release-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-pending-release-{}", uuid::Uuid::new_v4()));
         let restored = root.join("restored");
         let state = AppState::for_test(&root);
         let app = "pending_release";
@@ -227,19 +208,9 @@ mod tests {
 
         let captured = "a".repeat(64);
         let record = || {
-            Publication::prepare(
-                &root,
-                app,
-                Some(captured.clone()),
-                Some(captured.clone()),
-                None,
-                Value::Null,
-            )
-        };
+            Publication::prepare(&root, app, Some(captured.clone()), Some(captured.clone()), None, Value::Null) };
         record()?;
-        RecoveredPublication::read_pending(&root, &restored, app)?
-            .unwrap()
-            .complete(&state)?;
+        RecoveredPublication::read_pending(&root, &restored, app)?.unwrap().complete(&state)?;
         assert!(RecoveredPublication::read_pending(&root, &restored, app)?.is_none());
         let db = database::open(&root)?;
         assert!(!crate::table_exists(&db, "source_versions")?);
@@ -247,9 +218,7 @@ mod tests {
 
         record()?;
         fs::copy(layout::record(&root, app), layout::record(&restored, app))?;
-        RecoveredPublication::read_pending(&root, &restored, app)?
-            .unwrap()
-            .complete(&state)?;
+        RecoveredPublication::read_pending(&root, &restored, app)?.unwrap().complete(&state)?;
         let count = database::open(&root)?.query_row(
             "SELECT count(*) FROM source_versions WHERE project=?1 AND reference=?2",
             params![app, captured],
@@ -306,9 +275,7 @@ mod tests {
         fs::remove_dir(empty)?;
 
         for invalid in ["a".repeat(64), previous] {
-            let pending = Publication::prepare(
-                &root, app, Some(candidate.clone()), Some(invalid), None, Value::Null,
-            )?;
+            let pending = Publication::prepare(&root, app, Some(candidate.clone()), Some(invalid), None, Value::Null)?;
             assert!(RecoveredPublication::read(&root, &root, app, &config, &digest).await.is_err());
             assert!(RecoveredPublication::read_pending(&root, &root, app)?.is_some());
             let db = database::open(&root)?;
@@ -317,9 +284,7 @@ mod tests {
             pending.complete(&state, false)?;
         }
 
-        Publication::prepare(
-            &root, app, Some(candidate.clone()), Some(candidate.clone()), None, Value::Null,
-        )?;
+        Publication::prepare(&root, app, Some(candidate.clone()), Some(candidate.clone()), None, Value::Null)?;
         RecoveredPublication::read(&root, &root, app, &config, &digest).await?.unwrap().complete(&state)?;
         let count = database::open(&root)?.query_row(
             "SELECT count(*) FROM source_versions WHERE project=?1 AND reference=?2",

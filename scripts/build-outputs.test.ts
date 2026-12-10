@@ -17,9 +17,7 @@ test("the v2 collector freezes the compact recipe manifest in Kernel format", as
       await writeFile(target, contents);
     }
     const result = await collectBuildOutputs(root, { files: fixture.sources }, {
-      id: "app_fixture", name: "Fixture", slug: "fixture", kernel: "0.14.4",
-      visibility: "public", manifest: {}, modules: fixture.modules,
-    });
+      id: "app_fixture", name: "Fixture", slug: "fixture", kernel: "0.14.4", visibility: "public", manifest: {}, modules: fixture.modules });
     const canonical = await readFile(new URL("../tests/fixtures/functions-v2-artifact/canonical.json", import.meta.url));
     expect(await readFile(path.join(root, manifestPath), "utf8")).toBe(fixture.outputs[manifestPath]);
 
@@ -27,7 +25,4 @@ test("the v2 collector freezes the compact recipe manifest in Kernel format", as
     expect(await readFile(path.join(generation.directory, manifestPath))).toEqual(canonical);
     expect(generation.inventory).toEqual(fixture.inventory);
     expect(generation.artifactDigest).toBe(fixture.artifactDigest);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
+  } finally { await rm(root, { recursive: true, force: true }); } });

@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+use crate::saturating_now_ms as now_ms;
+
 const MEMBER_TTL_MS: i64 = 10 * 60 * 1000;
 const RESERVATION_TTL_MS: i64 = 60 * 60 * 1000;
 
@@ -55,34 +57,19 @@ pub(super) struct Issued {
     pub upload_id: Option<String>,
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
-}
-
 fn database(root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     let directory = crate::layout::data(root, app_id);
     std::fs::create_dir_all(&directory)?;
     let path = crate::layout::secrets(root, app_id);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let file = std::fs::OpenOptions::new()
-            .append(true)
-            .create(!crate::app_recovery::protects_path(&path))
-            .mode(0o600)
-            .open(&path)?;
+        use std::os::unix::fs::PermissionsExt;
+        let file = crate::private_file_options()
+.append(true).create(!crate::app_recovery::protects_path(&path)).open(&path)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     let db = crate::app_recovery::open_read_write(&path).with_context(|| {
-        format!(
-            "Could not open private FTPS credential store {}.",
-            path.display()
-        )
-    })?;
+        format!("Could not open private FTPS credential store {}.", path.display()) })?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(
         "PRAGMA journal_mode=WAL;
@@ -103,8 +90,7 @@ fn database(root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedC
             revoked_at INTEGER,
             reserved_upload_id TEXT,
             reserved_at INTEGER,
-            consumed_at INTEGER
-        );
+            consumed_at INTEGER);
         CREATE INDEX IF NOT EXISTS __konae_ftps_app_credentials
             ON __konae_ftps_credentials(app_id, created_at);",
     )?;
@@ -148,10 +134,7 @@ fn create(
     label: Option<&str>,
     expires_at: Option<i64>,
 ) -> Result<Issued> {
-    ensure!(
-        kind == "member" || kind == "device",
-        "Invalid FTPS credential kind."
-    );
+    ensure!(kind == "member" || kind == "device", "Invalid FTPS credential kind.");
     let id = Uuid::new_v4().simple().to_string();
     let password = password();
     let salt = Uuid::new_v4().as_bytes().to_vec();
@@ -165,19 +148,13 @@ fn create(
             "SELECT count(*) FROM __konae_ftps_credentials WHERE app_id=?1 AND user_id=?2 AND kind='member' AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?3",
             params![app_id, user_id, now_ms()], |row| row.get(0),
         )?;
-        ensure!(
-            outstanding < 4,
-            "This account already has four active FTPS upload tickets."
-        );
+        ensure!(outstanding < 4, "This account already has four active FTPS upload tickets.");
     } else {
         let active_devices: usize = tx.query_row(
             "SELECT count(*) FROM __konae_ftps_credentials WHERE app_id=?1 AND kind='device' AND revoked_at IS NULL",
             [app_id], |row| row.get(0),
         )?;
-        ensure!(
-            active_devices < 100,
-            "This app already has 100 active FTPS devices."
-        );
+        ensure!(active_devices < 100, "This app already has 100 active FTPS devices.");
     }
     tx.execute("INSERT INTO __konae_ftps_credentials(id,app_id,username,destination,kind,user_id,label,salt,verifier,created_at,expires_at,upload_id)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)", params![id, app_id, name, destination, kind, user_id, label, salt, verifier, now_ms(), expires_at, upload_id])?;
@@ -254,17 +231,13 @@ pub(super) fn rotate_device(
         params![credential_id, app_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ).optional()?;
-    let (destination, name, label, generation) =
-        stored.context("FTPS device credential not found.")?;
+    let (destination, name, label, generation) = stored.context("FTPS device credential not found.")?;
     let password = password();
     let salt = Uuid::new_v4().as_bytes().to_vec();
     let verifier = verifier(&salt, &password);
     let next_generation = generation + 1;
     let changed = tx.execute("UPDATE __konae_ftps_credentials SET salt=?3,verifier=?4,generation=?5,reserved_upload_id=NULL,reserved_at=NULL WHERE id=?1 AND app_id=?2 AND revoked_at IS NULL", params![credential_id, app_id, salt, verifier, next_generation])?;
-    ensure!(
-        changed == 1,
-        "FTPS device credential changed during rotation."
-    );
+    ensure!(changed == 1, "FTPS device credential changed during rotation.");
     tx.commit()?;
     Ok(Issued {
         credential: Credential {
@@ -487,11 +460,7 @@ pub(super) fn clear_stopped_reservations(root: &Path, app_id: &str) -> Result<us
         return Ok(0);
     }
     let connection = crate::app_recovery::open_read_write(&path)?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='__konae_ftps_credentials' AND type='table')",
-        [], |row| row.get(0),
-    )?;
-    if !exists {
+    if !crate::exact_table_exists(&connection, "__konae_ftps_credentials")? {
         return Ok(0);
     }
     Ok(connection.execute(
@@ -502,11 +471,11 @@ pub(super) fn clear_stopped_reservations(root: &Path, app_id: &str) -> Result<us
 
 pub(super) fn list(root: &Path, app_id: &str) -> Result<Value> {
     let db = database(root, app_id)?;
-    let mut statement = db.prepare("SELECT id,destination,label,created_at FROM __konae_ftps_credentials WHERE app_id=?1 AND kind='device' AND revoked_at IS NULL ORDER BY created_at DESC")?;
-    let rows = statement.query_map([app_id], |row| Ok(json!({"credentialId":row.get::<_,String>(0)?,"destination":row.get::<_,String>(1)?,"label":row.get::<_,Option<String>>(2)?,"createdAt":row.get::<_,i64>(3)?})))?;
-    Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    Ok(Value::Array(crate::query_rows(&db,
+        "SELECT id,destination,label,created_at FROM __konae_ftps_credentials WHERE app_id=?1 AND kind='device' AND revoked_at IS NULL ORDER BY created_at DESC",
+        [app_id], |row| Ok(json!({"credentialId":row.get::<_,String>(0)?,"destination":row.get::<_,String>(1)?,"label":row.get::<_,Option<String>>(2)?,"createdAt":row.get::<_,i64>(3)?})),
+    )?))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,89 +484,45 @@ mod tests {
         std::env::temp_dir().join(format!("konae-ftps-credentials-{}", Uuid::new_v4()))
     }
 
+    fn reserve_slot(
+        root: &Path,
+        app_id: &str,
+        credential_id: &str,
+        generation: i64,
+        upload_id: &str,
+        user_id: Option<&str>,
+    ) -> bool {
+        reserve(root, app_id, credential_id, generation, upload_id, user_id).unwrap()
+    }
+
     #[test]
     fn verifier_is_salted_and_credentials_are_scoped_revocable_and_one_shot() {
         let root = temp_root();
         let member = issue_member(&root, "app", "app", "photos", "user-1").unwrap();
         assert_eq!(member.upload_id.as_deref().unwrap().len(), 36);
-        assert_eq!(
-            crate::layout::secrets(&root, "app"),
-            root.join("apps/app/data/secrets.sqlite")
-        );
+        assert_eq!(crate::layout::secrets(&root, "app"), root.join("apps/app/data/secrets.sqlite"));
         let debug = format!("{:?}", member.credential);
         assert!(!debug.contains(&hex::encode(&member.credential.salt)));
         assert!(!debug.contains(&hex::encode(&member.credential.verifier)));
         assert_eq!(
-            verify(&root, "app", &member.credential.username, &member.password)
-                .unwrap()
-                .unwrap()
-                .user_id
-                .as_deref(),
-            Some("user-1")
-        );
-        assert!(
-            verify(&root, "app", &member.credential.username, "wrong")
-                .unwrap()
-                .is_none()
-        );
+            verify(&root, "app", &member.credential.username, &member.password).unwrap().unwrap().user_id.as_deref(), Some("user-1"));
+        assert!(verify(&root, "app", &member.credential.username, "wrong").unwrap().is_none());
         let upload_id = member.upload_id.as_deref().unwrap();
-        assert!(
-            !reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                upload_id,
-                Some("user-2")
-            )
-            .unwrap()
-        );
-        assert!(
-            reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                upload_id,
-                Some("user-1")
-            )
-            .unwrap()
-        );
-        assert!(
-            !reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                "another-ticket",
-                Some("user-1")
-            )
-            .unwrap()
-        );
-        assert!(finish(&root, "app", &member.credential.id, upload_id, true).unwrap());
-        assert!(
-            !reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                upload_id,
-                Some("user-1")
-            )
-            .unwrap()
-        );
+        let id = &member.credential.id;
+        assert!(!reserve_slot(&root, "app", id, 1, upload_id, Some("user-2")));
+        assert!(reserve_slot(&root, "app", id, 1, upload_id, Some("user-1")));
+        assert!(!reserve_slot(&root, "app", id, 1, "another-ticket", Some("user-1")));
+        assert!(finish(&root, "app", id, upload_id, true).unwrap());
+        assert!(!reserve_slot(&root, "app", id, 1, upload_id, Some("user-1")));
 
         let device = create_device(&root, "app", "app", "meters", "field unit").unwrap();
-        assert!(reserve(&root, "app", &device.credential.id, 1, "device-a", None).unwrap());
-        assert!(finish(&root, "app", &device.credential.id, "device-a", true).unwrap());
-        assert!(reserve(&root, "app", &device.credential.id, 1, "device-b", None).unwrap());
-        assert!(revoke(&root, "app", &device.credential.id).unwrap());
-        assert!(!reserve(&root, "app", &device.credential.id, 1, "device-c", None).unwrap());
-        assert!(
-            verify(&root, "app", &device.credential.username, &device.password)
-                .unwrap()
-                .is_none()
-        );
+        let device_id = &device.credential.id;
+        assert!(reserve_slot(&root, "app", device_id, 1, "device-a", None));
+        assert!(finish(&root, "app", device_id, "device-a", true).unwrap());
+        assert!(reserve_slot(&root, "app", device_id, 1, "device-b", None));
+        assert!(revoke(&root, "app", device_id).unwrap());
+        assert!(!reserve_slot(&root, "app", device_id, 1, "device-c", None));
+        assert!(verify(&root, "app", &device.credential.username, &device.password).unwrap().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -622,50 +547,19 @@ mod tests {
     fn abandoned_reservations_recover_and_rotation_invalidates_old_secret() {
         let root = temp_root();
         let device = create_device(&root, "app", "app", "meters", "sensor").unwrap();
-        assert!(reserve(&root, "app", &device.credential.id, 1, "pending", None).unwrap());
+        assert!(reserve_slot(&root, "app", &device.credential.id, 1, "pending", None));
         database(&root, "app")
-            .unwrap()
-            .execute(
-                "UPDATE __konae_ftps_credentials SET reserved_at=0 WHERE id=?1",
-                [&device.credential.id],
-            )
-            .unwrap();
-        assert!(reserve(&root, "app", &device.credential.id, 1, "interrupted", None).unwrap());
+.unwrap().execute("UPDATE __konae_ftps_credentials SET reserved_at=0 WHERE id=?1", [&device.credential.id]).unwrap();
+        assert!(reserve_slot(&root, "app", &device.credential.id, 1, "interrupted", None));
         assert_eq!(clear_stopped_reservations(&root, "app").unwrap(), 1);
-        assert!(
-            reserve(
-                &root,
-                "app",
-                &device.credential.id,
-                1,
-                "after-restart",
-                None
-            )
-            .unwrap()
-        );
+        assert!(reserve_slot(&root, "app", &device.credential.id, 1, "after-restart", None));
         let rotated = rotate_device(&root, "app", "app", &device.credential.id).unwrap();
         assert_eq!(rotated.credential.id, device.credential.id);
         assert_eq!(rotated.credential.username, device.credential.username);
         assert_eq!(rotated.credential.label, device.credential.label);
-        assert_eq!(
-            rotated.credential.generation,
-            device.credential.generation + 1
-        );
-        assert!(
-            verify(&root, "app", &device.credential.username, &device.password)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            verify(
-                &root,
-                "app",
-                &rotated.credential.username,
-                &rotated.password
-            )
-            .unwrap()
-            .is_some()
-        );
+        assert_eq!(rotated.credential.generation, device.credential.generation + 1);
+        assert!(verify(&root, "app", &device.credential.username, &device.password).unwrap().is_none());
+        assert!(verify(&root, "app", &rotated.credential.username, &rotated.password).unwrap().is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -685,9 +579,7 @@ mod tests {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-        })
-        .await
-        .unwrap();
+        }).await.unwrap();
         retry.finish(true);
         assert!(reserve_slot().is_none());
         std::fs::remove_dir_all(root).unwrap();

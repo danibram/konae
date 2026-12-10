@@ -26,8 +26,7 @@ async fn restart_refuses_a_volume_killed_between_two_moves() {
     }
     let ready = root.with_extension("ready");
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "copies::tests::activation::restart_refuses_a_volume_killed_between_two_moves"])
-        .env(CHILD, &root).spawn().unwrap();
+.args(["--exact", "copies::tests::activation::restart_refuses_a_volume_killed_between_two_moves"]).env(CHILD, &root).spawn().unwrap();
     let start = Instant::now();
     while !ready.exists() && child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(10));
@@ -55,8 +54,7 @@ fn a_failed_sync_keeps_the_volume_closed() {
     fs::write(stage.join("fixture"), b"whole file").unwrap();
     let error = activate(&stage, &root, |path| {
         if root.join("fixture").exists() { bail!("injected sync failure"); }
-        sync_path(path)
-    }).unwrap_err();
+        sync_path(path) }).unwrap_err();
     assert_eq!(error.to_string(), "injected sync failure");
     assert!(check_activation(&root).is_err());
     fs::remove_dir_all(root).unwrap();
@@ -70,8 +68,7 @@ fn a_failed_final_sync_restores_the_startup_guard() {
     fs::write(stage.join("fixture"), b"whole file").unwrap();
     let error = activate(&stage, &root, |dir| {
         if !stage.exists() { bail!("injected final sync failure"); }
-        sync_path(dir)
-    }).unwrap_err();
+        sync_path(dir) }).unwrap_err();
     assert_eq!(error.to_string(), "injected final sync failure");
     assert!(check_activation(&root).is_err());
     assert_eq!(fs::read(root.join("fixture")).unwrap(), b"whole file");
@@ -93,8 +90,7 @@ async fn cancelling_restore_keeps_the_volume_locked_until_activation_finishes() 
             started.send(()).unwrap();
             wait.recv().unwrap();
         }
-        sync_path(path)
-    }));
+        sync_path(path) }));
     tokio::time::timeout(Duration::from_secs(5), running).await.unwrap().unwrap();
     activation.abort();
     assert!(activation.await.unwrap_err().is_cancelled());
@@ -129,8 +125,7 @@ async fn restore_checks_the_cut_before_signing_out() {
     ).unwrap();
     let copy = run_copy(&state(&live), &[Target::Directory(repo.clone())]).await.unwrap();
     let destination = root.join("destination");
-    let error = restore(&Source::Directory(repo), Some(&copy), &destination, None, &Installation::for_test())
-        .await.err().unwrap();
+    let error = restore(&Source::Directory(repo), Some(&copy), &destination, None, &Installation::for_test()).await.err().unwrap();
     assert!(error.to_string().contains("broken foreign key"));
     assert_eq!(installed_entries(&destination), 0);
     fs::remove_dir_all(root).unwrap();

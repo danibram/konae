@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     extract::{Path as AxumPath, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -64,10 +64,7 @@ impl crate::execution::TransactionEffect for IssueEffect {
         if pending >= MAX_PENDING_PER_APP {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!(
-                    "Documents already has {MAX_PENDING_PER_APP} pending issues for this app."
-                )),
-            ));
+                Some(format!("Documents already has {MAX_PENDING_PER_APP} pending issues for this app."))));
         }
         let input = serde_json::to_vec(&self.input).map_err(encode)?;
         if input.len() > MAX_RENDER_INPUT_BYTES {
@@ -97,10 +94,7 @@ pub(crate) fn check_snapshot_columns(
     };
     let sql = crate::notify::with_returning(&action.statement, &issue.snapshot);
     if connection
-        .prepare(&sql)
-        .is_ok_and(|statement| statement.column_count() == issue.snapshot.len())
-    {
-        return Ok(());
+.prepare(&sql).is_ok_and(|statement| statement.column_count() == issue.snapshot.len()) { return Ok(());
     }
     anyhow::bail!(crate::refusal::refuse(
         "documents.snapshot-column-unknown",
@@ -118,147 +112,85 @@ async fn download(
     State(state): State<crate::AppState>,
     AxumPath(key): AxumPath<String>,
     request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let Some(deployment) = crate::deployment_for(&state, &headers).await else {
-        return (StatusCode::NOT_FOUND, "Deployment not found.").into_response();
-    };
+) -> Result<Response, Response> {
+    let deployment_missing = || (StatusCode::NOT_FOUND, "Deployment not found.").into_response();
+    let document_missing = || (StatusCode::NOT_FOUND, "Document not found.").into_response();
+    let rule_unavailable = || (StatusCode::INTERNAL_SERVER_ERROR, "Document access rule is unavailable.").into_response();
+
+    let headers = request.headers();
+    let deployment = crate::deployment_for(&state, headers).await.ok_or_else(deployment_missing)?;
     let app_lock = crate::action_lock(&state, &deployment.id, "query").await;
-    let deployment = match state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|current| current.id == deployment.id)
-        .cloned()
-    {
-        Some(current) => current,
-        None => return (StatusCode::NOT_FOUND, "Deployment not found.").into_response(),
-    };
-    if let Err(refused) = crate::modules::require_on(&deployment.modules, "documents") {
-        return (StatusCode::FORBIDDEN, refused.message).into_response();
-    }
-    let actor = match crate::authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(actor)) => actor,
-        Ok(None) => {
-            return (StatusCode::UNAUTHORIZED, "Sign in to read this document.").into_response();
-        }
-        Err(response) => return response,
-    };
+    let deployment = crate::deployment_by_id(&state, &deployment.id).await.ok_or_else(deployment_missing)?;
+    crate::modules::require_on(&deployment.modules, "documents")
+        .map_err(|refused| (StatusCode::FORBIDDEN, refused.message).into_response())?;
+    let actor = crate::authenticate_deployment(&state, &deployment, headers).await?
+        .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Sign in to read this document.").into_response())?;
+
     let database = crate::layout::database(&state.data_root, &deployment.id);
-    let record = match tokio::task::spawn_blocking({ let database=database.clone(); let key=key.clone(); let lock = app_lock.clone(); move || -> Result<Option<(String,String,String,i64)>> {
+    let query_key = key.clone();
+    let lock = app_lock.clone();
+    let record = tokio::task::spawn_blocking(move || -> Result<Option<(String, String, String, i64)>> {
         let _lock = lock;
-        let db=Connection::open(database)?;
-        if !table_exists(&db)? { return Ok(None); }
-        Ok(db.query_row("SELECT release,read_rule_json,pdf_blob,pdf_size FROM __konae_documents WHERE issue_key=?1 AND state='ready'", [key], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?)
-    }}).await {
-        Ok(Ok(Some(record))) => record,
-        _ => return (StatusCode::NOT_FOUND, "Document not found.").into_response(),
-    };
-    if record.0.is_empty() {
-        return (StatusCode::NOT_FOUND, "Document not found.").into_response();
-    }
-    let rule: crate::ActionDefinition =
-        match serde_json::from_str::<crate::ActionDefinition>(&record.1) {
-            Ok(rule) if rule.kind == "query" && rule.access == "authenticated" => rule,
-            _ => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Document access rule is unavailable.",
-                )
-                    .into_response();
-            }
-        };
-    let params = match crate::resolve_bindings(
-        &rule,
-        &serde_json::json!({"issueKey": key}),
-        Some(&actor.user_id),
-    ) {
-        Ok(params) => params,
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Document access rule is unavailable.",
-            )
-                .into_response();
+        let db = Connection::open(database)?;
+        if !table_exists(&db)? {
+            return Ok(None);
         }
-    };
-    let permit = match state.guards.statement_permit(&deployment.id).await {
-        Ok(permit) => permit,
-        Err(wait) => return crate::integrations::http::rate_limited(wait),
-    };
-    let allowed = match app_lock.run_sql(
-        &rule, params, permit, crate::actions::SqlExecution::Standard,
-    ).await {
-        Ok(result) => result
-            .answer
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty()),
-        Err(_) => false,
-    };
+        let row = db.query_row(
+            "SELECT release,read_rule_json,pdf_blob,pdf_size FROM __konae_documents WHERE issue_key=?1 AND state='ready'",
+            [query_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).optional()?;
+        Ok(row) }).await;
+    let (_, stored_rule, file, size) = record.ok().and_then(Result::ok).flatten()
+.filter(|(release, _, _, _)| !release.is_empty()).ok_or_else(document_missing)?;
+    let rule = serde_json::from_str::<crate::ActionDefinition>(&stored_rule).ok()
+.filter(|rule| rule.kind == "query" && rule.access == "authenticated").ok_or_else(rule_unavailable)?;
+    let params = crate::resolve_bindings(&rule, &serde_json::json!({"issueKey": key}), Some(&actor.user_id))
+        .map_err(|_| rule_unavailable())?;
+    let permit = state.guards.statement_permit(&deployment.id).await
+        .map_err(crate::integrations::http::rate_limited)?;
+    let allowed = app_lock.run_sql(&rule, params, permit, crate::actions::SqlExecution::Standard).await
+        .is_ok_and(|result| result.answer.as_array().is_some_and(|rows| !rows.is_empty()));
     if !allowed {
-        return (StatusCode::NOT_FOUND, "Document not found.").into_response();
+        return Err(document_missing());
     }
-    let Some(blob) = state
-        .files
-        .store
-        .get(&deployment.id, &record.2, None)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return (StatusCode::NOT_FOUND, "Document not found.").into_response();
-    };
-    if blob.length != record.3 as u64 || blob.length > MAX_PDF_BYTES {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Stored document size does not match its record.",
-        )
-            .into_response();
+
+    let blob = state.files.store.get(&deployment.id, &file, None).await
+        .ok().flatten().ok_or_else(document_missing)?;
+    if blob.length != size as u64 || blob.length > MAX_PDF_BYTES {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Stored document size does not match its record.").into_response());
     }
     let mut bytes = Vec::with_capacity(blob.length as usize);
-    if tokio::io::AsyncReadExt::take(blob.reader, MAX_PDF_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .is_err()
+    if blob.reader.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes).await.is_err()
         || bytes.len() as u64 != blob.length
     {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not read the stored document.",
-        )
-            .into_response();
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not read the stored document.").into_response());
     }
-    let mut response = bytes.into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/pdf"),
-    );
-    response.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"document.pdf\""),
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    response
+    Ok(([
+        (header::CONTENT_TYPE, "application/pdf"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"document.pdf\""),
+        (header::CACHE_CONTROL, "private, no-store"),
+    ], bytes).into_response())
 }
 
 pub fn pending(database: &Path) -> Result<bool> {
-    let db = crate::app_recovery::open_read_write(&database)?;
+    has_job(database, "pending", Some("rendering"))
+}
+
+fn has_job(database: &Path, state: &str, other: Option<&str>) -> Result<bool> {
+    let db = crate::app_recovery::open_read_write(database)?;
     if !table_exists(&db)? {
         return Ok(false);
     }
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE state IN ('pending','rendering'))",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE state IN (?1,?2))",
+        params![state, other],
         |row| row.get(0),
     )?)
 }
 
 fn table_exists(db: &Connection) -> rusqlite::Result<bool> {
-    db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_documents')", [], |row| row.get(0))
+    crate::exact_table_exists(db, "__konae_documents")
 }
 
 pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
@@ -275,12 +207,10 @@ pub(crate) fn blob_references_from_view(db: &Connection) -> Result<Vec<(String, 
     if !table_exists(db)? {
         return Ok(Vec::new());
     }
-    let mut stmt = db.prepare("SELECT pdf_blob,pdf_size FROM __konae_documents WHERE state='ready' AND pdf_blob IS NOT NULL ORDER BY pdf_blob")?;
-    Ok(stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    let sql = "SELECT pdf_blob,pdf_size FROM __konae_documents WHERE state='ready' AND pdf_blob IS NOT NULL ORDER BY pdf_blob";
+    Ok(crate::query_rows(&db, sql, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+    })?)
 }
 
 #[derive(Deserialize)]
@@ -301,8 +231,7 @@ pub(crate) async fn render_for_function(
     static SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
         std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
     let _slot = SLOTS.try_acquire().map_err(|_| "function.document-limit")?;
-    let request: FunctionRender = serde_json::from_value(args)
-        .map_err(|_| "function.document-input")?;
+    let request: FunctionRender = serde_json::from_value(args).map_err(|_| "function.document-input")?;
     let name = request.name.unwrap_or_else(|| "document.pdf".into());
     if !request.snapshot.is_object()
         || name.is_empty()
@@ -310,9 +239,7 @@ pub(crate) async fn render_for_function(
         || name.chars().any(|character| character.is_control() || matches!(character, '/' | '\\'))
         || request.resources.keys().any(|key| {
             key.split('/').next().is_some_and(|part| matches!(part, "document.typ" | "typst.log" | "result.pdf"))
-        })
-    {
-        return Err("function.document-input".into());
+        }) { return Err("function.document-input".into());
     }
     let input = RenderInput {
         template: request.template,
@@ -375,30 +302,21 @@ impl IssueEffect {
         let key = context
             .input
             .get(&declaration.key)
-            .and_then(Value::as_str)
-            .context("The document issue key input must be a string.")?
-            .to_owned();
+.and_then(Value::as_str).context("The document issue key input must be a string.")?.to_owned();
         ensure!(
             !key.is_empty()
                 && key.len() <= 200
                 && key
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte)),
-            "Document issue key must contain 1 to 200 URL-safe characters."
-        );
-        ensure!(
-            ran.rows.len() == 1,
-            "A document issue mutation must change exactly one row."
-        );
+            "Document issue key must contain 1 to 200 URL-safe characters.");
+        ensure!(ran.rows.len() == 1, "A document issue mutation must change exactly one row.");
         let row = &ran.rows[0];
         let mut snapshot = serde_json::Map::new();
         for column in &declaration.snapshot {
             snapshot.insert(
                 column.clone(),
-                row.get(column)
-                    .cloned()
-                    .context("The document issue snapshot column was not returned.")?,
-            );
+                row.get(column).cloned().context("The document issue snapshot column was not returned.")?);
         }
         Ok(Some(Self {
             key,
@@ -462,9 +380,7 @@ fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
                     resources: serde_json::from_str(&resources).unwrap_or_default(),
                     typst_version: row.get("typst_version")?,
                 },
-            })
-        },
-    ).optional()?;
+            }) }).optional()?;
     tx.commit()?;
     Ok(job)
 }
@@ -512,8 +428,7 @@ pub(crate) fn check_pending_on_connection(db: &Connection) -> Result<()> {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-            ))
-        })?;
+)) })?;
         for row in rows {
             let (snapshot, template, resources, version) = row?;
             let input = RenderInput {
@@ -524,8 +439,7 @@ pub(crate) fn check_pending_on_connection(db: &Connection) -> Result<()> {
             };
             ensure!(
                 serde_json::to_vec(&input)?.len() <= MAX_RENDER_INPUT_BYTES,
-                "A pending Documents issue exceeds the render input limit."
-            );
+                "A pending Documents issue exceeds the render input limit.");
         }
     }
     Ok(())
@@ -546,10 +460,7 @@ pub(crate) fn pause_export(database: &Path) -> Result<()> {
 pub(crate) fn resume_import(database: &Path) -> Result<()> {
     let db = Connection::open(database)?;
     if table_exists(&db)? {
-        db.execute(
-            "UPDATE __konae_documents SET state='pending' WHERE state='paused'",
-            [],
-        )?;
+        db.execute("UPDATE __konae_documents SET state='pending' WHERE state='paused'", [])?;
     }
     Ok(())
 }
@@ -564,17 +475,11 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
     tokio::spawn(async move {
         let mut timers = AppTimers::default();
         let mut renders = JoinSet::new();
-        let apps = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .map(|deployment| deployment.id.clone())
-            .collect::<Vec<_>>();
+        let apps = crate::deployments::deployment_ids(&state).await;
         for app in apps {
             let database = crate::layout::database(&state.data_root, &app);
             if database.is_file()
-                && (pending(&database).unwrap_or(false) || has_failed(&database).unwrap_or(false))
+                && (pending(&database).unwrap_or(false) || has_job(&database, "failed", None).unwrap_or(false))
             {
                 state.dispatcher.wake(RESOURCE, app);
             }
@@ -585,8 +490,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
                     let state = state.clone();
                     renders.spawn(async move {
                         let result = run_one(&state, turn.app()).await;
-                        (turn, result)
-                    });
+                        (turn, result) });
                 }
                 Some(finished) = renders.join_next(), if !renders.is_empty() => {
                     match finished {
@@ -617,26 +521,13 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
         let _lock = crate::database_lock(state, app).await;
         if !database.is_file()
             || crate::maintenance::pause(&state.data_root, app).is_some()
-            || !state
-                .deployments
-                .read()
-                .await
-                .values()
-                .any(|deployment| deployment.id == app)
-        {
-            return Ok(false);
+            || !crate::deployments::deployment_exists(state, app).await { return Ok(false);
         }
         let database = database.clone();
         tokio::task::spawn_blocking(move || -> Result<_> {
             let db = crate::app_recovery::open_read_write(&database)?;
             if table_exists(&db)? {
-                Ok(claim_render(&db)?)
-            } else {
-                Ok(None)
-            }
-        })
-        .await??
-    };
+                Ok(claim_render(&db)?) } else { Ok(None) } }).await?? };
     let Some(RenderJob { attempt, input }) = job else {
         return Ok(false);
     };
@@ -675,19 +566,9 @@ async fn store_rendered(
 ) -> Result<()> {
     let size = pdf.length();
     let file_limit = MAX_PDF_BYTES.min(state.files.limits.max_file_bytes);
-    ensure!(
-        size <= file_limit,
-        "Rendered PDF exceeds the app's {file_limit} per-file limit."
-    );
-    let used = crate::modules::blob_references(&state.data_root, app)?
-        .iter()
-        .fold(0u64, |total, reference| {
-            total.saturating_add(reference.size)
-        });
-    ensure!(
-        used.saturating_add(size) <= state.files.limits.quota_bytes,
-        "The app's shared file quota is full."
-    );
+    ensure!(size <= file_limit, "Rendered PDF exceeds the app's {file_limit} per-file limit.");
+    let used = crate::modules::blob_bytes(&state.data_root, app)?;
+    ensure!(used.saturating_add(size) <= state.files.limits.quota_bytes, "The app's shared file quota is full.");
 
     let blob = uuid::Uuid::new_v4().to_string();
     state.files.store.put(app, &blob, pdf.path()).await?;
@@ -706,11 +587,8 @@ async fn store_rendered(
             move |tx| {
                 ensure!(
                     attempt.complete(tx, &blob, size)?,
-                    "The document render attempt no longer owns this issue."
-                );
-                Ok(())
-            },
-        ).await;
+                    "The document render attempt no longer owns this issue.");
+                Ok(()) }).await;
     }
     let committed = crate::app_recovery::open_read_write(database)
         .and_then(|db| Ok(attempt.complete(&db, &blob, size)?));
@@ -718,35 +596,14 @@ async fn store_rendered(
         if let Err(error) = state.files.store.delete(app, &blob).await {
             eprintln!("Could not remove uncommitted document blob {blob} for {app}: {error:#}");
         }
-        ensure!(
-            committed?,
-            "The document render attempt no longer owns this issue."
-        );
+        ensure!(committed?, "The document render attempt no longer owns this issue.");
     }
     Ok(())
 }
 
-fn has_failed(database: &Path) -> Result<bool> {
-    let db = crate::app_recovery::open_read_write(database)?;
-    if !table_exists(&db)? {
-        return Ok(false);
-    }
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE state='failed')",
-        [],
-        |row| row.get(0),
-    )?)
-}
-
 pub(crate) async fn record_issue(state: &crate::AppState, deployment: &crate::Deployment) {
-    state
-        .dispatcher
-        .wake(
-            crate::execution::WorkResource::Documents,
-            deployment.id.clone(),
-        );
+    state.dispatcher.wake(crate::execution::WorkResource::Documents, deployment.id.clone());
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,8 +621,7 @@ mod tests {
 
     #[test]
     fn the_issue_effect_rolls_back_and_keeps_one_immutable_key() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-tx-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-tx-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("database.sqlite");
         let db = Connection::open(&path).unwrap();
@@ -783,16 +639,11 @@ mod tests {
         crate::execution::prepare_effect(&replay, &effect(1700, "r1")).unwrap();
         replay.commit().unwrap();
         let conflict = db.unchecked_transaction().unwrap();
-        assert!(
-            crate::execution::prepare_effect(&conflict, &effect(1800, "r2")).is_err()
-        );
+        assert!(crate::execution::prepare_effect(&conflict, &effect(1800, "r2")).is_err());
         drop(conflict);
         let (count, snapshot): (i64, String) = db.query_row("SELECT COUNT(*),MAX(snapshot_json) FROM __konae_documents WHERE issue_key='invoice-17'", [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
         assert_eq!(count, 1);
-        assert_eq!(
-            serde_json::from_str::<Value>(&snapshot).unwrap(),
-            json!({"id":"invoice-17","total":1700})
-        );
+        assert_eq!(serde_json::from_str::<Value>(&snapshot).unwrap(), json!({"id":"invoice-17","total":1700}));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -814,18 +665,12 @@ mod tests {
         prepare_effect(&tx, &first).unwrap();
         let mut next = effect(1700, "r1");
         next.key = "new-issue".into();
-        assert!(
-            prepare_effect(&tx, &next)
-                .unwrap_err()
-                .to_string()
-                .contains("1000 pending issues")
-        );
+        assert!(prepare_effect(&tx, &next).unwrap_err().to_string().contains("1000 pending issues"));
     }
 
     #[test]
     fn a_server_action_commits_its_snapshot_with_the_row_change() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-action-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-action-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("database.sqlite");
         Connection::open(&path).unwrap().execute_batch("CREATE TABLE invoices(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, total INTEGER NOT NULL, issued INTEGER NOT NULL DEFAULT 0); INSERT INTO invoices VALUES('invoice-17','account-a',1700,0);").unwrap();
@@ -848,51 +693,25 @@ mod tests {
             action,
             vec![rusqlite::types::Value::Text("invoice-17".into())],
             Some(context()),
-        )
-        .unwrap();
+).unwrap();
         assert_eq!(first.answer["changes"], 1);
         let db = Connection::open(&path).unwrap();
         let stored: String = db
-            .query_row(
-                "SELECT snapshot_json FROM __konae_documents WHERE issue_key='invoice-17'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&stored).unwrap(),
-            json!({"id":"invoice-17","total":1700})
-        );
-        db.execute(
-            "UPDATE invoices SET total=1800,issued=0 WHERE id='invoice-17'",
-            [],
-        )
-        .unwrap();
+.query_row("SELECT snapshot_json FROM __konae_documents WHERE issue_key='invoice-17'", [], |row| row.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), json!({"id":"invoice-17","total":1700}));
+        db.execute("UPDATE invoices SET total=1800,issued=0 WHERE id='invoice-17'", []).unwrap();
         drop(db);
-        assert!(
-            crate::run_mutation(
-                &path,
-                action,
-                vec![rusqlite::types::Value::Text("invoice-17".into())],
-                Some(context())
-            )
-            .is_err()
-        );
+        assert!(crate::run_mutation(&path, action, vec![rusqlite::types::Value::Text("invoice-17".into())], Some(context())).is_err());
         let db = Connection::open(&path).unwrap();
         let (issued, total, count): (i64,i64,i64) = db.query_row("SELECT issued,total,(SELECT COUNT(*) FROM __konae_documents) FROM invoices WHERE id='invoice-17'", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
-        assert_eq!(
-            (issued, total, count),
-            (0, 1800, 1),
-            "the conflicting action change rolls back and the old issue stays intact"
-        );
+        assert_eq!((issued, total, count), (0, 1800, 1), "the conflicting action change rolls back and the old issue stays intact");
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn restored_attempt_counters_cannot_authorize_an_old_render() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-attempt-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-attempt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let live = root.join("live.sqlite");
         let backup = root.join("backup.sqlite");
@@ -903,25 +722,16 @@ mod tests {
         tx.commit().unwrap();
         drop(db);
         std::fs::copy(&live, &backup).unwrap();
-        let old = claim_render(&Connection::open(&live).unwrap())
-            .unwrap()
-            .unwrap()
-            .attempt;
+        let old = claim_render(&Connection::open(&live).unwrap()).unwrap().unwrap().attempt;
         std::fs::copy(&backup, &live).unwrap();
         let imported = Connection::open(&live).unwrap();
         resume_import(&live).unwrap();
         let current = claim_render(&imported).unwrap().unwrap().attempt;
-        assert_eq!(
-            old.number, current.number,
-            "the restored counter repeats the same number"
-        );
+        assert_eq!(old.number, current.number, "the restored counter repeats the same number");
         assert_ne!(old.token, current.token, "each claim receives a random token");
         assert!(!old.is_current(&imported).unwrap());
         assert!(!old.complete(&imported, "old-pdf", 10).unwrap());
-        assert_eq!(
-            old.fail(&imported, &anyhow::anyhow!("old render failed")).unwrap(),
-            0
-        );
+        assert_eq!(old.fail(&imported, &anyhow::anyhow!("old render failed")).unwrap(), 0);
         assert!(current.is_current(&imported).unwrap());
         let next = claim_render(&imported).unwrap().unwrap().attempt;
         assert_eq!(next.number, current.number + 1);
@@ -934,30 +744,19 @@ mod tests {
     #[test]
     fn the_named_query_separates_two_app_accounts() {
         let cases: Vec<Value> = serde_json::from_str(include_str!("documents-cases.json")).unwrap();
-        let program = crate::action_shape::read(
-            &json!({"version":1,"actions":cases[0]["actions"]}).to_string(),
-        )
-        .unwrap();
+        let program = crate::action_shape::read(&json!({"version":1,"actions":cases[0]["actions"]}).to_string()).unwrap();
         let rule = &program.actions["documents.read"];
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE invoices(id TEXT, owner_id TEXT); INSERT INTO invoices VALUES('invoice-17','account-a');").unwrap();
         for (actor, expected) in [("account-a", 1), ("account-b", 0)] {
-            let params =
-                crate::resolve_bindings(rule, &json!({"issueKey":"invoice-17"}), Some(actor))
-                    .unwrap();
-            assert_eq!(
-                crate::run_query_on_connection(&db, rule, params)
-                    .unwrap()
-                    .len(),
-                expected
-            );
+            let params = crate::resolve_bindings(rule, &json!({"issueKey":"invoice-17"}), Some(actor)).unwrap();
+            assert_eq!(crate::run_query_on_connection(&db, rule, params).unwrap().len(), expected);
         }
     }
 
     #[tokio::test]
     async fn typst_renders_a_portable_issue_to_a_pdf() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-render-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-render-{}", uuid::Uuid::new_v4()));
         let renderer = local_renderer(&root);
         if renderer.check().await.is_err() {
             return;
@@ -968,10 +767,7 @@ mod tests {
             resources: Default::default(),
             typst_version: DEFAULT_TYPST_VERSION.into(),
         };
-        let pdf = renderer
-            .execute(input, tokio::time::Instant::now() + RENDER_TIMEOUT)
-            .await
-            .unwrap();
+        let pdf = renderer.execute(input, tokio::time::Instant::now() + RENDER_TIMEOUT).await.unwrap();
         let path = pdf.path().to_owned();
         let length = pdf.length();
         let mut reader = pdf.into_reader().await.unwrap();
@@ -987,8 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn package_snapshot_and_import_keep_pdf_bytes_and_pending_render_inputs() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-package-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-package-{}", uuid::Uuid::new_v4()));
         let data = root.join("apps/app/data");
         let snapshot = root.join("snapshot");
         let imported = root.join("imported/apps/app/data");
@@ -998,8 +793,7 @@ mod tests {
         let source = root.join("source.pdf");
         std::fs::write(&source, pdf).unwrap();
         let blob = uuid::Uuid::new_v4().to_string();
-        let store: std::sync::Arc<dyn crate::file_store::FileStore> =
-            std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
+        let store: std::sync::Arc<dyn crate::file_store::FileStore> = std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
         store.put("app", &blob, &source).await.unwrap();
         let db = Connection::open(data.join("database.sqlite")).unwrap();
         let tx = db.unchecked_transaction().unwrap();
@@ -1016,28 +810,13 @@ mod tests {
         let snapshot_target = snapshot.clone();
         let parts = tokio::task::spawn_blocking(move || {
             let blobs = crate::file_store::BlockingFiles::new(snapshot_store, "app");
-            crate::package::snapshot(&snapshot_data, &snapshot_target, &blobs, &modules)
-        })
-        .await
-        .unwrap()
-        .unwrap();
+            crate::package::snapshot(&snapshot_data, &snapshot_target, &blobs, &modules) }).await.unwrap().unwrap();
         assert!(parts.iter().any(|(name, _)| *name == "database"));
         assert!(parts.iter().any(|(name, _)| *name == "files"));
         let refs = crate::modules::blob_references_in_data_dir(&snapshot).unwrap();
-        assert_eq!(
-            refs,
-            vec![crate::modules::BlobReference {
-                module: "documents".into(),
-                id: blob.clone(),
-                size: pdf.len() as u64
-            }]
-        );
+        assert_eq!(refs, vec![crate::modules::BlobReference { module: "documents".into(), id: blob.clone(), size: pdf.len() as u64 }]);
         std::fs::create_dir_all(&imported).unwrap();
-        std::fs::copy(
-            snapshot.join("database.sqlite"),
-            imported.join("database.sqlite"),
-        )
-        .unwrap();
+        std::fs::copy(snapshot.join("database.sqlite"), imported.join("database.sqlite")).unwrap();
         crate::modules::resume_imported_work(&imported.join("database.sqlite"), "app").unwrap();
         let imported_store: std::sync::Arc<dyn crate::file_store::FileStore> =
             std::sync::Arc::new(crate::file_store::LocalFolder::new(&root.join("imported")));
@@ -1052,29 +831,13 @@ mod tests {
                 Some((&destination, &imported_blobs)),
                 &Default::default(),
                 &refs,
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
+) }).await.unwrap().unwrap();
         let mut original = store.get("app", &blob, None).await.unwrap().unwrap();
-        let mut imported_pdf = imported_store
-            .get("app", &blob, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let mut imported_pdf = imported_store.get("app", &blob, None).await.unwrap().unwrap();
         let mut original_bytes = Vec::new();
-        original
-            .reader
-            .read_to_end(&mut original_bytes)
-            .await
-            .unwrap();
+        original.reader.read_to_end(&mut original_bytes).await.unwrap();
         let mut imported_bytes = Vec::new();
-        imported_pdf
-            .reader
-            .read_to_end(&mut imported_bytes)
-            .await
-            .unwrap();
+        imported_pdf.reader.read_to_end(&mut imported_bytes).await.unwrap();
         assert_eq!(original_bytes, pdf);
         assert_eq!(imported_bytes, pdf);
         let imported_db = Connection::open(imported.join("database.sqlite")).unwrap();

@@ -12,6 +12,7 @@ import {
 import { isBoundedReadOnlySelect } from "../agent/platform-tools";
 import "./durable-history.css";
 import { inspectCheckpointCandidate } from "../agent/durable-checkpoints";
+import { message } from "./access-requests";
 
 type Props = { projectId: string; ownerId: string; open: boolean; onClose: () => void; onContinue: (conversationId: string) => void; onReadEffect?: (conversationId: string, effect: DurableEffectReceipt, sql: string | undefined, isCurrent: () => boolean) => Promise<EffectRead>; onConfirmEffectRead?: (conversationId: string, effect: DurableEffectReceipt, read: EffectRead, isCurrent: () => boolean) => Promise<unknown>; onRestore?: (conversationId: string, checkpointId: string, sequence: number) => void; canContinue?: boolean };
 type EffectRead = { tool: string; args: Record<string, unknown>; evidence: unknown };
@@ -362,5 +363,4 @@ function findDetailPointer(value: Record<string, unknown>): string | null {
 }
 function inertJson(value: unknown) { try { return JSON.stringify(value, null, 2); } catch { return "Stored value could not be displayed."; } }
 function safeText(value: unknown) { return typeof value === "string" ? value : value == null ? "" : String(value); }
-function message(value: unknown) { return value instanceof Error ? value.message : String(value); }
 function whenAvailable(value: number | null | undefined) { return typeof value === "number" && Number.isFinite(value) ? new Date(value).toLocaleString() : "time unavailable"; }

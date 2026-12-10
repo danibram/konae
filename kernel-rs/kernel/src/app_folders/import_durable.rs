@@ -10,6 +10,7 @@ use konae_backup::{
 use rusqlite::{OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::Arc};
+use crate::temporary::TemporaryDirectory;
 
 #[path = "import_durable/backups.rs"]
 mod backups;
@@ -51,14 +52,15 @@ fn install(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn import_control_db(root: &Path) -> Result<crate::installation::database::ProtectedConnection> {
+    let connection = crate::installation::database::open(root)?;
+    install(&connection)?;
+    Ok(connection)
+}
+
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     super::local::delete_confirmation(db, app)?;
-    for table in ["installation_app_imports", "installation_app_import_backups"] {
-        if crate::table_exists(db, table)? {
-            db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
-        }
-    }
-    Ok(())
+    crate::app_data::clear_existing_app_rows(db, &["installation_app_imports", "installation_app_import_backups"], app)
 }
 
 pub fn has_pending(root: &Path, id: &str) -> Result<bool> {
@@ -68,12 +70,8 @@ pub fn has_pending(root: &Path, id: &str) -> Result<bool> {
             "SELECT EXISTS(SELECT 1 FROM installation_app_imports WHERE app_id=?1)",
             [id],
             |row| row.get(0),
-        )?
-    } else {
-        false
-    };
-    connection.verify_read()?;
-    Ok(exists)
+)? } else { false };
+    connection.verified_read(exists)
 }
 
 struct ConfirmedImport(Pending);
@@ -81,14 +79,12 @@ struct ConfirmedImport(Pending);
 impl ConfirmedImport {
     fn register(state: &AppState, pending: Pending) -> Result<Self> {
         let result = (|| {
-            let connection = crate::installation::database::open(&state.data_root)?;
-            install(&connection)?;
+            let connection = import_control_db(&state.data_root)?;
             connection.execute(
                 "INSERT INTO installation_app_imports(app_id,pending) VALUES(?1,?2)",
                 params![pending.app, serde_json::to_string(&pending)?],
             )?;
-            connection.verify_read()
-        })();
+            connection.verify_read() })();
         if result.is_err() {
             state.app_recovery.mark_unavailable(&pending.app);
         }
@@ -97,14 +93,10 @@ impl ConfirmedImport {
     }
 
     fn recover(root: &Path) -> Result<impl Iterator<Item = Result<Self>>> {
-        let connection = crate::installation::database::open(root)?;
-        install(&connection)?;
-        let entries = connection
-            .prepare("SELECT pending FROM installation_app_imports ORDER BY app_id")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        connection.verify_read()?;
-        Ok(entries
+        let connection = import_control_db(root)?;
+        let entries = crate::query_rows(&connection,
+            "SELECT pending FROM installation_app_imports ORDER BY app_id", [], |row| row.get::<_, String>(0))?;
+        Ok(connection.verified_read(entries)?
             .into_iter()
             .map(|entry| Ok(Self(serde_json::from_str(&entry)?))))
     }
@@ -119,10 +111,9 @@ fn restore_maintenance(root: &Path, id: &str, previous: Option<&[u8]>) -> Result
     if let Some(bytes) = previous {
         fs::write(&path, bytes)?;
         fs::File::open(&path)?.sync_all()?;
-    } else {
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
+    } else if let Err(error) = fs::remove_file(&path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.into());
         }
     }
     fs::File::open(path.parent().context("Maintenance path has no parent.")?)?.sync_all()?;
@@ -130,23 +121,17 @@ fn restore_maintenance(root: &Path, id: &str, previous: Option<&[u8]>) -> Result
 }
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
-    fs::create_dir_all(target)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') || name == "node_modules" {
-            continue;
+    konae_backup::copy_tree_with(source, target, &mut |entry, to| {
+        if !crate::sources::source_entry(&entry.file_name().to_string_lossy()) {
+            return Ok(false);
         }
         let kind = entry.file_type()?;
         ensure!(!kind.is_symlink(), "Import staging refuses symbolic links.");
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target.join(name))?;
-        } else {
-            ensure!(kind.is_file(), "Import staging requires regular files.");
-            fs::copy(entry.path(), target.join(name))?;
-        }
-    }
-    Ok(())
+        if kind.is_dir() { return Ok(true); }
+        ensure!(kind.is_file(), "Import staging requires regular files.");
+        fs::copy(entry.path(), to)?;
+        Ok(false)
+    })
 }
 
 fn snapshot(source: &Path, target: &Path) -> Result<()> {
@@ -156,23 +141,11 @@ fn snapshot(source: &Path, target: &Path) -> Result<()> {
 }
 
 fn close_staged_sqlite(root: &Path, id: &str) -> Result<()> {
-    for name in [
-        "database.sqlite",
-        "identity.sqlite",
-        usage::USAGE_DATABASE,
-        layout::SECRETS_DATABASE,
-    ] {
+    for name in layout::DEPLOYMENT_DATABASES {
         let path = layout::data(root, id).join(name);
         let image = path.with_extension("confirmed-image");
         crate::app_db::forget(&path);
-        SqliteSnapshot::pin(&path)?.materialize(&image, || Ok(()))?;
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let sidecar = path.with_file_name(format!("{name}{suffix}"));
-            if sidecar.try_exists()? {
-                fs::remove_file(sidecar)?;
-            }
-        }
-        fs::rename(image, path)?;
+        konae_backup::sqlite_files::close_image(&path, &image)?;
     }
     Ok(())
 }
@@ -181,28 +154,14 @@ async fn stage_current(state: &AppState, id: &str, root: &Path) -> Result<()> {
     let folder = layout::folder(root, id);
     fs::create_dir_all(layout::private(root, id))?;
     fs::create_dir_all(layout::files(root, id))?;
-    fs::copy(
-        layout::settings(&state.data_root, id),
-        layout::settings(root, id),
-    )?;
-    fs::copy(
-        layout::record(&state.data_root, id),
-        layout::record(root, id),
-    )?;
-    copy_tree(
-        &layout::sources(&state.data_root, id),
-        &layout::sources(root, id),
-    )?;
-    for name in [
-        "database.sqlite",
-        "identity.sqlite",
-        crate::usage::USAGE_DATABASE,
-        layout::SECRETS_DATABASE,
-    ] {
-        snapshot(
-            &layout::data(&state.data_root, id).join(name),
-            &layout::data(root, id).join(name),
-        )?;
+    for path in [layout::settings, layout::record] {
+        fs::copy(path(&state.data_root, id), path(root, id))?;
+    }
+    copy_tree(&layout::sources(&state.data_root, id), &layout::sources(root, id))?;
+    let live_data = layout::data(&state.data_root, id);
+    let staged_data = layout::data(root, id);
+    for name in layout::DEPLOYMENT_DATABASES {
+        snapshot(&live_data.join(name), &staged_data.join(name))?;
     }
     for name in [
         "domain.json",
@@ -219,11 +178,7 @@ async fn stage_current(state: &AppState, id: &str, root: &Path) -> Result<()> {
     fs::write(
         folder.join("data/files/index.json"),
         if live_index.exists() {
-            fs::read(live_index)?
-        } else {
-            b"[]".to_vec()
-        },
-    )?;
+            fs::read(live_index)? } else { b"[]".to_vec() })?;
     Ok(())
 }
 
@@ -234,128 +189,88 @@ async fn fill_missing_blobs(state: &AppState, id: &str, root: &Path) -> Result<(
             continue;
         }
         let (mut blob, _) = state
-            .files
-            .store
-            .get_for_copy(id, &reference.id)
-            .await?
-            .context("Import references a missing file.")?;
-        ensure!(
-            blob.length == reference.size,
-            "Import file size differs from its reference."
-        );
+.files.store.get_for_copy(id, &reference.id).await?.context("Import references a missing file.")?;
+        ensure!(blob.length == reference.size, "Import file size differs from its reference.");
         let mut output = tokio::fs::File::create(path).await?;
         ensure!(
             tokio::io::copy(&mut blob.reader, &mut output).await? == reference.size,
-            "Import file ended early."
-        );
+            "Import file ended early.");
         output.sync_all().await?;
     }
     Ok(())
 }
 
-pub async fn replace(
-    state: &AppState,
-    deployment: &Deployment,
-    incoming: Incoming,
-    schema: Option<(&Target, Option<&str>)>,
-) -> Result<Change> {
-    let config =
-        StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
-    replace_configured(state, deployment, incoming, schema, &config, None).await
+pub(super) enum Replacement<'a> {
+    Data(Option<(&'a Target, Option<&'a str>)>),
+    Publication(super::ImportRelease),
 }
 
-pub(super) async fn replace_with_release(
+pub(super) async fn replace(
     state: &AppState,
     deployment: &Deployment,
     incoming: Incoming,
-    release: super::ImportRelease,
-) -> Result<()> {
-    let config =
-        StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
-    replace_configured(state, deployment, incoming, None, &config, Some(release)).await?;
-    Ok(())
+    replacement: Replacement<'_>,
+) -> Result<Change> {
+    let config = StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
+    replace_configured(state, deployment, incoming, replacement, &config).await
 }
 
 async fn replace_configured(
     state: &AppState,
     deployment: &Deployment,
     incoming: Incoming,
-    schema: Option<(&Target, Option<&str>)>,
+    replacement: Replacement<'_>,
     config: &StorageConfig,
-    release: Option<super::ImportRelease>,
 ) -> Result<Change> {
     let id = &deployment.id;
-    state
-        .app_recovery
-        .allow_store_change(id, "import app data")?;
+    state.app_recovery.allow_store_change(id, "import app data")?;
     ensure!(
         !has_pending(&state.data_root, id)?,
-        "This app has a pending import. Resume it before importing again."
-    );
+        "This app has a pending import. Resume it before importing again.");
     let _generation = state.copies.generations.read().await;
-    ensure!(
-        tokio::task::spawn_blocking(usage::flush_status).await?,
-        "Could not drain Usage before import."
-    );
+    ensure!(tokio::task::spawn_blocking(usage::flush_status).await?, "Could not drain Usage before import.");
     let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let marker = maintenance_path(&state.data_root, id);
-    let previous = match fs::read(&marker) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let previous = crate::optional_file(fs::read(&marker))?;
     crate::maintenance::set(&state.data_root, id, true)?;
-    let stage = state
-        .data_root
-        .join("transfers")
-        .join(format!(".durable-import-{}", Uuid::new_v4()));
-    fs::create_dir_all(&stage)?;
-    let _cleanup = Cleanup(stage.clone());
-    let workspace = stage;
-    let stage = workspace.join("package");
-    let build = workspace.join("build");
+    let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".durable-import-")?;
+    let stage = workspace.0.join("package");
+    let build = workspace.0.join("build");
     let prepared=async {
         stage_current(state,id,&stage).await?;
         let main=layout::database(&stage,id);
-        if let Some(source)=&incoming.database { fs::copy(source,&main)?; }
-        let change=match (&incoming.database,schema,release.as_ref()) {
-            (Some(_),Some((target,confirmation)),None)=>schema_change::apply_target(&main,target.schema(),Mode::Apply(confirmation))?,
-            (Some(_), None, None) => {
-                crate::app_data::search::restore_projection(&main, deployment)?;
-                Change::default()
-            }
-            _=>Change::default(),
+        let (schema, publication) = match &replacement {
+            Replacement::Data(schema) => (*schema, Some(deployment)),
+            Replacement::Publication(_) => (None, None),
         };
+        let (_, change) = stage_database(incoming.database.as_deref(), main.clone(), schema, publication)?;
         if incoming.database.is_some() {
             crate::modules::resume_imported_work(&main, id)?;
         }
-        if let Some(source)=&incoming.identity {
-            let identity=layout::identity(&stage,id);
-            fs::copy(source,&identity)?;
+        if let Some(identity) = copy_component(incoming.identity.as_deref(), layout::identity(&stage, id))? {
             AuthService::open(&identity)?;
-            carry_access(&identity,&layout::identity(&state.data_root,id))?;
+            carry_access(&identity, &layout::identity(&state.data_root, id))?;
         }
-        let usage=layout::usage(&stage,id);
-        if let Some(source)=&incoming.usage {
+        let usage = layout::usage(&stage, id);
+        if publication.is_some() || incoming.components().next().is_some() {
             remove_database(&usage);
-            fs::copy(source,&usage)?;
-        } else if release.is_none() || incoming.database.is_some() || incoming.files.is_some() || incoming.identity.is_some() {
-            remove_database(&usage);
-            Connection::open(&usage)?.execute_batch("VACUUM;")?;
+            if copy_component(incoming.usage.as_deref(), usage.clone())?.is_none() {
+                Connection::open(&usage)?.execute_batch("VACUUM;")?;
+            }
         }
         if let Some(archive)=&incoming.files {
-            let accounts=crate::app_db::read_optional(&layout::identity(&stage,id))?;
-            let files=layout::files(&stage,id);
-            let local=Arc::new(file_store::LocalFolder::new(&stage));
-            let references=package::references_for_archive(archive,Some(&main),&stage)?;
-            let (archive,limits)=(archive.clone(),state.files.limits);
-            file_store::BlockingFiles::run(local, id, move |blobs| {
-                package::unpack_files_with_references(&archive, accounts.as_deref(), Some((&files, &blobs)), &limits, &references)
-            }).await??;
+            FileImport {
+                identity: &layout::identity(&stage, id),
+                database: &main,
+                scratch: &stage,
+                destination: layout::files(&stage, id),
+            }.stage(
+                state, id, archive, Arc::new(file_store::LocalFolder::new(&stage)), RestorePurpose::Requested,
+            ).await?;
         }
         fill_missing_blobs(state,id,&stage).await?;
-        let (release, prepared_functions) = match release {
-            Some(release) => {
+        let (release, prepared_functions) = match replacement {
+            Replacement::Publication(release) => {
                 let prepared = crate::deployments::stage_import_release(
                     &stage, deployment, state, release.input,
                 ).await?;
@@ -369,7 +284,7 @@ async fn replace_configured(
                 }
                 (Some(ReleaseReference { owner: release.owner, revision: release.revision, metadata: release.metadata, reference }), Some(prepared))
             }
-            None => (None, None),
+            Replacement::Data(_) => (None, None),
         };
         let settings=Settings::read(&stage,id)?;
         let released=settings.released.as_ref().context("Import target has no published settings.")?;
@@ -402,35 +317,15 @@ async fn replace_configured(
                 crate::deployments::retain_recovered_build(
                     &build,
                     &layout::folder(&state.data_root, id),
-                    id
-                )
-                .await?,
-                "The imported publication needs its build regenerated."
-            );
+                    id).await?, "The imported publication needs its build regenerated.");
             let existing = crate::load_deployments(&state.data_root, &state.public_origin).await?;
             let published = existing
-                .into_values()
-                .find(|app| &app.id == id)
-                .context("The imported publication remains unavailable.")?;
-            state.functions.retain_prepared(id, prepared);
-            state
-                .deployments
-                .write()
-                .await
-                .insert(published.hostname.clone(), published.clone());
-            http::routes_published(&published);
-            state
-                .functions
-                .release_changed(id, &published.artifact_version)
-                .await;
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
+.into_values().find(|app| &app.id == id).context("The imported publication remains unavailable.")?;
+            crate::deployments::activate_recovered_build(state, published, prepared).await;
+            Ok::<_, anyhow::Error>(()) }.await;
         if let Err(failure) = activated {
             state.app_recovery.mark_unavailable(id);
-            return Err(
-                failure.context("The import was confirmed. Rebuild the app before serving it.")
-            );
+            return Err(failure.context("The import was confirmed. Rebuild the app before serving it."));
         }
     }
     Ok(change)
@@ -446,31 +341,17 @@ async fn apply(
         pending.version == 1
             && crate::runtime::valid_app_id(&pending.app)
             && uuid::Uuid::parse_str(&pending.operation).is_ok(),
-        "Invalid durable import control."
-    );
+        "Invalid durable import control.");
     let id = &pending.app;
     crate::maintenance::set(&state.data_root, id, true)?;
-    let stage = state
-        .data_root
-        .join("transfers")
-        .join(format!(".resume-import-{}", Uuid::new_v4()));
-    fs::create_dir_all(&stage)?;
-    let _cleanup = Cleanup(stage.clone());
+    let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".resume-import-")?;
+    let stage = &workspace.0;
     let result = async {
         let root = stage.join("package");
-        let package = config
-            .repository("installation")?
-            .materialize_prepared(&pending.package, &root)
-            .await?;
-        ensure!(
-            package.metadata["appId"].as_str() == Some(id.as_str()),
-            "Import package names another app."
-        );
+        let package = config.repository("installation")?.materialize_prepared(&pending.package, &root).await?;
+        ensure!(package.metadata["appId"].as_str() == Some(id.as_str()), "Import package names another app.");
         let cut_root = stage.join("cut");
-        let cut = config
-            .repository(id)?
-            .materialize_prepared(&pending.cut, &cut_root)
-            .await?;
+        let cut = config.repository(id)?.materialize_prepared(&pending.cut, &cut_root).await?;
         let main = layout::database(&root, id);
         crate::app_recovery::repository::validate_restored(&cut_root, id, &cut, &main)?;
         if let Some(release) = &pending.release {
@@ -486,30 +367,21 @@ async fn apply(
             &main,
             &cut,
             state.files.store.as_ref(),
-        )
-        .await?;
+).await?;
         for kind in [Kind::Identity, Kind::Usage] {
             let database = state
-                .app_recovery
-                .database(&auxiliary::identity(id, kind)?)
-                .context("Import auxiliary writer is missing.")?;
-            database
-                .replace_image(auxiliary::path(&root, id, kind)?)
-                .await?;
+.app_recovery.database(&auxiliary::identity(id, kind)?).context("Import auxiliary writer is missing.")?;
+            database.replace_image(auxiliary::path(&root, id, kind)?).await?;
         }
         state
             .app_recovery
-            .database(id)
-            .context("Import main writer is missing.")?
-            .replace_with_app_cut(main, pending.cut.clone())
-            .await?;
+.database(id).context("Import main writer is missing.")?.replace_with_app_cut(main, pending.cut.clone()).await?;
         let live_files = layout::files(&state.data_root, id);
         fs::create_dir_all(&live_files)?;
         write_atomic(
             &live_files.join("index.json"),
             &fs::read(layout::files(&root, id).join("index.json"))?,
-        )
-        .await?;
+).await?;
         crate::files::invalidate_file_index(&live_files);
         crate::app_recovery::repository::verify_file_owners_against_identity(&state.data_root, id)?;
         state.app_recovery.verify_available(id).await?;
@@ -540,9 +412,7 @@ async fn apply(
         connection.verify_read()?;
         drop(connection);
         restore_maintenance(&state.data_root, id, pending.maintenance.as_deref())?;
-        Ok::<_, anyhow::Error>(())
-    }
-    .await;
+        Ok::<_, anyhow::Error>(()) }.await;
     if result.is_err() {
         state.app_recovery.mark_unavailable(id);
     }
@@ -580,10 +450,8 @@ pub async fn save_backup(
             folder,
             "installation app import backup",
             serde_json::Map::from_iter([("appId".into(), json!(id))]),
-        )
-        .await?;
-    let connection = crate::installation::database::open(&state.data_root)?;
-    install(&connection)?;
+).await?;
+    let connection = import_control_db(&state.data_root)?;
     connection.execute("INSERT INTO installation_app_import_backups(app_id,backup_id,package,record) VALUES(?1,?2,?3,?4)",params![id,record.id,serde_json::to_string(&package)?,serde_json::to_string(record)?])?;
     connection.verify_read()
 }
@@ -596,14 +464,10 @@ fn restore_backup_catalogue(state: &AppState) -> Result<()> {
         ensure!(
             crate::runtime::valid_app_id(&entry.app)
                 && uuid::Uuid::parse_str(&entry.record.id).is_ok(),
-            "Invalid durable app backup identity."
-        );
+            "Invalid durable app backup identity.");
         let folder = layout::backups(&state.data_root, &entry.app);
         fs::create_dir_all(&folder)?;
-        fs::write(
-            folder.join(format!("{}.json", entry.record.id)),
-            serde_json::to_vec(&entry.record)?,
-        )?;
+        fs::write(folder.join(format!("{}.json", entry.record.id)), serde_json::to_vec(&entry.record)?)?;
     }
     Ok(())
 }
@@ -614,8 +478,7 @@ pub async fn materialize_backup(state: &AppState, id: &str, record: &DatabaseBac
     }
     let config = StorageConfig::from_env()?.context("Backup requires installation storage.")?;
     let saved = backups::reference(&state.data_root, id, &record.id)?
-        .map(|entry| entry.package)
-        .context("This backup has no confirmed S3 reference.")?;
+.map(|entry| entry.package).context("This backup has no confirmed S3 reference.")?;
     let repository = config.repository("installation")?;
     materialize_saved_backup(&state.data_root, &repository, id, record, &saved).await
 }
@@ -631,8 +494,7 @@ async fn materialize_saved_backup(
         crate::runtime::valid_app_id(app)
             && record.key == record.id
             && uuid::Uuid::parse_str(&record.id).is_ok(),
-        "Invalid durable app backup path."
-    );
+        "Invalid durable app backup path.");
     let directory = layout::backups(root, app);
     let target = directory.join(&record.id);
     if crate::copies::history::checked_record(&directory, &record.id).is_ok() {
@@ -640,15 +502,10 @@ async fn materialize_saved_backup(
     }
     fs::create_dir_all(&directory)?;
     let staging = directory.join(format!(".backup-{}", uuid::Uuid::new_v4()));
-    let _cleanup = Cleanup(staging.clone());
+    let _cleanup = TemporaryDirectory(staging.clone());
     let payload = staging.join(&record.id);
-    repository
-        .materialize_prepared(&serde_json::from_str(package)?, &payload)
-        .await?;
-    fs::write(
-        staging.join(format!("{}.json", record.id)),
-        serde_json::to_vec(record)?,
-    )?;
+    repository.materialize_prepared(&serde_json::from_str(package)?, &payload).await?;
+    fs::write(staging.join(format!("{}.json", record.id)), serde_json::to_vec(record)?)?;
     crate::copies::history::checked_record(&staging, &record.id)?;
     let old = staging.join(".old-payload");
     if target.exists() {
@@ -672,14 +529,6 @@ async fn materialize_saved_backup(
     }
     Ok(())
 }
-
-struct Cleanup(PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,12 +543,7 @@ mod tests {
         fs::write(layout::files(root, id).join("index.json"), b"[]")?;
         let schema = "CREATE TABLE IF NOT EXISTS fixture(value TEXT);";
         let digest = crate::sources::digest_folder(&layout::sources(root, id)).await?;
-        let mut settings = Settings::new(
-            id,
-            "Import fixture",
-            "import-fixture",
-            &json!({"visibility":"private"}),
-        );
+        let mut settings = Settings::new(id, "Import fixture", "import-fixture", &json!({"visibility":"private"}));
         settings.modules.get_mut("auth").unwrap()["on"] = json!(false);
         let actions = json!({"version": 1, "actions": {}}).to_string();
         let released = crate::ReleasedSettings {
@@ -730,8 +574,7 @@ mod tests {
             released: Some(released),
         };
         fs::write(layout::record(root, id), serde_json::to_vec(&installed)?)?;
-        Connection::open(layout::database(root, id))?
-            .execute_batch(&format!("{schema} INSERT INTO fixture VALUES('before');"))?;
+        Connection::open(layout::database(root, id))?.execute_batch(&format!("{schema} INSERT INTO fixture VALUES('before');"))?;
         Ok(settings.deployment(installed, "http://localhost"))
     }
 
@@ -741,8 +584,7 @@ mod tests {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3."
-        );
+            "Test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: true,
             s3: file_store::S3Settings {
@@ -759,7 +601,7 @@ mod tests {
         };
         let root = std::env::temp_dir().join(format!("konae-import-recovery-{}", Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Cleanup(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let original = root.join("original");
         fs::create_dir(&original)?;
         let id = "app_import_recovery";
@@ -777,12 +619,7 @@ mod tests {
         let seed = root.join("installation-seed.sqlite");
         Connection::open(&seed)?.execute_batch("VACUUM;")?;
         let repository = config.repository("installation")?;
-        let database = Database::create(
-            repository.clone(),
-            seed,
-            crate::installation::database::path(&original),
-        )
-        .await?;
+        let database = Database::create(repository.clone(), seed, crate::installation::database::path(&original)).await?;
         state.app_recovery.install_database(
             "installation".into(),
             crate::installation::database::path(&original),
@@ -790,30 +627,12 @@ mod tests {
             database,
         )?;
         let repository = config.repository(id)?;
-        let cut = crate::app_recovery::repository::prepare(
-            &repository,
-            &original,
-            id,
-            state.files.store.as_ref(),
-            None,
-        )
-        .await?;
+        let cut = crate::app_recovery::repository::prepare(&repository, &original, id, state.files.store.as_ref(), None).await?;
         let seed = root.join("main-seed.sqlite");
         SqliteSnapshot::pin(&layout::database(&original, id))?.materialize(&seed, || Ok(()))?;
         remove_database(&layout::database(&original, id));
-        let database = Database::create_with_app_cut(
-            repository.clone(),
-            seed,
-            layout::database(&original, id),
-            cut,
-        )
-        .await?;
-        state.app_recovery.install_database(
-            id.into(),
-            layout::database(&original, id),
-            repository,
-            database,
-        )?;
+        let database = Database::create_with_app_cut(repository.clone(), seed, layout::database(&original, id), cut).await?;
+        state.app_recovery.install_database(id.into(), layout::database(&original, id), repository, database)?;
         let identity = root.join("incoming-identity.sqlite");
         let usage = root.join("incoming-usage.sqlite");
         AuthService::open(&layout::identity(&original, id))?;
@@ -830,7 +649,7 @@ mod tests {
         }
         auxiliary::enroll_app(&original, &state.app_recovery, &config, id, HeadClaim::WhenFree).await?;
         crate::notify::prepare_transfer(&state, id)?;
-        replace_configured(&state, &deployment, Incoming::default(), None, &config, None).await?;
+        replace_configured(&state, &deployment, Incoming::default(), Replacement::Data(None), &config).await?;
         let usage_path = layout::usage(&original, id);
         assert!(usage_path.is_file());
         let summary = crate::usage::read_summary(&original, &deployment, "2026-01-01", "2026-01-01", true)?;
@@ -853,32 +672,19 @@ mod tests {
             assert_eq!(preserved, (receipt, "pending".to_owned(), None));
         }
         let incoming = root.join("incoming.sqlite");
-        Connection::open(&incoming)?.execute_batch(
-            "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');",
-        )?;
+        Connection::open(&incoming)?.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');")?;
         let held = crate::app_recovery::open_read_only(&layout::database(&original, id))?;
         let error = replace_configured(
             &state,
             &deployment,
-            Incoming {
-                database: Some(incoming),
-                identity: Some(identity),
-                files: None,
-                usage: Some(usage),
-            },
-            None,
+            Incoming { database: Some(incoming), identity: Some(identity), files: None, usage: Some(usage), },
+            Replacement::Data(None),
             &config,
-            None,
-        )
-        .await
-        .err()
-        .context("The held main reader allowed image replacement.")?;
+).await.err().context("The held main reader allowed image replacement.")?;
         assert!(error.is::<tokio::sync::TryLockError>(), "{error:#}");
         for kind in [Kind::Identity, Kind::Usage] {
-            let connection =
-                crate::app_recovery::open_read_only(&auxiliary::path(&original, id, kind)?)?;
-            let value: String =
-                connection.query_row("SELECT value FROM import_fixture", [], |row| row.get(0))?;
+            let connection = crate::app_recovery::open_read_only(&auxiliary::path(&original, id, kind)?)?;
+            let value: String = connection.query_row("SELECT value FROM import_fixture", [], |row| row.get(0))?;
             connection.verify_read()?;
             assert_eq!(value, "imported");
         }
@@ -894,11 +700,7 @@ mod tests {
         fs::create_dir(&recovered)?;
         let state = AppState::for_test(&recovered);
         let repository = config.repository("installation")?;
-        let database = Database::recover(
-            repository.clone(),
-            crate::installation::database::path(&recovered),
-        )
-        .await?;
+        let database = Database::recover(repository.clone(), crate::installation::database::path(&recovered)).await?;
         state.app_recovery.install_database(
             "installation".into(),
             crate::installation::database::path(&recovered),
@@ -909,36 +711,19 @@ mod tests {
         let replayed = root.join("main-replayed.sqlite");
         let mut recovery = repository.begin_recovery(&replayed, HeadClaim::WhenFree).await?;
         let package = recovery.materialize_app_cut(&recovered.join("cut")).await?;
-        crate::app_recovery::repository::validate_restored(
-            &recovered.join("cut"),
-            id,
-            &package,
-            &replayed,
-        )?;
+        crate::app_recovery::repository::validate_restored(&recovered.join("cut"), id, &package, &replayed)?;
         fs::create_dir_all(layout::apps(&recovered))?;
-        fs::rename(
-            layout::folder(&recovered.join("cut"), id),
-            layout::folder(&recovered, id),
-        )?;
+        fs::rename(layout::folder(&recovered.join("cut"), id), layout::folder(&recovered, id))?;
         recovery.relocate_database(&layout::database(&recovered, id))?;
         recovery.mark_app_cut_ready().await?;
         let database = Database::open_recovered(recovery).await?;
-        state.app_recovery.install_database(
-            id.into(),
-            layout::database(&recovered, id),
-            repository,
-            database,
-        )?;
+        state.app_recovery.install_database(id.into(), layout::database(&recovered, id), repository, database)?;
         auxiliary::recover_app(&recovered, &state.app_recovery, &config, id, HeadClaim::WhenFree).await?;
         resume_configured(&state, &config).await?;
         assert!(!has_pending(&recovered, id)?);
         assert!(crate::maintenance::pause(&recovered, id).is_none());
         let connection = crate::app_recovery::open_read_only(&layout::database(&recovered, id))?;
-        assert_eq!(
-            connection.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "imported"
-        );
+        assert_eq!(connection.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "imported");
         connection.verify_read()?;
         Ok(())
     }

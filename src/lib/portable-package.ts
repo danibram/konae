@@ -5,20 +5,12 @@ export const packageVersion = 1;
 const mib = 1024 * 1024;
 
 export const packageComponentLimits = {
-  database: 256 * mib,
-  identity: 64 * mib,
-  files: 256 * mib,
-  usage: 128 * mib,
-} as const;
+  database: 256 * mib, identity: 64 * mib, files: 256 * mib, usage: 128 * mib } as const;
 
 export type PackageComponentName = keyof typeof packageComponentLimits;
 
 export const packageComponentFiles: Record<PackageComponentName, string> = {
-  database: "database.sqlite",
-  identity: "identity.sqlite",
-  files: "files.tar",
-  usage: "usage.sqlite",
-};
+  database: "database.sqlite", identity: "identity.sqlite", files: "files.tar", usage: "usage.sqlite" };
 
 export type PackageContent = { name: PackageComponentName; size: number; sha256: string };
 

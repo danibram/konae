@@ -3,14 +3,19 @@ use anyhow::{Context, Result, bail, ensure};
 use konae_functions_executor::{
     WorkerError,
     protocol::{
-        BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output, ResourceRequest, WorkerLimits,
+        ALLOWED_COMPONENT_IMPORTS, BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output,
+        ResourceRequest, WorkerLimits, select_worker_function, worker_function_name,
     },
 };
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
-    os::{fd::FromRawFd, unix::fs::MetadataExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::MetadataExt,
+    },
+    ptr::NonNull,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -24,24 +29,6 @@ use wasmtime::{
 
 const MAX_COMPONENT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RANDOM_BYTES: u64 = 1 << 20;
-const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
-    "konae:worker/host",
-    "konae:worker/crypto",
-    "wasi:cli/stderr@0.2.10",
-    "wasi:cli/stderr@0.2.12",
-    "wasi:clocks/monotonic-clock@0.2.10",
-    "wasi:clocks/monotonic-clock@0.2.12",
-    "wasi:clocks/wall-clock@0.2.10",
-    "wasi:clocks/wall-clock@0.2.12",
-    "wasi:io/error@0.2.10",
-    "wasi:io/error@0.2.12",
-    "wasi:io/poll@0.2.10",
-    "wasi:io/poll@0.2.12",
-    "wasi:io/streams@0.2.10",
-    "wasi:io/streams@0.2.12",
-    "wasi:random/random@0.2.10",
-    "wasi:random/random@0.2.12",
-];
 static TEST_RANDOM_SEED_INDEX: AtomicU64 = AtomicU64::new(0);
 
 pub struct Compiler {
@@ -176,10 +163,32 @@ pub struct PreparedComponents {
     loaded_lru: VecDeque<LoadedComponent>,
 }
 
+struct MappedComponent {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+unsafe impl Send for MappedComponent {}
+unsafe impl Sync for MappedComponent {}
+impl MappedComponent {
+    fn map(file: &File, size: u64) -> Result<Self> {
+        let len = usize::try_from(size).context("prepared component too large to map")?;
+        let ptr = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
+        };
+        ensure!(ptr != libc::MAP_FAILED, "mmap prepared component failed: {}", std::io::Error::last_os_error());
+        Ok(Self { ptr: NonNull::new(ptr.cast()).context("null mmap address")?, len })
+    }
+    fn as_non_null(&self) -> NonNull<[u8]> { NonNull::slice_from_raw_parts(self.ptr, self.len) }
+}
+impl Drop for MappedComponent {
+    fn drop(&mut self) { unsafe { libc::munmap(self.ptr.as_ptr().cast(), self.len); } }
+}
+
 struct LoadedComponent {
     identity: (u64, u64),
     size: u64,
     component: InstancePre<Bridge>,
+    _mapping: MappedComponent,
 }
 
 struct ComponentDescriptor {
@@ -210,13 +219,9 @@ impl ComponentDescriptor {
         })
     }
 
-    fn map_prepared(&self, engine: &Engine) -> Result<Component> {
-        ensure!(
-            self.file.metadata()?.len() == self.size,
-            "prepared component size changed"
-        );
-        unsafe { Component::deserialize_open_file(engine, self.file.try_clone()?) }
-            .context("Load the prepared StarlingMonkey component")
+    fn map_file(&self) -> Result<MappedComponent> {
+        ensure!(self.file.metadata()?.len() == self.size, "prepared component size changed");
+        MappedComponent::map(&self.file, self.size)
     }
 }
 
@@ -226,11 +231,7 @@ impl PreparedComponents {
         !components.is_empty()
             && components.len() <= MAX_INHERITED_COMPONENTS
             && components.iter().all(|(name, fd)| {
-                !name.is_empty()
-                    && name.len() <= 64
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                worker_function_name(name)
                     && *fd > 2
                     && descriptors.insert(*fd)
             })
@@ -255,17 +256,7 @@ impl PreparedComponents {
         compiler: &Compiler,
         name: Option<&str>,
     ) -> Result<&InstancePre<Bridge>> {
-        let (name, descriptor) = match name {
-            Some(name) => self
-                .descriptors
-                .get_key_value(name)
-                .ok_or_else(|| WorkerError::new("invalid_function_name"))?,
-            None => self
-                .descriptors
-                .iter()
-                .next()
-                .ok_or_else(|| WorkerError::new("invalid_init"))?,
-        };
+        let (name, descriptor) = select_worker_function(&self.descriptors, name).map_err(WorkerError::new)?;
         if let Some(index) = self
             .loaded_lru
             .iter()
@@ -285,13 +276,18 @@ impl PreparedComponents {
             {
                 mapped -= self.loaded_lru.pop_front().unwrap().size;
             }
-            let component = descriptor.map_prepared(&compiler.engine)?;
+            let mapping = descriptor.map_file()?;
+            let component = unsafe {
+                Component::deserialize_raw(&compiler.engine, mapping.as_non_null())
+            }
+            .context("Load the prepared StarlingMonkey component")?;
             let component = Invocation::link(compiler, component)?;
             eprintln!("konae-functions-runner-wasm: loaded {name}");
             self.loaded_lru.push_back(LoadedComponent {
                 identity: descriptor.identity,
                 size: descriptor.size,
                 component,
+                _mapping: mapping,
             });
         }
         Ok(&self.loaded_lru.back().unwrap().component)
@@ -423,36 +419,24 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
         results[0] = Val::U64(1);
         Ok(())
     })?;
-    clocks.func_new("subscribe-duration", |mut store, params, results| {
-        let Val::U64(nanos) = params[0] else {
-            bail!("invalid clock duration")
-        };
-        let deadline = Instant::now()
-            .checked_add(Duration::from_nanos(nanos))
-            .ok_or_else(|| anyhow::anyhow!("timer duration overflow"))?;
-        let id = store.data_mut().add_pollable(deadline)?;
-        results[0] = Val::Resource(ResourceAny::try_from_resource(
-            Resource::<()>::new_own(id),
-            &mut store,
-        )?);
-        Ok(())
-    })?;
-    clocks.func_new("subscribe-instant", |mut store, params, results| {
-        let Val::U64(when) = params[0] else {
-            bail!("invalid clock instant")
-        };
-        let now = store.data().monotonic_ns();
-        let wait = when.saturating_sub(now);
-        let deadline = Instant::now()
-            .checked_add(Duration::from_nanos(wait))
-            .ok_or_else(|| anyhow::anyhow!("timer instant overflow"))?;
-        let id = store.data_mut().add_pollable(deadline)?;
-        results[0] = Val::Resource(ResourceAny::try_from_resource(
-            Resource::<()>::new_own(id),
-            &mut store,
-        )?);
-        Ok(())
-    })?;
+    for (name, absolute, invalid) in [
+        ("subscribe-duration", false, "invalid clock duration"),
+        ("subscribe-instant", true, "invalid clock instant"),
+    ] {
+        clocks.func_new(name, move |mut store, params, results| {
+            let Val::U64(nanos) = params[0] else { bail!("{invalid}"); };
+            let wait = if absolute { nanos.saturating_sub(store.data().monotonic_ns()) } else { nanos };
+            let deadline = Instant::now()
+                .checked_add(Duration::from_nanos(wait))
+                .ok_or_else(|| anyhow::anyhow!("timer duration overflow"))?;
+            let id = store.data_mut().add_pollable(deadline)?;
+            results[0] = Val::Resource(ResourceAny::try_from_resource(
+                Resource::<()>::new_own(id),
+                &mut store,
+            )?);
+            Ok(())
+        })?;
+    }
 
     let mut wall = linker.instance(&format!("wasi:clocks/wall-clock@{version}"))?;
     wall.func_new("now", |store, _, results| {

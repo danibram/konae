@@ -196,8 +196,7 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
         };
         let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok()).and_then(|value| {
             let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
-            Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?))
-        });
+            Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?)) });
         match range {
             Some((start, end)) => {
                 let end = end.min(bytes.len() - 1);
@@ -264,24 +263,20 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
                     let time = seconds % 86_400;
                     body.push_str(&format!(
                         "<Contents><Key>{}</Key><LastModified>{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z</LastModified><Size>{size}</Size></Contents>",
-                        xml(name), time / 3600, time / 60 % 60, time % 60, size = size
-                    ));
+                        xml(name), time / 3600, time / 60 % 60, time % 60, size = size));
                 }
                 None => body.push_str(&format!("<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>", xml(name))),
             }
         }
         body.push_str("</ListBucketResult>");
         metrics.requests.lock().unwrap().push(FakeS3Request { method: "LIST", key: format!("{bucket}/{prefix}"), request_bytes: 0, response_bytes: body.len() as u64 });
-        ([(header::CONTENT_TYPE, "application/xml")], Body::from(body)).into_response()
-    }
-    let objects: Objects = Arc::default();
+        ([(header::CONTENT_TYPE, "application/xml")], Body::from(body)).into_response() } let objects: Objects = Arc::default();
     let metrics = FakeS3Metrics::default();
     let app = Router::new()
         .route("/{bucket}", get(list))
         .route("/{bucket}/", get(list))
         .route("/{bucket}/{*key}", get(read).put(put).delete(remove).head(head))
-        .layer(axum::extract::DefaultBodyLimit::disable())
-        .with_state((objects, metrics.clone(), page_size));
+.layer(axum::extract::DefaultBodyLimit::disable()).with_state((objects, metrics.clone(), page_size));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -290,15 +285,10 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
 
 pub async fn test_s3_store() -> S3Store {
     let external = std::env::var("KONAE_TEST_S3_ENDPOINT").ok().filter(|value| !value.is_empty());
-    let endpoint = match &external {
-        Some(endpoint) => endpoint.clone(),
-        None => fake_s3().await,
-    };
+    let endpoint = match &external { Some(endpoint) => endpoint.clone(), None => fake_s3().await, };
     let bucket = if external.is_some() {
         std::env::var("KONAE_TEST_S3_BUCKET").expect("KONAE_TEST_S3_BUCKET is required with KONAE_TEST_S3_ENDPOINT")
-    } else {
-        "konae-test".into()
-    };
+    } else { "konae-test".into() };
     S3Store::with_prefix(S3Settings {
         endpoint,
         region: "us-east-1".into(),
@@ -409,23 +399,15 @@ async fn s3_marker_checks_the_bucket_and_rejects_non_root_keys() {
     let mut marker = wanted.clone();
     marker["prefix"] = "".into();
     write_marker(&root, &marker).await.unwrap();
-    Files::open(&root, FileLimits::default(), Some(settings.clone()))
-        .await
-        .unwrap();
+    Files::open(&root, FileLimits::default(), Some(settings.clone())).await.unwrap();
     assert_eq!(read_marker(&root).await.unwrap(), Some(wanted));
 
-    let wrong_bucket = S3Settings {
-        bucket: "another-bucket".into(),
-        ..settings.clone()
-    };
+    let wrong_bucket = S3Settings { bucket: "another-bucket".into(),..settings.clone() };
     assert!(Files::open(&root, FileLimits::default(), Some(wrong_bucket)).await.is_err());
 
     marker["prefix"] = "old/".into();
     write_marker(&root, &marker).await.unwrap();
-    let error = Files::open(&root, FileLimits::default(), Some(settings))
-        .await
-        .err()
-        .unwrap();
+    let error = Files::open(&root, FileLimits::default(), Some(settings)).await.err().unwrap();
     assert!(error.to_string().contains("unsupported S3 key layout"));
     let persisted = std::fs::read(root.join(MARKER_FILE)).unwrap();
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&persisted).unwrap(), marker);
@@ -533,10 +515,7 @@ async fn reconcile_keeps_blobs_when_the_receipt_database_is_unavailable() -> Res
     let database = crate::layout::database(&root, "zulu");
     let connection = rusqlite::Connection::open(&receipts)?;
     connection.execute_batch("CREATE TABLE __konae_ftps_uploads (file_id TEXT, metadata_json TEXT, state TEXT)")?;
-    connection.execute(
-        "INSERT INTO __konae_ftps_uploads VALUES (?1, '{\"size\":7}', 'pending')",
-        [&pending],
-    )?;
+    connection.execute("INSERT INTO __konae_ftps_uploads VALUES (?1, '{\"size\":7}', 'pending')", [&pending])?;
     drop(connection);
     std::os::unix::fs::symlink(&receipts, &database)?;
     assert_eq!(reconcile(&root, &store, u64::MAX, true).await?.removed, 1);
@@ -568,12 +547,9 @@ async fn cancelling_a_stream_removes_its_staged_file() {
         async move {
             let stream = futures_util::stream::once(async move {
                 started.send(()).unwrap();
-                std::future::pending::<std::io::Result<axum::body::Bytes>>().await
-            });
+                std::future::pending::<std::io::Result<axum::body::Bytes>>().await });
             let body = axum::body::Body::from_stream(stream);
-            LocalFolder::new(&root).receive_upload("app", &id, body, 1, "").await
-        }
-    });
+            LocalFolder::new(&root).receive_upload("app", &id, body, 1, "").await } });
     tokio::time::timeout(std::time::Duration::from_secs(5), receiving).await.unwrap().unwrap();
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
     task.abort();
@@ -618,6 +594,20 @@ async fn the_local_folder_keeps_the_store_contract() {
     let root = std::env::temp_dir().join(format!("konae-local-store-{}", uuid::Uuid::new_v4()));
     store_contract(&LocalFolder::new(&root), &root.join("scratch")).await;
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn copying_a_blob_checks_declared_size_while_measuring_it_reads_all_bytes() -> Result<()> {
+    let root = crate::temporary::TemporaryDirectory::create(&std::env::temp_dir(), "konae-blob-digest-")?;
+    let target = root.0.join("saved");
+    let blob = |length| Blob { length, reader: Box::pin(std::io::Cursor::new(b"abc")), };
+    let expected = (3, crate::digest(b"abc"));
+    assert_eq!(blob_digest(blob(1)).await?, expected);
+    assert_eq!(save_blob(blob(1), &target).await.unwrap_err().to_string(), "The file store sent more bytes than declared.");
+    assert!(tokio::fs::read(&target).await?.is_empty());
+    assert_eq!(save_blob(blob(3), &target).await?, expected);
+    assert_eq!(tokio::fs::read(&target).await?, b"abc");
+    Ok(())
 }
 
 #[tokio::test]

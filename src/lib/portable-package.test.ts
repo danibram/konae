@@ -3,9 +3,7 @@ import { checkPackageManifest, packageComponentLimits } from "./portable-package
 
 const manifest = () => ({
   format: "konae-package", version: 1, packageId: "p", createdAt: 1, deploymentId: "d", projectId: "app",
-  visibility: "private", publishedRevision: 1, excluded: [],
-  contents: [{ name: "database", size: 4096, sha256: "a".repeat(64) }],
-});
+  visibility: "private", publishedRevision: 1, excluded: [], contents: [{ name: "database", size: 4096, sha256: "a".repeat(64) }] });
 
 describe("package manifests", () => {
   test("accept version 1 with a database", () => {
@@ -29,8 +27,7 @@ describe("package manifests", () => {
       ["its limit is", (value) => ({ ...value, contents: [...value.contents, { name: "identity", size: packageComponentLimits.identity + 1, sha256: "b".repeat(64) }] })],
       ["lists no database", (value) => ({ ...value, contents: [] })],
       ["no valid SHA-256", (value) => ({ ...value, contents: [{ ...value.contents[0], sha256: "A".repeat(64) }] })],
-      ["no valid visibility", (value) => ({ ...value, visibility: "secret" })],
-    ];
+      ["no valid visibility", (value) => ({...value, visibility: "secret" })]];
     for (const [message, change] of cases) expect(() => checkPackageManifest(change(manifest()))).toThrow(message);
   });
 });

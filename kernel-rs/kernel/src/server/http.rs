@@ -16,6 +16,37 @@ use crate::{
     serve_root, signup,
 };
 
+pub fn header_text(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}
+
+pub(super) fn host_origin(state: &AppState, headers: &HeaderMap) -> String {
+    let scheme = if state.public_origin.starts_with("https://") { "https" } else { "http" };
+    let host = header_text(headers, header::HOST).unwrap_or("localhost");
+    format!("{scheme}://{host}")
+}
+
+pub(crate) fn declared_body_exceeds(headers: &HeaderMap, maximum: usize) -> bool {
+    header_text(headers, header::CONTENT_LENGTH)
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|length| length > maximum)
+}
+
+pub async fn read_json_payload<T: serde::de::DeserializeOwned>(
+    request: Request,
+    limit: usize,
+    unreadable: impl FnOnce() -> Response,
+    malformed: impl FnOnce() -> Response,
+) -> Result<(T, axum::body::Bytes), Response> {
+    let bytes = axum::body::to_bytes(request.into_body(), limit).await.map_err(|_| unreadable())?;
+    let value = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+    Ok((value, bytes))
+}
+
+pub fn request_peer(request: &Request) -> Option<std::net::SocketAddr> {
+    request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0)
+}
+
 pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>, name: &str) -> Result<()> {
     let listener = bind(startup).await?;
     println!("{name} listening on {}", startup.port);
@@ -26,8 +57,7 @@ pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>,
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState, extra: Router<AppState>) -> std::io::Result<()> {
     let shutdown = state.clone();
     axum::serve(listener, ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(stack(state, extra)))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+.with_graceful_shutdown(shutdown_signal()).await?;
     shutdown.shutdown_exporters().await;
     Ok(())
 }
@@ -67,14 +97,12 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
         .route("/{*path}", get(http::get_route).post(http::post_route))
         .route("/", get(serve_root))
         .layer(axum::middleware::from_fn_with_state(state.clone(), logical_route))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), maintenance::guard))
-        .with_state(state.clone());
+.layer(axum::middleware::from_fn_with_state(state.clone(), maintenance::guard)).with_state(state.clone());
     let service = ServiceBuilder::new()
         .layer(axum::middleware::from_fn_with_state(state.clone(), logical_request))
         .layer(axum::middleware::from_fn_with_state(state.clone(), security::headers))
         .layer(axum::middleware::from_fn_with_state(state.clone(), hostname::redirect))
-        .layer(axum::middleware::from_fn_with_state(state, path::route))
-        .service(routes);
+.layer(axum::middleware::from_fn_with_state(state, path::route)).service(routes);
     tower::util::BoxCloneSyncService::new(service)
 }
 
@@ -100,8 +128,7 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
         request.extensions_mut().insert(operation);
         let response = next.run(request).await;
         state.app_recovery.verify_available(installation).await?;
-        Ok::<_, anyhow::Error>(response)
-    }.await;
+        Ok::<_, anyhow::Error>(response) }.await;
     match available {
         Ok(response) => response,
         Err(failure) => {
@@ -116,9 +143,7 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
 
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
     let deployment = crate::deployment_for(&state, request.headers()).await;
-    let app_id = deployment.as_ref()
-        .map(|app| app.id.as_str())
-        .filter(|id| state.app_recovery.protects(id));
+    let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
     if let Some(app_id) = app_id
         && let Err(failure) = state.app_recovery.ensure_available(app_id)
     {
@@ -132,8 +157,7 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
             Err(request) => request,
         }
     } else {
-        request
-    };
+        request };
     if let Some(app_id) = app_id {
         if runtime {
             request.extensions_mut().insert(RuntimeAppCheck(app_id.to_owned()));
@@ -161,10 +185,7 @@ async fn serve_non_function(
             }
             (operation, _) => {
                 let _operation = operation;
-                next.run(request).await
-            }
-        }
-    });
+                next.run(request).await } } });
     let response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     verify_response(state, app_id, response).await
 }
@@ -174,11 +195,8 @@ async fn verify_response(state: &AppState, app_id: Option<&str>, response: Respo
         let verified = if response.extensions().get::<DatabaseReadResponse>().is_some() {
             state.app_recovery.verify_read_response(app_id).await
         } else {
-            state.app_recovery.verify_available(app_id).await
-        };
-        if let Err(failure) = verified {
-            return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
-        }
+            state.app_recovery.verify_available(app_id).await };
+        if let Err(failure) = verified { return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()); }
     }
     response
 }
@@ -194,16 +212,14 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 pub fn same_origin(headers: &HeaderMap) -> bool {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok());
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+    let host = header_text(headers, header::HOST);
+    if let Some(site) = header_text(headers, "sec-fetch-site") {
         if site == "cross-site" {
             return false;
         }
     }
     match (
-        headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()),
+        header_text(headers, header::ORIGIN),
         host,
     ) {
         (Some(origin), Some(host)) => url::Url::parse(origin).ok().is_some_and(|origin| {
@@ -214,7 +230,6 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
         (None, _) => true,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,8 +243,7 @@ mod tests {
             if unavailable_at_entry { state.app_recovery.mark_unavailable(installation); }
             let extra = Router::new().route("/_konae/probe", get(move |State(state): State<AppState>| async move {
                 state.app_recovery.mark_unavailable(installation);
-                StatusCode::OK
-            }));
+                StatusCode::OK }));
             let request = Request::builder().uri("/_konae/probe").header(header::HOST, "editor.example")
                 .body(axum::body::Body::empty()).unwrap();
             let response = tower::ServiceExt::oneshot(stack(state, extra), request).await.unwrap();

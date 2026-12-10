@@ -38,8 +38,7 @@ test("the editor previews and builds an HTML-only app without an app.js entry", 
   expect(await compileProjectInBrowser(capsule)).toEqual({ body: index, styles: "", script: "" });
   expect((await buildProjectInBrowser(capsule)).files["index.html"]).toContain("<h1>Static page</h1>");
   await expect(compileProjectInBrowser(project({
-    "index.html": '<script type="module" src="./missing.js"></script>',
-  }))).rejects.toThrow("the Capsule holds no missing.js");
+    "index.html": '<script type="module" src="./missing.js"></script>' }))).rejects.toThrow("the Capsule holds no missing.js");
 });
 
 describe("packages in the editor's build", () => {
@@ -51,8 +50,7 @@ describe("packages in the editor's build", () => {
     });
     const built = await compileProjectInBrowser(project({
       "app.js": 'import { shout } from "tiny-pkg";\nimport "@scope/other/dist/theme.css";\ndocument.title = shout("hi");\n',
-      "package.json": JSON.stringify({ dependencies: { "tiny-pkg": "1.2.3", "@scope/other": "2.0.0" } }),
-    }));
+      "package.json": JSON.stringify({ dependencies: { "tiny-pkg": "1.2.3", "@scope/other": "2.0.0" } }) }));
     expect(built.script).toContain("toUpperCase");
     expect(built.script).not.toMatch(/^\s*import\s/m);
     expect(built.styles).toContain(".pkg-theme");
@@ -118,10 +116,7 @@ describe("a file that is not text in the editor's build", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
     const capsule = project({ "app.js": 'import "./theme.css"; document.body.dataset.ready = "yes";', "theme.css": '.hero { background: url("./public/logo.png?q=1#hero"); } .bare { background: url("public/logo.png"); }' });
     const built = await compileProjectInBrowser({
-      ...capsule,
-      files: { ...capsule.files, "public/logo.png": encodeBase64(png) },
-      encodings: { "public/logo.png": "base64" },
-    });
+...capsule, files: {...capsule.files, "public/logo.png": encodeBase64(png) }, encodings: { "public/logo.png": "base64" } });
     expect(built.styles.match(/url\(data:image\/png;base64,/g)).toHaveLength(2);
   });
 

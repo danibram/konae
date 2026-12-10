@@ -23,8 +23,7 @@ const project: MiniAppProject = { id: "functions", name: "Functions", slug: "fun
 const crons = { report: { cron: "0 8 * * 1-5", function: "orders" } };
 const cronFiles = {
   "functions.json": JSON.stringify({ version: 1, functions: { orders: { entry: "functions/orders.ts", access: "scheduled" } } }),
-  "crons.json": JSON.stringify({ version: 1, crons }),
-};
+  "crons.json": JSON.stringify({ version: 1, crons }) };
 
 async function folder() {
   const root = await mkdtemp(path.join(tmpdir(), "konae-functions-")); roots.push(root);
@@ -149,8 +148,7 @@ test("all builders accept the canonical type and the legacy helper and preserve 
 
   const local = await buildLocal(root);
   const browser = await buildProjectInBrowser({ ...project, modules: settings.modules, files: {
-    ...files, "functions.json": JSON.stringify(manifest), "functions/orders.ts": handler,
-  } });
+...files, "functions.json": JSON.stringify(manifest), "functions/orders.ts": handler } });
   for (const artifact of [local.serverArtifact, browser.serverArtifact]) {
     expect(artifact?.manifest.functions.orders.operations).toEqual(["files.open"]);
     expect(artifact?.bundles.orders).toContain("sameActions");
@@ -170,10 +168,7 @@ test("all builders accept the canonical type and the legacy helper and preserve 
   const serverManifest = path.join(output, "server/manifest.json");
   const published = await readFile(serverManifest, "utf8");
   expect(JSON.parse(published)).toMatchObject({
-    version: 1,
-    abi: "konae-functions/1",
-    manifest: { functions: { orders: { operations: ["files.open"] } } },
-  });
+    version: 1, abi: "konae-functions/1", manifest: { functions: { orders: { operations: ["files.open"] } } } });
 
   const unauthorized = handler.replace("const file = await legacy.files.open", "const file = await legacy.files.save");
   await writeFile(path.join(output, "app/functions/orders.ts"), unauthorized);
@@ -205,11 +200,7 @@ test("the browser, CLI and exported folder build the same typed Function client"
     }
     void scan();
   `;
-  const frontend = {
-    "functions.json": functions,
-    "index.html": entry,
-    "src/main.ts": page,
-  };
+  const frontend = { "functions.json": functions, "index.html": entry, "src/main.ts": page };
   await mkdir(path.join(root, "app/src"));
   for (const [file, contents] of Object.entries(frontend)) await writeFile(path.join(root, "app", file), contents);
 
@@ -253,8 +244,7 @@ test("browser entries cannot import server sources", async () => {
   const frontend = { ...project, files: {
     ...files,
     "index.html": '<!doctype html><script type="module" src="./app.js"></script>',
-    "app.js": 'import { handle } from "./functions/orders.ts"; console.log(handle);',
-  } };
+    "app.js": 'import { handle } from "./functions/orders.ts"; console.log(handle);' } };
   await expect(compileProjectInBrowser(frontend)).rejects.toThrow("Server function sources cannot be imported by a browser entry.");
   const root = await folder();
   await writeFile(path.join(root, "app/app.js"), frontend.files["app.js"]);
@@ -358,8 +348,6 @@ test("a browser stylesheet cannot embed server source as a data URL", async () =
   const frontend = { ...project, files: {
     ...files,
     "index.html": "<main>Public</main>",
-    "app.js": 'import "./client.css";',
-    "client.css": 'body { background: url("./functions/orders.ts"); }',
-  } };
+    "app.js": 'import "./client.css";', "client.css": 'body { background: url("./functions/orders.ts"); }' } };
   await expect(compileProjectInBrowser(frontend)).rejects.toThrow("Server function sources cannot be imported by a browser entry.");
 });

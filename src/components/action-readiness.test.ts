@@ -24,8 +24,7 @@ describe("the Deploy dialog's readiness", () => {
   test("refuses a LIMIT that sits in a string with the Kernel's sentence", () => {
     const project = withActions({ "orders.list": { kind: "query", access: "anonymous", statement: "SELECT id FROM orders WHERE note = 'LIMIT 5'", bindings: [] } });
     expect(deployReadiness(project).refusal).toBe(
-      "Action orders.list reads rows and has no LIMIT. Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.",
-    );
+      "Action orders.list reads rows and has no LIMIT. Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.");
   });
 
   test("says why actions.json cannot publish instead of blaming a LIMIT", () => {
@@ -38,14 +37,10 @@ describe("the Deploy dialog's readiness", () => {
       "orders.recent": { kind: "query", access: "authenticated", statement: "SELECT id FROM orders ORDER BY id DESC LIMIT 20", bindings: [] },
       "orders.one": { kind: "query", access: "anonymous", statement: "SELECT id FROM orders LIMIT 1", bindings: [] },
       "orders.add": { kind: "mutation", access: "anonymous", statement: "INSERT INTO orders (id) VALUES (1)", bindings: [] },
-      "page.like": { kind: "signal", access: "anonymous", bindings: [], signal: { name: "page.liked" } },
-    }));
+      "page.like": { kind: "signal", access: "anonymous", bindings: [], signal: { name: "page.liked" } } }));
     expect(actions.map((action) => actionSentence(action, "public"))).toEqual([
       "A signed-in person can run it. The list stops at 20 rows.",
-      "Anyone can run it. The list stops at 1 row.",
-      "Anyone can run it.",
-      "Anyone can run it. It records a Signal and writes no row.",
-    ]);
+      "Anyone can run it. The list stops at 1 row.", "Anyone can run it.", "Anyone can run it. It records a Signal and writes no row."]);
   });
 });
 
@@ -54,8 +49,7 @@ describe("the readout above actions.json", () => {
     const unbounded = JSON.stringify({ version: 1, actions: { "orders.list": { kind: "query", access: "anonymous", statement: "SELECT id FROM orders", bindings: [] } } });
     expect(actionReadout(unbounded, "public")).toEqual({
       refusal: "Action orders.list reads rows and has no LIMIT. Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.",
-      lines: [],
-    });
+      lines: [] });
   });
 
   test("does not call a total refused", () => {
@@ -137,9 +131,7 @@ describe("the Deploy dialog before release_plan", () => {
   test("lists every secret actions.json names, from routes and calls", () => {
     const named = namedSecrets(JSON.stringify({ version: 1, actions: signed }));
     expect([...named.entries()]).toEqual([
-      ["api_key", { actions: ["hook.send"], route: false }],
-      ["orders_webhook", { actions: ["orders.receive"], route: true }],
-    ]);
+      ["api_key", { actions: ["hook.send"], route: false }], ["orders_webhook", { actions: ["orders.receive"], route: true }]]);
     expect(namedSecrets("not json").size).toBe(0);
   });
 });
@@ -147,8 +139,7 @@ describe("the Deploy dialog before release_plan", () => {
 describe("refusedSpot", () => {
   const source = JSON.stringify({ version: 1, actions: {
     "notes.create": { kind: "mutation", access: "authenticated", statement: "INSERT INTO notes (title) VALUES (?1)", bindings: [] },
-    "notes.list": { kind: "query", access: "authenticated", statement: "SELECT id FROM notes", bindings: [] },
-  } }, null, 2);
+    "notes.list": { kind: "query", access: "authenticated", statement: "SELECT id FROM notes", bindings: [] } } }, null, 2);
 
   test("points at the statement of the action the refusal names", () => {
     const spot = refusedSpot(source, "Action notes.list reads rows without a LIMIT. Add a LIMIT.");

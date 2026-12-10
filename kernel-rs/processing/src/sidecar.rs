@@ -28,7 +28,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 use crate::{
     Adapter, Operation, ProcessingError as Error, ProcessingFuture,
     ocr::{
-        LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, scan_deadline,
+        LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, bounded_scan,
         supports_language,
     },
 };
@@ -62,17 +62,12 @@ impl UnixOcr {
 
     pub async fn check(&self) -> Result<(), Error> {
         let request = Request::get(CAPABILITIES_PATH)
-            .header(header::HOST, "konae-ocr")
-            .body(Body::empty())
-            .map_err(|_| Error::Unavailable)?;
+.header(header::HOST, "konae-ocr").body(Body::empty()).map_err(|_| Error::Unavailable)?;
         let (status, response) = timeout_at(
             Instant::now() + Duration::from_secs(2),
             self.request(request, 4096),
-        )
-        .await
-        .map_err(|_| Error::Unavailable)??;
-        let capabilities: Capabilities =
-            serde_json::from_slice(&response).map_err(|_| Error::Unavailable)?;
+).await.map_err(|_| Error::Unavailable)??;
+        let capabilities: Capabilities = serde_json::from_slice(&response).map_err(|_| Error::Unavailable)?;
         if status == StatusCode::OK
             && capabilities.operations.iter().any(|id| id == Scan::ID)
             && supports_language(&capabilities.languages, &self.language)
@@ -88,31 +83,20 @@ impl UnixOcr {
         request: Request,
         maximum: usize,
     ) -> Result<(StatusCode, Bytes), Error> {
-        let stream = UnixStream::connect(&self.socket)
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let stream = UnixStream::connect(&self.socket).await.map_err(|_| Error::Unavailable)?;
         let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|_| Error::Unavailable)?;
+.await.map_err(|_| Error::Unavailable)?;
         let _connection = Connection(tokio::spawn(async move {
             let _ = connection.await;
         }));
-        let response = client
-            .send_request(request)
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let response = client.send_request(request).await.map_err(|_| Error::Unavailable)?;
         let status = response.status();
         let body = Limited::new(response.into_body(), maximum)
             .collect()
             .await
             .map_err(|error| {
                 if error.is::<LengthLimitError>() {
-                    Error::Limit
-                } else {
-                    Error::Unavailable
-                }
-            })?
-            .to_bytes();
+                    Error::Limit } else { Error::Unavailable } })?.to_bytes();
         Ok((status, body))
     }
 
@@ -120,26 +104,18 @@ impl UnixOcr {
         input.extension()?;
         let _slot = self.slots.try_acquire().map_err(|_| Error::Limit)?;
         let provisioned_ms = deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .clamp(1, MAX_BUDGET_MS.into());
+.saturating_duration_since(Instant::now()).as_millis().clamp(1, MAX_BUDGET_MS.into());
         let request = Request::post(SCAN_PATH)
             .header(header::HOST, "konae-ocr")
             .header(header::CONTENT_TYPE, &input.content_type)
             .header(header::CONTENT_LENGTH, input.size)
             .header(BUDGET, provisioned_ms.to_string())
             .header(LANGUAGE, &input.language)
-            .body(Body::from_stream(ReaderStream::with_capacity(
-                input.body,
-                64 * 1024,
-            )))
-            .map_err(|_| Error::Invalid)?;
+.body(Body::from_stream(ReaderStream::with_capacity(input.body, 64 * 1024))).map_err(|_| Error::Invalid)?;
         let (status, body) = self.request(request, MAX_TEXT_BYTES).await?;
         if status != StatusCode::OK {
             return Err(serde_json::from_slice::<Error>(&body)
-                .ok()
-                .filter(|error| error_status(*error) == status)
-                .unwrap_or(Error::Unavailable));
+.ok().filter(|error| error_status(*error) == status).unwrap_or(Error::Unavailable));
         }
         String::from_utf8(body.into()).map_err(|_| Error::Unavailable)
     }
@@ -159,12 +135,7 @@ impl Adapter<Scan> for UnixOcr {
     }
 
     fn execute(&self, input: ScanInput, deadline: Instant) -> ProcessingFuture<'_, String> {
-        Box::pin(async move {
-            let deadline = scan_deadline(deadline);
-            timeout_at(deadline, self.scan(input, deadline))
-                .await
-                .map_err(|_| Error::Deadline)?
-        })
+        bounded_scan(deadline, |deadline| self.scan(input, deadline))
     }
 }
 
@@ -193,15 +164,8 @@ async fn scan(State(processor): State<Arc<dyn Adapter<Scan>>>, request: Request)
 async fn run_scan(processor: Arc<dyn Adapter<Scan>>, request: Request) -> Result<String, Error> {
     let (parts, body) = request.into_parts();
     let get = |name| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .ok_or(Error::Invalid)
-    };
-    let size = get(header::CONTENT_LENGTH.as_str())?
-        .parse::<u64>()
-        .map_err(|_| Error::Invalid)?;
+        parts.headers.get(name).and_then(|value| value.to_str().ok()).ok_or(Error::Invalid) };
+    let size = get(header::CONTENT_LENGTH.as_str())?.parse::<u64>().map_err(|_| Error::Invalid)?;
     let budget = get(BUDGET)?.parse::<u64>().map_err(|_| Error::Invalid)?;
     if !(1..=MAX_BUDGET_MS).contains(&budget) {
         return Err(Error::Invalid);
@@ -238,17 +202,11 @@ pub async fn listen(path: &Path) -> io::Result<UnixListener> {
                 tokio::fs::remove_file(path).await?;
             }
             _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "OCR socket is in use",
-                ));
+                return Err(io::Error::new(io::ErrorKind::AddrInUse, "OCR socket is in use"));
             }
         },
         Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "OCR socket path is not a socket",
-            ));
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "OCR socket path is not a socket"));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
@@ -269,7 +227,6 @@ pub async fn serve(
     )
     .await
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,34 +278,21 @@ mod tests {
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = UnixOcr::new(socket.clone(), "eng".into());
         client.check().await.unwrap();
-        assert_eq!(
-            UnixOcr::new(socket, "eng+spa".into()).check().await,
-            Err(Error::Unavailable),
-        );
+        assert_eq!(UnixOcr::new(socket, "eng+spa".into()).check().await, Err(Error::Unavailable));
 
         let request = Request::post(SCAN_PATH)
             .header(header::HOST, "konae-ocr")
             .header(header::CONTENT_TYPE, "image/png")
-            .header(header::CONTENT_LENGTH, "0")
-            .header(BUDGET, "2000")
-            .header(LANGUAGE, "eng")
-            .body(Body::empty())
-            .unwrap();
+.header(header::CONTENT_LENGTH, "0").header(BUDGET, "2000").header(LANGUAGE, "eng").body(Body::empty()).unwrap();
         let (status, body) = client.request(request, MAX_TEXT_BYTES).await.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body.as_ref(), vec![0; MAX_TEXT_BYTES]);
 
         let result = client
             .execute(
-                ScanInput {
-                    body: Box::pin(tokio::io::empty()),
-                    size: 0,
-                    content_type: "image/png".into(),
-                    language: "spa".into(),
-                },
+                ScanInput { body: Box::pin(tokio::io::empty()), size: 0, content_type: "image/png".into(), language: "spa".into(), },
                 Instant::now() + Duration::from_secs(2),
-            )
-            .await;
+).await;
         assert_eq!(result, Err(Error::Limit));
 
         worker.abort();
@@ -362,14 +306,8 @@ mod tests {
         tokio::fs::create_dir(&root).await.unwrap();
         let socket = root.join("ocr.sock");
         let listener = listen(&socket).await.unwrap();
-        assert_eq!(
-            listen(&socket).await.unwrap_err().kind(),
-            io::ErrorKind::AddrInUse
-        );
-        let processor = Arc::new(BlockingProcessor {
-            started: Notify::new(),
-            stopped: Notify::new(),
-        });
+        assert_eq!(listen(&socket).await.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        let processor = Arc::new(BlockingProcessor { started: Notify::new(), stopped: Notify::new(), });
         let app = router(processor.clone(), vec!["eng".into(), "spa".into()]);
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = Arc::new(UnixOcr::new(socket.clone(), "spa+eng".into()));
@@ -387,18 +325,11 @@ mod tests {
                             language: "spa+eng".into(),
                         },
                         Instant::now() + Duration::from_secs(30),
-                    )
-                    .await
-            }
-        });
-        timeout(Duration::from_secs(2), processor.started.notified())
-            .await
-            .unwrap();
+).await } });
+        timeout(Duration::from_secs(2), processor.started.notified()).await.unwrap();
         scan.abort();
         assert!(scan.await.unwrap_err().is_cancelled());
-        timeout(Duration::from_secs(2), processor.stopped.notified())
-            .await
-            .unwrap();
+        timeout(Duration::from_secs(2), processor.stopped.notified()).await.unwrap();
         client.check().await.unwrap();
 
         worker.abort();

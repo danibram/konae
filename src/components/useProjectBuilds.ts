@@ -14,6 +14,7 @@ import {
   readProjectDependencyDiff, resumeProjectBuild, startProjectBuild, type ProjectBuildClient, type ProjectBuildRun,
   type ProjectDependencyEdit,
 } from "../mcp/project-build";
+import { observeRequest } from "./access-requests";
 import { ProjectBuildHistory } from "./project-build-history";
 
 type BuildSession = {
@@ -52,9 +53,7 @@ export function inspectedCandidate(project: MiniAppProject, deploymentId: string
 export async function freezeEditorCandidate(project: MiniAppProject, scope: { ownerId: string; baseRevision: number; deploymentId?: string }) {
   const { deploymentId, ownerId, baseRevision } = scope;
   return freezeCandidate(inspectedCandidate(project, deploymentId), {
-    ownerId, baseRevision,
-    modules: deploymentId ? await readModuleStates(deploymentId) : {},
-  });
+    ownerId, baseRevision, modules: deploymentId ? await readModuleStates(deploymentId) : {} });
 }
 
 function requirePermission(session: BuildSession, permission: keyof NonNullable<BuildSession["can"]>) {
@@ -120,15 +119,12 @@ export function useProjectBuilds(scope: BuildScope) {
   const deploymentId = scope.deploymentId();
   useEffect(() => {
     if (!scope.active || !needIdentity) return;
-    let active = true;
     const currentScope = scopeRef.current;
     const revision = currentScope.sources.revision(draft.id);
-    if (revision !== undefined) void currentCandidate(currentScope, draft, revision).then((candidate) => {
-      if (active) setIdentity({ history, project: draft, digest: candidate.candidateDigest });
-    }, () => {
-      if (active) setIdentity(undefined);
-    });
-    return () => { active = false; };
+    if (revision === undefined) return;
+    return observeRequest(currentCandidate(currentScope, draft, revision), (candidate) => {
+      setIdentity({ history, project: draft, digest: candidate.candidateDigest });
+    }, () => setIdentity(undefined));
   }, [scope.active, history, draft, needIdentity, deploymentId, reconnect]);
 
   const finished = Boolean(selected?.run.result);
@@ -182,17 +178,16 @@ export function useProjectBuilds(scope: BuildScope) {
     });
   }
 
-  async function recordAdmission(request: Promise<ProjectBuildRun>, revision: number, selection: number, requestId: string) {
+  async function recordRun(request: Promise<ProjectBuildRun>, revision: number, selection?: number, requestId?: string) {
+    const record = (run: ProjectBuildRun) => {
+      history.record(run, revision, selection);
+      if (requestId !== undefined) history.admitted(requestId);
+      return run;
+    };
     try {
-      const observed = await request;
-      history.record(observed, revision, selection);
-      history.admitted(requestId);
-      return observed;
+      return record(await request);
     } catch (failure) {
-      if (failure instanceof ProjectBuildReadError) {
-        history.record(failure.run, revision, selection);
-        history.admitted(requestId);
-      }
+      if (failure instanceof ProjectBuildReadError) record(failure.run);
       throw failure;
     }
   }
@@ -206,7 +201,7 @@ export function useProjectBuilds(scope: BuildScope) {
     if (revision === undefined) throw new Error("Read the saved project before building.");
     const frozen = await currentCandidate(currentScope, project, revision);
     const requestId = id ?? history.requestId(JSON.stringify(["build", revision, frozen.candidateDigest]));
-    return recordAdmission(startProjectBuild(client, {
+    return recordRun(startProjectBuild(client, {
       projectId: project.id, baseRevision: revision, candidateDigest: frozen.candidateDigest, snapshot: frozen.project, requestId,
     }, signal), revision, selection, requestId);
   }
@@ -222,14 +217,7 @@ export function useProjectBuilds(scope: BuildScope) {
   async function cancel(buildId: string, client: ProjectBuildClient, signal?: AbortSignal) {
     requirePermission(await buildSession(client, signal), "projectBuildCancel");
     const { run, baseRevision } = await knownRun(buildId, client, signal);
-    try {
-      const observed = await cancelProjectBuild(client, run, signal);
-      history.record(observed, baseRevision);
-      return observed;
-    } catch (failure) {
-      if (failure instanceof ProjectBuildReadError) history.record(failure.run, baseRevision);
-      throw failure;
-    }
+    return recordRun(cancelProjectBuild(client, run, signal), baseRevision);
   }
 
   async function agentBuild(project: MiniAppProject, client: ProjectBuildClient, request: ManagedBuildRequest, signal?: AbortSignal, baseRevision?: number) {
@@ -254,14 +242,10 @@ export function useProjectBuilds(scope: BuildScope) {
   return {
     managed: permissions?.managedBuilds === true,
     enabled: permissions?.managedBuilds === true || canRead && entries.length > 0,
-    open,
-    openConsole() {
-      setError(undefined);
+    open, openConsole() { setError(undefined);
       history.setOpen(true);
       setDialogs(current => new Map(current).set(history, true));
-    },
-    closeConsole() {
-      history.setOpen(false);
+    }, closeConsole() { history.setOpen(false);
       setDialogs(current => new Map(current).set(history, false));
     },
     agentBuild,
@@ -295,10 +279,7 @@ export function useProjectBuilds(scope: BuildScope) {
         const file = Object.hasOwn(snapshot.files, path) ? path : path.replace(/^app\//, "");
         if (!Object.hasOwn(snapshot.files, file) || isEncoded(snapshot, file)) throw new Error("This build does not contain a text file at that path.");
         return snapshot.files[file];
-      },
-      onReview(buildId: string) {
-        perform(async () => {
-          const { run } = history.get(buildId);
+      }, onReview(buildId: string) { perform(async () => { const { run } = history.get(buildId);
           const { result } = run;
           const { candidateDigest } = await readCurrent();
           if (!result?.buildRef || candidateDigest !== run.candidateDigest) throw new Error("Build the current candidate before opening its review.");
@@ -318,9 +299,7 @@ export function useProjectBuilds(scope: BuildScope) {
         setDestination(value => value?.history === history && value.buildId === buildId
           ? { ...value, review: { ...value.review, visited: true } }
           : value);
-      },
-      onEditDependencies(edit: DependencyEdit) {
-        const currentScope = scopeRef.current;
+      }, onEditDependencies(edit: DependencyEdit) { const currentScope = scopeRef.current;
         const project = currentScope.project();
         const baseRevision = currentScope.sources.revision(project.id);
         const selection = history.beginSelection();
@@ -328,7 +307,7 @@ export function useProjectBuilds(scope: BuildScope) {
           requirePermission(await buildSession(platformMcp), "projectDependenciesEdit");
           if (baseRevision === undefined) throw new Error("Read the saved project before editing dependencies.");
           const requestId = history.requestId(JSON.stringify(["dependencies", baseRevision, edit]));
-          return recordAdmission(editProjectDependencies(platformMcp, { projectId: project.id, baseRevision, ...edit, requestId }), baseRevision, selection, requestId);
+          return recordRun(editProjectDependencies(platformMcp, { projectId: project.id, baseRevision, ...edit, requestId }), baseRevision, selection, requestId);
         });
       },
       onApproveDependencies(buildId: string) {
@@ -346,8 +325,7 @@ export function useProjectBuilds(scope: BuildScope) {
           const next = {
             ...project, files, updatedAt: Date.now(),
             directories: [...new Set([...project.directories, ...directoriesForFiles(files)])].sort(),
-            encodings: keptEncodings(project.encodings, files, { replaced: Object.keys(changes) }),
-          };
+            encodings: keptEncodings(project.encodings, files, { replaced: Object.keys(changes) }) };
           const beforeWrite = await readCurrent(project);
           if (beforeWrite.candidateDigest !== run.candidateDigest || beforeWrite.observedSourcesRevision !== baseRevision) {
             throw new Error("The candidate changed while reading the dependency diff.");
@@ -365,9 +343,7 @@ export function useProjectBuilds(scope: BuildScope) {
           currentScope.sources.markPublished(project.id, observed.revision, next);
           currentScope.onSaved(project, next, observed.revision);
         });
-      },
-    },
-  };
+      } } };
 }
 
 function errorMessage(error: unknown) {

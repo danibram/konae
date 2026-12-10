@@ -66,8 +66,7 @@ export async function readManagedCandidate(
   const project: CandidateProject = {
     id, name, slug, updatedAt: 0, manifest,
     ...source, directories: exportDirectories(settings.directories, source) ?? [],
-    ...(carriesInitialSettings ? { initialSettings } : {}),
-  };
+...(carriesInitialSettings ? { initialSettings } : {}) };
   const candidate = await freezeCandidate(project, { ownerId, baseRevision: inspected.sourcesRevision, modules });
   if (!matches && inspected.savedCandidateDigest !== candidate.candidateDigest) {
     const mismatch = observed === -1 ? "This folder has no source revision for this installation and project."
@@ -134,8 +133,7 @@ export async function publishManagedLocal({ root, installation, projectId, clien
     const { candidateDigest, baseRevision: observedSourcesRevision } = candidate;
     const plan = await planReviewedProject(client, {
       projectId, review: { buildRef: review.buildRef, artifactDigest: review.reviewedArtifactDigest, candidateDigest },
-      readCurrent: async () => ({ candidateDigest, observedSourcesRevision }),
-    });
+      readCurrent: async () => ({ candidateDigest, observedSourcesRevision }) });
     const marker = { ...scope, ...await fingerprintSourceTree(source), settingsDigest: settingsDigest(settings) };
     return { plan, marker, projectName: candidate.project.name };
   };
@@ -145,8 +143,7 @@ export async function publishManagedLocal({ root, installation, projectId, clien
       target: { projectName, projectId, installation }, sourceDigest: marker.sourceDigest, artifactDigest: plan.artifactDigest,
       sourceRevision: { observed: plan.expectedSourcesRevision, planned: plan.expectedSourcesRevision },
       plan, expiresAt: new Date(plan.expiresAt).toISOString(),
-      productionRequirements: await productionRequirements?.(root, plan.schema?.confirmation) ?? [],
-    };
+      productionRequirements: await productionRequirements?.(root, plan.schema?.confirmation) ?? [] };
   }
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const journal = new Database(path.join(stateDir, "managed-releases.sqlite"), { create: true });
@@ -171,8 +168,7 @@ export async function publishManagedLocal({ root, installation, projectId, clien
               if (!saved.changes) throw Error("Another publish recorded a plan for this reviewed build. Run the same command to read its outcome.");
             }
             applying = true;
-          },
-        });
+          } });
       } catch (error) {
         if (applying && error instanceof McpError && error.toolFailure) forget();
         throw error;

@@ -16,8 +16,7 @@ pub(crate) const CSS: &str = include_str!("login.css");
 
 pub(crate) static STYLE_HASH: LazyLock<String> = LazyLock::new(|| {
     use base64::Engine;
-    format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(CSS.as_bytes())))
-});
+    format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(CSS.as_bytes()))) });
 
 pub(crate) const ICON: &str = r#"<link rel=icon href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect x=%273%27 y=%273%27 width=%2726%27 height=%2726%27 fill=%27%23c8f34a%27 stroke=%27%2320231c%27 stroke-width=%273%27/%3E%3C/svg%3E">"#;
 
@@ -25,10 +24,7 @@ pub(crate) const HEADER: &str = "<header class=header><a class=brand href=/_kona
 
 pub(crate) static LOGIN: LazyLock<String> = LazyLock::new(|| {
     include_str!("login.html")
-        .replace("/*OWNER_CSS*/", CSS)
-        .replace("<!--OWNER_HEADER-->", HEADER)
-        .replace("<!--OWNER_ICON-->", ICON)
-});
+.replace("/*OWNER_CSS*/", CSS).replace("<!--OWNER_HEADER-->", HEADER).replace("<!--OWNER_ICON-->", ICON) });
 
 pub fn routes() -> Router<Konae> {
     Router::new().route("/_konae/owner/fonts/{name}", get(font))
@@ -40,7 +36,6 @@ async fn font(State(state): State<Konae>, headers: HeaderMap, Path(name): Path<S
     }
     kernel::own_page::font_response(&name)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,12 +51,7 @@ mod tests {
         let get = |host, name| {
             router.clone().oneshot(
                 Request::builder()
-                    .uri(format!("/_konae/owner/fonts/{name}"))
-                    .header(header::HOST, host)
-                    .body(Body::empty())
-                    .unwrap()
-            )
-        };
+.uri(format!("/_konae/owner/fonts/{name}")).header(header::HOST, host).body(Body::empty()).unwrap()) };
 
         let (name, bytes) = kernel::own_page::FONTS[0];
         let response = get("localhost", name).await.unwrap();

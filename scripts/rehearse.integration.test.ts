@@ -25,8 +25,7 @@ test.skipIf(!process.env.KONAE_REHEARSAL_KERNEL_BIN)("Kernel rehearsal checks th
   await mkdir(pull, { recursive: true });
   const raw: Record<string, Uint8Array> = {
     database: new Uint8Array(await readFile(path.join(root, "data/database.sqlite"))),
-    identity: new Uint8Array(await readFile(path.join(root, "data/identity.sqlite"))),
-  };
+    identity: new Uint8Array(await readFile(path.join(root, "data/identity.sqlite"))) };
   const indexPath = path.join(root, "data/files/index.json");
   await mkdir(path.dirname(indexPath), { recursive: true });
   const indexBytes = new Uint8Array(await readFile(indexPath).catch(async () => {
@@ -48,8 +47,7 @@ test.skipIf(!process.env.KONAE_REHEARSAL_KERNEL_BIN)("Kernel rehearsal checks th
   const manifest = {
     format: "konae-package", version: 1, packageId: "pkg_kernel_rehearsal", createdAt: Date.now(),
     deploymentId: settings.id, projectId: settings.id, visibility: settings.visibility, publishedRevision: 1,
-    contents: contents.map(({ name, size, sha256 }) => ({ name, size, sha256 })), excluded: [],
-  };
+    contents: contents.map(({ name, size, sha256 }) => ({ name, size, sha256 })), excluded: [] };
   await writeFile(path.join(pull, "pull.json"), JSON.stringify({ manifest, snapshotId: "snapshot-kernel-rehearsal", from: "http://published.test", at: Date.now(), sourceBaseline: { packageId: manifest.packageId, sourceDigest: "published-source", sourcesRevision: 1, capturedAt: Date.now() } }));
   const localDatabase = path.join(root, "data/database.sqlite");
   await kernel.run(["sql", "ALTER TABLE tasks ADD COLUMN required TEXT NOT NULL DEFAULT 'hand-fixed'"]);

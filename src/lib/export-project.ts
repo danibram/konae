@@ -5,19 +5,16 @@ import localBuilderSource from "./local-builder.js?raw";
 import typecheckAppSource from "./typecheck-app.mjs?raw";
 import nodeCompatSource from "./node-compat.js?raw";
 import nodeCompatProvidersSource from "./node-compat-providers.js?raw";
-import { platformMcp, decodeBase64, type Transfer } from "../mcp/client";
+import { platformMcp, withProjectExport } from "../mcp/client";
 import { createTar } from "./tar";
 import type { MiniAppProject } from "./types";
-import { keptEncodings, sourceContents } from "./source-files";
+import { keptEncodings, folderFileEntries } from "./source-files";
 import { exportProjectInventory, folderArchiveEntries } from "./export-project-inventory";
 import { BUILD_PROJECT_FILE } from "./build-project";
-import type { PackageComponentName } from "./portable-package";
 import {
-  DIST_FOLDER, KERNEL_VERSION, SETTINGS_FILE, SOURCES_FOLDER, dataEntries, defaultModuleStates, settingsForFolder,
+  DIST_FOLDER, KERNEL_VERSION, SETTINGS_FILE, dataEntries, defaultModuleStates, settingsForFolder,
   type FolderEntry,
 } from "./app-folder";
-
-type Exported = { manifest: { contents: { name: PackageComponentName }[] }; downloads: Record<string, Transfer>; folder: Transfer; sourcesAhead: boolean };
 
 export async function createProjectExport(
   project: MiniAppProject,
@@ -28,14 +25,11 @@ export async function createProjectExport(
   let sourcesAhead = false;
   const sourcesOnly = !deploymentId && Object.hasOwn(project.files, BUILD_PROJECT_FILE);
   if (deploymentId) {
-    const exported = await door.mcp.call<Exported>("project_export", { projectId: deploymentId });
-    try {
-      entries = folderArchiveEntries(await door.mcp.download(exported.folder));
+    ({ entries, sourcesAhead } = await withProjectExport(door.mcp, deploymentId, async (exported) => {
+      const entries: FolderEntry[] = folderArchiveEntries(await door.mcp.download(exported.folder));
       for (const { name } of exported.manifest.contents) entries.push(...dataEntries(name, await door.mcp.download(exported.downloads[name])));
-      sourcesAhead = exported.sourcesAhead;
-    } finally {
-      for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await door.mcp.cancel(transfer.transferId).catch(() => {});
-    }
+      return { entries, sourcesAhead: exported.sourcesAhead };
+    }));
   } else {
     const artifact = sourcesOnly ? undefined : await door.build(project);
     const { visibility, ...manifest } = project.manifest;
@@ -44,24 +38,17 @@ export async function createProjectExport(
     const settings = settingsForFolder({
       sourceEncodings: keptEncodings(project.encodings, project.files), directories: project.directories,
       id: project.id, name: project.name, slug: project.slug, visibility,
-      kernel: KERNEL_VERSION, modules, manifest,
-    });
+      kernel: KERNEL_VERSION, modules, manifest });
     entries = [
       ...artifact?.serverArtifact ? await serverFolderEntries(artifact.serverArtifact) : [],
       { path: SETTINGS_FILE, contents: `${JSON.stringify(settings, null, 2)}\n` },
-      ...Object.keys(project.files).map((file) => ({ path: `${SOURCES_FOLDER}/${file}`, contents: sourceContents(project, file) })),
-      ...Object.entries(artifact?.files ?? {}).map(([file, contents]) => ({
-        path: `${DIST_FOLDER}/${file}`,
-        contents: artifact?.encodings?.[file] === "base64" ? decodeBase64(contents) : contents,
-      })),
-    ];
+...folderFileEntries(project),...(artifact ? folderFileEntries(artifact, DIST_FOLDER) : [])];
   }
   const { parserSource, parserLicense } = await import("../kernel/parser-assets");
   const inventory = exportProjectInventory(entries, {
     runtime: hostedRuntime, staticArtifact: staticArtifactSource, localBuilder: localBuilderSource,
     typecheckApp: typecheckAppSource, nodeCompat: nodeCompatSource, nodeCompatProviders: nodeCompatProvidersSource,
-    parserSource, parserLicense,
-  });
+    parserSource, parserLicense });
   const folder = safeFilename(project.slug);
   const archive = createTar(inventory.entries.map((entry) => ({ path: `${folder}/${entry.path}`, contents: entry.contents })));
   const bytes = new ArrayBuffer(archive.byteLength);

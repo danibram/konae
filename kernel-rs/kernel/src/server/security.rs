@@ -26,6 +26,12 @@ impl PublicationHeaders {
     }
 }
 
+pub fn no_store(response: impl IntoResponse) -> Response {
+    let mut response = response.into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 pub fn app_policy(script_hashes: &[String], connects: &[String]) -> String {
     let script = same_origin_sources(script_hashes);
     let connect = same_origin_sources(connects);
@@ -95,10 +101,7 @@ pub fn inline_script_hashes(html: &[u8]) -> Vec<String> {
         let text = &html[text_start..text_end];
         if !text.is_empty() {
             let digest = if memchr::memchr(b'\r', text).is_some() {
-                Sha256::digest(normalize_newlines(text))
-            } else {
-                Sha256::digest(text)
-            };
+                Sha256::digest(normalize_newlines(text)) } else { Sha256::digest(text) };
             let hash = format!("'sha256-{}'", encode_base64(&digest));
             if !hashes.contains(&hash) {
                 hashes.push(hash);
@@ -146,7 +149,7 @@ fn normalize_newlines(text: &[u8]) -> Vec<u8> {
 }
 
 pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|value| value.to_str().ok()) else {
+    let Some(origin) = crate::server::header_text(headers, header::ORIGIN) else {
         return false;
     };
     let Some(host) = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)) else {
@@ -216,14 +219,10 @@ async fn content_policy(response: Response, publication: Option<&PublicationHead
     let html = parts
         .headers
         .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
+.and_then(|value| value.to_str().ok()).is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
     let (hashes, body) = if html {
         let bytes = axum::body::to_bytes(body, MAX_HASHED_HTML).await?;
-        (inline_script_hashes(&bytes), Body::from(bytes))
-    } else {
-        (Vec::new(), body)
-    };
+        (inline_script_hashes(&bytes), Body::from(bytes)) } else { (Vec::new(), body) };
     let policy = match publication {
         Some(snapshot) => HeaderValue::from_str(&app_policy(&hashes, &snapshot.connects)).unwrap(),
         None if html => HeaderValue::from_str(&platform_page_policy(&hashes)).unwrap(),
@@ -232,7 +231,6 @@ async fn content_policy(response: Response, publication: Option<&PublicationHead
     parts.headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     Ok(Response::from_parts(parts, body))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,8 +268,7 @@ mod tests {
         let app = axum::Router::new()
             .route("/fresh", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<script>window.a=1</script>") }))
             .route("/same", axum::routing::get(|| async { StatusCode::NOT_MODIFIED }))
-            .layer(axum::middleware::from_fn_with_state(state.clone(), headers))
-            .with_state(state);
+.layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -297,8 +294,7 @@ mod tests {
         let app = axum::Router::new().route("/probe", axum::routing::get(|headers: HeaderMap| async move {
             if headers.contains_key(header::IF_NONE_MATCH) { StatusCode::NOT_MODIFIED.into_response() }
             else { ([(header::CONTENT_TYPE, "text/html")], "<script>window.testMode=1</script>").into_response() }
-        }))
-            .layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
+        })).layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
         use tower::ServiceExt;
         let request = Request::builder().uri("/probe").header(header::HOST, visitor[header::HOST].clone())
             .header(header::IF_NONE_MATCH, "\"cached\"").body(Body::empty()).unwrap();
@@ -312,21 +308,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_stored_alias_on_an_installation_host_is_not_an_app_origin() {
-        let root = std::env::temp_dir().join(format!(
-            "konae-security-installation-alias-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("konae-security-installation-alias-{}", uuid::Uuid::new_v4()));
         let (base, _) = crate::tests::login_test_state(&root, "public").await;
         let state = AppState {
             public_origin: "https://editor.apps.example.com".into(),
             own_origins: vec!["https://mcp.apps.example.com".into()],
             host_suffix: "apps.example.com".into(),
-            ..base
-        };
+..base };
         let id = "legacy";
-        tokio::fs::create_dir_all(crate::layout::private(&root, id))
-            .await
-            .unwrap();
+        tokio::fs::create_dir_all(crate::layout::private(&root, id)).await.unwrap();
         tokio::fs::write(
             crate::layout::private(&root, id).join(crate::domain::RECORD_FILE),
             serde_json::to_vec(&crate::domain::Record {
@@ -335,16 +325,9 @@ mod tests {
                 verified: true,
                 verified_at: Some(1),
                 created_at: 1,
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+            }).unwrap()).await.unwrap();
         let mut headers = HeaderMap::new();
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://editor.apps.example.com"),
-        );
+        headers.insert(header::ORIGIN, HeaderValue::from_static("https://editor.apps.example.com"));
         assert!(!from_app_origin(&state, &headers).await);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -352,10 +335,7 @@ mod tests {
     #[test]
     fn hashes_each_inline_script_and_skips_external_ones() {
         let html = br#"<!doctype html><head><style>p{}</style></head><body><p>hi</p><script data-konae-runtime>window.a=1</script><script type="module">import x from './x.js'</script><script src="/runtime.js"></script></body>"#;
-        assert_eq!(
-            inline_script_hashes(html),
-            vec![sha("window.a=1"), sha("import x from './x.js'")]
-        );
+        assert_eq!(inline_script_hashes(html), vec![sha("window.a=1"), sha("import x from './x.js'")]);
     }
 
     #[test]

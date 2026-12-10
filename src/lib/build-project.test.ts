@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import declarationCases from "../../kernel-rs/kernel/src/build-project-cases.json";
+import declarationCases from "../../tests/fixtures/build-project-cases.json";
 import { createDefaultManifest } from "../deployments/manifest";
 import { createProjectExport } from "./export-project";
 import { readAppFolder } from "./import-folder";
@@ -23,15 +23,12 @@ test("projects only declared build sources to the folder root and closes relativ
     "build/package.json": '{"scripts":{"build":"node scripts/app-build.mjs"}}',
     "build/package-lock.json": "{}",
     "build/scripts/app-build.mjs": 'import "./helper.mjs";',
-    "build/scripts/helper.mjs": "export const built = true;",
-    "build/scripts/unlisted.mjs": "this file must stay app source only",
-  } });
+    "build/scripts/helper.mjs": "export const built = true;", "build/scripts/unlisted.mjs": "this file must stay app source only" } });
   expect(entries).toEqual([
     { path: "package.json", contents: '{"scripts":{"build":"node scripts/app-build.mjs"}}' },
     { path: "package-lock.json", contents: "{}" },
     { path: "scripts/app-build.mjs", contents: 'import "./helper.mjs";' },
-    { path: "scripts/helper.mjs", contents: "export const built = true;" },
-  ]);
+    { path: "scripts/helper.mjs", contents: "export const built = true;" }]);
 });
 
 test("rejects paths that escape or replace app data, release state, or credentials", () => {
@@ -39,10 +36,7 @@ test("rejects paths that escape or replace app data, release state, or credentia
     "../.env", "/tmp/secrets.json", "C:/app/package.json", "scripts/../konae.json", "app/functions.json",
     "dist/index.html", "server/manifest.json", "data/database.sqlite", "releases/latest.json", ".konae/private.json",
     ".git/config", ".npmrc", "scripts/credentials.json", "scripts/session-token.json", "scripts/private.pem",
-  ]) {
-    expect(() => buildProjectEntries(source([forbidden]))).toThrow("forbidden or non-normalized path");
-  }
-});
+  ]) { expect(() => buildProjectEntries(source([forbidden]))).toThrow("forbidden or non-normalized path"); } });
 
 test("refuses missing build sources and unresolved relative imports", () => {
   const required = ["package.json", "package-lock.json", "scripts/app-build.mjs"];
@@ -50,9 +44,7 @@ test("refuses missing build sources and unresolved relative imports", () => {
   expect(() => buildProjectEntries({ files: {
     "build.json": manifest(required),
     "build/package.json": '{"scripts":{"build":"node scripts/app-build.mjs"}}',
-    "build/package-lock.json": "{}",
-    "build/scripts/app-build.mjs": 'import "./missing.mjs";',
-  } })).toThrow("imports \"./missing.mjs\"");
+    "build/package-lock.json": "{}", "build/scripts/app-build.mjs": 'import "./missing.mjs";' } })).toThrow("imports \"./missing.mjs\"");
 });
 
 test("refuses a symlink anywhere in the declared build source path", async () => {
@@ -65,11 +57,7 @@ test("refuses a symlink anywhere in the declared build source path", async () =>
     await symlink(outside, path.join(root, "build", "scripts", "linked"), "dir");
     await symlink(path.join(outside, "app-build.mjs"), path.join(root, "build", "scripts", "app-build.mjs"));
     await expect(buildProjectEntriesFromDisk(root)).rejects.toThrow("traverses a symbolic link");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-    await rm(outside, { recursive: true, force: true });
-  }
-});
+  } finally { await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); } });
 
 for (const { name, declaration, error, replace } of declarationCases.cases) {
   test("recipe declaration: " + name, async () => {
@@ -93,10 +81,7 @@ for (const { name, declaration, error, replace } of declarationCases.cases) {
         expect(buildProjectEntries({ files })).toEqual(entries);
         expect(await buildProjectEntriesFromDisk(root)).toEqual(entries);
       }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+    } finally { await rm(root, { recursive: true, force: true }); } });
 }
 
 test("a folder without a recipe keeps the standard build", () => {
@@ -109,8 +94,7 @@ test("v2 export and import preserve the authored helper and its app module", asy
   const declaration = { version: 2, server: "recipe", files: ["scripts/build.mjs", "package.json", "package-lock.json"] };
   const draft = {
     id: "recipe", name: "Recipe", slug: "recipe", updatedAt: 0, directories: [],
-    manifest: createDefaultManifest(), files: { "build.json": JSON.stringify(declaration), ...declarationCases.sources },
-  };
+    manifest: createDefaultManifest(), files: { "build.json": JSON.stringify(declaration),...declarationCases.sources } };
   const first = await createProjectExport(draft);
   expect(first.sourcesOnly).toBe(true);
   const bytes = new Uint8Array(await first.blob.arrayBuffer());
@@ -136,7 +120,4 @@ test("v2 export and import preserve the authored helper and its app module", asy
     }
     const helper = await import(pathToFileURL(path.join(root, "recipe/scripts/build.mjs")).href);
     expect(helper.label).toBe("authored");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
+  } finally { await rm(root, { recursive: true, force: true }); } });
