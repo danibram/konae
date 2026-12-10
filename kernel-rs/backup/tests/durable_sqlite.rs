@@ -868,6 +868,185 @@ async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result
     Ok(())
 }
 
+#[derive(Debug)]
+struct FailHeadCalls {
+    fail_put: Arc<AtomicBool>,
+    fail_get: Arc<AtomicBool>,
+    failed_puts: Arc<AtomicU64>,
+    failed_gets: Arc<AtomicU64>,
+}
+
+impl Intercept for FailHeadCalls {
+    fn name(&self) -> &'static str {
+        "fail transient durable head calls"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let request = context.request();
+        let path = request.uri().split('?').next().unwrap_or_default();
+        if path.ends_with("/head") {
+            if request.method() == "PUT" && self.fail_put.load(Ordering::Acquire) {
+                self.failed_puts.fetch_add(1, Ordering::Relaxed);
+                return Err("injected transient S3 PUT failure".into());
+            }
+            if request.method() == "GET" && self.fail_get.load(Ordering::Acquire) {
+                self.failed_gets.fetch_add(1, Ordering::Relaxed);
+                return Err("injected transient S3 GET failure".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn transient_head_renewal_failure_recovers_before_lease_expires() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let fail_put = Arc::new(AtomicBool::new(false));
+    let fail_get = Arc::new(AtomicBool::new(false));
+    let failed_puts = Arc::new(AtomicU64::new(0));
+    let failed_gets = Arc::new(AtomicU64::new(0));
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(
+        config
+            .interceptor(FailHeadCalls {
+                fail_put: Arc::clone(&fail_put),
+                fail_get: Arc::clone(&fail_get),
+                failed_puts: Arc::clone(&failed_puts),
+                failed_gets: Arc::clone(&failed_gets),
+            })
+            .build(),
+    );
+    let lease = Duration::from_secs(6);
+    let repository = Repository::new(
+        client,
+        bucket,
+        &id,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        lease,
+    )?;
+    let database = Database::create(repository, seed_path, root.0.join("database.sqlite")).await?;
+
+    // Inject a transient outage affecting both head PUT and head GET across half-life.
+    fail_put.store(true, Ordering::Release);
+    fail_get.store(true, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(3600)).await;
+    assert!(
+        failed_puts.load(Ordering::Relaxed) >= 1,
+        "expected heartbeat renewal to hit the injected PUT failure"
+    );
+    assert!(
+        database.is_ready_for_read(),
+        "transient renewal failure poisoned the database before lease expiry"
+    );
+
+    // Clear the transient S3 outage before the 6 s lease expires and verify recovery.
+    fail_put.store(false, Ordering::Release);
+    fail_get.store(false, Ordering::Release);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        database.is_ready_for_read(),
+        "database did not recover its S3 writer lease after transient outage cleared"
+    );
+    database
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (42)", [])?;
+            Ok(())
+        })
+        .await?;
+    let seen: i64 = database
+        .read(|connection| Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?))
+        .await?;
+    assert_eq!(seen, 42);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn transient_verify_lease_failure_does_not_poison_external_writer() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let fail_put = Arc::new(AtomicBool::new(false));
+    let fail_get = Arc::new(AtomicBool::new(false));
+    let failed_puts = Arc::new(AtomicU64::new(0));
+    let failed_gets = Arc::new(AtomicU64::new(0));
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(
+        config
+            .interceptor(FailHeadCalls {
+                fail_put: Arc::clone(&fail_put),
+                fail_get: Arc::clone(&fail_get),
+                failed_puts: Arc::clone(&failed_puts),
+                failed_gets: Arc::clone(&failed_gets),
+            })
+            .build(),
+    );
+    let repository = Repository::new(
+        client,
+        bucket,
+        &id,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(15),
+    )?;
+    let database = Database::create(repository, seed_path, root.0.join("database.sqlite")).await?;
+
+    fail_get.store(true, Ordering::Release);
+    assert!(database.begin_external_commit().await.is_err());
+    assert!(failed_gets.load(Ordering::Relaxed) >= 1);
+    assert!(
+        database.is_ready_for_read(),
+        "transient GET error during begin_external_commit poisoned the database"
+    );
+
+    fail_get.store(false, Ordering::Release);
+    let guard = database.begin_external_commit().await?;
+    guard.finish();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn replaced_head_poisons_database_on_next_maintenance() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let lease = Duration::from_secs(4);
+    let (client, bucket) = store()?;
+    let key = Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret"));
+    let holder = Database::create(
+        Repository::new(client.clone(), bucket.clone(), &id, Arc::clone(&key), lease)?,
+        seed_path,
+        root.0.join("holder.sqlite"),
+    )
+    .await?;
+    let _takeover = Writer::recover(
+        Repository::new(client, bucket, &id, key, lease)?,
+        &root.0.join("takeover.sqlite"),
+        HeadClaim::Startup,
+    )
+    .await?;
+
+    // Wait past half-life so the holder attempts a renewal and sees the replaced head.
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    assert!(
+        !holder.is_ready_for_read(),
+        "replaced head did not poison the old writer"
+    );
+    assert!(holder.read(|_| Ok(())).await.is_err());
+    Ok(())
+}
+
 fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
     let file = root.join(format!("apps/{app_id}/app/index.html"));
     std::fs::create_dir_all(file.parent().context("App marker has no parent.")?)?;

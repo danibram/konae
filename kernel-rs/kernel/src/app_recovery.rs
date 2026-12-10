@@ -231,7 +231,9 @@ impl ProtectedConnection {
         for app in apps {
             ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
             if let Err(failure) = app.verify_connection() {
-                app.unavailable.store(true, Ordering::Release);
+                if !app.database.is_ready_for_read() {
+                    app.unavailable.store(true, Ordering::Release);
+                }
                 return Err(failure);
             }
         }
@@ -281,7 +283,7 @@ impl Drop for ProtectedConnection {
                 guard.finish();
             } else if let Some(app) = self.connection_read_fence() {
                 let result = app.verify_connection();
-                if result.is_err() {
+                if result.is_err() && !app.database.is_ready_for_read() {
                     app.unavailable.store(true, Ordering::Release);
                 }
             }
@@ -302,7 +304,9 @@ impl CopyReadFence {
         let app = self.0;
         ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
         if let Err(failure) = app.database.verify_reader().await {
-            app.unavailable.store(true, Ordering::Release);
+            if !app.database.is_ready_for_read() {
+                app.unavailable.store(true, Ordering::Release);
+            }
             return Err(failure).with_context(|| format!("Could not verify the copied database {}.", app.id));
         }
         Ok(())
@@ -353,7 +357,10 @@ impl ProtectedApp {
     }
 
     async fn verify_after_write_error<T>(&self, result: Result<T>) -> Result<T> {
-        if result.is_err() && self.database.verify_reader().await.is_err() {
+        if result.is_err()
+            && self.database.verify_reader().await.is_err()
+            && !self.database.is_ready_for_read()
+        {
             self.unavailable.store(true, Ordering::Release);
         }
         result
@@ -504,7 +511,9 @@ impl AppRecovery {
                 continue;
             };
             if let Err(failure) = verification.check(&database).await {
-                self.mark_unavailable(&identity);
+                if !database.is_ready_for_read() {
+                    self.mark_unavailable(&identity);
+                }
                 return Err(failure).with_context(|| format!("App {app_id} cannot verify database {identity}."));
             }
         }
