@@ -6,6 +6,18 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-10
+
+### Changed
+
+- Durable SQLite S3 leases run on a shared 4-worker pool with staggered heartbeats and a shared S3 client per bucket configuration instead of one OS thread, Tokio runtime, and S3 client per database.
+- Operators can set `KONAE_STORAGE_LEASE_SECONDS` (15–300, default 15) to tune S3 lease duration and renewal frequency.
+- The mail worker checks for pending jobs and notice receipts read-only before opening a write connection, and external write guards reuse fresh leases instead of forcing a head GET on every open.
+
+### Fixed
+
+- S3-backed databases whose lease expires during a prolonged S3 outage suspend traffic safely and reclaim their unchanged S3 head automatically with `If-Match` once S3 recovers, while still stopping permanently if another Kernel takes over.
+
 ## [0.18.1] - 2026-12-10
 
 ### Changed
