@@ -1334,10 +1334,12 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
     if crate::maintenance::pause(&state.data_root, app).is_some() {
         return Ok(Some(std::time::Instant::now() + Duration::from_millis(PAUSE_WAIT_MS as u64)));
     }
+    let operation = state.copies.operations.clone().read_owned().await;
     let root = state.data_root.clone();
     let query_app = app.to_owned();
     let mode = mode_key(state.execution_mode);
     let due = tokio::task::spawn_blocking(move || -> Result<Option<i64>> {
+        let _operation = operation;
         if !crate::layout::database(&root, &query_app).is_file() { return Ok(None); }
         app_connection(&root, &query_app)?.query_row(
             "SELECT MIN(due_at) FROM (
@@ -1364,6 +1366,7 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
 async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     state.app_recovery.allow_store_change(app_id, "deliver app calls")?;
     let Some(deployment) = crate::deployment_by_id(state, app_id).await else { return Ok(0) };
+    let operation = state.copies.operations.clone().read_owned().await;
     let claim_lock = crate::database_lock(state, app_id).await;
     if !crate::layout::database(&state.data_root, app_id).is_file()
         || crate::maintenance::pause(&state.data_root, app_id).is_some() {
@@ -1373,13 +1376,18 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     let id = app_id.to_owned();
     let test = state.execution_mode.is_test();
     let job = tokio::task::spawn_blocking(move || {
+        let _operation = operation;
         if test { claim_recovery(&root, &id, ExecutionMode::Test) } else { claim_live_work(&root, &id) }
     }).await??;
     drop(claim_lock);
     if test {
         if let Some(job) = job { process(state, job).await?; }
+        let operation = state.copies.operations.clone().read_owned().await;
         let root = state.data_root.clone();
-        return tokio::task::spawn_blocking(move || capture_test_requests(&root, &deployment)).await?;
+        return tokio::task::spawn_blocking(move || {
+            let _operation = operation;
+            capture_test_requests(&root, &deployment)
+        }).await?;
     }
     let Some(job) = job else { return Ok(0) };
     process_live(state, job).await?;
