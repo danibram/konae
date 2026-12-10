@@ -6,9 +6,7 @@ import { createDefaultManifest, withVisibility } from "./manifest";
 const actions = '{\n  "version": 1,\n  "actions": {}\n}';
 const project = (files: Record<string, string> = {}, visibility: "public" | "private" = "public") => ({
   id: "app_1",
-  files: { "actions.json": actions, "index.html": "<p>one</p>", ...files },
-  manifest: withVisibility(createDefaultManifest(), visibility),
-});
+  files: { "actions.json": actions, "index.html": "<p>one</p>",...files }, manifest: withVisibility(createDefaultManifest(), visibility) });
 const live = { manifest: withVisibility(createDefaultManifest(), "public"), actions, sourceDigest: await sourceDigest(project()) };
 
 describe("changes not deployed", () => {

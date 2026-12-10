@@ -655,8 +655,7 @@ mod tests {
                 queue: None,
                 google: Arc::new(crate::google::Google::real()),
             },
-            ..AppState::for_test(&root)
-        };
+..AppState::for_test(&root) };
         Fixture { state, mailbox, root, inviter_email: None }
     }
 
@@ -712,10 +711,7 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/auth/accept")
-                .header(header::HOST, host)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .unwrap();
+.header(header::HOST, host).header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
             accept_route(State(self.state.clone()), request).await
         }
 
@@ -724,10 +720,7 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/auth/login")
-                .header(header::HOST, APP_HOST)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .unwrap();
+.header(header::HOST, APP_HOST).header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
             crate::login(State(self.state.clone()), headers, request).await.status()
@@ -738,10 +731,7 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/auth/signup")
-                .header(header::HOST, APP_HOST)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .unwrap();
+.header(header::HOST, APP_HOST).header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap();
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
             crate::signup(State(self.state.clone()), headers, request).await.status()
@@ -785,9 +775,7 @@ mod tests {
         let answer = fixture.invite(&["ana@example.test"], "inviter-key-1").await;
         assert_eq!(answer["results"][0]["delivery"], "queued");
         let stored: Option<String> = Connection::open(fixture.root.join(mail::MAIL_DATABASE))
-            .unwrap()
-            .query_row("SELECT inviter FROM jobs", [], |row| row.get(0))
-            .unwrap();
+.unwrap().query_row("SELECT inviter FROM jobs", [], |row| row.get(0)).unwrap();
         assert_eq!(stored.as_deref(), Some("o'neil&co@example.test"), "the job carries the inviter");
         assert_eq!(queue.run_once().await.unwrap(), 1);
         let sent = transport.0.lock().unwrap().clone();
@@ -863,9 +851,7 @@ mod tests {
         let page = invitation_page(State(fixture.state.clone()), {
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_static(APP_HOST));
-            headers
-        })
-        .await;
+            headers }).await;
         assert_eq!(page.status(), StatusCode::OK);
         let token = fixture.last_token();
         let app = fixture.app(APP_HOST).await;
@@ -974,10 +960,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let chosen = NewPassword::prepare(PASSWORD).unwrap();
                     barrier.wait();
-                    accept_in(&auth, &token, chosen, |_| true).is_ok()
-                })
-            })
-            .collect();
+                    accept_in(&auth, &token, chosen, |_| true).is_ok() }) }).collect();
         let accepted = handles.into_iter().map(|handle| handle.join().unwrap()).filter(|ok| *ok).count();
         assert_eq!(accepted, 1);
         assert_eq!(fixture.accounts_named("threads@example.test").await.len(), 1);
@@ -1025,8 +1008,7 @@ mod tests {
         let rows: i64 = fixture.db().await.query_row("SELECT COUNT(*) FROM app_invitations", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 2);
         let reused = fixture
-            .call("app_invitations_create", json!({"emails": ["cy@example.test"], "idempotencyKey": "retry-key-1"}))
-            .await;
+.call("app_invitations_create", json!({"emails": ["cy@example.test"], "idempotencyKey": "retry-key-1"})).await;
         assert!(reused.unwrap_err().to_string().contains("different request"));
         let again = fixture.invite(&["ana@example.test"], "retry-key-2").await;
         assert_eq!(again["results"][0]["status"], "already-invited");
@@ -1049,12 +1031,10 @@ mod tests {
         assert_eq!(fixture.answer(APP_HOST, &token, PASSWORD).await.status(), StatusCode::CONFLICT);
         let listed = fixture.call("app_invitations_list", json!({})).await.unwrap();
         let invitation = listed["invitations"].as_array().unwrap().iter()
-            .find(|invitation| invitation["email"] == "bo@example.test")
-            .expect("The list contains Bo's invitation.");
+.find(|invitation| invitation["email"] == "bo@example.test").expect("The list contains Bo's invitation.");
         assert_eq!(invitation["status"], "already-member");
         let hash: String = fixture.db().await
-            .query_row("SELECT password_hash FROM app_users WHERE email = 'bo@example.test'", [], |row| row.get(0))
-            .unwrap();
+.query_row("SELECT password_hash FROM app_users WHERE email = 'bo@example.test'", [], |row| row.get(0)).unwrap();
         assert_eq!(hash, auth::NO_PASSWORD, "the invitation did not set a password");
     }
 
@@ -1123,8 +1103,7 @@ mod tests {
         let mut statuses: Vec<(String, String)> = [&listed, &rest]
             .iter()
             .flat_map(|page| page["invitations"].as_array().unwrap().clone())
-            .map(|row| (row["email"].as_str().unwrap().to_owned(), row["status"].as_str().unwrap().to_owned()))
-            .collect();
+.map(|row| (row["email"].as_str().unwrap().to_owned(), row["status"].as_str().unwrap().to_owned())).collect();
         statuses.sort();
         assert_eq!(statuses, [("ana@example.test".into(), "accepted".into()), ("bo@example.test".into(), "needs-resend".into())]);
         assert_eq!(fixture.login("ana@example.test", PASSWORD).await, StatusCode::OK, "the accepted account keeps its password at the origin");

@@ -192,14 +192,12 @@ mod tests {
             let pending = Pending::begin(&root, "app", PUBLISHING_APP)?;
             pending.finish()?;
             assert!(check(&root).is_err());
-            Ok(())
-        }).await.unwrap();
+            Ok(()) }).await.unwrap();
         check(&root).unwrap();
 
         let failed = Pending::through_catalogue::<()>(async {
             Pending::begin(&root, "app", PUBLISHING_APP)?.finish()?;
-            anyhow::bail!("Catalogue write failed.")
-        }).await.unwrap_err();
+            anyhow::bail!("Catalogue write failed.") }).await.unwrap_err();
         assert_eq!(failed.to_string(), "Catalogue write failed.");
         assert!(check(&root).unwrap_err().to_string().contains("Unfinished operation for app"));
         retire_recovered_publications(&root).unwrap();

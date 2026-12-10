@@ -13,9 +13,7 @@ const actions = { version: 1, actions: {
 const payload = (id: string, extra: object = {}) => ({
   ...extra,
   project: { id, name: "Noticed", slug: "noticed", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);", "actions.json": JSON.stringify(actions) } },
-  visibility: "public",
-  artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Noticed</main>" } },
-});
+  visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Noticed</main>" } } });
 
 beforeAll(async () => {
   await buildKernel();

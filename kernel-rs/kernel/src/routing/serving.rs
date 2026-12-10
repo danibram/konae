@@ -380,15 +380,11 @@ mod tests {
         let database_read = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             crate::named_lock(&state, "fixture", false),
-        )
-        .await
-        .expect("a queued publisher must not block a shared database read");
+).await.expect("a queued publisher must not block a shared database read");
         drop(database_read);
         drop(release);
         tokio::time::timeout(std::time::Duration::from_secs(1), publisher)
-            .await
-            .expect("the publisher should continue after the release snapshot ends")
-            .unwrap();
+.await.expect("the publisher should continue after the release snapshot ends").unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }

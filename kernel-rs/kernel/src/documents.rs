@@ -621,8 +621,7 @@ mod tests {
 
     #[test]
     fn the_issue_effect_rolls_back_and_keeps_one_immutable_key() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-tx-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-tx-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("database.sqlite");
         let db = Connection::open(&path).unwrap();
@@ -640,16 +639,11 @@ mod tests {
         crate::execution::prepare_effect(&replay, &effect(1700, "r1")).unwrap();
         replay.commit().unwrap();
         let conflict = db.unchecked_transaction().unwrap();
-        assert!(
-            crate::execution::prepare_effect(&conflict, &effect(1800, "r2")).is_err()
-        );
+        assert!(crate::execution::prepare_effect(&conflict, &effect(1800, "r2")).is_err());
         drop(conflict);
         let (count, snapshot): (i64, String) = db.query_row("SELECT COUNT(*),MAX(snapshot_json) FROM __konae_documents WHERE issue_key='invoice-17'", [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
         assert_eq!(count, 1);
-        assert_eq!(
-            serde_json::from_str::<Value>(&snapshot).unwrap(),
-            json!({"id":"invoice-17","total":1700})
-        );
+        assert_eq!(serde_json::from_str::<Value>(&snapshot).unwrap(), json!({"id":"invoice-17","total":1700}));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -671,18 +665,12 @@ mod tests {
         prepare_effect(&tx, &first).unwrap();
         let mut next = effect(1700, "r1");
         next.key = "new-issue".into();
-        assert!(
-            prepare_effect(&tx, &next)
-                .unwrap_err()
-                .to_string()
-                .contains("1000 pending issues")
-        );
+        assert!(prepare_effect(&tx, &next).unwrap_err().to_string().contains("1000 pending issues"));
     }
 
     #[test]
     fn a_server_action_commits_its_snapshot_with_the_row_change() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-action-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-action-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("database.sqlite");
         Connection::open(&path).unwrap().execute_batch("CREATE TABLE invoices(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, total INTEGER NOT NULL, issued INTEGER NOT NULL DEFAULT 0); INSERT INTO invoices VALUES('invoice-17','account-a',1700,0);").unwrap();
@@ -705,51 +693,25 @@ mod tests {
             action,
             vec![rusqlite::types::Value::Text("invoice-17".into())],
             Some(context()),
-        )
-        .unwrap();
+).unwrap();
         assert_eq!(first.answer["changes"], 1);
         let db = Connection::open(&path).unwrap();
         let stored: String = db
-            .query_row(
-                "SELECT snapshot_json FROM __konae_documents WHERE issue_key='invoice-17'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&stored).unwrap(),
-            json!({"id":"invoice-17","total":1700})
-        );
-        db.execute(
-            "UPDATE invoices SET total=1800,issued=0 WHERE id='invoice-17'",
-            [],
-        )
-        .unwrap();
+.query_row("SELECT snapshot_json FROM __konae_documents WHERE issue_key='invoice-17'", [], |row| row.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), json!({"id":"invoice-17","total":1700}));
+        db.execute("UPDATE invoices SET total=1800,issued=0 WHERE id='invoice-17'", []).unwrap();
         drop(db);
-        assert!(
-            crate::run_mutation(
-                &path,
-                action,
-                vec![rusqlite::types::Value::Text("invoice-17".into())],
-                Some(context())
-            )
-            .is_err()
-        );
+        assert!(crate::run_mutation(&path, action, vec![rusqlite::types::Value::Text("invoice-17".into())], Some(context())).is_err());
         let db = Connection::open(&path).unwrap();
         let (issued, total, count): (i64,i64,i64) = db.query_row("SELECT issued,total,(SELECT COUNT(*) FROM __konae_documents) FROM invoices WHERE id='invoice-17'", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
-        assert_eq!(
-            (issued, total, count),
-            (0, 1800, 1),
-            "the conflicting action change rolls back and the old issue stays intact"
-        );
+        assert_eq!((issued, total, count), (0, 1800, 1), "the conflicting action change rolls back and the old issue stays intact");
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn restored_attempt_counters_cannot_authorize_an_old_render() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-attempt-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-attempt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let live = root.join("live.sqlite");
         let backup = root.join("backup.sqlite");
@@ -760,25 +722,16 @@ mod tests {
         tx.commit().unwrap();
         drop(db);
         std::fs::copy(&live, &backup).unwrap();
-        let old = claim_render(&Connection::open(&live).unwrap())
-            .unwrap()
-            .unwrap()
-            .attempt;
+        let old = claim_render(&Connection::open(&live).unwrap()).unwrap().unwrap().attempt;
         std::fs::copy(&backup, &live).unwrap();
         let imported = Connection::open(&live).unwrap();
         resume_import(&live).unwrap();
         let current = claim_render(&imported).unwrap().unwrap().attempt;
-        assert_eq!(
-            old.number, current.number,
-            "the restored counter repeats the same number"
-        );
+        assert_eq!(old.number, current.number, "the restored counter repeats the same number");
         assert_ne!(old.token, current.token, "each claim receives a random token");
         assert!(!old.is_current(&imported).unwrap());
         assert!(!old.complete(&imported, "old-pdf", 10).unwrap());
-        assert_eq!(
-            old.fail(&imported, &anyhow::anyhow!("old render failed")).unwrap(),
-            0
-        );
+        assert_eq!(old.fail(&imported, &anyhow::anyhow!("old render failed")).unwrap(), 0);
         assert!(current.is_current(&imported).unwrap());
         let next = claim_render(&imported).unwrap().unwrap().attempt;
         assert_eq!(next.number, current.number + 1);
@@ -791,30 +744,19 @@ mod tests {
     #[test]
     fn the_named_query_separates_two_app_accounts() {
         let cases: Vec<Value> = serde_json::from_str(include_str!("documents-cases.json")).unwrap();
-        let program = crate::action_shape::read(
-            &json!({"version":1,"actions":cases[0]["actions"]}).to_string(),
-        )
-        .unwrap();
+        let program = crate::action_shape::read(&json!({"version":1,"actions":cases[0]["actions"]}).to_string()).unwrap();
         let rule = &program.actions["documents.read"];
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE invoices(id TEXT, owner_id TEXT); INSERT INTO invoices VALUES('invoice-17','account-a');").unwrap();
         for (actor, expected) in [("account-a", 1), ("account-b", 0)] {
-            let params =
-                crate::resolve_bindings(rule, &json!({"issueKey":"invoice-17"}), Some(actor))
-                    .unwrap();
-            assert_eq!(
-                crate::run_query_on_connection(&db, rule, params)
-                    .unwrap()
-                    .len(),
-                expected
-            );
+            let params = crate::resolve_bindings(rule, &json!({"issueKey":"invoice-17"}), Some(actor)).unwrap();
+            assert_eq!(crate::run_query_on_connection(&db, rule, params).unwrap().len(), expected);
         }
     }
 
     #[tokio::test]
     async fn typst_renders_a_portable_issue_to_a_pdf() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-render-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-render-{}", uuid::Uuid::new_v4()));
         let renderer = local_renderer(&root);
         if renderer.check().await.is_err() {
             return;
@@ -825,10 +767,7 @@ mod tests {
             resources: Default::default(),
             typst_version: DEFAULT_TYPST_VERSION.into(),
         };
-        let pdf = renderer
-            .execute(input, tokio::time::Instant::now() + RENDER_TIMEOUT)
-            .await
-            .unwrap();
+        let pdf = renderer.execute(input, tokio::time::Instant::now() + RENDER_TIMEOUT).await.unwrap();
         let path = pdf.path().to_owned();
         let length = pdf.length();
         let mut reader = pdf.into_reader().await.unwrap();
@@ -844,8 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn package_snapshot_and_import_keep_pdf_bytes_and_pending_render_inputs() {
-        let root =
-            std::env::temp_dir().join(format!("konae-documents-package-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-documents-package-{}", uuid::Uuid::new_v4()));
         let data = root.join("apps/app/data");
         let snapshot = root.join("snapshot");
         let imported = root.join("imported/apps/app/data");
@@ -855,8 +793,7 @@ mod tests {
         let source = root.join("source.pdf");
         std::fs::write(&source, pdf).unwrap();
         let blob = uuid::Uuid::new_v4().to_string();
-        let store: std::sync::Arc<dyn crate::file_store::FileStore> =
-            std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
+        let store: std::sync::Arc<dyn crate::file_store::FileStore> = std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
         store.put("app", &blob, &source).await.unwrap();
         let db = Connection::open(data.join("database.sqlite")).unwrap();
         let tx = db.unchecked_transaction().unwrap();
@@ -873,28 +810,13 @@ mod tests {
         let snapshot_target = snapshot.clone();
         let parts = tokio::task::spawn_blocking(move || {
             let blobs = crate::file_store::BlockingFiles::new(snapshot_store, "app");
-            crate::package::snapshot(&snapshot_data, &snapshot_target, &blobs, &modules)
-        })
-        .await
-        .unwrap()
-        .unwrap();
+            crate::package::snapshot(&snapshot_data, &snapshot_target, &blobs, &modules) }).await.unwrap().unwrap();
         assert!(parts.iter().any(|(name, _)| *name == "database"));
         assert!(parts.iter().any(|(name, _)| *name == "files"));
         let refs = crate::modules::blob_references_in_data_dir(&snapshot).unwrap();
-        assert_eq!(
-            refs,
-            vec![crate::modules::BlobReference {
-                module: "documents".into(),
-                id: blob.clone(),
-                size: pdf.len() as u64
-            }]
-        );
+        assert_eq!(refs, vec![crate::modules::BlobReference { module: "documents".into(), id: blob.clone(), size: pdf.len() as u64 }]);
         std::fs::create_dir_all(&imported).unwrap();
-        std::fs::copy(
-            snapshot.join("database.sqlite"),
-            imported.join("database.sqlite"),
-        )
-        .unwrap();
+        std::fs::copy(snapshot.join("database.sqlite"), imported.join("database.sqlite")).unwrap();
         crate::modules::resume_imported_work(&imported.join("database.sqlite"), "app").unwrap();
         let imported_store: std::sync::Arc<dyn crate::file_store::FileStore> =
             std::sync::Arc::new(crate::file_store::LocalFolder::new(&root.join("imported")));
@@ -909,29 +831,13 @@ mod tests {
                 Some((&destination, &imported_blobs)),
                 &Default::default(),
                 &refs,
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
+) }).await.unwrap().unwrap();
         let mut original = store.get("app", &blob, None).await.unwrap().unwrap();
-        let mut imported_pdf = imported_store
-            .get("app", &blob, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let mut imported_pdf = imported_store.get("app", &blob, None).await.unwrap().unwrap();
         let mut original_bytes = Vec::new();
-        original
-            .reader
-            .read_to_end(&mut original_bytes)
-            .await
-            .unwrap();
+        original.reader.read_to_end(&mut original_bytes).await.unwrap();
         let mut imported_bytes = Vec::new();
-        imported_pdf
-            .reader
-            .read_to_end(&mut imported_bytes)
-            .await
-            .unwrap();
+        imported_pdf.reader.read_to_end(&mut imported_bytes).await.unwrap();
         assert_eq!(original_bytes, pdf);
         assert_eq!(imported_bytes, pdf);
         let imported_db = Connection::open(imported.join("database.sqlite")).unwrap();

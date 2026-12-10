@@ -932,9 +932,7 @@ mod tests {
         function["methods"] = json!(["POST"]);
         function["operations"] = json!(["ocr.scan"]);
         payload["project"]["files"]["functions.json"] = json!(payload["serverArtifact"]["manifest"].to_string());
-        payload["project"]["files"]["schema.sql"] = json!(
-            "CREATE TABLE IF NOT EXISTS rows(value TEXT NOT NULL);"
-        );
+        payload["project"]["files"]["schema.sql"] = json!("CREATE TABLE IF NOT EXISTS rows(value TEXT NOT NULL);");
         payload["initialModules"] = json!({
             "functions":{"on":true}, "auth":{"on":true}, "files":{"on":true},
             "ocr":{"on":true}, "actions":{"on":true}
@@ -991,8 +989,7 @@ mod tests {
         let state = AppState::for_test(&root);
         let incoming = root.join("incoming.sqlite");
         initialize_database(&incoming).unwrap();
-        let schema =
-            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);";
+        let schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);";
         let document = serde_json::json!({
             "version": 1,
             "transitions": [{
@@ -1001,17 +998,13 @@ mod tests {
                 "before": format!("sha256:{}", "0".repeat(64)),
                 "after": crate::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 10,
-                "statements": ["CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)"]
-            }]
-        })
-        .to_string();
+                "statements": ["CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)"] }] }).to_string();
         let definition = crate::schema_transform::parse(&document).unwrap();
         let db = Connection::open(&incoming).unwrap();
         let tx = db.unchecked_transaction().unwrap();
         crate::schema_transform::initialize_fresh_baseline(&tx, &definition, schema).unwrap();
         tx.commit().unwrap();
-        db.execute("INSERT INTO notes(body) VALUES('kept')", [])
-            .unwrap();
+        db.execute("INSERT INTO notes(body) VALUES('kept')", []).unwrap();
         drop(db);
         let target = Target {
             sql: schema.into(),
@@ -1022,19 +1015,10 @@ mod tests {
         let deployment = stub_deployment("notes_app", "Notes", "notes", "notes.localhost");
         let files = layout::data(&root, &deployment.id);
         std::fs::create_dir_all(&files).unwrap();
-        let incoming_files = Incoming {
-            database: Some(incoming),
-            identity: None,
-            files: None,
-            usage: None,
-        };
-        replace_held(&state, &deployment, incoming_files, Some((&target, None)))
-            .await
-            .unwrap();
+        let incoming_files = Incoming { database: Some(incoming), identity: None, files: None, usage: None, };
+        replace_held(&state, &deployment, incoming_files, Some((&target, None))).await.unwrap();
         let live = Connection::open(layout::database(&root, &deployment.id)).unwrap();
-        let body: String = live
-            .query_row("SELECT body FROM notes", [], |row| row.get(0))
-            .unwrap();
+        let body: String = live.query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
         assert_eq!(body, "kept");
         let history = crate::schema_transform::load_history(&live).unwrap();
         assert_eq!(history.entries.len(), 1);
@@ -1062,14 +1046,12 @@ mod tests {
         let data = folder.join("data");
         let files = data.join("files");
         std::fs::create_dir_all(&files).unwrap();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../test-fixtures/module-files-0.9.0");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/module-files-0.9.0");
         std::fs::copy(fixture.join("files-index.json"), files.join("index.json")).unwrap();
         std::fs::copy(
             fixture.join("files-018f2b2c-4a10-7a01-8000-000000000001.blob"),
             files.join("018f2b2c-4a10-7a01-8000-000000000001.blob"),
-        )
-        .unwrap();
+).unwrap();
         let incoming_db = data.join("database.sqlite");
         std::fs::create_dir_all(&data).unwrap();
         initialize_database(&incoming_db).unwrap();
@@ -1078,8 +1060,7 @@ mod tests {
         ).unwrap();
         let target = empty_target();
         let settings_path = layout::settings(&root, id);
-        let mut settings: Value =
-            serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+        let mut settings: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
         settings["modules"].as_object_mut().unwrap().remove("auth");
         let before = serde_json::to_vec(&settings).unwrap();
         std::fs::write(&settings_path, &before).unwrap();
@@ -1091,31 +1072,12 @@ mod tests {
         assert_eq!(std::fs::read(settings_path).unwrap(), before);
         assert!(!layout::backups(&root, id).exists());
         let confirmation = change.confirmation().unwrap();
-        import_folder(&state, &deployment, &folder, &target, Some(&confirmation))
-            .await
-            .unwrap();
-        let current = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        import_folder(&state, &deployment, &folder, &target, Some(&confirmation)).await.unwrap();
+        let current = state.deployments.read().await.values().next().unwrap().clone();
         assert_eq!(current.modules["files"]["on"], true);
-        assert!(
-            !layout::identity(&root, id).exists(),
-            "ownerless files need no identity store"
-        );
-        assert_eq!(
-            crate::Settings::read(&root, id).unwrap().modules["files"]["on"],
-            true
-        );
-        assert!(
-            layout::files(&root, id)
-                .join("018f2b2c-4a10-7a01-8000-000000000001.blob")
-                .exists()
-        );
+        assert!(!layout::identity(&root, id).exists(), "ownerless files need no identity store");
+        assert_eq!(crate::Settings::read(&root, id).unwrap().modules["files"]["on"], true);
+        assert!(layout::files(&root, id).join("018f2b2c-4a10-7a01-8000-000000000001.blob").exists());
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -1133,23 +1095,16 @@ mod tests {
         let live = layout::database(&root, id);
         std::fs::create_dir_all(live.parent().unwrap()).unwrap();
         let db = Connection::open(&live).unwrap();
-        db.execute_batch("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES('keep');")
-            .unwrap();
+        db.execute_batch("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES('keep');").unwrap();
         drop(db);
         let folder = root.join("incoming");
         std::fs::create_dir_all(folder.join("data")).unwrap();
-        import_folder(&state, &deployment, &folder, &empty_target(), None)
-            .await
-            .unwrap();
+        import_folder(&state, &deployment, &folder, &empty_target(), None).await.unwrap();
         let db = Connection::open(&live).unwrap();
-        let body: String = db
-            .query_row("SELECT body FROM notes", [], |row| row.get(0))
-            .unwrap();
+        let body: String = db.query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
         assert_eq!(body, "keep");
         drop(db);
-        let backup = backup_held(&state, &deployment, "Before import", &[HOLDS_DATA])
-            .await
-            .unwrap();
+        let backup = backup_held(&state, &deployment, "Before import", &[HOLDS_DATA]).await.unwrap();
         let id = backup["id"].as_str().unwrap().to_owned();
         let record = DatabaseBackup {
             id: id.clone(),
@@ -1161,9 +1116,7 @@ mod tests {
         };
         restore_held(&state, &deployment, &record, None).await.unwrap();
         let db = Connection::open(&live).unwrap();
-        let body: String = db
-            .query_row("SELECT body FROM notes", [], |row| row.get(0))
-            .unwrap();
+        let body: String = db.query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
         assert_eq!(body, "keep");
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -1183,31 +1136,16 @@ mod tests {
              CREATE TABLE __konae_schema_history(id TEXT);
              CREATE TABLE __konae_calls(id TEXT PRIMARY KEY);
              CREATE INDEX __konae_calls_due ON __konae_calls(id);",
-        )
-        .unwrap();
+).unwrap();
         let schema = live_schema(&path).unwrap();
-        assert!(
-            schema.starts_with("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY"),
-            "{schema}"
-        );
-        assert!(
-            schema.contains("CREATE UNIQUE INDEX IF NOT EXISTS tags_name on tags(name);"),
-            "{schema}"
-        );
-        assert!(
-            !schema.contains("__konae_schema_"),
-            "internal journal tables belong in the database file, not schema.sql: {schema}"
-        );
-        assert!(
-            !schema.contains("__konae_calls"),
-            "indexes owned by reserved module tables stay out of the app schema: {schema}"
-        );
+        assert!(schema.starts_with("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY"), "{schema}");
+        assert!(schema.contains("CREATE UNIQUE INDEX IF NOT EXISTS tags_name on tags(name);"), "{schema}");
+        assert!(!schema.contains("__konae_schema_"), "internal journal tables belong in the database file, not schema.sql: {schema}");
+        assert!(!schema.contains("__konae_calls"), "indexes owned by reserved module tables stay out of the app schema: {schema}");
         let copy = Connection::open_in_memory().unwrap();
         copy.execute_batch(&schema).unwrap();
         copy.execute_batch(&schema).unwrap();
-        let tables: i64 = copy
-            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
-            .unwrap();
+        let tables: i64 = copy.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0)).unwrap();
         assert_eq!(tables, 4);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1216,57 +1154,30 @@ mod tests {
     async fn session_reads_wait_for_identity_replacement_and_recheck_the_live_store() {
         let root = std::env::temp_dir().join(format!("konae-import-session-{}", Uuid::new_v4()));
         let (state, mut headers) = crate::tests::login_test_state(&root, "private").await;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
         let auth = crate::open_auth(&state, &deployment).unwrap();
         let session = auth.signup("old@example.test", "a test password").unwrap();
-        headers.insert(
-            axum::http::header::AUTHORIZATION,
-            format!("Bearer {}", session.token).parse().unwrap(),
-        );
+        headers.insert(axum::http::header::AUTHORIZATION, format!("Bearer {}", session.token).parse().unwrap());
 
         let lookup = || crate::authenticate_deployment(&state, &deployment, &headers);
         assert!(lookup().await.unwrap().is_some());
 
         let held = crate::AppLock::Identity.acquire(&state, &deployment.id, true).await;
         let mut lookup_in_flight = std::pin::pin!(lookup());
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), &mut lookup_in_flight)
-                .await
-                .is_err()
-        );
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut lookup_in_flight).await.is_err());
         drop(held);
         assert!(lookup_in_flight.await.unwrap().is_some());
 
         let incoming = root.join("incoming.sqlite");
-        AuthService::open(&incoming)
-            .unwrap()
-            .signup("new@example.test", "another test password")
-            .unwrap();
+        AuthService::open(&incoming).unwrap().signup("new@example.test", "another test password").unwrap();
         let _data = database_lock(&state, &deployment.id).await;
         replace_held(
             &state,
             &deployment,
-            Incoming {
-                database: None,
-                identity: Some(incoming),
-                files: None,
-                usage: None,
-            },
+            Incoming { database: None, identity: Some(incoming), files: None, usage: None, },
             None,
-        )
-        .await
-        .unwrap();
-        assert!(
-            lookup().await.unwrap().is_none(),
-            "the old account was removed by the import"
-        );
+).await.unwrap();
+        assert!(lookup().await.unwrap().is_none(), "the old account was removed by the import");
         crate::app_db::forget(&layout::identity(&root, &deployment.id));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1289,31 +1200,15 @@ mod tests {
             .transaction(|tx| {
                 tx.execute("INSERT INTO app_users (id, email, password_hash, created_at) VALUES (?1, 'ana@example.test', 'x', 0)", [&ana.user.user_id])?;
                 tx.execute_batch("CREATE TABLE api_keys(id TEXT PRIMARY KEY, name TEXT, revoked_at INTEGER); INSERT INTO api_keys VALUES('k1','live key',1);")?;
-                Ok(())
-            })
-            .unwrap();
+                Ok(()) }).unwrap();
         carry_access(&incoming_path, &root.join("live.sqlite")).unwrap();
         let after = AuthService::open(&incoming_path).unwrap();
-        assert_eq!(
-            after
-                .authenticate(Some(&ana.token))
-                .unwrap()
-                .unwrap()
-                .user_id,
-            ana.user.user_id
-        );
-        assert!(
-            after.authenticate(Some(&bo.token)).unwrap().is_none(),
-            "Bo is not in the new data"
-        );
+        assert_eq!(after.authenticate(Some(&ana.token)).unwrap().unwrap().user_id, ana.user.user_id);
+        assert!(after.authenticate(Some(&bo.token)).unwrap().is_none(), "Bo is not in the new data");
         let revoked: Option<i64> = after
             .read(|db| {
                 db.query_row("SELECT revoked_at FROM api_keys WHERE id='k1'", [], |row| {
-                    row.get(0)
-                })
-                .map_err(AuthError::Storage)
-            })
-            .unwrap();
+                    row.get(0) }).map_err(AuthError::Storage) }).unwrap();
         assert_eq!(revoked, None, "the live key keeps working");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1331,11 +1226,7 @@ mod tests {
         AuthService::open(&incoming_path).unwrap();
         carry_access(&incoming_path, &root.join("live.sqlite")).unwrap();
         let name: String = Connection::open(&incoming_path)
-            .unwrap()
-            .query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
+.unwrap().query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| { row.get(0) }).unwrap();
         assert_eq!(name, "live key");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1345,44 +1236,27 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-import-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let victim = root.join("victim.sqlite");
-        Connection::open(&victim)
-            .unwrap()
-            .execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('kept');")
-            .unwrap();
+        Connection::open(&victim).unwrap().execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('kept');").unwrap();
         let live_path = root.join("live.sqlite");
         AuthService::open(&live_path).unwrap();
         {
             let db = Connection::open(&live_path).unwrap();
             crate::http::keys_table(&db).unwrap();
             db.execute_batch("INSERT INTO api_keys(id, token_hash, name, actions, files, created_at) VALUES('k1', 'h1', 'live key', '[]', '[]', 1);").unwrap();
-            let evil = format!(
-                "; ATTACH DATABASE '{}' AS o; UPDATE o.t SET v = 'changed'",
-                victim.display()
-            );
+            let evil = format!("; ATTACH DATABASE '{}' AS o; UPDATE o.t SET v = 'changed'", victim.display());
             db.execute_batch("PRAGMA writable_schema=ON;").unwrap();
-            db.execute(
-                "UPDATE sqlite_master SET sql = sql || ?1 WHERE type='table' AND name='api_keys'",
-                [evil],
-            )
-            .unwrap();
+            db.execute("UPDATE sqlite_master SET sql = sql || ?1 WHERE type='table' AND name='api_keys'", [evil]).unwrap();
             db.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
         }
         let incoming_path = root.join("incoming.sqlite");
         AuthService::open(&incoming_path).unwrap();
         carry_access(&incoming_path, &live_path).unwrap();
-        let value: String = Connection::open(&victim)
-            .unwrap()
-            .query_row("SELECT v FROM t", [], |row| row.get(0))
-            .unwrap();
+        let value: String = Connection::open(&victim).unwrap().query_row("SELECT v FROM t", [], |row| row.get(0)).unwrap();
         assert_eq!(value, "kept", "text from the live file ran as SQL");
         let incoming = Connection::open(&incoming_path).unwrap();
         let columns: Vec<String> = incoming
             .prepare("SELECT name FROM pragma_table_info('api_keys') ORDER BY cid")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+.unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(
             columns,
             [
@@ -1393,14 +1267,8 @@ mod tests {
                 "files",
                 "created_at",
                 "revoked_at",
-                "revoked_reason"
-            ]
-        );
-        let name: String = incoming
-            .query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
+                "revoked_reason" ]);
+        let name: String = incoming.query_row("SELECT name FROM api_keys WHERE id='k1'", [], |row| { row.get(0) }).unwrap();
         assert_eq!(name, "live key");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1433,8 +1301,7 @@ mod tests {
         assert_eq!(
             keys_of(&incoming_path),
             Vec::<(String, Option<i64>)>::new(),
-            "the uploader's key does not reach the importer's app"
-        );
+            "the uploader's key does not reach the importer's app");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1448,8 +1315,7 @@ mod tests {
         crate::http::keys_table(&live).unwrap();
         live.execute_batch(&format!(
             "INSERT INTO api_keys {KEY_ROW} ('k-live', 'h1', 'Live', '[]', '[]', 1, NULL), ('k-revoked', 'h2', 'Revoked', '[]', '[]', 1, 5);"
-        ))
-        .unwrap();
+)).unwrap();
         drop(live);
         let incoming_path = root.join("incoming.sqlite");
         AuthService::open(&incoming_path).unwrap();
@@ -1458,16 +1324,9 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE api_keys(id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
                    actions TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL, REVOKED_AT INTEGER, revoked_reason TEXT)",
-            )
-            .unwrap();
+).unwrap();
         carry_access(&incoming_path, &live_path).unwrap();
-        assert_eq!(
-            keys_of(&incoming_path),
-            [
-                ("k-live".to_owned(), None),
-                ("k-revoked".to_owned(), Some(5))
-            ]
-        );
+        assert_eq!(keys_of(&incoming_path), [ ("k-live".to_owned(), None), ("k-revoked".to_owned(), Some(5)) ]);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1483,8 +1342,7 @@ mod tests {
                 "CREATE TABLE API_KEYS(id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
                    actions TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER, revoked_reason TEXT);
                  INSERT INTO api_keys {KEY_ROW} ('k1', 'h1', 'Live', '[]', '[]', 1, NULL);"
-            ))
-            .unwrap();
+)).unwrap();
         let incoming_path = root.join("incoming.sqlite");
         AuthService::open(&incoming_path).unwrap();
         carry_access(&incoming_path, &live_path).unwrap();

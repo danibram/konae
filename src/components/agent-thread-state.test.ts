@@ -7,12 +7,7 @@ import {
   carriesSnapshot,
   initialAgentThreadState,
   proposalFooter,
-  validationSummary,
-  submitBlocker,
-  type AgentThreadAction,
-  type AgentThreadSnapshot,
-  type AgentThreadState,
-} from "./agent-thread-state";
+  validationSummary, submitBlocker, type AgentThreadAction, type AgentThreadSnapshot, type AgentThreadState } from "./agent-thread-state";
 
 function run(actions: AgentThreadAction[], from: AgentThreadState = initialAgentThreadState) {
   return actions.reduce(agentThreadReducer, from);
@@ -24,11 +19,7 @@ function events(list: AgentUiEvent[], snapshot?: AgentThreadSnapshot): AgentThre
 
 const files = {
   "index.html": "<main></main>",
-  "styles.css": "body{}",
-  "app.js": "",
-  "schema.sql": "create table t (id integer primary key);",
-  "actions.json": "[]",
-};
+  "styles.css": "body{}", "app.js": "", "schema.sql": "create table t (id integer primary key);", "actions.json": "[]" };
 
 function proposal(validation: ValidationResult | null = null): AgentProposal {
   return { files, changedFiles: ["styles.css"], validation };
@@ -42,16 +33,10 @@ describe("agent thread thread", () => {
   test("accumulates assistant deltas into one streaming message", () => {
     const state = run([
       { type: "prompt", text: "make the accent blue" },
-      ...events([
-        { type: "assistant-delta", text: "Changing " },
-        { type: "assistant-delta", text: "the accent" },
-      ]),
-    ]);
+...events([ { type: "assistant-delta", text: "Changing " }, { type: "assistant-delta", text: "the accent" }])]);
 
     expect(state.messages.map((message) => [message.role, message.text])).toEqual([
-      ["user", "make the accent blue"],
-      ["assistant", "Changing the accent"],
-    ]);
+      ["user", "make the accent blue"], ["assistant", "Changing the accent"]]);
     expect(state.messages[1].streaming).toBe(true);
     expect(state.busy).toBe(true);
   });
@@ -59,23 +44,14 @@ describe("agent thread thread", () => {
   test("turn-end closes the stream so the next delta opens a new message", () => {
     const state = run([
       { type: "prompt", text: "hi" },
-      ...events([
-        { type: "assistant-delta", text: "one" },
-        { type: "turn-end" },
-        { type: "assistant-delta", text: "two" },
-      ]),
-    ]);
+...events([ { type: "assistant-delta", text: "one" }, { type: "turn-end" }, { type: "assistant-delta", text: "two" }])]);
 
-    expect(state.messages.filter((message) => message.role === "assistant").map((message) => message.text))
-      .toEqual(["one", "two"]);
+    expect(state.messages.filter((message) => message.role === "assistant").map((message) => message.text)).toEqual(["one", "two"]);
     expect(state.messages.every((message) => !message.streaming || message.text === "two")).toBe(true);
   });
 
   test("ignores empty deltas and blank prompts", () => {
-    const state = run([
-      { type: "prompt", text: "   " },
-      ...events([{ type: "assistant-delta", text: "" }]),
-    ]);
+    const state = run([ { type: "prompt", text: "   " },...events([{ type: "assistant-delta", text: "" }])]);
     expect(state).toBe(initialAgentThreadState);
   });
 
@@ -83,10 +59,7 @@ describe("agent thread thread", () => {
     const state = run([
       { type: "prompt", text: "a" },
       ...events([{ type: "assistant-delta", text: "x" }, { type: "turn-end" }]),
-      { type: "settled" },
-      { type: "prompt", text: "b" },
-      ...events([{ type: "assistant-delta", text: "y" }]),
-    ]);
+      { type: "settled" }, { type: "prompt", text: "b" },...events([{ type: "assistant-delta", text: "y" }])]);
     expect(new Set(state.messages.map((message) => message.id)).size).toBe(state.messages.length);
   });
 
@@ -95,11 +68,7 @@ describe("agent thread thread", () => {
       { type: "prompt", text: "a" },
       ...events([
         { type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" },
-        { type: "tool-end", id: "call_0", name: "edit", ok: true, detail: "1 change" },
-      ]),
-      { type: "settled" },
-      { type: "prompt", text: "b" },
-    ]);
+        { type: "tool-end", id: "call_0", name: "edit", ok: true, detail: "1 change" }]), { type: "settled" }, { type: "prompt", text: "b" }]);
     expect(state.tools).toEqual([]);
     expect(state.messages).toHaveLength(2);
   });
@@ -108,15 +77,11 @@ describe("agent thread thread", () => {
 describe("agent thread tool chips", () => {
   test("a chip moves from running to ok and keeps the end detail", () => {
     const started = run([
-      { type: "prompt", text: "edit" },
-      ...events([{ type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" }]),
-    ]);
+      { type: "prompt", text: "edit" },...events([{ type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" }])]);
     expect(started.tools).toMatchObject([{ name: "edit", detail: "styles.css", state: "running" }]);
 
     const ended = agentThreadReducer(started, {
-      type: "event",
-      event: { type: "tool-end", id: "call_0", name: "edit", ok: true, detail: "1 replacement" },
-    });
+      type: "event", event: { type: "tool-end", id: "call_0", name: "edit", ok: true, detail: "1 replacement" } });
     expect(ended.tools).toMatchObject([{ name: "edit", detail: "1 replacement", state: "ok" }]);
   });
 
@@ -125,9 +90,7 @@ describe("agent thread tool chips", () => {
       { type: "prompt", text: "edit" },
       ...events([
         { type: "tool-start", id: "call_0", name: "validate_capsule", detail: "schema.sql" },
-        { type: "tool-end", id: "call_0", name: "validate_capsule", ok: false, detail: "" },
-      ]),
-    ]);
+        { type: "tool-end", id: "call_0", name: "validate_capsule", ok: false, detail: "" }])]);
     expect(state.tools).toMatchObject([{ name: "validate_capsule", detail: "schema.sql", state: "fail" }]);
   });
 
@@ -138,31 +101,20 @@ describe("agent thread tool chips", () => {
         { type: "tool-start", id: "call_0", name: "read", detail: "index.html" },
         { type: "tool-start", id: "call_1", name: "read", detail: "app.js" },
         { type: "tool-end", id: "call_1", name: "read", ok: true, detail: "app.js read" },
-        { type: "tool-end", id: "call_0", name: "read", ok: false, detail: "index.html failed" },
-      ]),
-    ]);
-    expect(state.tools.map((chip) => [chip.detail, chip.state])).toEqual([
-      ["index.html failed", "fail"],
-      ["app.js read", "ok"],
-    ]);
+        { type: "tool-end", id: "call_0", name: "read", ok: false, detail: "index.html failed" }])]);
+    expect(state.tools.map((chip) => [chip.detail, chip.state])).toEqual([ ["index.html failed", "fail"], ["app.js read", "ok"]]);
     expect(new Set(state.tools.map((chip) => chip.id)).size).toBe(2);
   });
 
   test("an unmatched tool-end changes nothing", () => {
     const started = run([{ type: "prompt", text: "x" }, ...events([{ type: "tool-start", id: "call_0", name: "edit", detail: "a" }])]);
-    const same = agentThreadReducer(started, {
-      type: "event",
-      event: { type: "tool-end", id: "call_9", name: "edit", ok: true, detail: "b" },
-    });
+    const same = agentThreadReducer(started, { type: "event", event: { type: "tool-end", id: "call_9", name: "edit", ok: true, detail: "b" } });
     expect(same.tools).toBe(started.tools);
   });
 
   test("settling a run never leaves a chip spinning", () => {
     const state = run([
-      { type: "prompt", text: "x" },
-      ...events([{ type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" }]),
-      { type: "settled" },
-    ]);
+      { type: "prompt", text: "x" },...events([{ type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" }]), { type: "settled" }]);
     expect(state.tools).toMatchObject([{ state: "fail" }]);
     expect(state.busy).toBe(false);
   });
@@ -181,10 +133,7 @@ describe("agent thread errors", () => {
       { type: "prompt", text: "x" },
       ...events([
         { type: "assistant-delta", text: "partial" },
-        { type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" },
-        { type: "error", message: "401 invalid api key" },
-      ]),
-    ]);
+        { type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" }, { type: "error", message: "401 invalid api key" }])]);
 
     expect(failed.error).toBe("401 invalid api key");
     expect(failed.busy).toBe(false);
@@ -195,11 +144,7 @@ describe("agent thread errors", () => {
   });
 
   test("a new prompt clears a previous error", () => {
-    const state = run([
-      { type: "prompt", text: "x" },
-      ...events([{ type: "error", message: "boom" }]),
-      { type: "prompt", text: "again" },
-    ]);
+    const state = run([ { type: "prompt", text: "x" },...events([{ type: "error", message: "boom" }]), { type: "prompt", text: "again" }]);
     expect(state.error).toBe("");
     expect(state.busy).toBe(true);
   });
@@ -214,8 +159,7 @@ describe("agent thread apply gate", () => {
   const failing: ValidationResult = {
     ok: false,
     checked: ["schema", "actions"],
-    errors: [{ stage: "preview-rows", message: "table task is missing column due_at", detail: "on the preview rows" }],
-  };
+    errors: [{ stage: "preview-rows", message: "table task is missing column due_at", detail: "on the preview rows" }] };
   const passing: ValidationResult = { ok: true, errors: [], checked: ["schema", "actions", "preview-rows"] };
 
   test("no proposal means an empty footer", () => {
@@ -224,9 +168,7 @@ describe("agent thread apply gate", () => {
 
   test("an unvalidated proposal cannot be applied", () => {
     const state = run([
-      { type: "prompt", text: "x" },
-      ...events([{ type: "turn-end" }], snapshot({ state: "unvalidated", changedFiles: ["styles.css"] })),
-    ]);
+      { type: "prompt", text: "x" },...events([{ type: "turn-end" }], snapshot({ state: "unvalidated", changedFiles: ["styles.css"] }))]);
     expect(proposalFooter(state)).toEqual({ kind: "unvalidated", changedFiles: ["styles.css"], canApply: false });
     expect(state.proposal).not.toBeNull();
   });
@@ -234,17 +176,12 @@ describe("agent thread apply gate", () => {
   test("a blocked gate surfaces the first error with its stage", () => {
     const state = run([
       { type: "prompt", text: "x" },
-      ...events([{ type: "validation", result: failing }], snapshot({ state: "blocked", changedFiles: ["schema.sql"], result: failing }, failing)),
-    ]);
+...events([{ type: "validation", result: failing }], snapshot({ state: "blocked", changedFiles: ["schema.sql"], result: failing }, failing))]);
     expect(proposalFooter(state)).toEqual({
       kind: "blocked",
       changedFiles: ["schema.sql"],
       canApply: false,
-      stage: "preview-rows",
-      message: "table task is missing column due_at",
-      detail: "on the preview rows",
-      remainingErrors: 0,
-    });
+      stage: "preview-rows", message: "table task is missing column due_at", detail: "on the preview rows", remainingErrors: 0 });
   });
 
   test("a pass with a secret only the owner can set says so, and Apply stays open", () => {
@@ -254,8 +191,7 @@ describe("agent thread apply gate", () => {
     ] };
     const state = run([
       { type: "prompt", text: "x" },
-      ...events([{ type: "validation", result: warned }], snapshot({ state: "ready", changedFiles: ["actions.json"], result: warned }, warned)),
-    ]);
+...events([{ type: "validation", result: warned }], snapshot({ state: "ready", changedFiles: ["actions.json"], result: warned }, warned))]);
     expect(proposalFooter(state)).toEqual({
       kind: "validated",
       changedFiles: ["actions.json"],
@@ -264,56 +200,43 @@ describe("agent thread apply gate", () => {
       warnings: [{ stage: "actions", message: "A result column has no name." }],
       owner: {
         message: "Action orders.receive signs with the secret orders_webhook, which is not set for this project. Set it with secret_set before publishing.",
-        detail: "Deploy refuses this until the owner sets the secret in Access > Integrations. No edit to the files clears it.",
-      },
-    });
+        detail: "Deploy refuses this until the owner sets the secret in Access > Integrations. No edit to the files clears it." } });
   });
 
   test("a blocked gate carries the reason under the stage message, so the Kernel's sentence reaches the person", () => {
     const refused: ValidationResult = { ok: false, checked: ["schema", "actions"], errors: [{
       stage: "actions",
       message: "actions.json is not a valid server action program.",
-      detail: "Action tasks.list is a query, so it cannot declare a guard. Declare it on a mutation.",
-    }] };
+      detail: "Action tasks.list is a query, so it cannot declare a guard. Declare it on a mutation." }] };
     const state = run([
       { type: "prompt", text: "x" },
-      ...events([{ type: "validation", result: refused }], snapshot({ state: "blocked", changedFiles: ["actions.json"], result: refused }, refused)),
-    ]);
+...events([{ type: "validation", result: refused }], snapshot({ state: "blocked", changedFiles: ["actions.json"], result: refused }, refused))]);
     expect(proposalFooter(state)).toMatchObject({
       kind: "blocked",
       message: "actions.json is not a valid server action program.",
-      detail: "Action tasks.list is a query, so it cannot declare a guard. Declare it on a mutation.",
-    });
+      detail: "Action tasks.list is a query, so it cannot declare a guard. Declare it on a mutation." });
   });
 
   test("a failing validation event blocks a gate that is still unvalidated", () => {
     const state = run([
       { type: "prompt", text: "x" },
-      ...events([{ type: "validation", result: failing }], snapshot({ state: "unvalidated", changedFiles: ["schema.sql"] })),
-    ]);
+...events([{ type: "validation", result: failing }], snapshot({ state: "unvalidated", changedFiles: ["schema.sql"] }))]);
     expect(proposalFooter(state).kind).toBe("blocked");
   });
 
   test("a passing validation event never upgrades an unvalidated gate", () => {
     const state = run([
       { type: "prompt", text: "x" },
-      ...events([{ type: "validation", result: passing }], snapshot({ state: "unvalidated", changedFiles: ["schema.sql"] })),
-    ]);
+...events([{ type: "validation", result: passing }], snapshot({ state: "unvalidated", changedFiles: ["schema.sql"] }))]);
     expect(proposalFooter(state).canApply).toBe(false);
   });
 
   test("only a ready gate enables Apply", () => {
     const state = run([
       { type: "prompt", text: "x" },
-      { type: "settled", snapshot: snapshot({ state: "ready", changedFiles: ["styles.css"], result: passing }, passing) },
-    ]);
+      { type: "settled", snapshot: snapshot({ state: "ready", changedFiles: ["styles.css"], result: passing }, passing) }]);
     expect(proposalFooter(state)).toEqual({
-      kind: "validated",
-      changedFiles: ["styles.css"],
-      canApply: true,
-      checked: ["schema", "actions", "preview-rows"],
-      warnings: [],
-    });
+      kind: "validated", changedFiles: ["styles.css"], canApply: true, checked: ["schema", "actions", "preview-rows"], warnings: [] });
     expect(state.proposal?.changedFiles).toEqual(["styles.css"]);
   });
 
@@ -327,12 +250,9 @@ describe("agent thread apply gate", () => {
     const warning = {
       stage: "preview-rows" as const,
       message: "The preview's test database is behind schema.sql, so the preview cannot run the actions that need the change.",
-      detail: "Its table tasks has no due_at. Publishing applies the change. Try it on konae dev or a published Deployment.",
-    };
+      detail: "Its table tasks has no due_at. Publishing applies the change. Try it on konae dev or a published Deployment." };
     const result: ValidationResult = { ok: true, errors: [], checked: ["sources", "schema", "actions"], warnings: [warning] };
-    const state = run([
-      { type: "settled", snapshot: snapshot({ state: "ready", changedFiles: ["schema.sql"], result }, result) },
-    ]);
+    const state = run([ { type: "settled", snapshot: snapshot({ state: "ready", changedFiles: ["schema.sql"], result }, result) }]);
 
     expect(validationSummary(proposalFooter(state).kind === "validated" ? proposalFooter(state).checked : [])).toContain("The preview rows were not checked.");
     expect(proposalFooter(state)).toMatchObject({ kind: "validated", warnings: [warning] });
@@ -341,9 +261,7 @@ describe("agent thread apply gate", () => {
   test("discard empties the footer but keeps the thread", () => {
     const state = run([
       { type: "prompt", text: "x" },
-      { type: "settled", snapshot: snapshot({ state: "ready", changedFiles: ["styles.css"], result: passing }, passing) },
-      { type: "discard" },
-    ]);
+      { type: "settled", snapshot: snapshot({ state: "ready", changedFiles: ["styles.css"], result: passing }, passing) }, { type: "discard" }]);
     expect(proposalFooter(state)).toEqual({ kind: "empty", canApply: false });
     expect(state.proposal).toBeNull();
     expect(state.messages).toHaveLength(1);
@@ -351,8 +269,7 @@ describe("agent thread apply gate", () => {
 
   test("a blocked result without errors still reports a message", () => {
     const state = run([
-      { type: "settled", snapshot: snapshot({ state: "blocked", changedFiles: ["app.js"], result: { ok: false, errors: [], checked: [] } }) },
-    ]);
+      { type: "settled", snapshot: snapshot({ state: "blocked", changedFiles: ["app.js"], result: { ok: false, errors: [], checked: [] } }) }]);
     expect(proposalFooter(state)).toMatchObject({ kind: "blocked", stage: "schema", message: "Validation failed.", remainingErrors: 0 });
   });
 
@@ -363,15 +280,10 @@ describe("agent thread apply gate", () => {
         changedFiles: ["actions.json"],
         result: { ok: false, checked: ["schema"], errors: [
           { stage: "actions", code: "query-limit-required", message: "Name a row limit.", detail: "Action tasks.list reads rows.", hint: { fix: "edit_capsule", remedy: "Add LIMIT to the query." } },
-          { stage: "actions", message: "The action needs an input." },
-          { stage: "actions", message: "The action needs access." },
-        ] },
-      }) },
-    ]);
+          { stage: "actions", message: "The action needs an input." }, { stage: "actions", message: "The action needs access." }] } }) }]);
     expect(proposalFooter(state)).toMatchObject({
       kind: "blocked", code: "query-limit-required", message: "Name a row limit.",
-      detail: "Action tasks.list reads rows.", hint: { remedy: "Add LIMIT to the query." }, remainingErrors: 2,
-    });
+      detail: "Action tasks.list reads rows.", hint: { remedy: "Add LIMIT to the query." }, remainingErrors: 2 });
   });
 });
 
@@ -413,9 +325,7 @@ describe("agent thread composer and providers", () => {
   test("a note lands as a closed assistant line without reopening the stream", () => {
     const state = run([
       { type: "prompt", text: "make it blue" },
-      { type: "event", event: { type: "assistant-delta", text: "Done." } },
-      { type: "note", text: "Applied styles.css." },
-    ]);
+      { type: "event", event: { type: "assistant-delta", text: "Done." } }, { type: "note", text: "Applied styles.css." }]);
     expect(state.messages.map((message) => message.text)).toEqual(["make it blue", "Done.", "Applied styles.css."]);
     expect(state.messages.every((message) => !message.streaming)).toBe(true);
   });

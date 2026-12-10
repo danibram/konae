@@ -18,11 +18,7 @@ fn identity_has_pinned_protocol_fields() {
     for key in ["engineSha256", "builderFingerprint"] {
         let value = identity[key].as_str().unwrap();
         assert_eq!(value.len(), 64);
-        assert!(
-            value
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        );
+        assert!(value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
     }
 }
 
@@ -34,33 +30,15 @@ fn prepare_emits_a_component_and_hashes_the_exact_bytes() {
     let source = b"export async function handle() { return new Response('ready'); }\n";
     fs::write(&input, source).unwrap();
     let result = Command::new(binary())
-        .args([
-            "prepare",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+.args([ "prepare", "--input", input.to_str().unwrap(), "--output", output.to_str().unwrap(), ]).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let reply: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(reply["status"], "ok", "{reply}");
     assert_eq!(reply["manifest"]["abi"], "konae-functions-wasm/1");
-    assert_eq!(
-        reply["manifest"]["inputSha256"],
-        hex(&Sha256::digest(source))
-    );
+    assert_eq!(reply["manifest"]["inputSha256"], hex(&Sha256::digest(source)));
     let component = fs::read(output).unwrap();
     assert!(!component.is_empty());
-    assert_eq!(
-        reply["manifest"]["componentSha256"],
-        hex(&Sha256::digest(&component))
-    );
+    assert_eq!(reply["manifest"]["componentSha256"], hex(&Sha256::digest(&component)));
 }
 
 fn prepare_source(source: &str) -> Value {
@@ -69,20 +47,8 @@ fn prepare_source(source: &str) -> Value {
     let output = dir.path().join("component.wasm");
     fs::write(&input, source).unwrap();
     let result = Command::new(binary())
-        .args([
-            "prepare",
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            output.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+.args([ "prepare", "--input", input.to_str().unwrap(), "--output", output.to_str().unwrap(), ]).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
@@ -137,17 +103,10 @@ fn initialization_refusals_have_typed_statuses() {
             "throw new Error('initialization is pending and unsettled'); export function handle() {}",
             "init_failed",
         ),
-        (
-            "const module = new WebAssembly.Module(new Uint8Array()); export function handle() {}",
-            "unsupported_api",
-        ),
-    ];
+        ("const module = new WebAssembly.Module(new Uint8Array()); export function handle() {}", "unsupported_api"), ];
     for (source, expected) in cases {
         let reply = prepare_source(source);
-        assert_eq!(
-            reply["status"], expected,
-            "source {source:?}, reply {reply}"
-        );
+        assert_eq!(reply["status"], expected, "source {source:?}, reply {reply}");
     }
 }
 

@@ -52,11 +52,9 @@ test("the Validation Gate refuses action effects on a File intake consumer", asy
     "file-intake.json": JSON.stringify({
       version: 1, sources: [{ id: "camera", version: 1 }],
       consumers: [{ id: "index", source: "camera", action: "files.record" }],
-    }),
-  }, { state: "absent" }, { modules: { actions: { on: true }, "file-intake": { on: true } } });
+    }) }, { state: "absent" }, { modules: { actions: { on: true }, "file-intake": { on: true } } });
   expect(result.errors.map(({ message }) => message)).toContain(
-    "File intake consumer index action cannot declare guard, issue, notify or signal.",
-  );
+    "File intake consumer index action cannot declare guard, issue, notify or signal.");
 });
 
 test("the Validation Gate admits OCR for a device Intake Function and refuses it as a cron target", async () => {
@@ -71,31 +69,22 @@ test("the Validation Gate admits OCR for a device Intake Function and refuses it
     }),
     "file-intake.json": JSON.stringify({
       version: 1, sources: [], consumers: [{ id: "read", source: "ftps:scanner", function: "read" }],
-    }),
-    "ftp.json": JSON.stringify({ version: 1, destinations: { scanner: { kind: "device" } } }),
-  };
+    }), "ftp.json": JSON.stringify({ version: 1, destinations: { scanner: { kind: "device" } } }) };
   const facts = { modules: { actions: { on: true }, functions: { on: true }, ocr: { on: true }, "file-intake": { on: true } } };
   const withoutRows = { state: "absent" } as const;
   expect((await gate.validate(files, withoutRows, facts)).errors).toEqual([]);
   const wrongDestination = await gate.validate({
-    ...files, "ftp.json": JSON.stringify({ version: 1, destinations: { other: { kind: "device" } } }),
-  }, withoutRows, facts);
+...files, "ftp.json": JSON.stringify({ version: 1, destinations: { other: { kind: "device" } } }) }, withoutRows, facts);
   expect(wrongDestination.errors.map((error) => error.message)).toContain(
-    "File intake consumer read must name an FTPS device destination. Check scanner.",
-  );
+    "File intake consumer read must name an FTPS device destination. Check scanner.");
   const missingFunction = await gate.validate({
-    ...files, "functions.json": JSON.stringify({ version: 1, functions: {} }),
-  }, withoutRows, facts);
+...files, "functions.json": JSON.stringify({ version: 1, functions: {} }) }, withoutRows, facts);
   expect(missingFunction.errors.map((error) => error.message)).toContain(
-    "File intake consumer read must name a Function with access scheduled in functions.json. Check read.",
-  );
+    "File intake consumer read must name a Function with access scheduled in functions.json. Check read.");
   const cron = await gate.validate({
-    ...files, "crons.json": JSON.stringify({ version: 1, crons: { nightly: { cron: "0 0 * * *", function: "read" } } }),
-  }, withoutRows, facts);
+...files, "crons.json": JSON.stringify({ version: 1, crons: { nightly: { cron: "0 0 * * *", function: "read" } } }) }, withoutRows, facts);
   expect(cron.errors[0]).toMatchObject({
-    code: "cron.target-invalid",
-    message: "Cron nightly cannot invoke Function read because it declares Intake operations.",
-  });
+    code: "cron.target-invalid", message: "Cron nightly cannot invoke Function read because it declares Intake operations." });
 });
 
 describe("FTPS declaration shared cases", () => {
@@ -123,9 +112,7 @@ test("the Validation Gate applies every shared FTPS refusal", async () => {
   for (const item of ftpsCases) {
     const result = await gate.validate({
       "index.html": "<!doctype html><title>FTPS</title>",
-      "schema.sql": "",
-      "ftp.json": intakeSource(item),
-    }, { state: "absent" }, { modules: { auth: { on: true }, files: { on: true } } });
+      "schema.sql": "", "ftp.json": intakeSource(item) }, { state: "absent" }, { modules: { auth: { on: true }, files: { on: true } } });
     const refusal = result.errors.find((error) => error.code === "ftps.invalid");
     if (item.valid) expect(refusal, item.case).toBeUndefined();
     else expect(refusal, item.case).toMatchObject({ code: item.code, message: item.error });
@@ -134,9 +121,7 @@ test("the Validation Gate applies every shared FTPS refusal", async () => {
 
 test("FTPS defaults to TLS and preserves explicit transport policies", () => {
   const parsed = validateFtpsDeclaration({ version: 1, destinations: {
-    existing: { kind: "device" },
-    legacy: { kind: "device", transport: "plain-allowed" },
-  } });
+    existing: { kind: "device" }, legacy: { kind: "device", transport: "plain-allowed" } } });
   expect(parsed.destinations.existing.transport).toBe("tls-required");
   expect(parsed.destinations.legacy.transport).toBe("plain-allowed");
 });

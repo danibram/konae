@@ -1141,18 +1141,13 @@ mod tests {
     #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
     async fn functions_export_import_executes_the_published_bundle_with_imported_identity() {
         functions_round_trip(Some(
-            std::env::var_os("KONAE_TEST_FUNCTION_WORKER")
-                .expect("KONAE_TEST_FUNCTION_WORKER")
-                .into(),
-        ), false)
-        .await;
+            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER").into()), false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires a Functions worker, Typst and the Poppler executables"]
     async fn functions_compose_documents_files_and_ocr_with_actions() {
-        let worker = std::env::var_os("KONAE_TEST_FUNCTION_WORKER")
-            .expect("KONAE_TEST_FUNCTION_WORKER");
+        let worker = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
         functions_round_trip(Some(worker.into()), true).await;
     }
 
@@ -1166,27 +1161,14 @@ mod tests {
     ) {
         let contents = "# One file across both attempts";
         let post = |mode: &str, key: &str| {
-            client
-                .post(url)
-                .query(&[("await", mode)])
-                .headers(headers.clone())
-                .header("idempotency-key", key)
-                .body(contents)
-                .send()
-        };
+            client.post(url).query(&[("await", mode)]).headers(headers.clone()).header("idempotency-key", key).body(contents).send() };
         let database = Connection::open(crate::layout::database(&state.data_root, app)).unwrap();
         let confirmed_count = || {
-            database
-                .query_row("SELECT await_count FROM notes WHERE owner_id=?1", [actor], |row| {
-                    row.get::<_, u64>(0)
-                })
-                .unwrap()
-        };
+            database.query_row("SELECT await_count FROM notes WHERE owner_id=?1", [actor], |row| { row.get::<_, u64>(0) }).unwrap() };
         let files = || async {
             let response = crate::files::list_files_in(state, headers, Some("await-contract")).await;
             assert_eq!(response.status(), StatusCode::OK);
-            crate::tests::response_json(response).await["result"].clone()
-        };
+            crate::tests::response_json(response).await["result"].clone() };
 
         let failed = post("save-first", "await-contract-http").await.unwrap();
         let status = failed.status();
@@ -1203,12 +1185,7 @@ mod tests {
         assert_eq!(read.status(), StatusCode::OK);
         assert_eq!(read.text().await.unwrap(), contents);
 
-        database
-            .execute(
-                "UPDATE notes SET await_gate='{\"ok\":true}' WHERE owner_id=?1",
-                [actor],
-            )
-            .unwrap();
+        database.execute("UPDATE notes SET await_gate='{\"ok\":true}' WHERE owner_id=?1", [actor]).unwrap();
         let retried = post("save-first", "await-contract-http").await.unwrap();
         let status = retried.status();
         let result: Value = retried.json().await.unwrap();
@@ -1231,8 +1208,7 @@ mod tests {
     }
 
     async fn functions_round_trip(worker: Option<PathBuf>, providers: bool) {
-        let root =
-            std::env::temp_dir().join(format!("konae-functions-transfer-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-functions-transfer-{}", Uuid::new_v4()));
         let (a_root, b_root) = (root.join("a"), root.join("b"));
         std::fs::create_dir_all(&a_root).unwrap();
         std::fs::create_dir_all(&b_root).unwrap();
@@ -1241,15 +1217,13 @@ mod tests {
             let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
                 .map(|root| konae_functions_executor::MemoryPolicy::LinuxCgroup {
                     delegated_root: root.into(),
-                })
-                .unwrap_or(konae_functions_executor::MemoryPolicy::DevelopmentPolling);
+                }).unwrap_or(konae_functions_executor::MemoryPolicy::DevelopmentPolling);
             Arc::new(crate::functions::runtime::Runtime::configured(
                 worker.clone(),
                 policy,
                 std::time::Duration::from_secs(if providers { 15 } else { 2 }),
                 std::time::Duration::from_millis(100),
-            ))
-        });
+)) });
         if let Some((source, destination)) = configured_runtime().zip(configured_runtime()) {
             a.functions = source;
             b.functions = destination;
@@ -1322,9 +1296,7 @@ mod tests {
                 return Response.json(await context.actions.call('notes.list', {}));
             }
         "#
-        } else {
-            "throw new Error('no evaluation'); export function handle() {}"
-        };
+        } else { "throw new Error('no evaluation'); export function handle() {}" };
         let mut payload = crate::functions::tests::release(id, bundle);
         payload["initialModules"] =
             json!({"functions":{"on":true},"auth":{"on":true},"actions":{"on":true},"mcp":{"on":true},"files":{"on":true},"search":{"on":true}});
@@ -1336,30 +1308,24 @@ mod tests {
             "notes.list":{"kind":"query","access":"authenticated","statement":"SELECT body,touches FROM notes WHERE owner_id=?1 LIMIT 10","bindings":[{"source":"actor","field":"id"}],"mcp":{"description":"List the signed-in member's notes."}},
             "notes.touch":{"kind":"mutation","access":"authenticated","statement":"UPDATE notes SET touches=touches+1 WHERE owner_id=?1","bindings":[{"source":"actor","field":"id"}]}
         }});
-        payload["serverArtifact"]["manifest"]["functions"]["orders"]["access"] =
-            json!("authenticated");
-        payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
-            json!(["notes.list", "notes.touch"]);
+        payload["serverArtifact"]["manifest"]["functions"]["orders"]["access"] = json!("authenticated");
+        payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] = json!(["notes.list", "notes.touch"]);
         if worker.is_some() {
-            payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] =
-                json!(["files.open", "files.save"]);
+            payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] = json!(["files.open", "files.save"]);
             payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
                 json!(["notes.check", "notes.hash", "notes.list", "notes.stage", "notes.touch"]);
             actions["actions"]["notes.stage"] = json!({
                 "kind": "mutation", "access": "authenticated",
                 "statement": "UPDATE notes SET await_count=await_count+1 WHERE owner_id=?1",
-                "bindings": [{"source":"actor","field":"id"}]
-            });
+                "bindings": [{"source":"actor","field":"id"}] });
             actions["actions"]["notes.check"] = json!({
                 "kind": "query", "access": "authenticated",
                 "statement": "SELECT json_extract(await_gate, '$.ok') AS ok FROM notes WHERE owner_id=?1 LIMIT 1",
-                "bindings": [{"source":"actor","field":"id"}]
-            });
+                "bindings": [{"source":"actor","field":"id"}] });
             actions["actions"]["notes.hash"] = json!({
                 "kind": "mutation", "access": "authenticated",
                 "statement": "UPDATE notes SET hash=?1 WHERE owner_id=?2",
-                "bindings": [{"source":"input","key":"hash","type":"string"},{"source":"actor","field":"id"}]
-            });
+                "bindings": [{"source":"input","key":"hash","type":"string"},{"source":"actor","field":"id"}] });
         }
         if providers {
             payload["initialModules"]["documents"] = json!({"on": true});
@@ -1370,8 +1336,7 @@ mod tests {
         actions["actions"]["notes.destination"] = json!({
             "kind": "query", "access": "authenticated",
             "statement": "SELECT 'notes/source' AS folder FROM notes WHERE owner_id=?1 LIMIT 1",
-            "bindings": [{"source":"actor","field":"id"}]
-        });
+            "bindings": [{"source":"actor","field":"id"}] });
         payload["project"]["files"]["files.json"] = json!(
             r#"{"version":1,"destinations":{"attachments":{"upload":"notes.destination","read":"notes.destination"}}}"#
         );
@@ -1379,8 +1344,7 @@ mod tests {
             r#"{"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["body"]}}}"#
         );
         payload["project"]["files"]["actions.json"] = json!(actions.to_string());
-        payload["project"]["files"]["functions.json"] =
-            json!(payload["serverArtifact"]["manifest"].to_string());
+        payload["project"]["files"]["functions.json"] = json!(payload["serverArtifact"]["manifest"].to_string());
         let cleanup = "export function handle() { return new Response(null, {status: 204}); }";
         let cron_source = json!({"version":1,"crons":{"cleanup":{"cron":"0 8 * * 1-5","function":"cleanup"}}});
         payload["project"]["files"]["crons.json"] = json!(cron_source.to_string());
@@ -1405,22 +1369,9 @@ mod tests {
         let account = json!({"email":"portable@example.test","password":"portable password"});
         let response = client
             .post(format!("http://{address}/_konae/auth/signup"))
-            .header("host", &deployed.hostname)
-            .json(&account)
-            .send()
-            .await
-            .unwrap();
+.header("host", &deployed.hostname).json(&account).send().await.unwrap();
         let status = response.status();
-        let cookie = response
-            .headers()
-            .get("set-cookie")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
+        let cookie = response.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
         let response: Value = response.json().await.unwrap();
         assert_eq!(status, reqwest::StatusCode::OK, "{response}");
         let user_id = response["result"]["user"]["userId"].as_str().unwrap();
@@ -1454,8 +1405,7 @@ mod tests {
             let save_url = format!("{url}?save");
             let save = |key: &str, body: Vec<u8>| {
                 client.post(&save_url).header("host", &deployed.hostname)
-                    .header("cookie", &cookie).header("idempotency-key", key).body(body)
-            };
+.header("cookie", &cookie).header("idempotency-key", key).body(body) };
             let response = save("save-first", source_bytes.clone()).send().await.unwrap();
             let status = response.status();
             let saved: Value = response.json().await.unwrap();
@@ -1474,13 +1424,11 @@ mod tests {
             save_proof = Some(saved);
             let expected = json!({
                 "id": file_id, "name": "function-file.bin", "folder": "patients/example", "size": bytes.len(),
-                "read": bytes.len(), "hash": digest(&bytes)
-            });
+                "read": bytes.len(), "hash": digest(&bytes) });
             let (other, _) = crate::tests::signed_in(&a, id, &headers, "other@example.test");
             if providers {
                 let response = client.post(format!("{url}?render"))
-                    .header("host", &deployed.hostname).header("cookie", &cookie)
-                    .header("idempotency-key", "render-proof").send().await.unwrap();
+.header("host", &deployed.hostname).header("cookie", &cookie).header("idempotency-key", "render-proof").send().await.unwrap();
                 let status = response.status();
                 let rendered: Value = response.json().await.unwrap();
                 assert_eq!(status, StatusCode::OK, "{rendered}");
@@ -1490,8 +1438,7 @@ mod tests {
                 assert_eq!(recorded, rendered["text"].as_str().unwrap());
                 let response = client.post(&url)
                     .header("host", &deployed.hostname).header("cookie", &other[header::COOKIE])
-                    .header("idempotency-key", "scan-another-actor")
-                    .query(&[("scan", rendered["id"].as_str().unwrap())]).send().await.unwrap();
+.header("idempotency-key", "scan-another-actor").query(&[("scan", rendered["id"].as_str().unwrap())]).send().await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 assert_eq!(response.json::<Value>().await.unwrap(), Value::Null);
             }
@@ -1504,8 +1451,7 @@ mod tests {
                 assert_eq!(actual, Value::Null);
             }
             let response = client.post(&url).header("host", &deployed.hostname)
-                .header("cookie", &cookie).header("idempotency-key", "portable-file")
-                .query(&[("file", file_id)]).send().await.unwrap();
+.header("cookie", &cookie).header("idempotency-key", "portable-file").query(&[("file", file_id)]).send().await.unwrap();
             let status = response.status();
             let actual: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{actual}");
@@ -1514,11 +1460,7 @@ mod tests {
                 .post(&url)
                 .header("host", &deployed.hostname)
                 .header("cookie", &cookie)
-                .header("idempotency-key", "portable-file-action-first")
-                .query(&[("file", file_id), ("order", "action-first")])
-                .send()
-                .await
-                .unwrap();
+.header("idempotency-key", "portable-file-action-first").query(&[("file", file_id), ("order", "action-first")]).send().await.unwrap();
             let status = response.status();
             let refusal: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
@@ -1529,24 +1471,14 @@ mod tests {
             file_proof = Some((file_id.to_owned(), expected));
             let response = client
                 .post(format!("http://{address}/api/orders"))
-                .header("host", &deployed.hostname)
-                .header("cookie", &cookie)
-                .header("idempotency-key", "portable-receipt")
-                .send()
-                .await
-                .unwrap();
+.header("host", &deployed.hostname).header("cookie", &cookie).header("idempotency-key", "portable-receipt").send().await.unwrap();
             assert_eq!(response.status(), reqwest::StatusCode::OK);
             let rows: Value = response.json().await.unwrap();
             assert_eq!(rows, json!([{"body":"portable row","touches":1}]));
             original_rows = Some(rows);
         }
-        std::fs::write(
-            crate::layout::sources(&a_root, id).join("functions.json"),
-            "invalid newer draft",
-        )
-        .unwrap();
-        std::fs::remove_file(crate::layout::sources(&a_root, id).join("functions/orders.ts"))
-            .unwrap();
+        std::fs::write(crate::layout::sources(&a_root, id).join("functions.json"), "invalid newer draft").unwrap();
+        std::fs::remove_file(crate::layout::sources(&a_root, id).join("functions/orders.ts")).unwrap();
         let secret = crate::http::secrets_store(&a_root, id).unwrap();
         secret.execute("INSERT INTO secrets(name,value,updated_at,use) VALUES ('private','never-export-this',0,'call')", []).unwrap();
         drop(secret);
@@ -1560,28 +1492,19 @@ mod tests {
         ] {
             let response = client
                 .get(format!("http://{address}/{path}"))
-                .header("host", &deployed.hostname)
-                .send()
-                .await
-                .unwrap();
+.header("host", &deployed.hostname).send().await.unwrap();
             assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
             assert!(!response.text().await.unwrap().contains("no evaluation"));
         }
         let public_crons = client
             .get(format!("http://{address}/crons.json"))
-            .header("host", &deployed.hostname)
-            .send()
-            .await
-            .unwrap();
+.header("host", &deployed.hostname).send().await.unwrap();
         assert!(!public_crons.text().await.unwrap().contains("0 8 * * 1-5"));
         let exported = export(&a, deployed.clone(), "owner:test", |_| {
             Ok(Revisions {
                 published: 1,
                 sources: Some(2),
-            })
-        })
-        .await
-        .unwrap();
+            }) }).await.unwrap();
         assert_eq!(exported["sourcesAhead"], true);
         let tar_id = exported["folder"]["transferId"].as_str().unwrap();
         let mut archive = std::fs::File::open(transfer_path(&a, tar_id).unwrap()).unwrap();
@@ -1591,11 +1514,7 @@ mod tests {
         while let Some((name, size)) = read_tar_header(&mut archive).unwrap() {
             assert!(
                 name == "konae.json"
-                    || name.starts_with("app/")
-                    || name.starts_with("dist/")
-                    || name.starts_with("server/"),
-                "{name}"
-            );
+                    || name.starts_with("app/") || name.starts_with("dist/") || name.starts_with("server/"), "{name}");
             let mut bytes = vec![0; size as usize];
             archive.read_exact(&mut bytes).unwrap();
             let path = unpacked.join(&name);
@@ -1607,8 +1526,7 @@ mod tests {
         assert!(names.contains(&"server/orders.mjs".to_owned()));
         assert!(names.contains(&"app/crons.json".to_owned()));
         let exported_ftps = crate::ftps_declaration::validate_declaration(
-            &std::fs::read_to_string(unpacked.join("app/ftp.json")).unwrap()
-        ).unwrap();
+            &std::fs::read_to_string(unpacked.join("app/ftp.json")).unwrap()).unwrap();
         assert_eq!(exported_ftps.destinations["legacy_meter"].transport, crate::ftps_declaration::Transport::PlainAllowed);
         assert_eq!(exported_ftps.destinations["secure_meter"].transport, crate::ftps_declaration::Transport::TlsRequired);
         assert!(
@@ -1616,54 +1534,33 @@ mod tests {
                 .iter()
                 .any(|name| name.contains("secrets") || name.starts_with(".konae/") || name.contains("mcp-app-oauth") || name.contains("mcp-app-clients"))
         );
-        let incoming_artifact = crate::functions::read_artifact(&unpacked.join("server"))
-            .unwrap()
-            .unwrap();
+        let incoming_artifact = crate::functions::read_artifact(&unpacked.join("server")).unwrap().unwrap();
         assert_eq!(
             crate::functions::validate_artifact(
                 Some(&incoming_artifact.manifest),
-                Some(&incoming_artifact)
-            )
-            .unwrap(),
-            deployed.server
-        );
+                Some(&incoming_artifact)).unwrap(), deployed.server);
         let mut components = HashMap::new();
         for (name, download) in exported["downloads"].as_object().unwrap() {
             let source = transfer_path(&a, download["transferId"].as_str().unwrap()).unwrap();
             let bytes = std::fs::read(source).unwrap();
             if name == "identity" {
-                assert!(
-                    !bytes
-                        .windows(b"never-export-this".len())
-                        .any(|part| part == b"never-export-this")
-                );
+                assert!(!bytes.windows(b"never-export-this".len()).any(|part| part == b"never-export-this"));
                 let identity = root.join("exported-identity.sqlite");
                 std::fs::write(&identity, &bytes).unwrap();
                 let db = Connection::open(identity).unwrap();
-                assert_eq!(
-                    db.query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row
-                        .get::<_, i64>(0))
-                        .unwrap(),
-                    0
-                );
+                assert_eq!(db.query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
             }
             let begun = crate::transfers::transfer_call(&b, "owner:test", "transfer_begin", &json!({"size":bytes.len(),"sha256":digest(&bytes),"component":name,"projectId":id}), false).await.unwrap();
             let transfer_id = begun["transferId"].as_str().unwrap();
-            crate::transfers::receive_body(&b, "owner:test", transfer_id, Body::from(bytes))
-                .await
-                .unwrap();
+            crate::transfers::receive_body(&b, "owner:test", transfer_id, Body::from(bytes)).await.unwrap();
             components.insert(name.clone(), transfer_id.to_owned());
         }
-        let package = InitialPackage {
-            manifest: serde_json::from_value(exported["manifest"].clone()).unwrap(),
-            components,
-        };
+        let package = InitialPackage { manifest: serde_json::from_value(exported["manifest"].clone()).unwrap(), components, };
         verify(&b, "owner:test", id, &package).await.unwrap();
         let saved = crate::sources::read(&a_root, id).await.unwrap().unwrap();
         payload["project"]["files"] = saved["files"].clone();
         payload["initialReleased"] = exported["manifest"]["released"].clone();
-        payload["initialPackage"] =
-            json!({"manifest":package.manifest,"components":package.components});
+        payload["initialPackage"] = json!({"manifest":package.manifest,"components":package.components});
         payload["serverArtifact"] = serde_json::to_value(incoming_artifact).unwrap();
         let imported = crate::functions::tests::publish(&b, &payload).await;
         assert_eq!(imported.server, deployed.server);
@@ -1683,25 +1580,16 @@ mod tests {
         let db = Connection::open(crate::layout::database(&b_root, id)).unwrap();
         assert_eq!(db.query_row("SELECT payload_json FROM __konae_notify_intents WHERE id='intent-portable' AND state='pending'", [], |row| row.get::<_, String>(0)).unwrap(),
             r#"{"app":"portable_functions","release":"r1","action":"orders.notify"}"#);
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
         assert_eq!(
             db.query_row(
                 "SELECT body FROM notes WHERE owner_id=?1",
                 [user_id],
-                |row| row.get::<_, String>(0)
-            )
-            .unwrap(),
-            "portable row"
-        );
+                |row| row.get::<_, String>(0)).unwrap(), "portable row");
         assert_eq!(db.query_row(
             "SELECT notes.body FROM notes JOIN __konae_fts_notes ON __konae_fts_notes.rowid=notes.id WHERE __konae_fts_notes MATCH 'portable' AND notes.owner_id=?1",
             [user_id],
-            |row| row.get::<_, String>(0)
-        ).unwrap(), "portable row");
+            |row| row.get::<_, String>(0)).unwrap(), "portable row");
         drop(db);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1709,41 +1597,19 @@ mod tests {
         let action_call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"actions_invoke","arguments":{"name":"notes.list","input":{}}}});
         let old_session: Value = client
             .post(format!("http://{address}/_konae/mcp"))
-            .header("host", &imported.hostname)
-            .header("cookie", &cookie)
-            .json(&action_call)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+.header("host", &imported.hostname).header("cookie", &cookie).json(&action_call).send().await.unwrap().json().await.unwrap();
         assert!(!old_session.to_string().contains("portable row"));
         let response = client
             .post(format!("http://{address}/_konae/auth/login"))
-            .header("host", &imported.hostname)
-            .json(&account)
-            .send()
-            .await
-            .unwrap();
+.header("host", &imported.hostname).json(&account).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let new_cookie = response
-            .headers()
-            .get("set-cookie")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
+        let new_cookie = response.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
         let login: Value = response.json().await.unwrap();
         assert_eq!(login["result"]["user"]["userId"], user_id);
         if let Some(saved) = save_proof {
             let response = client.post(format!("http://{address}/api/orders?save"))
                 .header("host", &imported.hostname).header("cookie", &new_cookie)
-                .header("idempotency-key", "save-after-import").body(vec![b'v'; 70_000])
-                .send().await.unwrap();
+.header("idempotency-key", "save-after-import").body(vec![b'v'; 70_000]).send().await.unwrap();
             let status = response.status();
             let actual: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{actual}");
@@ -1756,8 +1622,7 @@ mod tests {
             assert_eq!(opened.json::<Value>().await.unwrap()["read"], 70_000);
             let outsider = client.post(format!("http://{address}/_konae/auth/signup"))
                 .header("host", &imported.hostname)
-                .json(&json!({"email":"outsider@example.test","password":"outsider password"}))
-                .send().await.unwrap();
+.json(&json!({"email":"outsider@example.test","password":"outsider password"})).send().await.unwrap();
             assert_eq!(outsider.status(), StatusCode::OK);
             let outsider_cookie = outsider.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap();
             let denied = client.get(&url).header("host", &imported.hostname)
@@ -1766,8 +1631,7 @@ mod tests {
         }
         if let Some((file_id, expected)) = file_proof {
             let response = client.get(format!("http://{address}/api/orders"))
-                .header("host", &imported.hostname).header("cookie", &new_cookie)
-                .query(&[("file", file_id.as_str())]).send().await.unwrap();
+.header("host", &imported.hostname).header("cookie", &new_cookie).query(&[("file", file_id.as_str())]).send().await.unwrap();
             let status = response.status();
             let actual: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{actual}");
@@ -1778,15 +1642,7 @@ mod tests {
         }
         let rows: Value = client
             .post(format!("http://{address}/_konae/mcp"))
-            .header("host", &imported.hostname)
-            .header("cookie", &new_cookie)
-            .json(&action_call)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+.header("host", &imported.hostname).header("cookie", &new_cookie).json(&action_call).send().await.unwrap().json().await.unwrap();
         let permission_proof = json!({
             "release": imported.artifact_version,
             "appActor": user_id,
@@ -1800,47 +1656,24 @@ mod tests {
         if let Some(original_rows) = original_rows {
             let old = client
                 .get(format!("http://{address}/api/orders"))
-                .header("host", &imported.hostname)
-                .header("cookie", &cookie)
-                .send()
-                .await
-                .unwrap();
+.header("host", &imported.hostname).header("cookie", &cookie).send().await.unwrap();
             assert_eq!(old.status(), reqwest::StatusCode::UNAUTHORIZED);
             let replay = client
                 .post(format!("http://{address}/api/orders"))
-                .header("host", &imported.hostname)
-                .header("cookie", &new_cookie)
-                .header("idempotency-key", "portable-receipt")
-                .send()
-                .await
-                .unwrap();
+.header("host", &imported.hostname).header("cookie", &new_cookie).header("idempotency-key", "portable-receipt").send().await.unwrap();
             assert_eq!(replay.status(), reqwest::StatusCode::CONFLICT);
-            assert_eq!(
-                replay.json::<Value>().await.unwrap()["code"],
-                crate::functions::invocation::IDEMPOTENCY_REPLAY_CODE
-            );
+            assert_eq!(replay.json::<Value>().await.unwrap()["code"], crate::functions::invocation::IDEMPOTENCY_REPLAY_CODE);
             let response = client
                 .get(format!("http://{address}/api/orders"))
-                .header("host", &imported.hostname)
-                .header("cookie", &new_cookie)
-                .send()
-                .await
-                .unwrap();
+.header("host", &imported.hostname).header("cookie", &new_cookie).send().await.unwrap();
             let status = response.status();
             let rows: Value = response.json().await.unwrap();
             assert_eq!(status, reqwest::StatusCode::OK, "{rows}");
             assert_eq!(rows, original_rows);
         }
         assert_eq!(
-            std::fs::read_to_string(crate::layout::sources(&b_root, id).join("functions.json"))
-                .unwrap(),
-            "invalid newer draft"
-        );
-        assert!(
-            !crate::layout::sources(&b_root, id)
-                .join("functions/orders.ts")
-                .exists()
-        );
+            std::fs::read_to_string(crate::layout::sources(&b_root, id).join("functions.json")).unwrap(), "invalid newer draft");
+        assert!(!crate::layout::sources(&b_root, id).join("functions/orders.ts").exists());
         let mut restart = AppState::for_test(&b_root);
         if let Some(runtime) = configured_runtime() {
             restart.functions = runtime;
@@ -1860,9 +1693,7 @@ mod tests {
         let target = root.join("snapshot");
         std::fs::create_dir_all(&folder).unwrap();
         let database = Connection::open(folder.join("database.sqlite")).unwrap();
-        database
-            .execute_batch("CREATE TABLE notes(value TEXT); INSERT INTO notes VALUES('kept');")
-            .unwrap();
+        database.execute_batch("CREATE TABLE notes(value TEXT); INSERT INTO notes VALUES('kept');").unwrap();
         drop(database);
         let store: Arc<dyn file_store::FileStore> = Arc::new(file_store::LocalFolder::new(&root));
         let blobs = file_store::BlockingFiles::new(store, "app");
@@ -1871,12 +1702,7 @@ mod tests {
         let parts = snapshot(&folder, &target, &blobs, &modules).unwrap();
         assert!(parts.iter().any(|(name, _)| *name == "database"));
         let copied = Connection::open(target.join("database.sqlite")).unwrap();
-        assert_eq!(
-            copied
-                .query_row("SELECT value FROM notes", [], |row| row.get::<_, String>(0))
-                .unwrap(),
-            "kept"
-        );
+        assert_eq!(copied.query_row("SELECT value FROM notes", [], |row| row.get::<_, String>(0)).unwrap(), "kept");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1901,8 +1727,7 @@ mod tests {
         let copied = Connection::open(&copied_path).unwrap();
         let states: Vec<(String, String, Option<String>)> = copied.prepare(
             "SELECT id, state, transfer_state FROM __konae_notify_intents ORDER BY id",
-        ).unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap()
-            .collect::<rusqlite::Result<_>>().unwrap();
+).unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(states, vec![
             ("accepted".into(), "handed_off".into(), None),
             ("waiting".into(), "pending".into(), Some("paused".into())),
@@ -2001,8 +1826,7 @@ mod tests {
                 anyhow::ensure!(requested == id_for_task, "Unexpected blob request.");
                 let file = std::fs::File::open(&source_for_task)?;
                 let size = file.metadata()?.len();
-                Ok(Some((size, file)))
-            }).unwrap();
+                Ok(Some((size, file))) }).unwrap();
             let limits = file_store::FileLimits::parse(Some("1024"), Some("1024")).unwrap();
             assert_eq!(unpack_files_with_references(&archive_for_task, None, None, &limits, &references_for_task).unwrap(), 1);
             let too_small = file_store::FileLimits::parse(Some("1"), Some("1")).unwrap();
@@ -2028,8 +1852,7 @@ mod tests {
         let usage = Connection::open(&source).unwrap();
         let secret = "private fixture detail ".repeat(512);
         usage
-            .execute_batch("PRAGMA page_size=4096; CREATE TABLE function_latency(id INTEGER PRIMARY KEY, error_detail TEXT);")
-            .unwrap();
+.execute_batch("PRAGMA page_size=4096; CREATE TABLE function_latency(id INTEGER PRIMARY KEY, error_detail TEXT);").unwrap();
         usage.execute("INSERT INTO function_latency(error_detail) VALUES(?1)", [&secret]).unwrap();
         drop(usage);
         let store: Arc<dyn file_store::FileStore> = Arc::new(file_store::LocalFolder::new(&root));
@@ -2040,9 +1863,7 @@ mod tests {
         assert!(parts.iter().any(|(name, _)| *name == "usage"));
         let exported = target.join(usage::USAGE_DATABASE);
         let copied = Connection::open(&exported).unwrap();
-        let detail: Option<String> = copied
-            .query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0))
-            .unwrap();
+        let detail: Option<String> = copied.query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0)).unwrap();
         assert_eq!(detail, None);
         let prefix = b"private fixture detail";
         let has_detail = |path| std::fs::read(path).unwrap().windows(prefix.len()).any(|segment| segment == prefix);
@@ -2051,8 +1872,7 @@ mod tests {
         assert!(std::fs::metadata(&exported).unwrap().len() < std::fs::metadata(&source).unwrap().len());
         assert!(has_detail(&source));
         let live_detail: String = Connection::open(&source).unwrap()
-            .query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0))
-            .unwrap();
+.query_row("SELECT error_detail FROM function_latency", [], |row| row.get(0)).unwrap();
         assert_eq!(live_detail, secret);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2100,43 +1920,19 @@ mod tests {
         assert!(check_manifest(&legacy, &Default::default()).is_ok());
         let mut next = manifest();
         next.version = 2;
-        assert!(
-            check_manifest(&next, &Default::default())
-                .unwrap_err()
-                .to_string()
-                .contains("Package version 2 is not supported")
-        );
+        assert!(check_manifest(&next, &Default::default()).unwrap_err().to_string().contains("Package version 2 is not supported"));
         let mut foreign = manifest();
         foreign.format = "zip".into();
         assert!(check_manifest(&foreign, &Default::default()).is_err());
         let mut unknown = manifest();
-        unknown.contents.push(Content {
-            name: "secrets".into(),
-            size: 1,
-            sha256: "a".repeat(64),
-        });
-        assert!(
-            check_manifest(&unknown, &Default::default())
-                .unwrap_err()
-                .to_string()
-                .contains("Unknown package component secrets")
-        );
+        unknown.contents.push(Content { name: "secrets".into(), size: 1, sha256: "a".repeat(64), });
+        assert!(check_manifest(&unknown, &Default::default()).unwrap_err().to_string().contains("Unknown package component secrets"));
         let mut twice = manifest();
         twice.contents.push(twice.contents[0].clone());
-        assert!(
-            check_manifest(&twice, &Default::default())
-                .unwrap_err()
-                .to_string()
-                .contains("twice")
-        );
+        assert!(check_manifest(&twice, &Default::default()).unwrap_err().to_string().contains("twice"));
         let mut large = manifest();
         large.contents[0].size = MAX_APP_DATABASE_BYTES + 1;
-        assert!(
-            check_manifest(&large, &Default::default())
-                .unwrap_err()
-                .to_string()
-                .contains("its limit is")
-        );
+        assert!(check_manifest(&large, &Default::default()).unwrap_err().to_string().contains("its limit is"));
         let mut identity = manifest();
         identity.contents.push(Content {
             name: "identity".into(),
@@ -2146,17 +1942,10 @@ mod tests {
         assert!(check_manifest(&identity, &Default::default()).is_err());
         let mut empty = manifest();
         empty.contents.clear();
-        assert!(
-            check_manifest(&empty, &Default::default())
-                .unwrap_err()
-                .to_string()
-                .contains("no database")
-        );
+        assert!(check_manifest(&empty, &Default::default()).unwrap_err().to_string().contains("no database"));
         let mut static_app = manifest();
         static_app.contents.clear();
-        static_app
-            .modules
-            .insert("actions".into(), json!({"on":false}));
+        static_app.modules.insert("actions".into(), json!({"on":false}));
         assert!(check_manifest(&static_app, &Default::default()).is_ok());
         assert!(check_components_for_modules(&[], &Default::default(), false).is_ok());
         let mut checksum = manifest();
@@ -2167,41 +1956,22 @@ mod tests {
     #[test]
     fn sign_in_methods_travel_in_the_manifest_and_older_manifests_mean_password() {
         let mut manifest = manifest();
-        let older: Manifest =
-            serde_json::from_value(serde_json::to_value(&manifest).unwrap()).unwrap();
+        let older: Manifest = serde_json::from_value(serde_json::to_value(&manifest).unwrap()).unwrap();
         assert!(older.sign_in_methods.is_none());
-        assert!(
-            serde_json::to_value(&manifest)
-                .unwrap()
-                .get("signInMethods")
-                .is_none()
-        );
+        assert!(serde_json::to_value(&manifest).unwrap().get("signInMethods").is_none());
         manifest.sign_in_methods = Some(vec![SignInMethod::Password, SignInMethod::Google]);
         let written = serde_json::to_value(&manifest).unwrap();
-        assert_eq!(
-            written["signInMethods"],
-            serde_json::json!(["password", "google"])
-        );
+        assert_eq!(written["signInMethods"], serde_json::json!(["password", "google"]));
         assert!(check_manifest(&manifest, &Default::default()).is_ok());
         manifest.sign_in_methods = Some(vec![SignInMethod::Google]);
-        assert_eq!(
-            check_manifest(&manifest, &Default::default())
-                .unwrap_err()
-                .to_string(),
-            PASSWORD_REQUIRED
-        );
+        assert_eq!(check_manifest(&manifest, &Default::default()).unwrap_err().to_string(), PASSWORD_REQUIRED);
     }
 
     #[test]
     fn space_checks_refuse_with_both_numbers() {
         assert!(ensure_space(300 * MIB, 200 * MIB, "import this app").is_ok());
-        let refused = ensure_space(100 * MIB, 200 * MIB, "import this app")
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            refused,
-            "Not enough free space on the Kernel volume to import this app: 200 MiB needed, 100 MiB free."
-        );
+        let refused = ensure_space(100 * MIB, 200 * MIB, "import this app").unwrap_err().to_string();
+        assert_eq!(refused, "Not enough free space on the Kernel volume to import this app: 200 MiB needed, 100 MiB free.");
         assert!(free_bytes(Path::new(".")).unwrap() > 0);
     }
 
@@ -2219,46 +1989,22 @@ mod tests {
                actions TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER);
              INSERT INTO api_keys VALUES('key-live', 'live-key-hash', 'Mirror', '[]', '[\"public\"]', 1, NULL);
              INSERT INTO api_keys VALUES('key-old', 'old-key-hash', 'Old', '[]', '[\"public\"]', 1, 2);",
-        )
-        .unwrap();
+).unwrap();
         drop(db);
-        assert_eq!(
-            revoke_access(&path).unwrap(),
-            3,
-            "a session, a link and the live key"
-        );
+        assert_eq!(revoke_access(&path).unwrap(), 3, "a session, a link and the live key");
         let bytes = std::fs::read(&path).unwrap();
         for secret in ["secret-session-hash", "secret-link-hash"] {
-            assert!(
-                !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
-                "{secret} survived"
-            );
+            assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} survived");
         }
         let db = Connection::open(&path).unwrap();
-        let users: i64 = db
-            .query_row("SELECT COUNT(*) FROM app_users", [], |r| r.get(0))
-            .unwrap();
+        let users: i64 = db.query_row("SELECT COUNT(*) FROM app_users", [], |r| r.get(0)).unwrap();
         assert_eq!(users, 1);
         let keys: Vec<(String, Option<i64>, Option<String>)> = db
             .prepare("SELECT id, revoked_at, revoked_reason FROM api_keys ORDER BY id")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert!(
-            matches!(&keys[0], (id, Some(at), Some(reason)) if id == "key-live" && *at > 2 && reason == "import")
-        );
-        assert_eq!(
-            keys[1],
-            ("key-old".to_owned(), Some(2), None),
-            "an owner's revocation keeps its time and has no reason"
-        );
-        assert_eq!(
-            revoke_access(&path).unwrap(),
-            0,
-            "a second pass changes nothing"
-        );
+.unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert!(matches!(&keys[0], (id, Some(at), Some(reason)) if id == "key-live" && *at > 2 && reason == "import"));
+        assert_eq!(keys[1], ("key-old".to_owned(), Some(2), None), "an owner's revocation keeps its time and has no reason");
+        assert_eq!(revoke_access(&path).unwrap(), 0, "a second pass changes nothing");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2276,28 +2022,15 @@ mod tests {
              CREATE TABLE API_KEYS(id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
                actions TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER, REVOKED_REASON TEXT);
              INSERT INTO api_keys VALUES('key-live', 'live-key-hash', 'Mirror', '[]', '[\"public\"]', 1, NULL, NULL);",
-        )
-        .unwrap();
+).unwrap();
         drop(db);
-        assert_eq!(
-            revoke_access(&path).unwrap(),
-            4,
-            "a session, two links and the live key"
-        );
+        assert_eq!(revoke_access(&path).unwrap(), 4, "a session, two links and the live key");
         let db = Connection::open(&path).unwrap();
         for table in ["app_sessions", "account_challenges", "entry_links"] {
-            let rows: i64 = db
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap();
+            let rows: i64 = db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
             assert_eq!(rows, 0, "{table} still holds rows");
         }
-        let live: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let live: i64 = db.query_row("SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(live, 0, "the key is still live");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2306,11 +2039,7 @@ mod tests {
         source: Arc<dyn file_store::FileStore>,
         target: Arc<dyn file_store::FileStore>,
         root: &Path,
-    ) {
-        let (a, b) = (
-            "00000000-0000-4000-8000-00000000000a",
-            "00000000-0000-4000-8000-00000000000b",
-        );
+) { let (a, b) = ("00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b");
         let deployment = Uuid::new_v4().to_string();
         let index_dir = crate::layout::files(&root, &deployment);
         std::fs::create_dir_all(&index_dir).unwrap();
@@ -2332,41 +2061,26 @@ mod tests {
             file_store::BlockingFiles::new(source.clone(), &deployment),
             file_store::BlockingFiles::new(target.clone(), &arrival),
         );
-        let (archive_path, index_path, target_path) =
-            (archive.clone(), index_dir.clone(), target_dir.clone());
+        let (archive_path, index_path, target_path) = (archive.clone(), index_dir.clone(), target_dir.clone());
         tokio::task::spawn_blocking(move || {
             write_files_tar(&index_path, &archive_path, |id| from.open(id)).unwrap();
             let accounts = Connection::open_in_memory().unwrap();
             accounts.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY); INSERT INTO app_users VALUES('u1');").unwrap();
             assert_eq!(unpack_files(&archive_path, Some(&accounts), Some((&target_path, &to)), &Default::default()).unwrap(), 2);
-        })
-        .await
-        .unwrap();
+        }).await.unwrap();
         for id in [a, b] {
-            let sent = file_store::read_all(source.as_ref(), &deployment, id)
-                .await
-                .unwrap()
-                .unwrap();
-            let arrived = file_store::read_all(target.as_ref(), &arrival, id)
-                .await
-                .unwrap()
-                .unwrap();
+            let sent = file_store::read_all(source.as_ref(), &deployment, id).await.unwrap().unwrap();
+            let arrived = file_store::read_all(target.as_ref(), &arrival, id).await.unwrap().unwrap();
             assert_eq!(crate::digest(&arrived), crate::digest(&sent), "{id}");
         }
-        let restored: Vec<Value> =
-            serde_json::from_slice(&std::fs::read(target_dir.join("index.json")).unwrap()).unwrap();
+        let restored: Vec<Value> = serde_json::from_slice(&std::fs::read(target_dir.join("index.json")).unwrap()).unwrap();
         assert_eq!(restored[0]["ownerId"], "u1");
         assert_eq!(restored[0]["ownerOnly"], true);
         assert_eq!(restored[0]["folder"], index[0]["folder"]);
         assert_eq!(restored[0]["fileDestination"], index[0]["fileDestination"]);
         assert_eq!(restored[1]["visibility"], "public");
         assert!(std::fs::read_dir(&target_dir).unwrap().all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with('.')
-        }));
+            !entry.unwrap().file_name().to_string_lossy().starts_with('.') }));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2387,10 +2101,7 @@ mod tests {
         let deployment = "source";
         let source = crate::layout::files(&root, &deployment);
         std::fs::create_dir_all(&source).unwrap();
-        let (a, b) = (
-            "00000000-0000-4000-8000-00000000000a",
-            "00000000-0000-4000-8000-00000000000b",
-        );
+        let (a, b) = ("00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b");
         std::fs::write(source.join(format!("{a}.blob")), b"first file").unwrap();
         std::fs::write(source.join(format!("{b}.blob")), vec![7u8; 1000]).unwrap();
         let index = json!([
@@ -2414,13 +2125,11 @@ mod tests {
             let small = file_store::FileLimits::parse(Some("1000"), Some("1000")).unwrap();
             assert_eq!(
                 unpack_files(&archive, Some(&accounts), None, &small).unwrap_err().to_string(),
-                "The files exceed this installation's 1000 bytes file quota."
-            );
+                "The files exceed this installation's 1000 bytes file quota.");
             let tiny = file_store::FileLimits::parse(Some("2048"), Some("999")).unwrap();
             assert_eq!(
                 unpack_files(&archive, Some(&accounts), None, &tiny).unwrap_err().to_string(),
-                format!("File {b} exceeds this installation's 999 bytes limit per file.")
-            );
+                format!("File {b} exceeds this installation's 999 bytes limit per file."));
 
             let mut damaged_index = index.clone();
             damaged_index[1]["sha256"] = json!("0".repeat(64));
@@ -2438,9 +2147,7 @@ mod tests {
             let extra = root.join("extra.tar");
             std::fs::write(&extra, bytes).unwrap();
             assert!(unpack_files(&extra, Some(&accounts), None, &Default::default()).unwrap_err().to_string().contains("does not list"));
-        })
-        .await
-        .unwrap();
+        }).await.unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2450,11 +2157,7 @@ mod tests {
         db.execute_batch(statements).unwrap();
         if let Some(kind) = edit_type {
             db.execute_batch("PRAGMA writable_schema=ON;").unwrap();
-            db.execute(
-                "UPDATE sqlite_master SET type = ?1 WHERE type = 'trigger'",
-                [kind],
-            )
-            .unwrap();
+            db.execute("UPDATE sqlite_master SET type = ?1 WHERE type = 'trigger'", [kind]).unwrap();
             db.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
         }
         path
@@ -2478,8 +2181,7 @@ mod tests {
         AuthService::open(&path).unwrap();
         Connection::open(&path)
             .unwrap()
-            .execute("INSERT INTO app_users (id, email, password_hash, created_at) VALUES ('u1', 'a@example.test', ?1, 0)", [hash])
-            .unwrap();
+.execute("INSERT INTO app_users (id, email, password_hash, created_at) VALUES ('u1', 'a@example.test', ?1, 0)", [hash]).unwrap();
         path
     }
 
@@ -2499,8 +2201,7 @@ mod tests {
             let error = check_components(
                 &components(&root, database.clone(), Some(identity), None),
                 &Default::default(),
-            )
-            .unwrap_err();
+).unwrap_err();
             assert_eq!(error.to_string(), refused, "{hash}");
             std::fs::remove_file(root.join("bad.sqlite")).unwrap();
         }
@@ -2511,11 +2212,7 @@ mod tests {
         let db = Connection::open(&identity).unwrap();
         db.execute("INSERT INTO app_users (id, email, password_hash, created_at, state) VALUES ('p1', 'p@example.test', ?1, 0, 'pending')", [auth::NO_PASSWORD]).unwrap();
         drop(db);
-        check_components(
-            &components(&root, database, Some(identity), None),
-            &Default::default(),
-        )
-        .unwrap();
+        check_components(&components(&root, database, Some(identity), None), &Default::default()).unwrap();
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2524,48 +2221,21 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-package-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let plain = file_with(&root, "database.sqlite", "CREATE TABLE t(v)", None);
-        let trigger =
-            "CREATE TABLE t(v); CREATE TRIGGER leak AFTER INSERT ON t BEGIN SELECT 1; END;";
+        let trigger = "CREATE TABLE t(v); CREATE TRIGGER leak AFTER INSERT ON t BEGIN SELECT 1; END;";
         let upper = file_with(&root, "upper.sqlite", trigger, Some("TRIGGER"));
-        let error = check_components(&components(&root, upper, None, None), &Default::default())
-            .unwrap_err();
+        let error = check_components(&components(&root, upper, None, None), &Default::default()).unwrap_err();
         assert!(error.to_string().contains("CREATE TRIGGER leak"), "{error}");
 
         let identity = root.join("identity.sqlite");
         AuthService::open(&identity).unwrap();
         Connection::open(&identity)
-            .unwrap()
-            .execute_batch("CREATE TRIGGER leak AFTER INSERT ON app_sessions BEGIN SELECT 1; END;")
-            .unwrap();
-        let error = check_components(
-            &components(&root, plain.clone(), Some(identity), None),
-            &Default::default(),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("accounts component holds CREATE TRIGGER leak"),
-            "{error}"
-        );
+.unwrap().execute_batch("CREATE TRIGGER leak AFTER INSERT ON app_sessions BEGIN SELECT 1; END;").unwrap();
+        let error = check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
+        assert!(error.to_string().contains("accounts component holds CREATE TRIGGER leak"), "{error}");
 
-        let usage = file_with(
-            &root,
-            "usage.sqlite",
-            "CREATE TABLE u(v); CREATE VIEW seen AS SELECT v FROM u;",
-            None,
-        );
-        let error = check_components(
-            &components(&root, plain, None, Some(usage)),
-            &Default::default(),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("usage component holds CREATE VIEW seen"),
-            "{error}"
-        );
+        let usage = file_with(&root, "usage.sqlite", "CREATE TABLE u(v); CREATE VIEW seen AS SELECT v FROM u;", None);
+        let error = check_components(&components(&root, plain, None, Some(usage)), &Default::default()).unwrap_err();
+        assert!(error.to_string().contains("usage component holds CREATE VIEW seen"), "{error}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2588,13 +2258,11 @@ mod tests {
             let error = check_components(
                 &components(&root, database.clone(), Some(identity.clone()), None),
                 &Default::default(),
-            )
-            .unwrap_err();
+).unwrap_err();
             assert_eq!(
                 error.to_string(),
                 "The accounts component holds a password hash this Kernel did not write.",
-                "{table} {column}"
-            );
+                "{table} {column}");
             std::fs::remove_file(identity).unwrap();
         }
         let _ = std::fs::remove_dir_all(root);
@@ -2604,17 +2272,10 @@ mod tests {
         let path = file_with(
             root,
             name,
-            &format!(
-                "{base}; CREATE VIRTUAL TABLE notes USING fts5(body); INSERT INTO notes VALUES('one two three');"
-            ),
-            None,
-        );
+            &format!("{base}; CREATE VIRTUAL TABLE notes USING fts5(body); INSERT INTO notes VALUES('one two three');"), None);
         let db = Connection::open(&path).unwrap();
-        db.execute("UPDATE notes_data SET block = x'0001' WHERE id > 10", [])
-            .unwrap();
-        let problem: String = db
-            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-            .unwrap();
+        db.execute("UPDATE notes_data SET block = x'0001' WHERE id > 10", []).unwrap();
+        let problem: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
         assert_ne!(problem, "ok", "the fixture must fail the integrity check");
         path
     }
@@ -2635,26 +2296,10 @@ mod tests {
             ),
             None,
         );
-        let error = check_components(
-            &components(&root, database.clone(), Some(identity), None),
-            &Default::default(),
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "The accounts component holds a password hash this Kernel did not write."
-        );
-        let bare = file_with(
-            &root,
-            "bare.sqlite",
-            "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT)",
-            None,
-        );
-        check_components(
-            &components(&root, database, Some(bare), None),
-            &Default::default(),
-        )
-        .unwrap();
+        let error = check_components(&components(&root, database.clone(), Some(identity), None), &Default::default()).unwrap_err();
+        assert_eq!(error.to_string(), "The accounts component holds a password hash this Kernel did not write.");
+        let bare = file_with(&root, "bare.sqlite", "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT)", None);
+        check_components(&components(&root, database, Some(bare), None), &Default::default()).unwrap();
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2663,35 +2308,16 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-package-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let plain = file_with(&root, "plain.sqlite", "CREATE TABLE t(v)", None);
-        let identity = damaged_fts(
-            &root,
-            "identity.sqlite",
-            "CREATE TABLE app_users(id TEXT PRIMARY KEY, password_hash TEXT)",
-        );
+        let identity = damaged_fts(&root, "identity.sqlite", "CREATE TABLE app_users(id TEXT PRIMARY KEY, password_hash TEXT)");
         let usage = damaged_fts(&root, "usage.sqlite", "CREATE TABLE u(v)");
         let database = damaged_fts(&root, "database.sqlite", "CREATE TABLE d(v)");
         let sentence = |what: &str| {
-            format!(
-                "The {what} holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing."
-            )
-        };
-        let error = check_components(
-            &components(&root, database, None, None),
-            &Default::default(),
-        )
-        .unwrap_err();
+            format!("The {what} holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing.") };
+        let error = check_components(&components(&root, database, None, None), &Default::default()).unwrap_err();
         assert_eq!(error.to_string(), sentence("database"));
-        let error = check_components(
-            &components(&root, plain.clone(), Some(identity), None),
-            &Default::default(),
-        )
-        .unwrap_err();
+        let error = check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
         assert_eq!(error.to_string(), sentence("accounts component"));
-        let error = check_components(
-            &components(&root, plain, None, Some(usage)),
-            &Default::default(),
-        )
-        .unwrap_err();
+        let error = check_components(&components(&root, plain, None, Some(usage)), &Default::default()).unwrap_err();
         assert_eq!(error.to_string(), sentence("usage component"));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2705,56 +2331,25 @@ mod tests {
         AuthService::open(&identity).unwrap();
         let usage = file_with(&root, "usage.sqlite", "CREATE TABLE u(v)", None);
         check_components(
-            &components(
-                &root,
-                plain.clone(),
-                Some(identity.clone()),
-                Some(usage.clone()),
-            ),
-            &Default::default(),
-        )
-        .unwrap();
+            &components(&root, plain.clone(), Some(identity.clone()), Some(usage.clone())), &Default::default()).unwrap();
 
-        let fts = file_with(
-            &root,
-            "fts.sqlite",
-            "CREATE TABLE t(v); CREATE VIRTUAL TABLE notes USING fts5(body)",
-            None,
-        );
-        let error =
-            check_components(&components(&root, fts, None, None), &Default::default()).unwrap_err();
+        let fts = file_with(&root, "fts.sqlite", "CREATE TABLE t(v); CREATE VIRTUAL TABLE notes USING fts5(body)", None);
+        let error = check_components(&components(&root, fts, None, None), &Default::default()).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "The database holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing."
-        );
+            "The database holds CREATE VIRTUAL TABLE notes, and Konae runs no virtual tables. Drop it before importing.");
 
-        Connection::open(&identity)
-            .unwrap()
-            .execute_batch("CREATE VIRTUAL TABLE places USING rtree(id, x0, x1)")
-            .unwrap();
-        let error = check_components(
-            &components(&root, plain.clone(), Some(identity), None),
-            &Default::default(),
-        )
-        .unwrap_err();
+        Connection::open(&identity).unwrap().execute_batch("CREATE VIRTUAL TABLE places USING rtree(id, x0, x1)").unwrap();
+        let error = check_components(&components(&root, plain.clone(), Some(identity), None), &Default::default()).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "The accounts component holds CREATE VIRTUAL TABLE places, and Konae runs no virtual tables. Drop it before importing."
-        );
+            "The accounts component holds CREATE VIRTUAL TABLE places, and Konae runs no virtual tables. Drop it before importing.");
 
-        Connection::open(&usage)
-            .unwrap()
-            .execute_batch("CREATE VIRTUAL TABLE seen USING fts5(body)")
-            .unwrap();
-        let error = check_components(
-            &components(&root, plain, None, Some(usage)),
-            &Default::default(),
-        )
-        .unwrap_err();
+        Connection::open(&usage).unwrap().execute_batch("CREATE VIRTUAL TABLE seen USING fts5(body)").unwrap();
+        let error = check_components(&components(&root, plain, None, Some(usage)), &Default::default()).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "The usage component holds CREATE VIRTUAL TABLE seen, and Konae runs no virtual tables. Drop it before importing."
-        );
+            "The usage component holds CREATE VIRTUAL TABLE seen, and Konae runs no virtual tables. Drop it before importing.");
         let _ = std::fs::remove_dir_all(root);
     }
 }

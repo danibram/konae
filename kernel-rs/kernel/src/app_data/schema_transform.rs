@@ -739,8 +739,7 @@ mod tests {
 
     fn fp(schema: &str) -> String {
         let sql = schema
-            .replace("CREATE TABLE IF NOT EXISTS ", "CREATE TABLE ")
-            .replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ");
+.replace("CREATE TABLE IF NOT EXISTS ", "CREATE TABLE ").replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ");
         fingerprint_schema(&sql).unwrap()
     }
     fn transition(
@@ -767,27 +766,16 @@ mod tests {
 
     #[test]
     fn shared_static_cases_run_through_parse_with_exact_words() {
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
         for case in cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| case["scope"] == "static")
-        {
-            let source = case["source"].as_str().unwrap();
+.as_array().unwrap().iter().filter(|case| case["scope"] == "static") { let source = case["source"].as_str().unwrap();
             match (case["error"].as_str(), parse(source)) {
                 (None, Ok(_)) => {}
                 (None, Err(error)) => panic!("{} refused: {error}", case["case"]),
                 (Some(expected), Ok(_)) => panic!("{} passed, expected {expected}", case["case"]),
                 (Some(expected), Err(error)) => {
                     assert_eq!(error.message, expected, "{}", case["case"]);
-                    assert_eq!(
-                        error.code,
-                        case["code"].as_str().unwrap(),
-                        "{}",
-                        case["case"]
-                    );
+                    assert_eq!(error.code, case["code"].as_str().unwrap(), "{}", case["case"]);
                 }
             }
         }
@@ -795,32 +783,18 @@ mod tests {
 
     #[test]
     fn shared_runtime_cases_run_through_sqlite_engine() {
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
         for case in cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| case["scope"] == "runtime")
-        {
-            let fixture = &case["fixture"];
+.as_array().unwrap().iter().filter(|case| case["scope"] == "runtime") { let fixture = &case["fixture"];
             let schema = fixture["databaseSchema"].as_str().unwrap_or("");
             let connection = db(schema);
             if let Some(rows) = fixture["databaseRows"].as_array() {
                 for row in rows {
-                    connection
-                        .execute(
-                            "INSERT INTO tasks(label) VALUES (?1)",
-                            [&row["label"].as_str().unwrap()],
-                        )
-                        .unwrap();
+                    connection.execute("INSERT INTO tasks(label) VALUES (?1)", [&row["label"].as_str().unwrap()]).unwrap();
                 }
             }
             let database_fingerprint = fingerprint(&connection).unwrap();
-            let mut source = case["source"]
-                .as_str()
-                .unwrap()
-                .replace("$databaseFingerprint", &database_fingerprint);
+            let mut source = case["source"].as_str().unwrap().replace("$databaseFingerprint", &database_fingerprint);
             match case["case"].as_str().unwrap() {
                 "history entry changed" => {
                     let original_source = source.replace("lower(label)", "trim(label)");
@@ -836,19 +810,13 @@ mod tests {
                 "legacy before fingerprint mismatch" => {
                     let wrong = fixture["wrongFingerprint"].as_str().unwrap();
                     let target = fixture["targetFingerprint"].as_str().unwrap();
-                    source = source
-                        .replace("$wrongFingerprint", wrong)
-                        .replace("$targetFingerprint", target);
+                    source = source.replace("$wrongFingerprint", wrong).replace("$targetFingerprint", target);
                     let definition = parse(&source).unwrap();
                     let error = plan(&connection, &definition).unwrap_err();
                     assert_runtime_case_with(
                         case,
                         error,
-                        &[
-                            ("$wrongFingerprint", wrong),
-                            ("$databaseFingerprint", &database_fingerprint),
-                        ],
-                    );
+                        &[ ("$wrongFingerprint", wrong), ("$databaseFingerprint", &database_fingerprint), ]);
                 }
                 "transition after fingerprint mismatch" => {
                     let target_schema = fixture["targetSchema"].as_str().unwrap();
@@ -858,16 +826,11 @@ mod tests {
                     let planned = plan(&connection, &definition).unwrap();
                     let tx = connection.unchecked_transaction().unwrap();
                     let error = apply_in_transaction(&tx, &planned, target_schema).unwrap_err();
-                    let actual =
-                        fingerprint_schema(fixture["actualAfterSchema"].as_str().unwrap()).unwrap();
+                    let actual = fingerprint_schema(fixture["actualAfterSchema"].as_str().unwrap()).unwrap();
                     assert_runtime_case_with(
                         case,
                         error,
-                        &[
-                            ("$actualFingerprint", &actual),
-                            ("$targetFingerprint", &target_fingerprint),
-                        ],
-                    );
+                        &[ ("$actualFingerprint", &actual), ("$targetFingerprint", &target_fingerprint), ]);
                     tx.rollback().unwrap();
                 }
                 "row cap exceeded" => {
@@ -882,9 +845,7 @@ mod tests {
                     let definition = parse(&source).unwrap();
                     let planned = plan(&connection, &definition).unwrap();
                     let tx = connection.unchecked_transaction().unwrap();
-                    let error =
-                        apply_in_transaction(&tx, &planned, fixture["schemaSql"].as_str().unwrap())
-                            .unwrap_err();
+                    let error = apply_in_transaction(&tx, &planned, fixture["schemaSql"].as_str().unwrap()).unwrap_err();
                     assert_runtime_case(case, error);
                     tx.rollback().unwrap();
                 }
@@ -916,25 +877,16 @@ mod tests {
             expected = expected.replace(key, value);
         }
         assert_eq!(error.message, expected, "{}", case["case"]);
-        assert_eq!(
-            error.code,
-            case["code"].as_str().unwrap(),
-            "{}",
-            case["case"]
-        );
+        assert_eq!(error.code, case["code"].as_str().unwrap(), "{}", case["case"]);
     }
 
     #[test]
     fn fingerprints_use_shared_token_normalization_and_preserve_literal_case() {
         let left = db("CREATE TABLE tasks(id INTEGER, label TEXT DEFAULT 'X'); /* comment */");
-        let right =
-            db("create table [tasks] (\"id\" integer, `label` text default 'X') -- comment\n;");
+        let right = db("create table [tasks] (\"id\" integer, `label` text default 'X') -- comment\n;");
         let changed_literal = db("CREATE TABLE tasks(id INTEGER, label TEXT DEFAULT 'x');");
         assert_eq!(fingerprint(&left).unwrap(), fingerprint(&right).unwrap());
-        assert_ne!(
-            fingerprint(&left).unwrap(),
-            fingerprint(&changed_literal).unwrap()
-        );
+        assert_ne!(fingerprint(&left).unwrap(), fingerprint(&changed_literal).unwrap());
         let dqs_upper = fp("CREATE TABLE t(label TEXT DEFAULT \"X\");");
         let dqs_lower = fp("CREATE TABLE t(label TEXT DEFAULT \"x\");");
         assert_ne!(dqs_upper, dqs_lower);
@@ -953,10 +905,7 @@ mod tests {
                 "before": fp("CREATE TABLE todos(id INTEGER PRIMARY KEY);"),
                 "after": fp("CREATE TABLE tasks(id INTEGER PRIMARY KEY);"),
                 "maxRows": 7,
-                "statements": ["ALTER TABLE todos RENAME TO tasks"]
-            }]
-        })
-        .to_string();
+                "statements": ["ALTER TABLE todos RENAME TO tasks"] }] }).to_string();
         let parsed = parse(&source).unwrap();
         assert_eq!(parsed.transitions[0].max_rows, 7);
         let serialized = serde_json::to_value(parsed).unwrap();
@@ -969,10 +918,7 @@ mod tests {
         let source = " ".repeat(MAX_DOCUMENT_BYTES + 1);
         let error = parse(&source).unwrap_err();
         assert_eq!(error.code, DOCUMENT_INVALID);
-        assert_eq!(
-            error.message,
-            "schema-transforms.json must be at most 20971520 bytes."
-        );
+        assert_eq!(error.message, "schema-transforms.json must be at most 20971520 bytes.");
     }
 
     #[test]
@@ -983,16 +929,9 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE __konae_schema_state(singleton INTEGER PRIMARY KEY);\
              CREATE TABLE __konae_schema_history(ordinal INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
-        assert_eq!(
-            fingerprint(&plain).unwrap(),
-            fingerprint(&journaled).unwrap()
-        );
-        assert!(
-            fingerprint_schema("CREATE TABLE IF NOT EXISTS __konae_schema_state(id INTEGER);")
-                .is_err()
-        );
+).unwrap();
+        assert_eq!(fingerprint(&plain).unwrap(), fingerprint(&journaled).unwrap());
+        assert!(fingerprint_schema("CREATE TABLE IF NOT EXISTS __konae_schema_state(id INTEGER);").is_err());
     }
 
     #[test]
@@ -1000,17 +939,8 @@ mod tests {
         let before = "CREATE TABLE todos(id INTEGER PRIMARY KEY, title TEXT);";
         let after = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, title TEXT);";
         let connection = db(before);
-        let transition = transition(
-            "rename",
-            None,
-            &fp(before),
-            &fp(after),
-            "ALTER TABLE todos RENAME TO tasks",
-        );
-        let definition = Definition {
-            version: 1,
-            transitions: vec![transition],
-        };
+        let transition = transition("rename", None, &fp(before), &fp(after), "ALTER TABLE todos RENAME TO tasks");
+        let definition = Definition { version: 1, transitions: vec![transition], };
         let plan = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let applied = apply_in_transaction(&tx, &plan, after).unwrap();
@@ -1069,16 +999,7 @@ mod tests {
                         "ALTER TABLE tasks RENAME COLUMN title TO label".into(),
                         "UPDATE tasks SET label=trim(label)".into(),
                     ],
-                    ..transition(
-                        "v3-convert",
-                        Some("v2-add"),
-                        &fp(s2),
-                        &fp(s3),
-                        "ALTER TABLE tasks RENAME COLUMN title TO label",
-                    )
-                },
-            ],
-        };
+..transition("v3-convert", Some("v2-add"), &fp(s2), &fp(s3), "ALTER TABLE tasks RENAME COLUMN title TO label") }, ], };
         let connection = db(
             "CREATE TABLE todos(id INTEGER PRIMARY KEY, title TEXT); INSERT INTO todos(title) VALUES (' first '), (' second ');",
         );
@@ -1086,14 +1007,7 @@ mod tests {
         assert_eq!(planned.transitions.len(), 3);
         let tx = connection.unchecked_transaction().unwrap();
         let applied = apply_in_transaction(&tx, &planned, s3).unwrap();
-        assert_eq!(
-            applied
-                .transitions
-                .iter()
-                .map(|row| row.affected_rows)
-                .collect::<Vec<_>>(),
-            vec![0, 0, 2]
-        );
+        assert_eq!(applied.transitions.iter().map(|row| row.affected_rows).collect::<Vec<_>>(), vec![0, 0, 2]);
         tx.commit().unwrap();
         let history = load_history(&connection).unwrap();
         assert_eq!(history.entries.len(), 3);
@@ -1102,12 +1016,7 @@ mod tests {
         assert!(second_plan.transitions.is_empty());
         assert_eq!(fingerprint(&connection).unwrap(), fp(s3));
         let labels: Vec<String> = connection
-            .prepare("SELECT label FROM tasks ORDER BY id")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
+.prepare("SELECT label FROM tasks ORDER BY id").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(labels, ["first", "second"]);
     }
 
@@ -1122,10 +1031,7 @@ mod tests {
             &final_fp,
             "ALTER TABLE todos RENAME TO tasks",
         );
-        let definition = Definition {
-            version: 1,
-            transitions: vec![first],
-        };
+        let definition = Definition { version: 1, transitions: vec![first], };
         let connection = Connection::open_in_memory().unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let applied = initialize_fresh_baseline(&tx, &definition, final_schema).unwrap();
@@ -1136,14 +1042,8 @@ mod tests {
         let changed = Definition {
             transitions: vec![Transition {
                 statements: vec!["ALTER TABLE todos RENAME TO items".into()],
-                ..definition.transitions[0].clone()
-            }],
-            ..definition
-        };
-        assert_eq!(
-            plan(&connection, &changed).unwrap_err().code,
-            HISTORY_MISMATCH
-        );
+..definition.transitions[0].clone() }],..definition };
+        assert_eq!(plan(&connection, &changed).unwrap_err().code, HISTORY_MISMATCH);
     }
 
     #[test]
@@ -1152,14 +1052,7 @@ mod tests {
         let prior_schema = "CREATE TABLE todos(id INTEGER PRIMARY KEY, title TEXT);";
         let definition = Definition {
             version: 1,
-            transitions: vec![transition(
-                "v1",
-                None,
-                &fp(prior_schema),
-                &fp(final_schema),
-                "ALTER TABLE todos RENAME TO tasks",
-            )],
-        };
+            transitions: vec![transition("v1", None, &fp(prior_schema), &fp(final_schema), "ALTER TABLE todos RENAME TO tasks")], };
         let connection = Connection::open_in_memory().unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let applied = initialize_fresh_baseline(&tx, &definition, final_schema).unwrap();
@@ -1167,16 +1060,8 @@ mod tests {
         assert_eq!(applied.transitions.len(), 1);
         assert!(applied.transitions[0].baseline_skipped);
         let history = load_history(&connection).unwrap();
-        assert_eq!(
-            history.entries[0].definition_sha256,
-            definition_digest(&definition.transitions[0]).unwrap()
-        );
-        assert!(
-            plan(&connection, &definition)
-                .unwrap()
-                .transitions
-                .is_empty()
-        );
+        assert_eq!(history.entries[0].definition_sha256, definition_digest(&definition.transitions[0]).unwrap());
+        assert!(plan(&connection, &definition).unwrap().transitions.is_empty());
     }
 
     #[test]
@@ -1194,18 +1079,13 @@ mod tests {
                 "ALTER TABLE todos RENAME TO tasks",
             )],
         };
-        assert_eq!(
-            plan(&connection, &definition).unwrap_err().code,
-            BEFORE_MISMATCH
-        );
+        assert_eq!(plan(&connection, &definition).unwrap_err().code, BEFORE_MISMATCH);
     }
 
     #[test]
     fn insert_and_update_require_confirmation_and_report_changes() {
         let schema = "CREATE TABLE tasks(id INTEGER PRIMARY KEY, label TEXT);";
-        let connection = db(
-            "CREATE TABLE tasks(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO tasks VALUES (1,' x ');",
-        );
+        let connection = db("CREATE TABLE tasks(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO tasks VALUES (1,' x ');");
         let after = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, label TEXT, done INTEGER NOT NULL DEFAULT 0);";
         let supported = Definition {
             version: 1,
@@ -1227,9 +1107,7 @@ mod tests {
         let applied = apply_in_transaction(&tx, &plan, after).unwrap();
         assert_eq!(applied.transitions[0].affected_rows, 1);
         tx.commit().unwrap();
-        let label: String = connection
-            .query_row("SELECT label FROM tasks", [], |row| row.get(0))
-            .unwrap();
+        let label: String = connection.query_row("SELECT label FROM tasks", [], |row| row.get(0)).unwrap();
         assert_eq!(label, "x");
     }
 
@@ -1269,17 +1147,14 @@ mod tests {
         assert!(result.is_err());
         tx.authorizer::<fn(AuthContext<'_>) -> Authorization>(None).unwrap();
         tx.rollback().unwrap();
-        let count: i64 = connection
-            .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
-            .unwrap();
+        let count: i64 = connection.query_row("SELECT count(*) FROM tasks", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 0);
     }
 
     #[test]
     fn row_limit_rolls_back_all_statements_in_the_outer_transaction() {
         let schema = "CREATE TABLE IF NOT EXISTS tasks(label TEXT);";
-        let connection =
-            db("CREATE TABLE tasks(label TEXT); INSERT INTO tasks VALUES ('a'),('b');");
+        let connection = db("CREATE TABLE tasks(label TEXT); INSERT INTO tasks VALUES ('a'),('b');");
         let definition = Definition {
             version: 1,
             transitions: vec![Transition {
@@ -1293,18 +1168,10 @@ mod tests {
         };
         let plan = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
-        assert_eq!(
-            apply_in_transaction(&tx, &plan, schema).unwrap_err().code,
-            ROW_LIMIT
-        );
+        assert_eq!(apply_in_transaction(&tx, &plan, schema).unwrap_err().code, ROW_LIMIT);
         tx.rollback().unwrap();
         let values: Vec<String> = connection
-            .prepare("SELECT label FROM tasks ORDER BY rowid")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
+.prepare("SELECT label FROM tasks ORDER BY rowid").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(values, ["a", "b"]);
     }
 
@@ -1314,24 +1181,12 @@ mod tests {
         let prior = "CREATE TABLE todos(id INTEGER PRIMARY KEY);";
         let definition = Definition {
             version: 1,
-            transitions: vec![transition(
-                "rename",
-                None,
-                &fp(prior),
-                &fp(schema),
-                "ALTER TABLE todos RENAME TO tasks",
-            )],
-        };
+            transitions: vec![transition("rename", None, &fp(prior), &fp(schema), "ALTER TABLE todos RENAME TO tasks")], };
         let connection = Connection::open_in_memory().unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         initialize_fresh_baseline(&tx, &definition, schema).unwrap();
         tx.commit().unwrap();
-        assert_eq!(
-            check_document_presence(&connection, false)
-                .unwrap_err()
-                .code,
-            HISTORY_MISMATCH
-        );
+        assert_eq!(check_document_presence(&connection, false).unwrap_err().code, HISTORY_MISMATCH);
     }
 
     #[test]
@@ -1344,10 +1199,7 @@ mod tests {
         ).unwrap();
         let error = load_history(&connection).unwrap_err();
         assert_eq!(error.code, HISTORY_VERSION);
-        assert_eq!(
-            error.message,
-            "The app uses schema transformation history version 2; this Kernel supports 1."
-        );
+        assert_eq!(error.message, "The app uses schema transformation history version 2; this Kernel supports 1.");
     }
 
     #[test]
@@ -1356,32 +1208,14 @@ mod tests {
         let connection = db("CREATE TABLE todos(id INTEGER PRIMARY KEY);");
         let definition = Definition {
             version: 1,
-            transitions: vec![transition(
-                "rename",
-                None,
-                &fp(schema),
-                &fp(schema),
-                "ALTER TABLE todos RENAME TO tasks",
-            )],
-        };
+            transitions: vec![transition("rename", None, &fp(schema), &fp(schema), "ALTER TABLE todos RENAME TO tasks")], };
         let planned = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
-        assert_eq!(
-            apply_in_transaction(&tx, &planned, schema)
-                .unwrap_err()
-                .code,
-            AFTER_MISMATCH
-        );
-        tx.execute_batch("CREATE TABLE caller_owned(id INTEGER);")
-            .unwrap();
+        assert_eq!(apply_in_transaction(&tx, &planned, schema).unwrap_err().code, AFTER_MISMATCH);
+        tx.execute_batch("CREATE TABLE caller_owned(id INTEGER);").unwrap();
         tx.rollback().unwrap();
         let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='caller_owned')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='caller_owned')", [], |row| row.get(0)).unwrap();
         assert!(!exists);
     }
 
@@ -1390,10 +1224,7 @@ mod tests {
         let actual_schema = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY);";
         let other_schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);";
         let connection = db("CREATE TABLE tasks(id INTEGER PRIMARY KEY);");
-        let definition = Definition {
-            version: 1,
-            transitions: vec![],
-        };
+        let definition = Definition { version: 1, transitions: vec![], };
         let planned = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let error = apply_in_transaction(&tx, &planned, other_schema).unwrap_err();
@@ -1407,10 +1238,7 @@ mod tests {
         let final_schema = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY);";
         let clean = db("CREATE TABLE tasks(id INTEGER PRIMARY KEY);");
         let clean_fingerprint = fingerprint(&clean).unwrap();
-        let definition = Definition {
-            version: 1,
-            transitions: vec![],
-        };
+        let definition = Definition { version: 1, transitions: vec![], };
         let planned = plan(&clean, &definition).unwrap();
 
         for (kind, object_sql) in [
@@ -1460,12 +1288,8 @@ mod tests {
         let result = apply_in_transaction(&tx, &planned, final_schema);
         assert_eq!(result.unwrap_err().code, ROW_LIMIT);
         tx.rollback().unwrap();
-        let parent_id: i64 = connection
-            .query_row("SELECT id FROM parent", [], |row| row.get(0))
-            .unwrap();
-        let child_parent_id: i64 = connection
-            .query_row("SELECT parent_id FROM child", [], |row| row.get(0))
-            .unwrap();
+        let parent_id: i64 = connection.query_row("SELECT id FROM parent", [], |row| row.get(0)).unwrap();
+        let child_parent_id: i64 = connection.query_row("SELECT parent_id FROM child", [], |row| row.get(0)).unwrap();
         assert_eq!((parent_id, child_parent_id), (1, 1));
     }
 }

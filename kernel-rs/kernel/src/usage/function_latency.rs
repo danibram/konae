@@ -349,8 +349,7 @@ mod tests {
     struct Fixture(std::path::PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let folder = std::env::temp_dir()
-                .join(format!("konae-function-latency-{}", uuid::Uuid::new_v4()));
+            let folder = std::env::temp_dir().join(format!("konae-function-latency-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&folder).unwrap();
             Self(folder)
         }
@@ -387,18 +386,12 @@ mod tests {
     fn exact_percentiles_and_budget_ratio_come_from_retained_samples() {
         let fixture = Fixture::new();
         let now = 1_800_000_000_000;
-        let batch = Batch {
-            function_timings: (1..=100).map(|n| (now + n, timing(n))).collect(),
-            ..Batch::default()
-        };
+        let batch = Batch { function_timings: (1..=100).map(|n| (now + n, timing(n))).collect(),..Batch::default() };
         crate::usage::write(&fixture.0, &batch, now + 100).unwrap();
         let summary = read(Some(&fixture.database()), now as i64, now as i64 + 101).unwrap();
         let group = &summary["series"][0];
         assert_eq!(group["samples"], 100);
-        assert_eq!(
-            group["total"],
-            json!({"p50Ms":50.0,"p95Ms":95.0,"p99Ms":99.0,"maxMs":100.0})
-        );
+        assert_eq!(group["total"], json!({"p50Ms":50.0,"p95Ms":95.0,"p99Ms":99.0,"maxMs":100.0}));
         assert_eq!(group["budgetP95Percent"], 95.0);
         assert_eq!(group["queue"]["p95Ms"], 2.0);
         assert_eq!(group["initialization"]["maxMs"], 0.0);
@@ -420,10 +413,7 @@ mod tests {
         let mut new_limit = timing(30);
         new_limit.budget = Duration::from_millis(50);
         new_limit.outcome = FunctionOutcome::MutationOutcomeUnknown;
-        let batch = Batch {
-            function_timings: vec![(now, cold), (now + 1, next), (now + 2, new_limit)],
-            ..Batch::default()
-        };
+        let batch = Batch { function_timings: vec![(now, cold), (now + 1, next), (now + 2, new_limit)],..Batch::default() };
         crate::usage::write(&fixture.0, &batch, now + 2).unwrap();
         let summary = read(Some(&fixture.database()), now as i64, now as i64 + 3).unwrap();
         let groups = summary["series"].as_array().unwrap();
@@ -437,35 +427,17 @@ mod tests {
         assert_eq!(groups[2]["errorCounts"]["deadline_exceeded"], 1);
         assert!(groups[2].get("errors").is_none());
         let stored_detail: Option<String> = Connection::open(fixture.path())
-            .unwrap()
-            .query_row(
-                "SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+.unwrap().query_row("SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
         assert_eq!(stored_detail, None);
         Connection::open(fixture.path())
-            .unwrap()
-            .execute(
-                "UPDATE function_latency SET error_detail='private fixture input'",
-                [],
-            )
-            .unwrap();
+.unwrap().execute("UPDATE function_latency SET error_detail='private fixture input'", []).unwrap();
         crate::usage::write(&fixture.0, &Batch::default(), now + 3).unwrap();
         let db = Connection::open(fixture.path()).unwrap();
         let cleared: Option<String> = db
-            .query_row(
-                "SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+.query_row("SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
         assert_eq!(cleared, None);
         drop(db);
-        let safe = read(Some(&fixture.database()), now as i64, now as i64 + 3)
-            .unwrap()
-            .to_string();
+        let safe = read(Some(&fixture.database()), now as i64, now as i64 + 3).unwrap().to_string();
         assert!(!safe.contains("private fixture input"));
     }
 
@@ -516,12 +488,9 @@ mod tests {
             error_code: None,
         };
         let mut batch = Batch::default();
-        batch.function_action_timings = (0..MAX_SAMPLES + 5)
-            .map(|n| (now + n as u64, timing.clone()))
-            .collect();
+        batch.function_action_timings = (0..MAX_SAMPLES + 5).map(|n| (now + n as u64, timing.clone())).collect();
         crate::usage::write(&fixture.0, &batch, now + MAX_SAMPLES as u64 + 5).unwrap();
-        let summary =
-            read_actions(Some(&fixture.database()), now as i64, now as i64 + MAX_SAMPLES + 6).unwrap();
+        let summary = read_actions(Some(&fixture.database()), now as i64, now as i64 + MAX_SAMPLES + 6).unwrap();
         assert_eq!(summary["series"][0]["samples"], MAX_SAMPLES);
         assert_eq!(summary["samples"], MAX_SAMPLES);
         assert_eq!(summary["retainedFrom"], now as i64 + 5);
@@ -539,8 +508,7 @@ mod tests {
                 folder: fixture.0.clone(),
                 at: now + n as u64,
                 event: Event::FunctionLatency(timing(10)),
-            })
-            .unwrap();
+            }).unwrap();
         }
         drop(send);
         writer(receive);
@@ -557,21 +525,10 @@ mod tests {
             json!([
                 {"day": yesterday, "kind": "function", "name": "orders", "count": 5},
                 {"day": today, "kind": "function", "name": "orders", "count": MAX_SAMPLES},
-            ])
-        );
-        assert_eq!(
-            usage["totals"],
-            json!([
-                {"kind": "function", "name": "orders", "count": MAX_SAMPLES + 5},
-            ])
-        );
+            ]));
+        assert_eq!(usage["totals"], json!([ {"kind": "function", "name": "orders", "count": MAX_SAMPLES + 5}, ]));
         let db = Connection::open(fixture.path()).unwrap();
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM function_latency", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            MAX_SAMPLES
-        );
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM function_latency", [], |r| r.get::<_, i64>(0)).unwrap(), MAX_SAMPLES);
     }
 
     #[test]

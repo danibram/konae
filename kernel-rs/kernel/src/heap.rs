@@ -131,10 +131,7 @@ mod tests {
 
     #[test]
     fn the_default_uses_half_the_available_memory() {
-        assert_eq!(
-            default_bytes(Some(64 * 1024 * 1024 * 1024)),
-            32 * 1024 * 1024 * 1024
-        );
+        assert_eq!(default_bytes(Some(64 * 1024 * 1024 * 1024)), 32 * 1024 * 1024 * 1024);
         assert_eq!(default_bytes(Some(300 * 1024 * 1024)), 150 * 1024 * 1024);
         assert_eq!(default_bytes(None), UNKNOWN_MEMORY_HEAP_BYTES);
         assert_eq!(default_bytes(Some(128 * 1024 * 1024)), 64 * 1024 * 1024);
@@ -143,33 +140,21 @@ mod tests {
     #[test]
     fn the_setting_overrides_the_default_and_refuses_nonsense() {
         assert_eq!(bytes_from(None, Some(8 << 30)).unwrap(), 4 << 30);
-        assert_eq!(
-            bytes_from(Some("  "), None).unwrap(),
-            UNKNOWN_MEMORY_HEAP_BYTES
-        );
+        assert_eq!(bytes_from(Some("  "), None).unwrap(), UNKNOWN_MEMORY_HEAP_BYTES);
         assert_eq!(bytes_from(Some("1048576"), Some(8 << 30)).unwrap(), 1 << 20);
         for bad in ["0", "-1", "lots", "1.5", "99999999999999999999"] {
             let message = bytes_from(Some(bad), None).unwrap_err().to_string();
-            assert!(
-                message.contains("KONAE_SQLITE_HEAP_BYTES"),
-                "{bad}: {message}"
-            );
+            assert!(message.contains("KONAE_SQLITE_HEAP_BYTES"), "{bad}: {message}");
         }
         let maximum = i64::MAX as u64;
-        assert_eq!(
-            bytes_from(Some(&maximum.to_string()), None).unwrap(),
-            maximum
-        );
+        assert_eq!(bytes_from(Some(&maximum.to_string()), None).unwrap(), maximum);
         assert!(bytes_from(Some(&(maximum + 1).to_string()), None).is_err());
     }
 
     #[test]
     fn only_automatic_configuration_probes_memory() {
         let unexpected_probe = || panic!("An explicit heap setting must not probe memory");
-        assert_eq!(
-            configured_bytes(Some(" 64 "), unexpected_probe).unwrap(),
-            64
-        );
+        assert_eq!(configured_bytes(Some(" 64 "), unexpected_probe).unwrap(), 64);
         assert!(configured_bytes(Some("0"), unexpected_probe).is_err());
         assert_eq!(configured_bytes(None, || Some(1024)).unwrap(), 512);
     }
@@ -185,25 +170,15 @@ mod tests {
             ("/v1/memory.limit_in_bytes", "9223372036854771712"),
             ("/v1/app/memory.limit_in_bytes", "134217728"),
         ]);
-        let read =
-            |path: &std::path::Path| files.get(path.to_str()?).map(|value| (*value).to_owned());
+        let read = |path: &std::path::Path| files.get(path.to_str()?).map(|value| (*value).to_owned());
         let unified = "29 23 0:26 / /cg rw - cgroup2 cgroup rw";
-        assert_eq!(
-            cgroup_memory_limit("0::/team/app", unified, read),
-            Some(256 << 20)
-        );
+        assert_eq!(cgroup_memory_limit("0::/team/app", unified, read), Some(256 << 20));
         assert_eq!(cgroup_memory_limit("0::/", unified, read), Some(1 << 30));
-        assert_eq!(
-            cgroup_memory_limit("0::/frozen", unified, read),
-            Some(1 << 30)
-        );
+        assert_eq!(cgroup_memory_limit("0::/frozen", unified, read), Some(1 << 30));
         let namespaced = "29 23 0:26 /docker/id /cg rw - cgroup2 cgroup rw";
         assert_eq!(cgroup_memory_limit("0::/", namespaced, read), Some(1 << 30));
         let v1 = "29 23 0:26 / /v1 rw - cgroup cgroup rw,memory";
-        assert_eq!(
-            cgroup_memory_limit("7:cpu,memory:/app", v1, read),
-            Some(128 << 20)
-        );
+        assert_eq!(cgroup_memory_limit("7:cpu,memory:/app", v1, read), Some(128 << 20));
         assert_eq!(cgroup_memory_limit("7:cpu:/app", v1, read), None);
         assert_eq!(cgroup_memory_limit("0::/team/app", unified, |_| None), None);
         assert_eq!(cgroup_memory_limit("invalid", "invalid", read), None);
@@ -218,31 +193,18 @@ mod tests {
                     "--exact",
                     "heap::tests::a_statement_past_the_ceiling_fails_with_out_of_memory",
                     "--nocapture",
-                ])
-                .env("KONAE_HEAP_TEST_CHILD", "1")
-                .env("KONAE_SQLITE_HEAP_BYTES", (64 * 1024 * 1024).to_string())
-                .status()
-                .unwrap();
+                ]).env("KONAE_HEAP_TEST_CHILD", "1").env("KONAE_SQLITE_HEAP_BYTES", (64 * 1024 * 1024).to_string()).status().unwrap();
             assert!(status.success());
             return;
         }
         assert_eq!(limit_from_env().unwrap(), 64 * 1024 * 1024);
-        assert_eq!(
-            unsafe { ffi::sqlite3_hard_heap_limit64(-1) },
-            64 * 1024 * 1024
-        );
+        assert_eq!(unsafe { ffi::sqlite3_hard_heap_limit64(-1) }, 64 * 1024 * 1024);
         let db = rusqlite::Connection::open_in_memory().unwrap();
         let error = db
             .query_row("SELECT length(randomblob(33554432) || randomblob(33554432) || randomblob(33554432))", [], |row| row.get::<_, i64>(0))
             .unwrap_err();
-        assert_eq!(
-            error.sqlite_error_code(),
-            Some(rusqlite::ErrorCode::OutOfMemory),
-            "{error}"
-        );
-        let small: i64 = db
-            .query_row("SELECT length(randomblob(1000))", [], |row| row.get(0))
-            .unwrap();
+        assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::OutOfMemory), "{error}");
+        let small: i64 = db.query_row("SELECT length(randomblob(1000))", [], |row| row.get(0)).unwrap();
         assert_eq!(small, 1000);
     }
 }

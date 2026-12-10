@@ -371,15 +371,12 @@ mod tests {
 
     #[test]
     fn helper_statuses_match_shared_refusal_cases() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
+        let cases: Value = serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
         for case in cases["cases"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|case| case["status"].is_string())
-        {
-            let status: PrepareStatus = serde_json::from_value(case["status"].clone()).unwrap();
+.filter(|case| case["status"].is_string()) { let status: PrepareStatus = serde_json::from_value(case["status"].clone()).unwrap();
             let error = helper_refusal(status, "orders");
             let refused = error.downcast_ref::<Refusal>().unwrap();
             assert_eq!(refused.code, case["code"], "{}", case["case"]);
@@ -390,89 +387,53 @@ mod tests {
 
     #[test]
     fn verifier_refusals_match_shared_cases() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
+        let cases: Value = serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
         let cases = cases["cases"].as_array().unwrap();
         let expected = |case: &str| cases.iter().find(|item| item["case"] == case).unwrap();
-        let mut manifest = WasmManifest {
-            abi: "old".into(),
-            input_sha256: "00".repeat(32),
-            component_sha256: "00".repeat(32),
-        };
+        let mut manifest = WasmManifest { abi: "old".into(), input_sha256: "00".repeat(32), component_sha256: "00".repeat(32), };
         let error = verify_component(&manifest, &manifest.input_sha256, b"bad").unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<Refusal>().unwrap().code,
-            expected("wrong component ABI")["code"]
-        );
+        assert_eq!(error.downcast_ref::<Refusal>().unwrap().code, expected("wrong component ABI")["code"]);
 
         manifest.abi = ABI.into();
         manifest.component_sha256 = format!("{:x}", Sha256::digest(b"bad"));
         let error = verify_component(&manifest, &manifest.input_sha256, b"bad").unwrap_err();
         let refused = error.downcast_ref::<Refusal>().unwrap();
         assert_eq!(refused.code, expected("malformed component bytes")["code"]);
-        assert_eq!(
-            refused.message,
-            expected("malformed component bytes")["error"]
-        );
-        assert_eq!(
-            refused.hint(),
-            expected("malformed component bytes")["hint"]
-        );
+        assert_eq!(refused.message, expected("malformed component bytes")["error"]);
+        assert_eq!(refused.hint(), expected("malformed component bytes")["hint"]);
 
         manifest.component_sha256 = format!("{:x}", Sha256::digest(b"bad"));
         manifest.input_sha256 = "not-a-digest".into();
         let error = verify_component(&manifest, "not-a-digest", b"bad").unwrap_err();
         let refused = error.downcast_ref::<Refusal>().unwrap();
         assert_eq!(refused.code, expected("component digest mismatch")["code"]);
-        assert_eq!(
-            refused.message,
-            expected("component digest mismatch")["error"]
-        );
-        assert_eq!(
-            refused.hint(),
-            expected("component digest mismatch")["hint"]
-        );
+        assert_eq!(refused.message, expected("component digest mismatch")["error"]);
+        assert_eq!(refused.hint(), expected("component digest mismatch")["hint"]);
     }
 
     #[test]
     fn generated_wit_fixtures_refuse_malformed_and_wrong_signatures() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
+        let cases: Value = serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
         for case in cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| case["fixture"].is_object())
-        {
-            let fixture = &case["fixture"];
+.as_array().unwrap().iter().filter(|case| case["fixture"].is_object()) { let fixture = &case["fixture"];
             let bytes = match fixture["kind"].as_str().unwrap() {
                 "malformed_wit" => vec![0, 97, 115, 109, 13, 0, 1, 255],
                 "wrong_host_signature" => component_fixture(true, false),
                 "wrong_runner_signature" => component_fixture(false, true),
                 "wrong_crypto_signature" | "extra_crypto_export" => {
-                    let imports = ALLOWED_COMPONENT_IMPORTS
-                        .iter()
-                        .map(|name| name.to_string())
-                        .collect::<Vec<_>>();
+                    let imports = ALLOWED_COMPONENT_IMPORTS.iter().map(|name| name.to_string()).collect::<Vec<_>>();
                     component_with_imports(&imports, fixture["kind"].as_str().unwrap())
                 }
                 "extra_import" => {
-                    let mut imports = ALLOWED_COMPONENT_IMPORTS
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect::<Vec<_>>();
+                    let mut imports = ALLOWED_COMPONENT_IMPORTS.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
                     imports.push(fixture["interface"].as_str().unwrap().to_owned());
-                    component_with_imports(&imports, "")
-                }
-                other => panic!("unknown WIT fixture {other}"),
-            };
+                    component_with_imports(&imports, "") } other => panic!("unknown WIT fixture {other}"), };
             let manifest = WasmManifest {
                 abi: ABI.into(),
                 input_sha256: "00".repeat(32),
                 component_sha256: format!("{:x}", Sha256::digest(&bytes)),
             };
-            let error =
-                verify_component(&manifest, &manifest.input_sha256.clone(), &bytes).unwrap_err();
+            let error = verify_component(&manifest, &manifest.input_sha256.clone(), &bytes).unwrap_err();
             let refused = error.downcast_ref::<Refusal>().unwrap();
             assert_eq!(refused.code, case["code"], "{}", case["case"]);
             assert_eq!(refused.message, case["error"], "{}", case["case"]);
@@ -482,22 +443,10 @@ mod tests {
 
     #[test]
     fn request_web_api_imports_are_accepted() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
-        let fixture = cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find_map(|case| case.get("acceptedFixture"))
-            .unwrap();
+        let cases: Value = serde_json::from_str(include_str!("../functions-wasm-cases.json")).unwrap();
+        let fixture = cases["cases"].as_array().unwrap().iter().find_map(|case| case.get("acceptedFixture")).unwrap();
         let imports = serde_json::from_value::<Vec<String>>(fixture["imports"].clone()).unwrap();
-        assert_eq!(
-            imports,
-            ALLOWED_COMPONENT_IMPORTS
-                .iter()
-                .map(|name| (*name).to_owned())
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(imports, ALLOWED_COMPONENT_IMPORTS.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>());
         let bytes = component_with_imports(&imports, "");
         let manifest = WasmManifest {
             abi: ABI.into(),
@@ -506,15 +455,9 @@ mod tests {
         };
         verify_component(&manifest, &manifest.input_sha256, &bytes).unwrap();
 
-        let prior_imports = imports
-            .into_iter()
-            .filter(|name| name != CRYPTO_INTERFACE)
-            .collect::<Vec<_>>();
+        let prior_imports = imports.into_iter().filter(|name| name != CRYPTO_INTERFACE).collect::<Vec<_>>();
         let bytes = component_with_imports(&prior_imports, "");
-        let manifest = WasmManifest {
-            component_sha256: format!("{:x}", Sha256::digest(&bytes)),
-            ..manifest
-        };
+        let manifest = WasmManifest { component_sha256: format!("{:x}", Sha256::digest(&bytes)),..manifest };
         verify_component(&manifest, &manifest.input_sha256, &bytes).unwrap();
     }
 
@@ -571,45 +514,25 @@ mod tests {
                 None,
                 false,
             ),
-            (
-                "wrong done field",
-                close,
-                handle,
-                &[bytes, handle],
-                None,
-                false,
-            ),
-        ];
+            ("wrong done field", close, handle, &[bytes, handle], None, false), ];
         for (case, close, handle_type, chunk, write_bytes, accepted) in cases {
             let mut host = host_fixture(false);
             let chunk_type = host.type_count();
             host.ty().defined_type().tuple(chunk.iter().copied());
             let operation = host.type_count();
-            host.ty()
-                .function()
-                .params([("operation", string), ("args", string)])
-                .result(Some(string));
+            host.ty().function().params([("operation", string), ("args", string)]).result(Some(string));
             host.export("op-worker-operation", ComponentTypeRef::Func(operation));
             let read = host.type_count();
-            host.ty()
-                .function()
-                .params([("handle", handle_type)])
-                .result(Some(EncodedValType::Type(chunk_type)));
+            host.ty().function().params([("handle", handle_type)]).result(Some(EncodedValType::Type(chunk_type)));
             host.export("op-worker-resource-read", ComponentTypeRef::Func(read));
             if let Some(close) = close {
                 let index = host.type_count();
-                host.ty()
-                    .function()
-                    .params([("handle", handle)])
-                    .result(None);
+                host.ty().function().params([("handle", handle)]).result(None);
                 host.export(close, ComponentTypeRef::Func(index));
             }
             if let Some(write_bytes) = write_bytes {
                 let index = host.type_count();
-                host.ty()
-                    .function()
-                    .params([("handle", handle), ("bytes", write_bytes)])
-                    .result(None);
+                host.ty().function().params([("handle", handle), ("bytes", write_bytes)]).result(None);
                 host.export("op-worker-resource-write", ComponentTypeRef::Func(index));
             }
             let component = component_with_host(&imports, "", &host);
@@ -623,11 +546,7 @@ mod tests {
                 assert!(result.is_ok(), "{case}: {result:?}");
             } else {
                 let failure = result.unwrap_err();
-                assert_eq!(
-                    failure.downcast_ref::<Refusal>().unwrap().code,
-                    "function.wasm-import",
-                    "{case}",
-                );
+                assert_eq!(failure.downcast_ref::<Refusal>().unwrap().code, "function.wasm-import", "{case}");
             }
         }
     }
@@ -646,20 +565,10 @@ mod tests {
         for ok in [bytes, string, bool_] {
             crypto.ty().defined_type().result(Some(ok), Some(string));
         }
-        let sign = [
-            ("id", u32_),
-            ("algorithm", string),
-            ("hash", string),
-            ("salt-length", u32_),
-            ("data", bytes),
-        ];
+        let sign = [ ("id", u32_), ("algorithm", string), ("hash", string), ("salt-length", u32_), ("data", bytes), ];
         let mut verify = sign.to_vec();
         verify.push(("signature", bytes));
-        let digest_result = if fixture == "wrong_crypto_signature" {
-            2
-        } else {
-            1
-        };
+        let digest_result = if fixture == "wrong_crypto_signature" { 2 } else { 1 };
         for (index, (name, params, result)) in [
             (
                 "digest",
@@ -671,15 +580,7 @@ mod tests {
             ("export-key", &[("id", u32_), ("format", string)], 1),
             ("sign", &sign, 1),
             ("verify", &verify, 3),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            crypto
-                .ty()
-                .function()
-                .params(params.iter().copied())
-                .result(Some(EncodedValType::Type(result)));
+        ].into_iter().enumerate() { crypto.ty().function().params(params.iter().copied()).result(Some(EncodedValType::Type(result)));
             crypto.export(name, ComponentTypeRef::Func(4 + index as u32));
         }
         if fixture == "extra_crypto_export" {
@@ -690,17 +591,9 @@ mod tests {
         runner
             .ty()
             .function()
-            .params([
-                ("input", EncodedPrimitive::String),
-                ("limit", EncodedPrimitive::U32),
-            ])
-            .result(Some(EncodedPrimitive::String.into()));
+.params([ ("input", EncodedPrimitive::String), ("limit", EncodedPrimitive::U32), ]).result(Some(EncodedPrimitive::String.into()));
         runner.export("handle", ComponentTypeRef::Func(0));
-        runner
-            .ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(None);
+        runner.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(None);
         runner.export("spin", ComponentTypeRef::Func(1));
 
         let mut types = ComponentTypeSection::new();
@@ -715,15 +608,8 @@ mod tests {
         let mut instance_index = 0;
         for name in import_names {
             let type_index = if name == "konae:worker/host" {
-                0
-            } else if name == CRYPTO_INTERFACE {
-                3
-            } else if runner_instance.is_none() {
-                runner_instance = Some(instance_index);
-                1
-            } else {
-                2
-            };
+                0 } else if name == CRYPTO_INTERFACE { 3 } else if runner_instance.is_none() { runner_instance = Some(instance_index);
+                1 } else { 2 };
             imports.import(name, ComponentTypeRef::Instance(type_index));
             instance_index += 1;
         }
@@ -731,11 +617,7 @@ mod tests {
         let mut aliases = ComponentAliasSection::new();
         let instance = runner_instance.unwrap();
         for name in ["handle", "spin"] {
-            aliases.alias(Alias::InstanceExport {
-                instance,
-                kind: ComponentExportKind::Func,
-                name,
-            });
+            aliases.alias(Alias::InstanceExport { instance, kind: ComponentExportKind::Func, name, });
         }
         component.section(&aliases);
         let mut exports = ComponentExportSection::new();
@@ -750,49 +632,25 @@ mod tests {
         let mut host = InstanceType::new();
         host.ty().defined_type().list(EncodedPrimitive::U8);
         host.ty().defined_type().option(EncodedPrimitive::String);
-        host.ty().defined_type().tuple([
-            EncodedValType::Type(0),
-            EncodedValType::Primitive(EncodedPrimitive::Bool),
-        ]);
+        host.ty().defined_type().tuple([ EncodedValType::Type(0), EncodedValType::Primitive(EncodedPrimitive::Bool), ]);
         host.ty()
             .function()
             .params([(
                 "args",
                 if wrong_host {
-                    EncodedPrimitive::U32
-                } else {
-                    EncodedPrimitive::String
-                },
-            )])
-            .result(Some(EncodedPrimitive::String.into()));
+                    EncodedPrimitive::U32 } else { EncodedPrimitive::String })]).result(Some(EncodedPrimitive::String.into()));
         host.export("op-worker-call", ComponentTypeRef::Func(3));
-        host.ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedValType::Type(2)));
+        host.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(Some(EncodedValType::Type(2)));
         host.export("op-worker-body-read", ComponentTypeRef::Func(4));
-        host.ty()
-            .function()
-            .params([("bytes", EncodedValType::Type(0))])
-            .result(Some(EncodedPrimitive::Bool.into()));
+        host.ty().function().params([("bytes", EncodedValType::Type(0))]).result(Some(EncodedPrimitive::Bool.into()));
         host.export("op-worker-response-chunk", ComponentTypeRef::Func(5));
         host.ty()
             .function()
-            .params([
-                ("code", EncodedValType::Primitive(EncodedPrimitive::String)),
-                ("detail", EncodedValType::Type(1)),
-            ])
-            .result(None);
+.params([ ("code", EncodedValType::Primitive(EncodedPrimitive::String)), ("detail", EncodedValType::Type(1)), ]).result(None);
         host.export("op-worker-failure", ComponentTypeRef::Func(6));
-        host.ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedPrimitive::F64.into()));
+        host.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(Some(EncodedPrimitive::F64.into()));
         host.export("now-ms", ComponentTypeRef::Func(7));
-        host.ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedPrimitive::U64.into()));
+        host.ty().function().params(std::iter::empty::<(&str, EncodedValType)>()).result(Some(EncodedPrimitive::U64.into()));
         host.export("random-seed", ComponentTypeRef::Func(8));
         host
     }
@@ -811,9 +669,7 @@ mod tests {
         if wrong_exports {
             for name in ALLOWED_COMPONENT_IMPORTS
                 .iter()
-                .filter(|name| !matches!(**name, "konae:worker/host" | CRYPTO_INTERFACE))
-            {
-                imports.import(*name, ComponentTypeRef::Instance(1));
+.filter(|name| !matches!(**name, "konae:worker/host" | CRYPTO_INTERFACE)) { imports.import(*name, ComponentTypeRef::Instance(1));
             }
         }
         component.section(&imports);
@@ -828,21 +684,9 @@ mod tests {
                 "random-seed",
             ]
         } else {
-            [
-                "op-worker-call",
-                "op-worker-call",
-                "op-worker-failure",
-                "op-worker-failure",
-                "op-worker-body-read",
-                "random-seed",
-            ]
-        };
+            [ "op-worker-call", "op-worker-call", "op-worker-failure", "op-worker-failure", "op-worker-body-read", "random-seed", ] };
         for name in source_names {
-            aliases.alias(Alias::InstanceExport {
-                instance: 0,
-                kind: ComponentExportKind::Func,
-                name,
-            });
+            aliases.alias(Alias::InstanceExport { instance: 0, kind: ComponentExportKind::Func, name, });
         }
         component.section(&aliases);
         let mut exports = ComponentExportSection::new();

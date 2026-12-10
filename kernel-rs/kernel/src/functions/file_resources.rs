@@ -335,30 +335,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_protected_query_retires_readers_when_entering_actions() {
-        let root =
-            std::env::temp_dir().join(format!("konae-action-readers-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-action-readers-{}", uuid::Uuid::new_v4()));
         let (state, _) = crate::tests::login_test_state(&root, "private").await;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
         let budget = Budget::new(Duration::from_secs(5));
         let files = FileResources::new(&state, &deployment, None, false, &budget);
-        let blob = crate::file_store::Blob {
-            length: 1,
-            reader: Box::pin(std::io::Cursor::new([1u8])),
-        };
-        let file = OpenFile::from_blob(
-            "fixture".into(),
-            "fixture".into(),
-            "application/octet-stream".into(),
-            None,
-            blob,
-        );
+        let blob = crate::file_store::Blob { length: 1, reader: Box::pin(std::io::Cursor::new([1u8])), };
+        let file = OpenFile::from_blob("fixture".into(), "fixture".into(), "application/octet-stream".into(), None, blob);
         files.resources.borrow_mut().open_reader(1, file).unwrap();
 
         files.enter_actions("GET");
@@ -366,10 +349,7 @@ mod tests {
         state.app_recovery.mark_unavailable(&deployment.id);
         files.enter_actions("GET");
         assert!(files.resources.borrow().readers.is_empty());
-        assert_eq!(
-            files.resources.borrow().check_storage().unwrap_err(),
-            AFTER_ACTION
-        );
+        assert_eq!(files.resources.borrow().check_storage().unwrap_err(), AFTER_ACTION);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

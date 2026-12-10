@@ -19,8 +19,7 @@ fn cut_uses_private_blob_references_when_files_is_off() {
             "private-test" => Ok(vec![("00000000-0000-4000-8000-000000000002".into(), 9)]),
             _ => unreachable!(),
         },
-    )
-    .unwrap();
+).unwrap();
     assert!(!crate::modules::is_on(&crate::modules::defaults(), "files"));
     let files = attachments("app", b"[]", &std::collections::HashMap::new(), references).unwrap();
     assert_eq!(files.len(), 1);
@@ -46,21 +45,13 @@ impl Fixture {
         fs::write(app.join("dist/index.html"), "release one").unwrap();
         let file = uuid::Uuid::new_v4().to_string();
         fs::write(app.join(format!("data/files/{file}.blob")), b"old").unwrap();
-        fs::write(
-            app.join("data/files/index.json"),
-            serde_json::json!([{"id": file, "size": 3}]).to_string(),
-        )
-        .unwrap();
+        fs::write(app.join("data/files/index.json"), serde_json::json!([{"id": file, "size": 3}]).to_string()).unwrap();
         for (path, mode) in [
             (live.join("calls.sqlite"), "DELETE"),
             (app.join("data/database.sqlite"), "WAL"),
         ] {
             Connection::open(path)
-                .unwrap()
-                .execute_batch(&format!(
-                    "PRAGMA journal_mode={mode}; CREATE TABLE seq(n); INSERT INTO seq VALUES(1)"
-                ))
-                .unwrap();
+.unwrap().execute_batch(&format!("PRAGMA journal_mode={mode}; CREATE TABLE seq(n); INSERT INTO seq VALUES(1)")).unwrap();
         }
         fs::create_dir_all(root.join("stage/apps")).unwrap();
         Self {
@@ -81,14 +72,11 @@ impl Fixture {
             self.state.data_root.clone(),
             layout::apps(&self.state.data_root),
         ] {
-            File::open(&path).unwrap().try_lock()
-                .unwrap_or_else(|error| panic!("Copy left {} locked: {error}", path.display()));
+            File::open(&path).unwrap().try_lock().unwrap_or_else(|error| panic!("Copy left {} locked: {error}", path.display()));
         }
         let writer = Connection::open(layout::database(&self.state.data_root, "app")).unwrap();
         writer.busy_timeout(Duration::ZERO).unwrap();
-        let busy: i64 = writer
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
-            .unwrap();
+        let busy: i64 = writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap();
         assert_eq!(busy, 0);
     }
 }
@@ -113,9 +101,7 @@ async fn common_cut_keeps_wal_rollback_journal_and_reused_file_id() {
     let app = layout::folder(&f.state.data_root, "app");
     let before: i64 = 1;
     let writer = Connection::open(app.join("data/database.sqlite")).unwrap();
-    writer
-        .execute_batch("BEGIN IMMEDIATE; UPDATE seq SET n=2")
-        .unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE; UPDATE seq SET n=2").unwrap();
     let views = pin(
         &f.state,
         &stage,
@@ -126,21 +112,12 @@ async fn common_cut_keeps_wal_rollback_journal_and_reused_file_id() {
         &stage,
         vec![],
         PAUSE,
-    )
-        .await
-        .unwrap()
-        .unwrap();
+).await.unwrap().unwrap();
     assert!(f.state.copies.operations.try_read().is_ok());
     assert!(f.state.copies.generations.try_read().is_err());
-    assert!(File::open(layout::apps(&f.state.data_root))
-        .unwrap()
-        .try_lock_shared()
-        .is_err());
+    assert!(File::open(layout::apps(&f.state.data_root)).unwrap().try_lock_shared().is_err());
     writer.execute_batch("COMMIT").unwrap();
-    Connection::open(f.state.data_root.join("calls.sqlite"))
-        .unwrap()
-        .execute("UPDATE seq SET n=2", [])
-        .unwrap();
+    Connection::open(f.state.data_root.join("calls.sqlite")).unwrap().execute("UPDATE seq SET n=2", []).unwrap();
     let blob = app.join(format!("data/files/{}.blob", f.file));
     fs::remove_file(&blob).unwrap();
     fs::write(blob, "new").unwrap();
@@ -156,21 +133,10 @@ async fn common_cut_keeps_wal_rollback_journal_and_reused_file_id() {
     let before_app = layout::folder(&stage, "app");
     assert_eq!(seq(before_app.join("data/database.sqlite")), before);
     assert_eq!(seq(stage.join("calls.sqlite")), before);
-    assert_eq!(
-        fs::read_to_string(before_app.join(format!("data/files/{}.blob", f.file))).unwrap(),
-        "old"
-    );
-    assert_eq!(
-        fs::read_to_string(before_app.join("app/code")).unwrap(),
-        "draft one"
-    );
-    assert_eq!(
-        fs::read_to_string(before_app.join("dist/index.html")).unwrap(),
-        "release one"
-    );
-    assert!(fs::read_to_string(before_app.join("data/files/index.json"))
-        .unwrap()
-        .contains(&f.file));
+    assert_eq!(fs::read_to_string(before_app.join(format!("data/files/{}.blob", f.file))).unwrap(), "old");
+    assert_eq!(fs::read_to_string(before_app.join("app/code")).unwrap(), "draft one");
+    assert_eq!(fs::read_to_string(before_app.join("dist/index.html")).unwrap(), "release one");
+    assert!(fs::read_to_string(before_app.join("data/files/index.json")).unwrap().contains(&f.file));
     assert!(!layout::identity(&f.state.data_root, "app").exists());
 }
 
@@ -188,10 +154,7 @@ async fn common_cut_releases_partial_inventory_on_space_and_reader_limits() {
             &f.stage(),
             vec![],
             PAUSE,
-        )
-        .await
-        .err()
-        .unwrap();
+).await.err().unwrap();
         assert!(error.to_string().contains(diagnostic), "{error}");
         f.released();
     }
@@ -238,15 +201,11 @@ async fn slow_durable_head_reads_leave_admission_open() -> Result<()> {
 
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
-        async move {
-            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await
-        }
-    });
+        async move { stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
     tokio::time::timeout(Duration::from_secs(5), metrics.wait_for_delayed_head()).await?;
     f.released();
     let permission = f.state.copies.operations.try_read()?;
-    Connection::open(f.state.data_root.join("calls.sqlite"))?
-        .execute("UPDATE seq SET n=2", [])?;
+    Connection::open(f.state.data_root.join("calls.sqlite"))?.execute("UPDATE seq SET n=2", [])?;
     drop(permission);
     worker.await??;
     assert_eq!(seq(f.stage().join("calls.sqlite")), 1);
@@ -265,8 +224,7 @@ async fn slow_durable_head_reads_leave_admission_open() -> Result<()> {
     let error = super::super::run_copy(&f.state, &targets).await.unwrap_err();
     assert!(error.to_string().contains("Durable database head is missing."), "{error:#}");
     assert!(!destination.exists());
-    let objects = client.list_objects_v2().bucket(&settings.bucket)
-        .prefix(super::super::S3_PREFIX).send().await?;
+    let objects = client.list_objects_v2().bucket(&settings.bucket).prefix(super::super::S3_PREFIX).send().await?;
     assert!(objects.contents().is_empty());
     f.released();
     Ok(())
@@ -313,72 +271,40 @@ impl FileStore for DelayedObject {
 #[tokio::test]
 async fn slow_remote_get_leaves_admission_open_and_the_cut_includes_the_write() {
     let mut f = Fixture::new();
-    let slow = Arc::new(DelayedObject {
-        opened: Notify::new(),
-        release: Notify::new(),
-    });
+    let slow = Arc::new(DelayedObject { opened: Notify::new(), release: Notify::new(), });
     f.state.files.store = slow.clone();
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
         async move {
-            stage(
-                &state,
-                &staging,
-                &HashMap::new(),
-                &mut SourceCache::default(),
-            )
-            .await
-        }
-    });
+            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
     slow.opened.notified().await;
     let permission = f.state.copies.operations.try_read().unwrap();
-    Connection::open(layout::database(&f.state.data_root, "app"))
-        .unwrap()
-        .execute("UPDATE seq SET n=2", [])
-        .unwrap();
+    Connection::open(layout::database(&f.state.data_root, "app")).unwrap().execute("UPDATE seq SET n=2", []).unwrap();
     drop(permission);
     slow.release.notify_one();
     worker.await.unwrap().unwrap();
     assert_eq!(seq(layout::database(&f.stage(), "app")), 2);
-    assert_eq!(
-        fs::read(layout::files(&f.stage(), "app").join(format!("{}.blob", f.file))).unwrap(),
-        b"old"
-    );
+    assert_eq!(fs::read(layout::files(&f.stage(), "app").join(format!("{}.blob", f.file))).unwrap(), b"old");
     f.released();
 }
 
 #[tokio::test]
 async fn a_replaced_index_discards_the_remote_preparation_and_retries() {
     let mut f = Fixture::new();
-    let slow = Arc::new(DelayedObject {
-        opened: Notify::new(),
-        release: Notify::new(),
-    });
+    let slow = Arc::new(DelayedObject { opened: Notify::new(), release: Notify::new(), });
     f.state.files.store = slow.clone();
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
         async move {
-            stage(
-                &state,
-                &staging,
-                &HashMap::new(),
-                &mut SourceCache::default(),
-            )
-            .await
-        }
-    });
+            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
     slow.opened.notified().await;
     let permission = f.state.copies.operations.try_read().unwrap();
     let index = layout::files(&f.state.data_root, "app").join("index.json");
     // Even a byte-for-byte rewrite publishes a new index generation.
-    crate::write_atomic(&index, &fs::read(&index).unwrap())
-        .await
-        .unwrap();
+    crate::write_atomic(&index, &fs::read(&index).unwrap()).await.unwrap();
     drop(permission);
     slow.release.notify_one();
-    tokio::time::timeout(Duration::from_secs(3), slow.opened.notified())
-        .await
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), slow.opened.notified()).await.unwrap();
     let permission = f.state.copies.operations.try_read().unwrap();
     fs::remove_file(index).unwrap();
     drop(permission);
@@ -392,23 +318,12 @@ async fn a_replaced_index_discards_the_remote_preparation_and_retries() {
 #[tokio::test]
 async fn abort_while_preparing_remote_files_leaves_admission_open() {
     let mut f = Fixture::new();
-    let slow = Arc::new(DelayedObject {
-        opened: Notify::new(),
-        release: Notify::new(),
-    });
+    let slow = Arc::new(DelayedObject { opened: Notify::new(), release: Notify::new(), });
     f.state.files.store = slow.clone();
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
         async move {
-            stage(
-                &state,
-                &staging,
-                &HashMap::new(),
-                &mut SourceCache::default(),
-            )
-            .await
-        }
-    });
+            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
     slow.opened.notified().await;
     worker.abort();
     assert!(worker.await.err().unwrap().is_cancelled());
@@ -434,10 +349,7 @@ async fn common_cut_timeout_and_abort_reopen_admission_in_drain() {
                     &stage,
                     vec![],
                     PAUSE,
-                )
-                .await
-            }
-        });
+).await } });
         while f.state.copies.operations.try_read().is_ok() {
             tokio::task::yield_now().await;
         }
@@ -461,41 +373,18 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
     use aws_sdk_s3::types::{BucketVersioningStatus, VersioningConfiguration};
     let settings =
         S3Settings::files(&|name| std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok())
-            .unwrap()
-            .expect("Run with-minio to supply the disposable bucket and credentials.");
+.unwrap().expect("Run with-minio to supply the disposable bucket and credentials.");
     assert!(settings.endpoint.starts_with("http://127.0.0.1:"));
     let client = crate::file_store::s3_client(&settings);
     let bucket = &settings.bucket;
-    assert!(client
-        .list_objects_v2()
-        .bucket(bucket)
-        .max_keys(1)
-        .send()
-        .await
-        .unwrap()
-        .contents()
-        .is_empty());
-    assert!(client
-        .get_bucket_versioning()
-        .bucket(bucket)
-        .send()
-        .await
-        .unwrap()
-        .status()
-        .is_none());
+    assert!(client.list_objects_v2().bucket(bucket).max_keys(1).send().await.unwrap().contents().is_empty());
+    assert!(client.get_bucket_versioning().bucket(bucket).send().await.unwrap().status().is_none());
     for versioned in [false, true] {
         if versioned {
             client
                 .put_bucket_versioning()
                 .bucket(bucket)
-                .versioning_configuration(
-                    VersioningConfiguration::builder()
-                        .status(BucketVersioningStatus::Enabled)
-                        .build(),
-                )
-                .send()
-                .await
-                .unwrap();
+.versioning_configuration(VersioningConfiguration::builder().status(BucketVersioningStatus::Enabled).build()).send().await.unwrap();
         }
         let mut f = Fixture::new();
         let stage = f.stage();
@@ -503,15 +392,7 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
         let path = layout::files(&f.state.data_root, "app").join(format!("{}.blob", f.file));
         store.put("app", &f.file, &path).await.unwrap();
         f.state.files.store = store.clone();
-        let prepared = Prepared::read(
-            &f.state,
-            &stage,
-            &HashMap::new(),
-            u64::MAX,
-            &SourceCache::default(),
-        )
-        .await
-        .unwrap();
+        let prepared = Prepared::read(&f.state, &stage, &HashMap::new(), u64::MAX, &SourceCache::default()).await.unwrap();
         let views = pin(
             &f.state,
             &stage,
@@ -522,10 +403,7 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
             &stage,
             vec![],
             PAUSE,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+).await.unwrap().unwrap();
         store.delete("app", &f.file).await.unwrap();
         fs::write(&path, b"new").unwrap();
         store.put("app", &f.file, &path).await.unwrap();
@@ -535,24 +413,14 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
         cache.keep(&stage, saved).unwrap();
         let next_stage = f.root.join("next");
         fs::create_dir_all(layout::apps(&next_stage)).unwrap();
-        let (_, files) = super::stage(&f.state, &next_stage, &HashMap::new(), &mut cache)
-            .await
-            .unwrap();
+        let (_, files) = super::stage(&f.state, &next_stage, &HashMap::new(), &mut cache).await.unwrap();
         assert_eq!(files.len(), 1);
-        assert_eq!(
-            fs::read(layout::files(&next_stage, "app").join(format!("{}.blob", f.file))).unwrap(),
-            b"new"
-        );
-        assert_eq!(
-            fs::read(layout::files(&stage, "app").join(format!("{}.blob", f.file))).unwrap(),
-            b"old"
-        );
+        assert_eq!(fs::read(layout::files(&next_stage, "app").join(format!("{}.blob", f.file))).unwrap(), b"new");
+        assert_eq!(fs::read(layout::files(&stage, "app").join(format!("{}.blob", f.file))).unwrap(), b"old");
         cache.keep(&next_stage, files).unwrap();
         let repeat_stage = f.root.join("repeat");
         fs::create_dir_all(layout::apps(&repeat_stage)).unwrap();
-        let (_, repeated) = super::stage(&f.state, &repeat_stage, &HashMap::new(), &mut cache)
-            .await
-            .unwrap();
+        let (_, repeated) = super::stage(&f.state, &repeat_stage, &HashMap::new(), &mut cache).await.unwrap();
         assert_eq!(repeated.len(), 1);
         let repeated_path = layout::files(&repeat_stage, "app").join(format!("{}.blob", f.file));
         assert_eq!(fs::read(&repeated_path).unwrap(), b"new");
@@ -560,8 +428,7 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
         {
             use std::os::unix::fs::MetadataExt;
             let previous_path = layout::files(&next_stage, "app").join(format!("{}.blob", f.file));
-            let reused = fs::metadata(previous_path).unwrap().ino()
-                == fs::metadata(repeated_path).unwrap().ino();
+            let reused = fs::metadata(previous_path).unwrap().ino() == fs::metadata(repeated_path).unwrap().ino();
             assert_eq!(reused, versioned);
         }
         f.released();
@@ -575,35 +442,18 @@ fn common_cut_releases_readers_after_os_descriptor_exhaustion() {
     if std::env::var_os(CHILD).is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("copies::cut::tests::common_cut_releases_readers_after_os_descriptor_exhaustion")
-            .arg("--exact")
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
+.arg("--exact").env(CHILD, "1").status().unwrap();
         assert!(status.success());
         return;
     }
     let f = Fixture::new();
     let files = layout::files(&f.state.data_root, "app");
-    let index: Vec<_> = (0..80)
-        .map(|_| {
-            let id = uuid::Uuid::new_v4().to_string();
+    let index: Vec<_> = (0..80).map(|_| { let id = uuid::Uuid::new_v4().to_string();
             fs::write(files.join(format!("{id}.blob")), []).unwrap();
-            serde_json::json!({"id":id, "size":0})
-        })
-        .collect();
-    fs::write(
-        files.join("index.json"),
-        serde_json::to_vec(&index).unwrap(),
-    )
-    .unwrap();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let limit = libc::rlimit {
-        rlim_cur: 48,
-        rlim_max: 48,
-    };
+            serde_json::json!({"id":id, "size":0}) }).collect();
+    fs::write(files.join("index.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let limit = libc::rlimit { rlim_cur: 48, rlim_max: 48, };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
     rt.block_on(async {
         let error = pin(
@@ -616,17 +466,8 @@ fn common_cut_releases_readers_after_os_descriptor_exhaustion() {
             &f.stage(),
             vec![],
             PAUSE,
-        )
-        .await
-        .err()
-        .unwrap();
-        assert_eq!(
-            error
-                .downcast_ref::<std::io::Error>()
-                .and_then(|e| e.raw_os_error()),
-            Some(libc::EMFILE),
-            "{error:?}"
-        );
+).await.err().unwrap();
+        assert_eq!(error.downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error()), Some(libc::EMFILE), "{error:?}");
         f.released();
     });
 }

@@ -1476,29 +1476,16 @@ mod tests {
         kernel::auth::AuthSession,
         kernel::auth::AuthSession,
     ) {
-        let root =
-            std::env::temp_dir().join(format!("konae-conversation-routes-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-conversation-routes-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(&root).await.unwrap();
         let state = AppState::for_test(&root);
         let konae = Konae::for_test(state.clone());
         let auth = super::super::owners::creator_store(&konae).unwrap();
-        let alice = auth
-            .signup("alice@example.test", "fixture-A-password-2026")
-            .unwrap();
-        let bob = auth
-            .signup("bob@example.test", "fixture-B-password-2026")
-            .unwrap();
+        let alice = auth.signup("alice@example.test", "fixture-A-password-2026").unwrap();
+        let bob = auth.signup("bob@example.test", "fixture-B-password-2026").unwrap();
         let db = crate::database::store(&konae).unwrap();
-        db.execute(
-            "INSERT INTO projects(id,owner,body) VALUES('project_alice',?1,'{}')",
-            [&alice.user.user_id],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO projects(id,owner,body) VALUES('project_bob',?1,'{}')",
-            [&bob.user.user_id],
-        )
-        .unwrap();
+        db.execute("INSERT INTO projects(id,owner,body) VALUES('project_alice',?1,'{}')", [&alice.user.user_id]).unwrap();
+        db.execute("INSERT INTO projects(id,owner,body) VALUES('project_bob',?1,'{}')", [&bob.user.user_id]).unwrap();
         (root, state, konae, alice, bob)
     }
 
@@ -1529,13 +1516,7 @@ mod tests {
             .header(header::CONTENT_TYPE, "application/json")
             .header(
                 header::COOKIE,
-                format!(
-                    "{}={}",
-                    super::super::mcp::owner_cookie_name(konae),
-                    session.token
-                ),
-            )
-            .header("x-konae-owner-id", owner);
+                format!("{}={}", super::super::mcp::owner_cookie_name(konae), session.token)).header("x-konae-owner-id", owner);
         if let Some((name, value)) = extra {
             builder = builder.header(name, value);
         }
@@ -1555,9 +1536,7 @@ mod tests {
         body: Option<Value>,
         extra: Option<(&str, &str)>,
     ) -> Response {
-        let body = body
-            .map(|value| Body::from(value.to_string()))
-            .unwrap_or_else(Body::empty);
+        let body = body.map(|value| Body::from(value.to_string())).unwrap_or_else(Body::empty);
         owner_request(state, konae, session, owner, method, path, body, extra).await
     }
 
@@ -1584,9 +1563,7 @@ mod tests {
     }
 
     async fn json(response: Response) -> Value {
-        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024).await.unwrap();
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     }
 
@@ -1610,33 +1587,9 @@ mod tests {
     async fn project_lease_fences_conversations_and_drains_ambiguous_writes_before_readback() {
         let (root, state, konae, alice, bob) = fixture().await;
         let alice_id = &alice.user.user_id;
-        make_conversation(
-            &state,
-            &konae,
-            &alice,
-            alice_id,
-            "project_alice",
-            "exec_one",
-        )
-        .await;
-        make_conversation(
-            &state,
-            &konae,
-            &alice,
-            alice_id,
-            "project_alice",
-            "exec_two",
-        )
-        .await;
-        make_conversation(
-            &state,
-            &konae,
-            &bob,
-            &bob.user.user_id,
-            "project_bob",
-            "exec_bob",
-        )
-        .await;
+        make_conversation(&state, &konae, &alice, alice_id, "project_alice", "exec_one").await;
+        make_conversation(&state, &konae, &alice, alice_id, "project_alice", "exec_two").await;
+        make_conversation(&state, &konae, &bob, &bob.user.user_id, "project_bob", "exec_bob").await;
         let one = "/_konae/projects/project_alice/conversations/exec_one";
         let two = "/_konae/projects/project_alice/conversations/exec_two";
         let bob_path = "/_konae/projects/project_bob/conversations/exec_bob";
@@ -1652,8 +1605,7 @@ mod tests {
             &format!("{two}/lease"),
             None,
             None,
-        )
-        .await;
+).await;
         assert_eq!(json(status).await["conversationId"], "exec_one");
         let stale_stop = call(
             &state,
@@ -1664,8 +1616,7 @@ mod tests {
             &format!("{one}/stop"),
             Some(json!({"requestId":"fixture-stale-stop","generation":generation-1})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(stale_stop.status(), StatusCode::CONFLICT);
         let stop = call(
             &state,
@@ -1676,8 +1627,7 @@ mod tests {
             &format!("{one}/stop"),
             Some(json!({"requestId":"fixture-stop-1","generation":generation})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(stop.status(), StatusCode::OK);
         let renewal = call(
             &state,
@@ -1688,8 +1638,7 @@ mod tests {
             &format!("{one}/renew"),
             Some(json!({"executorId":"fixture-device-a","generation":generation})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(json(renewal).await["stopRequested"], true);
         let same_project=call(&state,&konae,&alice,alice_id,"POST",&format!("{two}/claim"),Some(json!({"expectedGeneration":generation,"executorId":"fixture-device-b","continueExplicitly":true})),None).await;
         assert_eq!(same_project.status(), StatusCode::CONFLICT);
@@ -1706,8 +1655,7 @@ mod tests {
             "module_set",
             &json!({"projectId":"project_alice","module":"files","on":true}),
             None,
-        ).await
-        .unwrap();
+).await.unwrap();
         assert!(admitted.is_write());
         assert!(authorize_agent_mcp_call(
             &konae, alice_id, "project_alice", "exec_one", "fixture-device-a", generation,
@@ -1721,8 +1669,7 @@ mod tests {
         db.execute(
             "UPDATE conversation_execution_leases SET expires_at=?3 WHERE owner=?1 AND project=?2",
             params![alice_id, "project_alice", now_ms() - 1],
-        )
-        .unwrap();
+).unwrap();
         let stale_renew = call(
             &state,
             &konae,
@@ -1732,8 +1679,7 @@ mod tests {
             &format!("{one}/renew"),
             Some(json!({"executorId":"fixture-device-a","generation":generation})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(stale_renew.status(), StatusCode::CONFLICT);
         let premature_observation = authorize_agent_mcp_call(
             &konae,
@@ -1763,8 +1709,7 @@ mod tests {
             "modules_read",
             &json!({"projectId":"project_alice"}),
             Some("write-1"),
-        ).await
-        .unwrap();
+).await.unwrap();
         assert!(!late_read.is_write());
         late_read.finish(&konae, true, false).unwrap();
         let next=call(&state,&konae,&alice,alice_id,"POST",&format!("{two}/claim"),Some(json!({"expectedGeneration":generation,"executorId":"fixture-device-b","continueExplicitly":true})),None).await;
@@ -1773,15 +1718,13 @@ mod tests {
         assert_eq!(next_generation, generation + 1);
         let second_write = authorize_agent_mcp_call(
             &konae, alice_id, "project_alice", "exec_two", "fixture-device-b", next_generation,
-            "write-2", "module_set", &json!({"projectId":"project_alice","module":"files","on":false}), None
-        ).await.unwrap();
+            "write-2", "module_set", &json!({"projectId":"project_alice","module":"files","on":false}), None).await.unwrap();
         assert!(second_write.is_write());
         second_write.finish(&konae, true, false).unwrap();
         db.execute("UPDATE conversation_effects SET state='running' WHERE owner=?1 AND project=?2 AND call_id='write-2'",params![alice_id,"project_alice"]).unwrap();
         let live_process_lost_read = authorize_agent_mcp_call(
             &konae, alice_id, "project_alice", "exec_two", "fixture-device-b", next_generation,
-            "read-live-lost", "modules_read", &json!({"projectId":"project_alice"}), Some("write-2")
-        ).await.unwrap();
+            "read-live-lost", "modules_read", &json!({"projectId":"project_alice"}), Some("write-2")).await.unwrap();
         assert!(!live_process_lost_read.is_write(), "a persisted running receipt with no live registry entry can be observed even while its lease remains live");
         let drained: String = db.query_row("SELECT state FROM conversation_effects WHERE owner=?1 AND project=?2 AND call_id='write-2'",params![alice_id,"project_alice"],|r|r.get(0)).unwrap();
         assert_eq!(drained, "unknown", "the explicit linked observation drains the stale running row");
@@ -1796,16 +1739,13 @@ mod tests {
             "source-save-1",
             "project_sources_save",
             &json!({"projectId":"project_alice","revision":8}),
-            None
-        ).await
-        .unwrap();
+            None).await.unwrap();
         assert!(source_write.is_write());
         source_write.finish(&konae, true, false).unwrap();
         db.execute(
             "UPDATE conversation_execution_leases SET expires_at=?3 WHERE owner=?1 AND project=?2",
             params![alice_id, "project_alice", now_ms() - 1],
-        )
-        .unwrap();
+).unwrap();
         let source_readback = authorize_agent_mcp_call(
             &konae,
             alice_id,
@@ -1817,12 +1757,8 @@ mod tests {
             "project_sources_read",
             &json!({"projectId":"project_alice","requestId":"fixture-source-read"}),
             Some("source-save-1"),
-        ).await
-        .unwrap();
-        assert!(
-            !source_readback.is_write(),
-            "project_sources_read is a read, including after lease expiry"
-        );
+).await.unwrap();
+        assert!(!source_readback.is_write(), "project_sources_read is a read, including after lease expiry");
         source_readback.finish(&konae, true, false).unwrap();
         let source_state:String=db.query_row("SELECT state FROM conversation_effects WHERE owner=?1 AND project=?2 AND call_id='source-save-1'",params![alice_id,"project_alice"],|r|r.get(0)).unwrap();
         assert_eq!(source_state, "observed");
@@ -1874,8 +1810,7 @@ mod tests {
             .body(Body::from(json!({
                 "jsonrpc":"2.0", "id":1, "method":"tools/call",
                 "params":{"name":"project_create","arguments":{"projectId":project,"name":"Fixture"}}
-            }).to_string()))
-            .unwrap();
+            }).to_string())).unwrap();
         let client = tokio::spawn(crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(request));
         let db = crate::database::store(&konae).unwrap();
         let receipt_state = || db.query_row(
@@ -1937,11 +1872,7 @@ mod tests {
     async fn unsupported_conversation_versions_remain_readable_and_exportable_but_cannot_claim() {
         let (root, state, konae, alice, _) = fixture().await;
         let owner = alice.user.user_id.as_str();
-        let cases = [
-            ("future-format", 2, "1.5.2", "1"),
-            ("future-pi", 1, "9.0.0", "1"),
-            ("future-registry", 1, "1.5.2", "2"),
-        ];
+        let cases = [ ("future-format", 2, "1.5.2", "1"), ("future-pi", 1, "9.0.0", "1"), ("future-registry", 1, "1.5.2", "2"), ];
         for (id, format, pi, registry) in cases {
             let collection = "/_konae/projects/project_alice/conversations";
             let created = call(
@@ -1953,8 +1884,7 @@ mod tests {
                 collection,
                 Some(json!({"id":id,"formatVersion":format,"piVersion":pi,"registryVersion":registry,"title":"Future fixture"})),
                 None,
-            )
-            .await;
+).await;
             assert_eq!(created.status(), StatusCode::OK, "{id}");
 
             let detail = call(&state, &konae, &alice, owner, "GET", &format!("{collection}/{id}"), None, None).await;
@@ -1980,8 +1910,7 @@ mod tests {
                 &format!("{collection}/{id}/claim"),
                 Some(json!({"expectedGeneration":0,"executorId":"future-version-probe","continueExplicitly":true})),
                 None,
-            )
-            .await;
+).await;
             assert_eq!(claim.status(), StatusCode::CONFLICT, "claim {id}");
             let refusal = json(claim).await;
             assert!(refusal["error"].as_str().unwrap_or_default().contains("readable but cannot be resumed"), "{id}: {refusal}");
@@ -1994,23 +1923,10 @@ mod tests {
         let (root, state, konae, alice, bob) = fixture().await;
         let alice_id = &alice.user.user_id;
         let bob_id = &bob.user.user_id;
-        make_conversation(
-            &state,
-            &konae,
-            &alice,
-            alice_id,
-            "project_alice",
-            "conversation_a",
-        )
-        .await;
+        make_conversation(&state, &konae, &alice, alice_id, "project_alice", "conversation_a").await;
         let db = crate::database::store(&konae).unwrap();
         let envelope_bytes: i64 = db
-            .query_row(
-                "SELECT byte_size FROM conversations WHERE id='conversation_a'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+.query_row("SELECT byte_size FROM conversations WHERE id='conversation_a'", [], |r| r.get(0)).unwrap();
         db.execute(
             "INSERT INTO conversation_records(conversation,seq,ordinal,record_type,format_version,payload,byte_size) VALUES('conversation_a',1,0,'fixture',1,'null',?1)",
             [OWNER_METADATA_LIMIT - envelope_bytes - 1],
@@ -2018,14 +1934,7 @@ mod tests {
         let over_quota = call(&state,&konae,&alice,alice_id,"POST","/_konae/projects/project_alice/conversations",Some(json!({"id":"empty-over-quota","formatVersion":1,"piVersion":"1.5.2","registryVersion":"1"})),None).await;
         assert_eq!(over_quota.status(), StatusCode::INSUFFICIENT_STORAGE);
         assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM conversations WHERE id='empty-over-quota'",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            0
-        );
+            db.query_row("SELECT COUNT(*) FROM conversations WHERE id='empty-over-quota'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         let guessed = "conversation_a";
         let paths = [
             format!("/_konae/projects/project_bob/conversations/{guessed}"),
@@ -2036,10 +1945,7 @@ mod tests {
             format!("/_konae/projects/project_bob/conversations/{guessed}/checkpoints"),
             format!(
                 "/_konae/projects/project_bob/conversations/{guessed}/blobs/{}",
-                "a".repeat(64)
-            ),
-            format!("/_konae/projects/project_bob/conversations/{guessed}/download"),
-        ];
+                "a".repeat(64)), format!("/_konae/projects/project_bob/conversations/{guessed}/download"), ];
         for path in paths {
             let response = call(&state, &konae, &bob, bob_id, "GET", &path, None, None).await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
@@ -2053,8 +1959,7 @@ mod tests {
             "/_konae/projects/project_bob/conversations",
             None,
             None,
-        )
-        .await;
+).await;
         assert_eq!(listed.status(), StatusCode::OK);
         assert!(json(listed).await["items"].as_array().unwrap().is_empty());
         let cross = call(
@@ -2066,8 +1971,7 @@ mod tests {
             "/_konae/projects/project_alice/conversations/conversation_a/download",
             None,
             None,
-        )
-        .await;
+).await;
         assert_eq!(cross.status(), StatusCode::NOT_FOUND);
         let delegated = call(
             &state,
@@ -2078,21 +1982,15 @@ mod tests {
             "/_konae/projects/project_alice/conversations",
             None,
             Some((header::AUTHORIZATION.as_str(), "Bearer delegated-read")),
-        )
-        .await;
+).await;
         assert_eq!(delegated.status(), StatusCode::FORBIDDEN);
         let app_only = Request::builder()
             .method("GET")
             .uri("/_konae/projects/project_alice/conversations")
             .header(header::HOST, "localhost")
             .header(header::ORIGIN, "http://localhost")
-            .header(header::COOKIE, "konae_app_session=app-account-token")
-            .body(Body::empty())
-            .unwrap();
-        let response = crate::stack(state.clone(), crate::owner_routes(konae.clone()))
-            .oneshot(app_only)
-            .await
-            .unwrap();
+.header(header::COOKIE, "konae_app_session=app-account-token").body(Body::empty()).unwrap();
+        let response = crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(app_only).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let forged = Request::builder()
             .method("GET")
@@ -2102,14 +2000,8 @@ mod tests {
             .header(
                 header::COOKIE,
                 format!("konae_owner_session={}", alice.token),
-            )
-            .header("x-konae-owner-id", alice_id)
-            .body(Body::empty())
-            .unwrap();
-        let response = crate::stack(state.clone(), crate::owner_routes(konae.clone()))
-            .oneshot(forged)
-            .await
-            .unwrap();
+).header("x-konae-owner-id", alice_id).body(Body::empty()).unwrap();
+        let response = crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(forged).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -2119,24 +2011,8 @@ mod tests {
         let (root, state, konae, alice, bob) = fixture().await;
         let alice_id = &alice.user.user_id;
         let bob_id = &bob.user.user_id;
-        make_conversation(
-            &state,
-            &konae,
-            &alice,
-            alice_id,
-            "project_alice",
-            "native_conversation",
-        )
-        .await;
-        make_conversation(
-            &state,
-            &konae,
-            &bob,
-            bob_id,
-            "project_bob",
-            "bob_conversation",
-        )
-        .await;
+        make_conversation(&state, &konae, &alice, alice_id, "project_alice", "native_conversation").await;
+        make_conversation(&state, &konae, &bob, bob_id, "project_bob", "bob_conversation").await;
         let base = "/_konae/projects/project_alice/conversations/native_conversation";
         let claim = call(
             &state,
@@ -2147,8 +2023,7 @@ mod tests {
             &format!("{base}/claim"),
             Some(json!({"expectedGeneration":0,"executorId":"fixture-executor-1","continueExplicitly":true})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(claim.status(), StatusCode::OK);
         let generation = json(claim).await["generation"].as_i64().unwrap();
         let payload = b"immutable scratch fixture";
@@ -2162,14 +2037,8 @@ mod tests {
             .header(
                 header::COOKIE,
                 format!("konae_owner_session={}", alice.token),
-            )
-            .header("x-konae-owner-id", alice_id)
-            .body(Body::from(payload.as_slice()))
-            .unwrap();
-        let response = crate::stack(state.clone(), crate::owner_routes(konae.clone()))
-            .oneshot(upload)
-            .await
-            .unwrap();
+).header("x-konae-owner-id", alice_id).body(Body::from(payload.as_slice())).unwrap();
+        let response = crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(upload).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let batch = json!([
           {"type":"conversation","value":{"id":1}},
@@ -2189,8 +2058,7 @@ mod tests {
             &format!("{base}/commit"),
             Some(commit.clone()),
             None,
-        )
-        .await;
+).await;
         assert_eq!(response.status(), StatusCode::OK);
         let receipt = json(response).await;
         assert_eq!(receipt["stored"], 1);
@@ -2218,8 +2086,7 @@ mod tests {
             &format!("{base}/commit"),
             Some(commit.clone()),
             None,
-        )
-        .await;
+).await;
         assert_eq!(duplicate.status(), StatusCode::OK);
         assert_eq!(json(duplicate).await, receipt);
         let changed = json!({"requestId":"stable-write-1","expectedSeq":1,"generation":generation,"writes":[[{"type":"entry","value":{"id":8,"kind":"pi.user"}}]]});
@@ -2232,11 +2099,9 @@ mod tests {
             &format!("{base}/commit"),
             Some(changed),
             None,
-        )
-        .await;
+).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        let bob_checkpoint =
-            json!({"checkpointId":"forged","sequence":0,"payload":{"blobs":[digest]}});
+        let bob_checkpoint = json!({"checkpointId":"forged","sequence":0,"payload":{"blobs":[digest]}});
         let response = call(
             &state,
             &konae,
@@ -2246,8 +2111,7 @@ mod tests {
             "/_konae/projects/project_bob/conversations/bob_conversation/checkpoints",
             Some(bob_checkpoint),
             None,
-        )
-        .await;
+).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let response = call(
             &state,
@@ -2258,8 +2122,7 @@ mod tests {
             &format!("/_konae/projects/project_bob/conversations/bob_conversation/blobs/{digest}"),
             None,
             None,
-        )
-        .await;
+).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let replay = call(
             &state,
@@ -2270,8 +2133,7 @@ mod tests {
             &format!("{base}/batches?limit=1"),
             None,
             None,
-        )
-        .await;
+).await;
         assert_eq!(replay.status(), StatusCode::OK);
         let replay = json(replay).await;
         assert_eq!(replay["batches"][0]["sequence"], 1);
@@ -2285,23 +2147,10 @@ mod tests {
             &format!("{base}/records/7/details"),
             None,
             None,
-        )
-        .await;
-        assert_eq!(
-            json(detail).await["value"]["model"][0]["content"],
-            "fixture"
-        );
+).await;
+        assert_eq!(json(detail).await["value"]["model"][0]["content"], "fixture");
         let surrogate_commit = r#"{"requestId":"utf16-wire-identities","expectedSeq":2,"generation":1,"writes":[[{"type":"entry","value":{"id":11,"kind":"pi.user","identity":"\ud800"}},{"type":"entry","value":{"id":12,"kind":"pi.user","identity":"\ud801"}}]]}"#;
-        let accepted = call_raw(
-            &state,
-            &konae,
-            &alice,
-            alice_id,
-            "POST",
-            &format!("{base}/commit"),
-            surrogate_commit,
-        )
-        .await;
+        let accepted = call_raw(&state, &konae, &alice, alice_id, "POST", &format!("{base}/commit"), surrogate_commit).await;
         assert_eq!(accepted.status(), StatusCode::OK);
         let replay = call(
             &state,
@@ -2312,11 +2161,8 @@ mod tests {
             &format!("{base}/batches?after=1&limit=50"),
             None,
             None,
-        )
-        .await;
-        let replay = axum::body::to_bytes(replay.into_body(), 16 * 1024 * 1024)
-            .await
-            .unwrap();
+).await;
+        let replay = axum::body::to_bytes(replay.into_body(), 16 * 1024 * 1024).await.unwrap();
         let replay_text = std::str::from_utf8(&replay).unwrap();
         assert!(replay_text.contains(r#"\ud800"#));
         assert!(replay_text.contains(r#"\ud801"#));
@@ -2330,8 +2176,7 @@ mod tests {
             &format!("{base}/release"),
             Some(json!({"executorId":"fixture-executor-1","generation":generation})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(released.status(), StatusCode::OK);
         let next = call(
             &state,
@@ -2342,8 +2187,7 @@ mod tests {
             &format!("{base}/claim"),
             Some(json!({"expectedGeneration":generation,"executorId":"fixture-executor-2","continueExplicitly":true})),
             None,
-        )
-        .await;
+).await;
         let next_generation = json(next).await["generation"].as_i64().unwrap();
         let stale=call(&state,&konae,&alice,alice_id,"POST",&format!("{base}/commit"),Some(json!({"requestId":"stale","expectedSeq":2,"generation":generation,"writes":[[{"type":"entry","value":{"id":10,"kind":"pi.user"}}]]})),None).await;
         assert_eq!(stale.status(), StatusCode::CONFLICT);
@@ -2356,21 +2200,15 @@ mod tests {
             &format!("{base}/release"),
             Some(json!({"executorId":"fixture-executor-2","generation":next_generation})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(released.status(), StatusCode::OK);
         let db = crate::database::store(&konae).unwrap();
         let copy = root.join("mcp-copy.sqlite");
-        db.execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])
-            .unwrap();
+        db.execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()]).unwrap();
         let restored = Connection::open(&copy).unwrap();
         assert_eq!(restored.query_row("SELECT COUNT(*) FROM conversation_execution_leases WHERE owner=?1 AND project='project_alice'", [alice_id], |r| r.get::<_, i64>(0)).unwrap(), 1);
-        restored
-            .execute("DELETE FROM conversation_live_authority", [])
-            .unwrap();
-        restored
-            .execute("DELETE FROM conversation_execution_leases", [])
-            .unwrap();
+        restored.execute("DELETE FROM conversation_live_authority", []).unwrap();
+        restored.execute("DELETE FROM conversation_execution_leases", []).unwrap();
         assert_eq!(restored.query_row("SELECT generation FROM conversation_project_generations WHERE owner=?1 AND project='project_alice'", [alice_id], |r| r.get::<_, i64>(0)).unwrap(), 2);
         assert_eq!(restored.query_row("SELECT COUNT(*) FROM conversation_records WHERE conversation='native_conversation'",[],|r|r.get::<_,i64>(0)).unwrap(),8);
         assert_eq!(restored.query_row("SELECT COUNT(*) FROM conversation_checkpoints WHERE conversation='native_conversation'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
@@ -2386,8 +2224,7 @@ mod tests {
             &format!("{base}"),
             None,
             None,
-        )
-        .await;
+).await;
         assert_eq!(delete.status(), StatusCode::OK);
         let recreated=call(&state,&konae,&alice,alice_id,"POST","/_konae/projects/project_alice/conversations",Some(json!({"id":"native_conversation","formatVersion":1,"piVersion":"1.5.2","registryVersion":"1"})),None).await;
         assert_eq!(recreated.status(), StatusCode::CONFLICT);
@@ -2400,20 +2237,10 @@ mod tests {
             &format!("{base}/download"),
             None,
             None,
-        )
-        .await;
+).await;
         assert_eq!(download.status(), StatusCode::NOT_FOUND);
-        make_conversation(
-            &state,
-            &konae,
-            &alice,
-            alice_id,
-            "project_alice",
-            "project_delete_conversation",
-        )
-        .await;
-        let deleted_project_conversation =
-            "/_konae/projects/project_alice/conversations/project_delete_conversation";
+        make_conversation(&state, &konae, &alice, alice_id, "project_alice", "project_delete_conversation").await;
+        let deleted_project_conversation = "/_konae/projects/project_alice/conversations/project_delete_conversation";
         let claim = call(
             &state,
             &konae,
@@ -2423,37 +2250,20 @@ mod tests {
             &format!("{deleted_project_conversation}/claim"),
             Some(json!({"expectedGeneration":2,"executorId":"fixture-executor-1","continueExplicitly":true})),
             None,
-        )
-        .await;
+).await;
         assert_eq!(claim.status(), StatusCode::OK);
         let old_generation = json(claim).await["generation"].as_i64().unwrap();
         let mut project_db = crate::database::store(&konae).unwrap();
-        let tx = project_db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
+        let tx = project_db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
         super::delete_project_tx(&tx, alice_id, "project_alice", now_ms()).unwrap();
-        tx.execute("DELETE FROM projects WHERE id='project_alice'", [])
-            .unwrap();
+        tx.execute("DELETE FROM projects WHERE id='project_alice'", []).unwrap();
         tx.commit().unwrap();
         let stale = call(&state, &konae, &alice, alice_id, "POST", &format!("{deleted_project_conversation}/commit"), Some(json!({"requestId":"stale-after-project-delete","expectedSeq":1,"generation":old_generation,"writes":[[{"type":"entry","value":{"id":11,"kind":"pi.user"}}]]})), None).await;
         assert_eq!(stale.status(), StatusCode::NOT_FOUND);
-        project_db
-            .execute(
-                "INSERT INTO projects(id,owner,body) VALUES('project_alice',?1,'{}')",
-                [alice_id],
-            )
-            .unwrap();
+        project_db.execute("INSERT INTO projects(id,owner,body) VALUES('project_alice',?1,'{}')", [alice_id]).unwrap();
         let old_id = call(&state, &konae, &alice, alice_id, "POST", "/_konae/projects/project_alice/conversations", Some(json!({"id":"project_delete_conversation","formatVersion":1,"piVersion":"1.5.2","registryVersion":"1"})), None).await;
         assert_eq!(old_id.status(), StatusCode::CONFLICT);
-        make_conversation(
-            &state,
-            &konae,
-            &alice,
-            alice_id,
-            "project_alice",
-            "fresh_project_conversation",
-        )
-        .await;
+        make_conversation(&state, &konae, &alice, alice_id, "project_alice", "fresh_project_conversation").await;
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

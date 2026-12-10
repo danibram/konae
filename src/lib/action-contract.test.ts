@@ -7,12 +7,7 @@ import {
   checkActionContract,
   deriveOutputColumns,
   generateActionContract,
-  parseSchemaTables,
-  programFromContract,
-  renderActionContractMarkdown,
-  serializeActionContract,
-  type ActionContract,
-} from "./action-contract";
+  parseSchemaTables, programFromContract, renderActionContractMarkdown, serializeActionContract, type ActionContract } from "./action-contract";
 
 const repo = path.resolve(import.meta.dir, "../..");
 const examplesRoot = path.join(repo, "examples/product-fit");
@@ -21,8 +16,7 @@ const examples = readdirSync(examplesRoot, { withFileTypes: true })
   .map((entry) => ({
     name: entry.name,
     actions: readFileSync(path.join(examplesRoot, entry.name, "actions.json"), "utf8"),
-    schema: readFileSync(path.join(examplesRoot, entry.name, "schema.sql"), "utf8"),
-  }));
+    schema: readFileSync(path.join(examplesRoot, entry.name, "schema.sql"), "utf8") }));
 
 function withoutFalseNullable(program: ReturnType<typeof parseServerActionSource>) {
   return JSON.parse(JSON.stringify(program, (key, value) => key === "nullable" && value === false ? undefined : value));
@@ -33,11 +27,7 @@ test("the exported call contract keeps the bearer secret under auth.key", () => 
     actionsSource: JSON.stringify({ version: 1, actions: {
       "inbox.tell": {
         kind: "call", access: "authenticated", method: "POST", url: "https://inbox.example.org/hooks/events",
-        bindings: [], auth: { key: "inbox_key" },
-      },
-    } }),
-    schemaSource: "",
-  });
+        bindings: [], auth: { key: "inbox_key" } } } }), schemaSource: "" });
   const exported = JSON.parse(serializeActionContract(contract));
   expect(exported.actions[0].call.auth).toEqual({ key: "inbox_key" });
   expect(renderActionContractMarkdown(contract)).toContain("Sends the API key the secret `inbox_key` holds as Authorization: Bearer.");
@@ -90,9 +80,7 @@ describe("action contract for the product-fit examples", () => {
     const pings = contract.actions.find((action) => action.name === "pings.receive")!;
     expect(pings.http).toMatchObject({
       method: "POST",
-      path: "/hooks/pings",
-      signature: { header: "X-Signature", secret: "pings_webhook", windowSeconds: 300, acceptedOnce: true },
-    });
+      path: "/hooks/pings", signature: { header: "X-Signature", secret: "pings_webhook", windowSeconds: 300, acceptedOnce: true } });
     expect(pings.http!.callers.map((caller) => caller.kind)).toEqual(["visitor", "service"]);
     expect(pings.http!.onlyDoor).toBe("always");
     expect(pings.runtime.callers).toEqual([]);
@@ -131,11 +119,7 @@ describe("action contract for the product-fit examples", () => {
         },
         "photos.feed": {
           kind: "query", access: "anonymous", http: { method: "GET", path: "/feed.json" },
-          statement: "SELECT id, title FROM photos ORDER BY id DESC LIMIT 20",
-          bindings: [],
-        },
-      } }),
-    });
+          statement: "SELECT id, title FROM photos ORDER BY id DESC LIMIT 20", bindings: [] } } }) });
     const markdown = renderActionContractMarkdown(contract);
     const section = (name: string) => markdown.slice(markdown.indexOf(`## ${name}\n`), markdown.indexOf("### Callers", markdown.indexOf(`## ${name}\n`)));
     expect(section("photos.add")).toContain("### Signal\n\nRecords `photo.added` with `title`, `actor` (the app user's ID, the API key's ID, or null for a visitor or a signed request) after the statement changes a row. A refused call records none.");
@@ -160,11 +144,7 @@ describe("action contract for the product-fit examples", () => {
     expect(add.errors.map((error) => error.message)).toEqual([
       "Sign in to use Konae MCP.",
       "Unexpected action input: <key>",
-      "Missing action input: title",
-      "title must be a non-empty string.",
-      "title is too long.",
-      "rate-limited",
-    ]);
+      "Missing action input: title", "title must be a non-empty string.", "title is too long.", "rate-limited"]);
   });
 });
 
@@ -182,13 +162,8 @@ describe("output column derivation", () => {
       { name: "done", type: "integer", nullable: false },
       { name: "note", type: "text", nullable: true },
       { name: "owner_id", type: "text", nullable: false },
-      { name: "score", type: "real", nullable: true },
-      { name: "raw", type: "any", nullable: true },
-    ]);
-    expect(tables.get("people")).toEqual([
-      { name: "user_id", type: "text", nullable: false },
-      { name: "name", type: "text", nullable: false },
-    ]);
+      { name: "score", type: "real", nullable: true }, { name: "raw", type: "any", nullable: true }]);
+    expect(tables.get("people")).toEqual([ { name: "user_id", type: "text", nullable: false }, { name: "name", type: "text", nullable: false }]);
   });
 
   const cases: [string, string[], { expression: string }[]][] = [
@@ -201,8 +176,7 @@ describe("output column derivation", () => {
     ["SELECT id FROM tasks WHERE id IN (SELECT id FROM tasks LIMIT 1) UNION SELECT 1 LIMIT 5", ["id"], []],
     ["SELECT DISTINCT owner_id FROM tasks ORDER BY owner_id LIMIT 5", ["owner_id"], []],
     ["SELECT x.n FROM (SELECT count(*) AS n FROM tasks) x", ["n"], []],
-    ["SELECT CASE WHEN done THEN 'yes' ELSE 'no' END AS state FROM tasks LIMIT 5", ["state"], []],
-  ];
+    ["SELECT CASE WHEN done THEN 'yes' ELSE 'no' END AS state FROM tasks LIMIT 5", ["state"], []]];
 
   for (const [sql, names, unnamed] of cases) {
     test(sql, async () => {
@@ -225,15 +199,12 @@ describe("output column derivation", () => {
   test("types columns it reads and aliased totals; a LEFT JOIN makes the right side nullable", () => {
     const derived = deriveOutputColumns(
       "SELECT t.id, p.name AS owner, count(*) AS n, avg(t.score) AS mean, t.note FROM tasks t LEFT JOIN people p ON p.user_id = t.owner_id GROUP BY t.id LIMIT 5",
-      tables,
-    );
+      tables);
     expect(derived.columns).toEqual([
       { name: "id", type: "integer", nullable: false, from: { table: "tasks", column: "id" } },
       { name: "owner", type: "text", nullable: true, from: { table: "people", column: "name" } },
       { name: "n", type: "integer", nullable: false },
-      { name: "mean", type: "real", nullable: true },
-      { name: "note", type: "text", nullable: true, from: { table: "tasks", column: "note" } },
-    ]);
+      { name: "mean", type: "real", nullable: true }, { name: "note", type: "text", nullable: true, from: { table: "tasks", column: "note" } }]);
   });
 
   test("a column of an unknown table keeps its name and an unknown type", () => {
@@ -244,8 +215,7 @@ describe("output column derivation", () => {
   test("an unnamed column becomes a warning and stays in the contract", () => {
     const { contract, warnings } = generateActionContract({
       actionsSource: JSON.stringify({ version: 1, actions: { "tasks.count": { kind: "query", access: "anonymous", statement: "SELECT count(*) FROM tasks", bindings: [] } } }),
-      schemaSource: "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);",
-    });
+      schemaSource: "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);" });
     expect(warnings).toEqual([{ action: "tasks.count", message: "Server action tasks.count returns count(*) without a name. Add AS <name> so every backend returns the same key." }]);
     expect(contract.actions[0].output).toEqual({ kind: "rows", columns: [], unnamed: [{ expression: "count(*)" }] });
     expect(checkActionContract(JSON.parse(serializeActionContract(contract)))).toEqual([]);
@@ -278,9 +248,7 @@ describe("schema check", () => {
         kind: "signal",
         access: "anonymous",
         bindings: [{ source: "input", key: "source", type: "string", maxLength: 40 }],
-        signal: { name: "newsletter.joined", properties: ["source"] },
-      },
-    } });
+        signal: { name: "newsletter.joined", properties: ["source"] } } } });
     const { contract, warnings } = generateActionContract({ actionsSource, schemaSource: "" });
     expect(warnings).toEqual([]);
     expect(contract.actions[0].kind).toBe("signal");
@@ -302,12 +270,7 @@ describe("schema check", () => {
       },
       "days.close": {
         kind: "mutation",
-        access: "authenticated",
-        schedule: { daily: "00:05" },
-        statement: "DELETE FROM holds WHERE released_at IS NOT NULL",
-        bindings: [],
-      },
-    } });
+        access: "authenticated", schedule: { daily: "00:05" }, statement: "DELETE FROM holds WHERE released_at IS NOT NULL", bindings: [] } } });
     const schemaSource = "CREATE TABLE IF NOT EXISTS holds (id INTEGER PRIMARY KEY, until INTEGER, released_at INTEGER);";
     const { contract } = generateActionContract({ actionsSource, schemaSource });
     expect(contract.actions.map((action) => [action.name, action.schedule])).toEqual([["days.close", { daily: "00:05" }], ["holds.release", { every: "15m" }]]);
@@ -317,9 +280,7 @@ describe("schema check", () => {
     expect(markdown).toContain("Only the timer runs it.");
     expect(markdown).toContain("Runtime endpoint: none; only the Kernel's timer runs it.");
     expect(contract.actions.map((action) => [action.runtime.callers, action.errors.map((error) => error.message)])).toEqual([
-      [[], ["Action days.close runs only on its schedule."]],
-      [[], ["Action holds.release runs only on its schedule."]],
-    ]);
+      [[], ["Action days.close runs only on its schedule."]], [[], ["Action holds.release runs only on its schedule."]]]);
     const read = JSON.parse(serializeActionContract(contract));
     expect(checkActionContract(read)).toEqual([]);
     const { $schema, ...body } = read;
@@ -352,8 +313,7 @@ describe("schema check", () => {
     expect(action.limits).toMatchObject({ maxRows: 1000, maxResultBytes: 2 * 1024 * 1024, statementSeconds: 2 });
     expect(action.limits.rate).toEqual([
       { caller: "visitor, per client address and Deployment", calls: 30, seconds: 10 },
-      { caller: "signed-in person or API key, each", calls: 120, seconds: 10 },
-    ]);
+      { caller: "signed-in person or API key, each", calls: 120, seconds: 10 }]);
   });
 });
 
@@ -363,8 +323,7 @@ describe("notify", () => {
     const actionsSource = JSON.stringify({ version: 1, actions: {
       "bookings.create": { kind: "mutation", access: "authenticated", notify,
         statement: "INSERT INTO bookings (user_id, room) VALUES (?1, ?2)",
-        bindings: [{ source: "actor", field: "id" }, { source: "input", key: "room", type: "string", maxLength: 40 }] },
-    } });
+        bindings: [{ source: "actor", field: "id" }, { source: "input", key: "room", type: "string", maxLength: 40 }] } } });
     const schemaSource = "CREATE TABLE IF NOT EXISTS bookings (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, room TEXT NOT NULL);";
     const { contract } = generateActionContract({ actionsSource, schemaSource });
     const [action] = contract.actions;

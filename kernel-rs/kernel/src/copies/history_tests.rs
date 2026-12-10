@@ -18,8 +18,7 @@ impl Drop for Scratch {
 fn record(dir: &Path, id: &str, holds: &[&str], key: &str, size: u64) {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join(format!("{id}.json")), json!({
-        "id":id, "key":key, "holds":holds, "sizeBytes":size, "createdAt":1, "label":"Private owner label"
-    }).to_string()).unwrap();
+        "id":id, "key":key, "holds":holds, "sizeBytes":size, "createdAt":1, "label":"Private owner label" }).to_string()).unwrap();
 }
 
 #[test]

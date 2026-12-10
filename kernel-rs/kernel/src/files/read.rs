@@ -403,10 +403,7 @@ mod tests {
             content_type: "text/plain".into(),
             folder: None,
             size,
-            blob: Blob {
-                length: size,
-                reader: Box::pin(Cursor::new(bytes)),
-            },
+            blob: Blob { length: size, reader: Box::pin(Cursor::new(bytes)), },
             remaining: size,
         }
     }

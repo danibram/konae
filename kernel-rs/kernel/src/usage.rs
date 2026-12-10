@@ -557,8 +557,7 @@ mod tests {
             signals: vec![(now, "orders.placed".into(), "{}".into())],
             commits: vec![receipt],
             function_traces: vec![(now, json!({"at":now}))],
-            ..Batch::default()
-        }, now);
+..Batch::default() }, now);
         assert!(confirmation.try_recv()?);
         assert_eq!(signal_count(&folder.join(USAGE_DATABASE)), 1);
 
@@ -567,8 +566,7 @@ mod tests {
         write_batch(&folder, Batch {
             signals: vec![(now, "orders.placed".into(), "{}".into())],
             commits: vec![receipt],
-            ..Batch::default()
-        }, now);
+..Batch::default() }, now);
         assert!(!confirmation.try_recv()?);
         assert!(!folder.exists());
         Ok(())
@@ -588,8 +586,7 @@ mod tests {
             assert_eq!(count()?, 1);
             Connection::open(&path)?.execute("UPDATE usage_daily SET count=2", [])?;
             assert_eq!(count()?, 1);
-            Ok(())
-        })?;
+            Ok(()) })?;
         assert_eq!(read_usage(&path, &day(now), &day(now))?["totals"][0]["count"], 2);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -619,10 +616,7 @@ mod tests {
 
     #[test]
     fn local_function_trace_ring_keeps_only_100_recent_records() {
-        let root = std::env::temp_dir().join(format!(
-            "konae-function-trace-ring-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("konae-function-trace-ring-{}", uuid::Uuid::new_v4()));
         let data = root.join("app/data");
         std::fs::create_dir_all(&data).unwrap();
         let now = 1_800_000_000_000u64;
@@ -631,33 +625,21 @@ mod tests {
                 (
                     now + index,
                     json!({"at": now + index, "traceId": format!("{index:032x}"), "padding": "x".repeat(21_000)}),
-                )
-            })
-            .collect::<Vec<_>>();
+) }).collect::<Vec<_>>();
         write_function_traces(&data, &traces, now + 204).unwrap();
         let text = std::fs::read_to_string(root.join("app/.konae/function-traces.jsonl")).unwrap();
-        let records = text
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>();
+        let records = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
         assert_eq!(records.len(), 100);
         assert_eq!(records[0]["at"], now + 105);
         assert_eq!(records[99]["at"], now + 204);
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc::sync_channel,
-    };
+    use std::sync::{ Arc, atomic::{AtomicU64, Ordering}, mpsc::sync_channel, };
 
     fn private_writer() -> SyncSender<Message> {
         let (sender, receiver) = sync_channel(64);
-        std::thread::Builder::new()
-            .name("konae-usage-test".into())
-            .spawn(move || writer(receiver))
-            .unwrap();
+        std::thread::Builder::new().name("konae-usage-test".into()).spawn(move || writer(receiver)).unwrap();
         sender
     }
 
@@ -691,10 +673,7 @@ mod tests {
     fn a_batch_waits_for_quiet_and_never_past_its_limit() {
         let opened = Instant::now();
         assert_eq!(next_wait(opened, opened), Some(QUIET));
-        assert_eq!(
-            next_wait(opened + Duration::from_millis(240), opened),
-            Some(Duration::from_millis(10))
-        );
+        assert_eq!(next_wait(opened + Duration::from_millis(240), opened), Some(Duration::from_millis(10)));
         assert_eq!(next_wait(opened + MAX_DELAY, opened), None);
         assert_eq!(next_wait(opened + MAX_DELAY + Duration::from_millis(1), opened), None);
     }
@@ -710,8 +689,7 @@ mod tests {
                 folder: root.clone(),
                 at,
                 event: Event::Count { kind: "action", name: "orders.place".into() },
-            })
-            .unwrap();
+            }).unwrap();
         let started = Instant::now();
         while recorded_count(&path, at) < 1 && started.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(5));
@@ -739,8 +717,7 @@ mod tests {
                         folder: folder.clone(),
                         at,
                         event: Event::Count { kind: "action", name: "orders.place".into() },
-                    })
-                    .unwrap();
+                    }).unwrap();
                 sent_by_producer.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -779,13 +756,9 @@ mod tests {
         let sampler = std::thread::spawn(move || {
             let watch = Connection::open(&watched).unwrap();
             ready_flag.store(1, Ordering::SeqCst);
-            let mut last: i64 = watch
-                .query_row("PRAGMA data_version", [], |row| row.get(0))
-                .unwrap();
+            let mut last: i64 = watch.query_row("PRAGMA data_version", [], |row| row.get(0)).unwrap();
             while sampling_flag.load(Ordering::SeqCst) == 1 {
-                let current: i64 = watch
-                    .query_row("PRAGMA data_version", [], |row| row.get(0))
-                    .unwrap();
+                let current: i64 = watch.query_row("PRAGMA data_version", [], |row| row.get(0)).unwrap();
                 if current != last {
                     changes_seen.fetch_add(1, Ordering::SeqCst);
                     last = current;
@@ -799,13 +772,7 @@ mod tests {
         let sender = private_writer();
         let at = crate::now_ms();
         for _ in 0..100 {
-            sender
-                .send(Message::Record {
-                    folder: root.clone(),
-                    at,
-                    event: Event::FunctionLatency(sample_timing()),
-                })
-                .unwrap();
+            sender.send(Message::Record { folder: root.clone(), at, event: Event::FunctionLatency(sample_timing()), }).unwrap();
             std::thread::sleep(Duration::from_millis(2));
         }
         let (done, wait) = sync_channel(1);
@@ -814,12 +781,8 @@ mod tests {
         sampling.store(0, Ordering::SeqCst);
         sampler.join().unwrap();
         let db = Connection::open(&path).unwrap();
-        let rows: i64 = db
-            .query_row("SELECT COUNT(*) FROM function_latency", [], |row| row.get(0))
-            .unwrap();
-        let max_id: i64 = db
-            .query_row("SELECT MAX(id) FROM function_latency", [], |row| row.get(0))
-            .unwrap();
+        let rows: i64 = db.query_row("SELECT COUNT(*) FROM function_latency", [], |row| row.get(0)).unwrap();
+        let max_id: i64 = db.query_row("SELECT MAX(id) FROM function_latency", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 100);
         assert_eq!(max_id, 100);
         let commits = changes.load(Ordering::SeqCst);
@@ -837,10 +800,7 @@ mod tests {
         count(&root, id, Operation::Action("orders.place".into()));
         crate::AppState::for_test(&root).shutdown_exporters().await;
         let path = crate::layout::usage(&root, id);
-        let rows: i64 = Connection::open(&path)
-            .unwrap()
-            .query_row("SELECT count FROM usage_daily", [], |row| row.get(0))
-            .unwrap();
+        let rows: i64 = Connection::open(&path).unwrap().query_row("SELECT count FROM usage_daily", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -850,8 +810,7 @@ mod tests {
     }
 
     fn scratch(label: &str) -> PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("konae-usage-{label}-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("konae-usage-{label}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         path
     }
@@ -870,8 +829,7 @@ mod tests {
                 {"kind": "action", "name": "", "count": 3},
                 {"kind": "notify", "name": "*: no-transport", "count": 3},
                 {"kind": "notify", "name": "*: queued", "count": 4},
-            ])
-        );
+            ]));
     }
 
     #[test]
@@ -882,9 +840,7 @@ mod tests {
             let program = program(&case["actions"]);
             let mut names = program.actions.keys().collect::<Vec<_>>();
             names.sort();
-            let outcome = names
-                .into_iter()
-                .try_for_each(|name| crate::validate_action(name, &program.actions[name]));
+            let outcome = names.into_iter().try_for_each(|name| crate::validate_action(name, &program.actions[name]));
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -898,14 +854,9 @@ mod tests {
         std::fs::write(
             data.join("files/index.json"),
             r#"[{"id":"a","size":1000},{"id":"b","size":24}]"#,
-        )
-        .unwrap();
+).unwrap();
         std::fs::create_dir_all(crate::layout::dist(&root, id)).unwrap();
-        std::fs::write(
-            crate::layout::dist(&root, id).join("index.html"),
-            "<p>hi</p>",
-        )
-        .unwrap();
+        std::fs::write(crate::layout::dist(&root, id).join("index.html"), "<p>hi</p>").unwrap();
         let identity = Connection::open(crate::layout::identity(&root, id)).unwrap();
         identity.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT); INSERT INTO app_users VALUES('u-ana', 'ana@example.com');").unwrap();
         drop(identity);
@@ -918,21 +869,9 @@ mod tests {
         count_account(&root, id, "", AccountKind::Action);
         assert!(flush_status());
         let today = day(super::super::now_ms());
-        let accounts = read_accounts(
-            &crate::layout::usage(&root, id),
-            &crate::layout::identity(&root, id),
-            &today,
-            &today,
-        )
-        .unwrap();
+        let accounts = read_accounts(&crate::layout::usage(&root, id), &crate::layout::identity(&root, id), &today, &today).unwrap();
         assert_eq!(
-            (
-                accounts["active"].as_i64(),
-                accounts["opens"].as_i64(),
-                accounts["actions"].as_i64()
-            ),
-            (Some(2), Some(2), Some(3))
-        );
+            (accounts["active"].as_i64(), accounts["opens"].as_i64(), accounts["actions"].as_i64()), (Some(2), Some(2), Some(3)));
         assert_eq!(accounts["days"], json!([{"day": today, "active": 2}]));
         let top = accounts["top"].as_array().unwrap();
         assert_eq!(
@@ -940,60 +879,25 @@ mod tests {
                 top[0]["account"].as_str(),
                 top[0]["email"].as_str(),
                 top[0]["actions"].as_i64(),
-                top[0]["opens"].as_i64()
-            ),
-            (Some("u-ana"), Some("ana@example.com"), Some(3), Some(1))
-        );
-        assert_eq!(
-            (top[1]["account"].as_str(), top[1]["email"].clone()),
-            (Some("u-gone"), Value::Null)
-        );
+                top[0]["opens"].as_i64()), (Some("u-ana"), Some("ana@example.com"), Some(3), Some(1)));
+        assert_eq!((top[1]["account"].as_str(), top[1]["email"].clone()), (Some("u-gone"), Value::Null));
         let old = scratch("accounts-old").join(USAGE_DATABASE);
         Connection::open(&old)
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);",
-            )
-            .unwrap();
-        assert_eq!(
-            read_accounts(&old, &old, &today, &today).unwrap()["active"],
-            0
-        );
+.unwrap().execute_batch("CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);").unwrap();
+        assert_eq!(read_accounts(&old, &old, &today, &today).unwrap()["active"], 0);
 
         let storage = storage(&root, id);
-        let part = |name: &str| {
-            storage["parts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["part"] == name)
-                .unwrap()
-                .clone()
-        };
-        assert_eq!(
-            part("files")["bytes"].as_u64().unwrap(),
-            1024 + std::fs::metadata(data.join("files/index.json"))
-                .unwrap()
-                .len()
-        );
+        let part = |name: &str| { storage["parts"].as_array().unwrap().iter().find(|p| p["part"] == name).unwrap().clone() };
+        assert_eq!(part("files")["bytes"].as_u64().unwrap(), 1024 + std::fs::metadata(data.join("files/index.json")).unwrap().len());
         assert_eq!(part("published")["bytes"], 9);
         assert_eq!(part("database")["exported"], false);
         assert_eq!(part("backups")["exported"], false);
         assert_eq!(storage["files"], 2);
-        assert!(
-            part("usage")["bytes"].as_u64().unwrap() > 0
-                && part("accounts")["bytes"].as_u64().unwrap() > 0
-        );
+        assert!(part("usage")["bytes"].as_u64().unwrap() > 0 && part("accounts")["bytes"].as_u64().unwrap() > 0);
         assert_eq!(
             storage["total"].as_u64().unwrap(),
             storage["parts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|p| p["exported"] == true)
-                .map(|p| p["bytes"].as_u64().unwrap())
-                .sum::<u64>()
-        );
+.as_array().unwrap().iter().filter(|p| p["exported"] == true).map(|p| p["bytes"].as_u64().unwrap()).sum::<u64>());
     }
 
     #[test]
@@ -1039,22 +943,10 @@ mod tests {
         }));
         confirmed_signals(async {
             count(&root, id, Operation::Action("orders.place".into()));
-            signal(
-                &root,
-                id,
-                "orders.place",
-                &program.actions["orders.place"],
-                &json!({}),
-                None,
-            );
-        })
-        .await
-        .unwrap();
+            signal(&root, id, "orders.place", &program.actions["orders.place"], &json!({}), None);
+        }).await.unwrap();
         let path = crate::layout::usage(&root, id);
-        assert_eq!(
-            read_signals(&path, Some("order.placed"), None).unwrap()["signals"][0]["name"],
-            "order.placed"
-        );
+        assert_eq!(read_signals(&path, Some("order.placed"), None).unwrap()["signals"][0]["name"], "order.placed");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1073,21 +965,10 @@ mod tests {
             count(&root, id, Operation::Action("orders.place".into()));
             execution(&root, id, "orders.place", "runtime", "ok");
         }
-        count(
-            &root,
-            id,
-            Operation::Route("POST".into(), "/hooks/orders".into()),
-        );
+        count(&root, id, Operation::Route("POST".into(), "/hooks/orders".into()));
         count(&root, id, Operation::Login);
         let long = "é".repeat(100);
-        signal(
-            &root,
-            id,
-            "orders.place",
-            action,
-            &json!({"id": long}),
-            None,
-        );
+        signal(&root, id, "orders.place", action, &json!({"id": long}), None);
         count(&root, "deployment-gone", Operation::Session);
         flush();
         let path = crate::layout::usage(&root, &id);
@@ -1104,31 +985,16 @@ mod tests {
         ).unwrap(), 3);
         drop(db);
 
-        assert!(
-            totals.contains(&json!({"kind": "action", "name": "orders.place", "count": 3})),
-            "{usage}"
-        );
-        assert!(
-            totals.contains(&json!({"kind": "route", "name": "POST /hooks/orders", "count": 1}))
-        );
+        assert!(totals.contains(&json!({"kind": "action", "name": "orders.place", "count": 3})), "{usage}");
+        assert!(totals.contains(&json!({"kind": "route", "name": "POST /hooks/orders", "count": 1})));
         assert!(totals.contains(&json!({"kind": "login", "name": "", "count": 1})));
         let signals = read_signals(&path, Some("order.placed"), None).unwrap();
         let recorded = &signals["signals"][0]["properties"];
-        assert_eq!(
-            recorded["note"],
-            Value::Null,
-            "an omitted nullable input records null"
-        );
+        assert_eq!(recorded["note"], Value::Null, "an omitted nullable input records null");
         let kept = recorded["id"].as_str().unwrap();
-        assert!(
-            kept.len() <= MAX_PROPERTY_BYTES && kept.chars().all(|c| c == 'é'),
-            "cut at a character boundary"
-        );
+        assert!(kept.len() <= MAX_PROPERTY_BYTES && kept.chars().all(|c| c == 'é'), "cut at a character boundary");
         assert!(!crate::layout::folder(&root, "deployment-gone").exists());
-        assert_eq!(
-            read_signals(&path, Some("other.name"), None).unwrap()["signals"],
-            json!([])
-        );
+        assert_eq!(read_signals(&path, Some("other.name"), None).unwrap()["signals"], json!([]));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1141,22 +1007,14 @@ mod tests {
             let mut db = open(&path).unwrap();
             let transaction = db.transaction().unwrap();
             let old = day(now - USAGE_DAYS as u64 * 86_400_000);
-            transaction
-                .execute("INSERT INTO usage_daily VALUES(?1, 'login', '', 7)", [&old])
-                .unwrap();
-            let mut insert = transaction
-                .prepare("INSERT INTO usage_daily VALUES(?1, 'action', ?2, 1)")
-                .unwrap();
+            transaction.execute("INSERT INTO usage_daily VALUES(?1, 'login', '', 7)", [&old]).unwrap();
+            let mut insert = transaction.prepare("INSERT INTO usage_daily VALUES(?1, 'action', ?2, 1)").unwrap();
             for index in 0..(MAX_USAGE_ROWS + 10) {
                 let at = now - (index as u64 % 300) * 86_400_000;
-                insert
-                    .execute(params![day(at), format!("a.n{index}")])
-                    .unwrap();
+                insert.execute(params![day(at), format!("a.n{index}")]).unwrap();
             }
             drop(insert);
-            let mut insert = transaction
-                .prepare("INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')")
-                .unwrap();
+            let mut insert = transaction.prepare("INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')").unwrap();
             for index in 0..(MAX_SIGNALS + 25) {
                 insert.execute([index]).unwrap();
             }
@@ -1165,30 +1023,14 @@ mod tests {
             transaction.commit().unwrap();
         }
         let db = Connection::open(&path).unwrap();
-        let rows: i64 = db
-            .query_row("SELECT COUNT(*) FROM usage_daily", [], |r| r.get(0))
-            .unwrap();
+        let rows: i64 = db.query_row("SELECT COUNT(*) FROM usage_daily", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, MAX_USAGE_ROWS);
-        let oldest_kept: String = db
-            .query_row("SELECT MIN(day) FROM usage_daily", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(
-            oldest_kept,
-            day(now - 299 * 86_400_000),
-            "the oldest day lost rows first"
-        );
-        let today: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM usage_daily WHERE day=?1",
-                [day(now)],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let oldest_kept: String = db.query_row("SELECT MIN(day) FROM usage_daily", [], |r| r.get(0)).unwrap();
+        assert_eq!(oldest_kept, day(now - 299 * 86_400_000), "the oldest day lost rows first");
+        let today: i64 = db.query_row("SELECT COUNT(*) FROM usage_daily WHERE day=?1", [day(now)], |r| r.get(0)).unwrap();
         assert!(today > 300, "the newest day is whole");
         assert_eq!(signal_count(&path), MAX_SIGNALS);
-        let oldest_signal: i64 = db
-            .query_row("SELECT MIN(at) FROM signals", [], |r| r.get(0))
-            .unwrap();
+        let oldest_signal: i64 = db.query_row("SELECT MIN(at) FROM signals", [], |r| r.get(0)).unwrap();
         assert_eq!(oldest_signal, 25, "the first 25 Signals were dropped");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1200,21 +1042,8 @@ mod tests {
         let at = super::super::now_ms();
         let mut db = open(&path).unwrap();
         let tx = db.transaction().unwrap();
-        metric(
-            &tx,
-            at,
-            "signal",
-            "order.placed",
-            "kernel",
-            "recorded",
-            MAX_SIGNALS + 10,
-        )
-        .unwrap();
-        tx.execute(
-            "INSERT INTO signals(name, at, properties) VALUES('order.placed', ?1, '{}')",
-            [at as i64],
-        )
-        .unwrap();
+        metric(&tx, at, "signal", "order.placed", "kernel", "recorded", MAX_SIGNALS + 10).unwrap();
+        tx.execute("INSERT INTO signals(name, at, properties) VALUES('order.placed', ?1, '{}')", [at as i64]).unwrap();
         tx.execute("DELETE FROM signals", []).unwrap();
         prune(&tx, at).unwrap();
         tx.commit().unwrap();
@@ -1223,32 +1052,14 @@ mod tests {
             db.query_row(
                 "SELECT count FROM metric_daily WHERE name = 'order.placed'",
                 [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            MAX_SIGNALS + 10
-        );
+                |r| r.get::<_, i64>(0)).unwrap(), MAX_SIGNALS + 10);
         let old = root.join("old.sqlite");
         Connection::open(&old)
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);",
-            )
-            .unwrap();
-        assert_eq!(
-            read_usage(&old, &day(at), &day(at)).unwrap()["totals"],
-            json!([])
-        );
+.unwrap().execute_batch("CREATE TABLE usage_daily(day TEXT, kind TEXT, name TEXT, count INTEGER);").unwrap();
+        assert_eq!(read_usage(&old, &day(at), &day(at)).unwrap()["totals"], json!([]));
         assert!(
             !Connection::open(&old)
-                .unwrap()
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='metric_daily')",
-                    [],
-                    |r| r.get::<_, bool>(0)
-                )
-                .unwrap()
-        );
+.unwrap().query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='metric_daily')", [], |r| r.get::<_, bool>(0)).unwrap());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1256,11 +1067,7 @@ mod tests {
     fn reads_refuse_bad_ranges_and_cursors_and_page_signals() {
         let root = scratch("reads");
         let path = root.join(USAGE_DATABASE);
-        assert_eq!(
-            read_usage(&path, "2026-11-01", "2026-11-06").unwrap()["days"],
-            json!([]),
-            "no store yet reads as empty"
-        );
+        assert_eq!(read_usage(&path, "2026-11-01", "2026-11-06").unwrap()["days"], json!([]), "no store yet reads as empty");
         assert!(!path.exists(), "a read never creates the store");
         for (from, to, message) in [
             (
@@ -1274,20 +1081,12 @@ mod tests {
                 "2026-11-06",
                 "Usage covers at most 400 days at a time.",
             ),
-        ] {
-            assert_eq!(
-                read_usage(&path, from, to).unwrap_err().to_string(),
-                message
-            );
+        ] { assert_eq!(read_usage(&path, from, to).unwrap_err().to_string(), message);
         }
         {
             let db = open(&path).unwrap();
             for index in 0..150 {
-                db.execute(
-                    "INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')",
-                    [index],
-                )
-                .unwrap();
+                db.execute("INSERT INTO signals(name, at, properties) VALUES('page.liked', ?1, '{}')", [index]).unwrap();
             }
         }
         let first = read_signals(&path, None, None).unwrap();
@@ -1298,10 +1097,7 @@ mod tests {
         assert_eq!(second["nextCursor"], Value::Null);
         assert_eq!(
             read_signals(&path, None, Some("abc"))
-                .unwrap_err()
-                .to_string(),
-            "Invalid cursor. Pass back the nextCursor of an earlier page."
-        );
+.unwrap_err().to_string(), "Invalid cursor. Pass back the nextCursor of an earlier page.");
         let _ = std::fs::remove_dir_all(root);
     }
 }

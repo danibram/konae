@@ -6,9 +6,7 @@ import { McpError } from "../mcp/client";
 import {
   apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, defaultSignupMode, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
   mailReadiness, parseEmailBatch, republishAccessNote, routeActions, routeCurl, secretProblem, secretUsage, signupModeCopy,
-  userStateView, visibilityCopy,
-  selfInviteOutcome,
-} from "./app-access";
+  userStateView, visibilityCopy, selfInviteOutcome } from "./app-access";
 
 const routes = JSON.stringify({
   version: 1,
@@ -27,11 +25,7 @@ const routes = JSON.stringify({
     },
     "orders.mine": {
       kind: "query", access: "authenticated",
-      statement: "SELECT id FROM orders WHERE user_id = ?1 LIMIT 50",
-      bindings: [{ source: "actor", field: "id" }],
-    },
-  },
-});
+      statement: "SELECT id FROM orders WHERE user_id = ?1 LIMIT 50", bindings: [{ source: "actor", field: "id" }] } } });
 
 function allCopy() {
   return [
@@ -40,8 +34,7 @@ function allCopy() {
     ...Object.values(userStateView).map((copy) => copy.sentence),
     republishAccessNote({ visibility: "public", mode: "open" }, "private"),
     republishAccessNote({ visibility: "private", mode: "invitation" }, "public"),
-    republishAccessNote({ visibility: "private", mode: "invitation" }, "private"),
-  ];
+    republishAccessNote({ visibility: "private", mode: "invitation" }, "private")];
 }
 
 describe("signup policy copy", () => {

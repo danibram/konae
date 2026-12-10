@@ -66,19 +66,13 @@ exec ${shellWord(typst!)} "$@"
           "invoices.read": {
             kind: "query", access: "authenticated",
             statement: "SELECT id FROM invoices WHERE id = ?1 AND owner_id = ?2 LIMIT 1",
-            bindings: [{ source: "input", key: "issueKey", type: "string" }, { source: "actor", field: "id" }],
-          },
-        },
-      }));
+            bindings: [{ source: "input", key: "issueKey", type: "string" }, { source: "actor", field: "id" }] } } }));
       await buildLocal(folder, { development: true });
       await symlink(folder, path.join(apps, settings.id), "dir");
       const origin = `http://${settings.slug}.localhost:${port}`;
       const post = (endpoint: string, input: object, cookie?: string) => fetch(origin + endpoint, {
-        method: "POST", body: JSON.stringify(input),
-        headers: { "content-type": "application/json", origin, ...(cookie ? { cookie } : {}) },
-      });
-      const download = (key: string, cookie: string) =>
-        fetch(origin + "/_konae/documents/" + key, { headers: { cookie } });
+        method: "POST", body: JSON.stringify(input), headers: { "content-type": "application/json", origin,...(cookie ? { cookie } : {}) } });
+      const download = (key: string, cookie: string) => fetch(origin + "/_konae/documents/" + key, { headers: { cookie } });
       return { post, download };
     }
 
@@ -91,14 +85,10 @@ exec ${shellWord(typst!)} "$@"
         KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_HOST_SUFFIX: "localhost",
         KONAE_DATA_DIR: installation, KONAE_PUBLIC_ORIGIN: `http://localhost:${port}`,
         KONAE_EXECUTION_MODE: "test", KONAE_MAIL_TRANSPORT: "development",
-        KONAE_DOCUMENTS_TYPST_BIN: renderer,
-      },
-      stdout: logFile, stderr: "inherit",
-    });
+        KONAE_DOCUMENTS_TYPST_BIN: renderer }, stdout: logFile, stderr: "inherit" });
     await until(
       () => fetch(`http://localhost:${port}/_konae/health`).then((response) => response.ok, () => false),
-      "The Kernel should start both apps.",
-    );
+      "The Kernel should start both apps.");
 
     const signup = async (app: typeof appA) => {
       const credentials = { email: "test@example.test", password: "a long integration password" };
@@ -113,8 +103,7 @@ exec ${shellWord(typst!)} "$@"
     const issue = async (app: typeof appA, cookie: string, id: string) => {
       const response = await app.post("/_konae/mcp", {
         jsonrpc: "2.0", id: 1, method: "tools/call",
-        params: { name: "actions_invoke", arguments: { name: "invoices.issue", input: { id } } },
-      }, cookie);
+        params: { name: "actions_invoke", arguments: { name: "invoices.issue", input: { id } } } }, cookie);
       expect(response.status, await response.clone().text()).toBe(200);
       const body = await response.json() as { result?: { isError: boolean } };
       expect(body.result?.isError, JSON.stringify(body)).toBe(false);
@@ -133,8 +122,7 @@ exec ${shellWord(typst!)} "$@"
     await writeFile(release, "");
     await until(
       async () => await ready(appA, memberA, "hold-first") && await ready(appA, memberA, "second-render"),
-      "App A should serve both PDFs after the held renderer exits.",
-    );
+      "App A should serve both PDFs after the held renderer exits.");
   } finally {
     await writeFile(release, "");
     child?.kill();

@@ -682,9 +682,7 @@ mod tests {
             .iter()
             .map(|(name, statement)| {
                 let definition: ActionDefinition = serde_json::from_value(json!({"kind": "query", "access": "anonymous", "statement": statement, "bindings": []})).unwrap();
-                ((*name).to_owned(), definition)
-            })
-            .collect();
+                ((*name).to_owned(), definition) }).collect();
         ActionProgram { version: 1, actions }
     }
 
@@ -714,9 +712,7 @@ mod tests {
         let (root, path) = database();
         apply(&path, TASKS, &program(&[]), Mode::Apply(None)).unwrap();
         Connection::open(&path)
-            .unwrap()
-            .execute_batch("INSERT INTO tasks(title, done) VALUES ('first', 0), ('second', 1), ('third', 0);")
-            .unwrap();
+.unwrap().execute_batch("INSERT INTO tasks(title, done) VALUES ('first', 0), ('second', 1), ('third', 0);").unwrap();
         (root, path)
     }
 
@@ -748,8 +744,7 @@ mod tests {
                 "ALTER TABLE \"tasks\" ADD COLUMN priority INTEGER NOT NULL DEFAULT 2".to_owned(),
                 "CREATE TABLE tags (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), name TEXT NOT NULL)".to_owned(),
                 "CREATE INDEX tasks_done ON tasks(done)".to_owned(),
-            ]
-        );
+            ]);
         assert_eq!(rows(&path, "SELECT id, title, done FROM tasks ORDER BY id"), before);
         assert_eq!(rows(&path, "SELECT DISTINCT priority FROM tasks"), vec![vec!["Integer(2)".to_owned()]]);
         assert_eq!(apply(&path, wanted, &actions, Mode::Apply(None)).unwrap(), Change::default());
@@ -881,8 +876,7 @@ mod tests {
             assert_eq!(super::super::schema_transform::fingerprint(&connection).unwrap(), super::super::schema_transform::fingerprint_schema(TASKS).unwrap());
             let continuation = serde_json::json!({"action":"tasks.finish", "definition": {
                 "kind":"mutation", "access":"anonymous", "bindings":[],
-                "statement":"UPDATE tasks SET done=1 WHERE id=1"
-            }}).to_string();
+                "statement":"UPDATE tasks SET done=1 WHERE id=1" }}).to_string();
             connection.execute(
                 "INSERT INTO __konae_calls (id,deployment,action,continuation,input,state,next_attempt_at,created_at,updated_at) VALUES ('queued','app','remote',?1,'{}','pending',0,0,0)",
                 [continuation],
@@ -915,9 +909,7 @@ mod tests {
                 "before": fingerprint,
                 "after": super::super::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 4,
-                "statements": ["UPDATE parents SET id=2 WHERE id=1"]
-            }]
-        }).to_string();
+                "statements": ["UPDATE parents SET id=2 WHERE id=1"] }] }).to_string();
         let plan = apply_with_transforms(&path, schema, &program(&[]), Some(&document), Mode::Plan).unwrap();
         assert_eq!(plan.to_json()["transformations"][0]["affectedRows"], 4);
         let confirmation = plan.confirmation().unwrap();
@@ -940,9 +932,7 @@ mod tests {
                 "before": format!("sha256:{}", "0".repeat(64)),
                 "after": super::super::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 10,
-                "statements": ["CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"]
-            }]
-        }).to_string();
+                "statements": ["CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"] }] }).to_string();
         let change = apply_with_transforms(&path, schema, &program(&[]), Some(&document), Mode::Apply(None)).unwrap();
         assert_eq!(change.to_json()["transformations"][0]["baselineSkipped"], true);
         assert_eq!(change.to_json()["transformations"][0]["affectedRows"], 0);
@@ -1055,10 +1045,7 @@ mod tests {
                 Some("plan") => {
                     let copy = root.join("copy.sqlite");
                     Connection::open(&path).unwrap().execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()]).unwrap();
-                    apply(&copy, schema, &program(&[]), Mode::Plan).unwrap().confirmation()
-                }
-                other => other.map(str::to_owned),
-            };
+                    apply(&copy, schema, &program(&[]), Mode::Plan).unwrap().confirmation() } other => other.map(str::to_owned), };
             let outcome = apply(&path, schema, &program(&[]), Mode::Apply(confirmation.as_deref()))
                 .map_err(|error| crate::refusal::of(&error).cloned().unwrap_or_else(|| panic!("{}: {error}", case["case"])));
             crate::refusal::assert_case(case, outcome);

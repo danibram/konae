@@ -38,9 +38,7 @@ const capsule: Record<string, string | Uint8Array> = {
   "public/robots.txt": "User-agent: *\n",
   "public/site.webmanifest": "{\"name\":\"Pages\"}",
   "public/data/items.json": "[1,2,3]",
-  "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);",
-  "actions.json": "{\"version\":1,\"actions\":{}}",
-};
+  "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);", "actions.json": "{\"version\":1,\"actions\":{}}" };
 
 async function capsuleOnDisk(name: string, files: Record<string, string | Uint8Array>) {
   const directory = path.join(root, "capsules", name);
@@ -84,9 +82,7 @@ beforeAll(async () => {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
       KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
       KONAE_DATA_DIR: path.join(root, "data"), KONAE_SETUP_KEY: setupKey, KONAE_HOST_SUFFIX: "localhost",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
+    }, stdout: "ignore", stderr: "inherit" });
   let ready = false;
   for (let attempt = 0; attempt < 100 && !ready; attempt++) {
     if (kernel.exitCode !== null) throw Error("The static publishing Kernel stopped before startup. Set KONAE_STATIC_TEST_PORT to a free port.");
@@ -95,9 +91,7 @@ beforeAll(async () => {
   }
   expect(ready).toBe(true);
   const signup = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@static.test", password, setupKey }),
-  });
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "owner@static.test", password, setupKey }) });
   expect(signup.status).toBe(200);
   const cookie = signup.headers.get("set-cookie")!.split(";")[0];
   owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
@@ -108,18 +102,12 @@ beforeAll(async () => {
   await release("static_pages", artifact);
 }, 120_000);
 
-afterAll(async () => {
-  kernel?.kill();
-  if (kernel) await kernel.exited;
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
 
 test("an HTML-only Capsule builds, publishes through Owner MCP and serves its page and CSS", async () => {
   const projectId = "static_html_only";
   const folder = await capsuleOnDisk(projectId, {
-    "index.html": "<title>HTML only</title><main>Static Capsule</main>",
-    "styles.css": "main { color: green; }",
-  });
+    "index.html": "<title>HTML only</title><main>Static Capsule</main>", "styles.css": "main { color: green; }" });
   const { artifact } = await buildLocal(folder);
   await release(projectId, artifact);
   const response = await get(projectId, "/");
@@ -210,9 +198,7 @@ describe("a multi-page artifact under pages routing", () => {
   test("each page answers at its file, and an extensionless path answers with its .html page", async () => {
     for (const [pathname, expected] of [
       ["/", "Home"], ["/index.html", "Home"], ["/about", "About"], ["/about.html", "About"],
-      ["/guide/install", "Install"], ["/guide/install.html", "Install"],
-    ]) {
-      const response = await get("static_pages", pathname);
+      ["/guide/install", "Install"], ["/guide/install.html", "Install"]]) { const response = await get("static_pages", pathname);
       expect(response.status, pathname).toBe(200);
       expect(response.headers.get("content-type"), pathname).toBe("text/html; charset=utf-8");
       expect(await title(response), pathname).toBe(expected);

@@ -1870,8 +1870,7 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE notes (id INTEGER PRIMARY KEY);
                  CREATE TABLE __konae_calls (id TEXT, continuation TEXT, state TEXT, then_state TEXT, created_at INTEGER);",
-            )
-            .unwrap();
+).unwrap();
         (database, connection)
     }
 
@@ -1901,17 +1900,12 @@ mod tests {
             "access": "anonymous",
             "statement": "UPDATE items SET value='miss' WHERE id=999",
             "bindings": [],
-            "guard": "No item changed."
-        }))
-        .unwrap();
+            "guard": "No item changed." })).unwrap();
         let guard_error = match crate::guard::outcome("items.guarded", &action, &json!({"changes": 0})) {
             crate::guard::Outcome::Refused(message) => anyhow::Error::new(GuardRefused(message)),
             _ => panic!("expected a guard refusal"),
         };
-        assert_eq!(
-            continuation_error(&guard_error),
-            ThenOutcome::Refused("No item changed.".into()),
-        );
+        assert_eq!(continuation_error(&guard_error), ThenOutcome::Refused("No item changed.".into()));
         assert_eq!(
             continuation_error(&anyhow::anyhow!("guard-refused:database is locked")),
             ThenOutcome::Failed("guard-refused:database is locked".into()),
@@ -1925,9 +1919,7 @@ mod tests {
             &state,
             call_action("https://hooks.invalid/send"),
             "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
-        )
-        .await
-        .unwrap();
+).await.unwrap();
 
         app_connection(&root, &app.id).unwrap().execute(
             "INSERT INTO __konae_calls (id,deployment,release,action,input,state,attempts,next_attempt_at,leased_until,then_state,created_at,updated_at)
@@ -1941,9 +1933,7 @@ mod tests {
                 ThenAttempt { call_id, release: &app.artifact_version, number: 1, leased_until: 0 },
                 "hook.logged",
                 ThenOutcome::Failed("synthetic persistence check".into()),
-            )
-            .await
-            .unwrap_err();
+).await.unwrap_err();
             assert!(error.to_string().contains("no longer owns its continuation"));
         }
         let _ = std::fs::remove_dir_all(root);
@@ -1956,9 +1946,7 @@ mod tests {
             &state,
             call_action("https://hooks.invalid/send"),
             "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);",
-        )
-        .await
-        .unwrap();
+).await.unwrap();
         let lease = now() + LEASE_MS;
         app_connection(&root, &app.id)
             .unwrap()
@@ -1966,8 +1954,7 @@ mod tests {
                 "INSERT INTO __konae_calls (id,deployment,action,input,state,next_attempt_at,leased_until,then_state,created_at,updated_at)
                  VALUES ('continuation',?1,'hook.send','{}','delivered',0,?2,'processing',?3,?3)",
                 rusqlite::params![app.id, lease, now()],
-            )
-            .unwrap();
+).unwrap();
 
         assert!(schedule_next_call(&state, &app.id).await.unwrap().is_some());
         let _ = std::fs::remove_dir_all(root);
@@ -2012,10 +1999,7 @@ mod tests {
         state.execution_mode = crate::execution::ExecutionMode::Live;
         assert!(schedule_next_call(&state, "app").await?.is_none());
         let db = app_connection(&root, "app")?;
-        db.execute(
-            "UPDATE __konae_calls SET state='delivered',then_state='processing',leased_until=?1",
-            [now() + PAUSE_WAIT_MS],
-        )?;
+        db.execute("UPDATE __konae_calls SET state='delivered',then_state='processing',leased_until=?1", [now() + PAUSE_WAIT_MS])?;
         assert!(schedule_next_call(&state, "app").await?.is_none());
         state.execution_mode = crate::execution::ExecutionMode::Test;
         assert!(schedule_next_call(&state, "app").await?.is_some());
@@ -2093,9 +2077,7 @@ mod tests {
                 // A value that is not base64 when the case says it is no svix key.
                 let value = if secret["svixKey"] == json!(false) {
                     format!("whsec_not*base64*{index}")
-                } else {
-                    format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(format!("release-case-key-{index}")))
-                };
+                } else { format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(format!("release-case-key-{index}"))) };
                 let set = json!({"name": secret["name"], "value": value, "use": secret["use"]});
                 crate::http::secrets_call(&db, "project_a", None, "secret_set", &set).unwrap();
             }
@@ -2122,9 +2104,7 @@ mod tests {
         for case in cases {
             let outcome = if let Some(connects) = case.get("connects") {
                 check_connects(&json!({"connects": connects}))
-            } else {
-                crate::action_shape::check_program(&program(&case["actions"]))
-            };
+            } else { crate::action_shape::check_program(&program(&case["actions"])) };
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -2164,8 +2144,7 @@ mod tests {
             "kind": "call", "access": "anonymous", "method": "GET", "url": "https://api.example.com/v1/items?fixed=1",
             "bindings": [{"source": "input", "key": "q", "type": "string"}, {"source": "input", "key": "n", "type": "number", "nullable": true}],
             "body": {"query": "q", "limit": "n", "source": {"value": "tasks"}}
-        }))
-        .unwrap();
+        })).unwrap();
         let call = declaration("items.find", &action).unwrap();
         let (url, body) = request_parts(&call, &json!({"q": "a b", "n": null}));
         assert_eq!(url.as_str(), "https://api.example.com/v1/items?fixed=1&query=a+b&source=tasks");
@@ -2193,18 +2172,12 @@ mod tests {
             },
             "headers": {"Idempotency-Key": "idempotency"},
             "auth": {"key": "stripe_secret"}
-        }))
-        .unwrap();
+        })).unwrap();
         let call = declaration("orders.checkout", &action).unwrap();
         let (_, body) = request_parts(&call, &json!({"orderId": "42", "qty": 2, "price": "price_print", "idempotency": "order-42"}));
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({
-                "mode": "payment",
-                "client_reference_id": "42",
-                "line_items": [{"price": "price_print", "quantity": 2}]
-            })
-        );
+            json!({ "mode": "payment", "client_reference_id": "42", "line_items": [{"price": "price_print", "quantity": 2}] }));
         assert_eq!(request_headers(&call, &json!({"idempotency": "order-42"})), vec![("Idempotency-Key".into(), "order-42".into())]);
     }
 
@@ -2229,8 +2202,7 @@ mod tests {
             tokio::time::sleep(delay).await;
             let _ = socket.write_all(&answer).await;
             request.truncate(read);
-            request
-        });
+            request });
         (address, handle)
     }
 
@@ -2358,8 +2330,7 @@ mod tests {
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         let headers = head.lines().skip(1).filter_map(|line| {
             let (name, value) = line.split_once(':')?;
-            Some((name.to_ascii_lowercase(), value.trim().to_owned()))
-        }).collect();
+            Some((name.to_ascii_lowercase(), value.trim().to_owned())) }).collect();
         (headers, body.as_bytes().to_vec())
     }
 
@@ -2469,13 +2440,11 @@ mod tests {
         let row = |root: &Path| {
             connection(root).unwrap().query_row("SELECT state, attempts, error, next_attempt_at - updated_at FROM __konae_calls", [], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?))
-            }).unwrap()
-        };
+            }).unwrap() };
         let logged = |root: &Path| -> Vec<(Option<i64>, Option<String>)> {
             let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
             let mut query = db.prepare("SELECT status, error FROM log").unwrap();
-            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
-        };
+            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap() };
         for attempt in 1..MAX_ATTEMPTS {
             assert_eq!(run_once(&state).await.unwrap(), 1);
             let (state_name, attempts, error, wait) = row(&root);
@@ -2537,9 +2506,7 @@ mod tests {
             &json!({}),
             &Attempt::default(),
             ThenAttempt { call_id: &call_id, release: &revision, number: attempts, leased_until },
-        )
-        .await
-        .unwrap();
+).await.unwrap();
         let saved: (String, Option<String>) = connection(&root).unwrap().query_row(
             "SELECT then_state, then_message FROM __konae_calls WHERE id=?1", [&call_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -2641,8 +2608,7 @@ mod tests {
             let actions = json!({"version":1,"actions":{
                 "hook.send":{"kind":"call","access":"anonymous","method":"POST","url":"https://hooks.invalid/send","bindings":[],
                     "then":{"action":"hook.logged","inputs":{}}},
-                "hook.logged":continuation
-            }});
+                "hook.logged":continuation }});
             let app = publish(&state, actions, "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);").await.unwrap();
             enqueue(&state, &app, "hook.send", &json!({})).await;
             assert_eq!(run_once(&state).await.unwrap(), 1);
@@ -2721,8 +2687,7 @@ mod tests {
         assert_eq!(completed["calls"][0]["then"]["state"], "done");
         let rows: Vec<(i64, Option<String>)> = db
             .prepare("SELECT status, error FROM log").unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
-            .collect::<rusqlite::Result<_>>().unwrap();
+.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(rows, vec![(200, None)]);
         let declaration: String = db.query_row("SELECT declaration FROM __konae_calls WHERE id=?1", [&call_id], |row| row.get(0)).unwrap();
         assert!(declaration.contains(&receiver.hostname));

@@ -49,13 +49,11 @@ describe("refusal codes (ADR-0004)", () => {
   test("a joined refusal keeps the first code and every sentence", () => {
     const joined = joinRefusals([
       refusal("signature.header-invalid", "Action a.b has an invalid signature header."),
-      refusal("signature.secret-invalid", "Action a.b names an invalid signature secret."),
-    ]);
+      refusal("signature.secret-invalid", "Action a.b names an invalid signature secret.")]);
     expect(joined.toJSON()).toEqual({
       code: "signature.header-invalid",
       message: "Action a.b has an invalid signature header. Action a.b names an invalid signature secret.",
-      hint: hintOf("signature.header-invalid"),
-    });
+      hint: hintOf("signature.header-invalid") });
   });
 
   test("the owner fixes a secret, an edit fixes the rest", () => {

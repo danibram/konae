@@ -455,21 +455,17 @@ mod tests {
         assert!(reconcile(&root, &crate::installation::Installation::for_test(), &invalid).unwrap_err().to_string().contains("Invalid subject"));
         assert!(reconcile(&root, &crate::installation::Installation::for_test(), &entries).unwrap() >= 4);
         let state = |path: &Path, id: &str| -> String {
-            Connection::open(path).unwrap().query_row("SELECT state FROM app_users WHERE id=?1", [id], |r| r.get(0)).unwrap()
-        };
+            Connection::open(path).unwrap().query_row("SELECT state FROM app_users WHERE id=?1", [id], |r| r.get(0)).unwrap() };
         assert_eq!(state(&folder.join("data/identity.sqlite"), &gone.user.user_id), "suspended");
         assert_ne!(state(&folder.join("data/identity.sqlite"), &kept.user.user_id), "suspended");
         assert_eq!(state(&root.join("accounts.sqlite"), &creator.user.user_id), "suspended");
         let sessions: i64 = Connection::open(folder.join("data/identity.sqlite"))
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&gone.user.user_id], |r| r.get(0))
-            .unwrap();
+.unwrap().query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&gone.user.user_id], |r| r.get(0)).unwrap();
         assert_eq!(sessions, 0);
         let revoked: Vec<(String, Option<i64>)> = {
             let db = Connection::open(folder.join("data/identity.sqlite")).unwrap();
             let mut query = db.prepare("SELECT id, revoked_at FROM api_keys ORDER BY id").unwrap();
-            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
-        };
+            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
         assert!(revoked[0].1.is_some() && revoked[1].1.is_none());
         assert_eq!(reconcile(&root, &crate::installation::Installation::for_test(), &entries).unwrap(), 0);
         std::fs::remove_dir_all(root).unwrap();

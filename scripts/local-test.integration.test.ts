@@ -17,16 +17,11 @@ async function freePort() {
 function cli(root: string, args: string[], input?: string) {
   return Bun.spawn([process.execPath, path.resolve("scripts/konae.ts"), ...args, "--dir", root], {
     env: { ...process.env, KONAE_KERNEL_BIN: kernelBinary! },
-    stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe",
-  });
+    stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe" });
 }
 
 async function resultOf(child: ReturnType<typeof cli>) {
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
+  const [exitCode, stdout, stderr] = await Promise.all([ child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { exitCode, stdout, stderr };
 }
 
@@ -73,8 +68,7 @@ integrationTest("real local test controls preserve retry state and run one pause
     let eventsPort = await freePort();
     while (eventsPort === port) eventsPort = await freePort();
     dev = Bun.spawn([process.execPath, path.resolve("scripts/konae.ts"), "dev", "--dir", root, "--port", String(port), "--events-port", String(eventsPort)], {
-      env: { ...process.env, KONAE_KERNEL_BIN: kernelBinary! }, stdout: "pipe", stderr: "pipe",
-    });
+      env: {...process.env, KONAE_KERNEL_BIN: kernelBinary! }, stdout: "pipe", stderr: "pipe" });
     outputReaders = [record(dev.stdout), record(dev.stderr)];
     let appUrl: string | undefined;
     for (let attempt = 0; attempt < 300; attempt++) {

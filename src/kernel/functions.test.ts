@@ -5,8 +5,7 @@ import { parseFunctions, parseFunctionSources, validateFunctions, validateServer
 
 const cronFunctions = JSON.stringify({ version: 1, functions: {
   digest: { entry: "functions/digest.ts", access: "scheduled" },
-  web: { entry: "functions/web.ts", access: "anonymous", mount: "/web", methods: ["POST"] },
-} });
+  web: { entry: "functions/web.ts", access: "anonymous", mount: "/web", methods: ["POST"] } } });
 
 for (const fixture of cronCases) test(`cron parity: ${fixture.case}`, () => {
   const run = () => parseFunctionSources(cronFunctions, JSON.stringify(fixture.crons));
@@ -21,9 +20,7 @@ test("rebuilding is required when crons.json changes", () => {
   const source = { version: 1, crons: { digest: { cron: "0 8 * * *", function: "digest" } } };
   const manifest = parseFunctionSources(cronFunctions, JSON.stringify(source));
   const artifact = {
-    version: 1, abi: "konae-functions/1", manifest,
-    bundles: { digest: "export function handle() {}", web: "export function handle() {}" },
-  };
+    version: 1, abi: "konae-functions/1", manifest, bundles: { digest: "export function handle() {}", web: "export function handle() {}" } };
   source.crons.digest.cron = "0 9 * * *";
   const changed = parseFunctionSources(cronFunctions, JSON.stringify(source));
   expect(() => validateServerArtifact(changed, artifact)).toThrow("Server Artifact manifest does not match crons.json.");

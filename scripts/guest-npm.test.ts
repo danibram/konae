@@ -12,8 +12,7 @@ const integrity = "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNsl
 const entry = { version: "1.1.1", resolved: "https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz", integrity };
 const manifest = JSON.stringify({ dependencies: { [pkg]: "1.1.1" } });
 const lock = (overrides = {}) => JSON.stringify({
-  lockfileVersion: 3, packages: { "": JSON.parse(manifest), ["node_modules/" + pkg]: { ...entry, ...overrides } },
-});
+  lockfileVersion: 3, packages: { "": JSON.parse(manifest), ["node_modules/" + pkg]: {...entry,...overrides } } });
 const app: GuestDependencyRoot = { dir: "app", manifest, lock: lock() };
 const recipe: GuestDependencyRoot = { ...app, dir: "." };
 const signal = new AbortController().signal;
@@ -27,9 +26,7 @@ async function options(roots: GuestDependencyRoot[] = [app]) {
   } };
 }
 
-afterEach(async () => {
-  await Promise.all(temporary.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
-});
+afterEach(async () => { await Promise.all(temporary.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
 test("validates the manifest and every lock entry before admitting a guest or using its cache", async () => {
   const config = await options();
@@ -42,8 +39,7 @@ test("validates the manifest and every lock entry before admitting a guest or us
     )),
     ...[{ resolved: "https://example.test/archive.tgz" }, { resolved: "https://registry.npmjs.org:444/a.tgz" },
       { resolved: "http://registry.npmjs.org/a.tgz" }, { link: true }, { integrity: "" }, { integrity: "sha512-YQ==" },
-      { version: "^1.0.0" }, { dependencies: { helper: "file:helper" } }].map(fields => ({ ...app, lock: lock(fields) })),
-  ];
+      { version: "^1.0.0" }, { dependencies: { helper: "file:helper" } }].map(fields => ({...app, lock: lock(fields) }))];
   for (const root of invalid) {
     await expect(prepareNpmCache({ ...config, roots: [root] })).rejects.toThrow(/package(-lock)?\.json/);
     expect(() => offlineInstallScript([root])).toThrow();
@@ -92,10 +88,7 @@ test("the registry must resolve to public IPv4 addresses before npm can connect"
       throw Error("Unexpected registry approval.");
     } })).rejects.toThrow("public IPv4");
     expect(await readdir(config.cacheDir)).toEqual([]);
-  } finally {
-    lookup.mockRestore();
-  }
-});
+  } finally { lookup.mockRestore(); } });
 
 test("a failed or cancelled fill leaves no cache and overlapping fills publish a complete archive", async () => {
   const config = await options();

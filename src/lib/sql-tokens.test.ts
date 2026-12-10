@@ -6,12 +6,8 @@ import { sqlStatementTokens, sqlTokens } from "./sql-tokens";
 test("reports UTF-16 spans and preserves quoted identifiers from the editor text", () => {
   const sources = ['𐐀 "a""b\ud800"', '\r\n"unfinished𐐀'];
   expect(sqlTokens(sources[0])).toEqual([
-    { kind: "word", text: "𐐀", depth: 0, start: 0, end: 2 },
-    { kind: "identifier", text: 'a"b\ud800', depth: 0, start: 3, end: 10 },
-  ]);
-  expect(sqlTokens(sources[1])).toEqual([
-    { kind: "identifier", text: "unfinished𐐀", depth: 0, start: 2, end: 15 },
-  ]);
+    { kind: "word", text: "𐐀", depth: 0, start: 0, end: 2 }, { kind: "identifier", text: 'a"b\ud800', depth: 0, start: 3, end: 10 }]);
+  expect(sqlTokens(sources[1])).toEqual([ { kind: "identifier", text: "unfinished𐐀", depth: 0, start: 2, end: 15 }]);
 });
 
 test("the browser SQL checker was generated from the current Rust source", () => {
@@ -23,10 +19,7 @@ test("the browser SQL checker was generated from the current Rust source", () =>
     "kernel-rs/kernel/src/app_data/search/table.sql",
     "kernel-rs/kernel/src/app_data/search/trigger.sql",
     "kernel-rs/kernel/src/app_data/search/insert.sql",
-    "kernel-rs/kernel/src/app_data/search/delete.sql",
-    "scripts/sql-checks-browser.rs",
-    "scripts/render-sql-checks.sh",
-  ];
+    "kernel-rs/kernel/src/app_data/search/delete.sql", "scripts/sql-checks-browser.rs", "scripts/render-sql-checks.sh"];
   const hash = createHash("sha256");
   for (const source of sources) {
     hash.update(readFileSync(new URL(`../../${source}`, import.meta.url)));
@@ -41,8 +34,5 @@ test("keeps statements inside a trigger body together", () => {
   expect(groups).toHaveLength(2);
   expect(groups[0].filter(token => token.kind === "symbol" && token.text === ";")).toHaveLength(2);
   expect(groups[1]).toEqual(sqlTokens("SELECT 1").map(token => ({
-    ...token,
-    start: token.start + sources.lastIndexOf("SELECT 1"),
-    end: token.end + sources.lastIndexOf("SELECT 1"),
-  })));
+...token, start: token.start + sources.lastIndexOf("SELECT 1"), end: token.end + sources.lastIndexOf("SELECT 1") })));
 });

@@ -55,8 +55,7 @@ integration("app OAuth grants run MCP SDK calls as two isolated app members", as
     let eventsPort = await freePort();
     while (eventsPort === port) eventsPort = await freePort();
     child = Bun.spawn([process.execPath, path.resolve("scripts/konae.ts"), "dev", "--dir", root, "--port", String(port), "--events-port", String(eventsPort)], {
-      env: { ...process.env, KONAE_KERNEL_BIN: binary! }, stdout: "pipe", stderr: "pipe",
-    });
+      env: {...process.env, KONAE_KERNEL_BIN: binary! }, stdout: "pipe", stderr: "pipe" });
     let output = "";
     void (async () => { for await (const chunk of child!.stdout as ReadableStream<Uint8Array>) output += new TextDecoder().decode(chunk); })();
     void (async () => { for await (const chunk of child!.stderr as ReadableStream<Uint8Array>) output += new TextDecoder().decode(chunk); })();

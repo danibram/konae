@@ -1036,8 +1036,7 @@ mod tests {
 
     impl TempDb {
         fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("konae-auth-{}.sqlite", Uuid::new_v4()));
+            let path = std::env::temp_dir().join(format!("konae-auth-{}.sqlite", Uuid::new_v4()));
             Self(path)
         }
         fn service(&self) -> AuthService {
@@ -1079,40 +1078,23 @@ mod tests {
         let app_two = TempDb::new();
         let one = app_one.service();
         let two = app_two.service();
-        let session = one
-            .signup("one@example.test", "correct horse battery")
-            .unwrap();
-        let other_user = one
-            .signup("two@example.test", "another correct password")
-            .unwrap();
+        let session = one.signup("one@example.test", "correct horse battery").unwrap();
+        let other_user = one.signup("two@example.test", "another correct password").unwrap();
         assert_ne!(session.user.user_id, other_user.user.user_id);
         assert!(one.authenticate(Some(&session.token)).unwrap().is_some());
-        assert_eq!(
-            one.authenticate(Some(&other_user.token))
-                .unwrap()
-                .unwrap()
-                .user_id,
-            other_user.user.user_id
-        );
+        assert_eq!(one.authenticate(Some(&other_user.token)).unwrap().unwrap().user_id, other_user.user.user_id);
         assert!(two.authenticate(Some(&session.token)).unwrap().is_none());
-        assert!(
-            two.login("one@example.test", "correct horse battery")
-                .is_err()
-        );
+        assert!(two.login("one@example.test", "correct horse battery").is_err());
     }
 
     #[test]
     fn users_get_stable_ids_across_logout_and_login() {
         let app = TempDb::new();
         let auth = app.service();
-        let first = auth
-            .signup("Person@Example.test", "correct horse battery")
-            .unwrap();
+        let first = auth.signup("Person@Example.test", "correct horse battery").unwrap();
         auth.logout(Some(&first.token)).unwrap();
         assert!(auth.authenticate(Some(&first.token)).unwrap().is_none());
-        let second = auth
-            .login("person@example.test", "correct horse battery")
-            .unwrap();
+        let second = auth.login("person@example.test", "correct horse battery").unwrap();
         assert_eq!(first.user.user_id, second.user.user_id);
         assert_ne!(first.token, second.token);
     }
@@ -1144,31 +1126,15 @@ mod tests {
     fn signup_bounds_inputs_and_does_not_store_plaintext_passwords() {
         let app = TempDb::new();
         let auth = app.service();
-        assert!(matches!(
-            auth.signup("invalid", "correct horse battery"),
-            Err(AuthError::InvalidEmail)
-        ));
-        assert!(matches!(
-            auth.signup("person@example.test", "short"),
-            Err(AuthError::WeakPassword)
-        ));
-        let session = auth
-            .signup("person@example.test", "correct horse battery")
-            .unwrap();
+        assert!(matches!(auth.signup("invalid", "correct horse battery"), Err(AuthError::InvalidEmail)));
+        assert!(matches!(auth.signup("person@example.test", "short"), Err(AuthError::WeakPassword)));
+        let session = auth.signup("person@example.test", "correct horse battery").unwrap();
         let connection = Connection::open(&app.0).unwrap();
         let stored: String = connection
-            .query_row(
-                "SELECT password_hash FROM app_users WHERE id = ?1",
-                [&session.user.user_id],
-                |row| row.get(0),
-            )
-            .unwrap();
+.query_row("SELECT password_hash FROM app_users WHERE id = ?1", [&session.user.user_id], |row| row.get(0)).unwrap();
         assert!(stored.starts_with("pbkdf2-sha256$600000$"));
         assert!(!stored.contains("correct horse battery"));
-        assert!(matches!(
-            auth.signup("PERSON@example.test", "another correct password"),
-            Err(AuthError::EmailTaken)
-        ));
+        assert!(matches!(auth.signup("PERSON@example.test", "another correct password"), Err(AuthError::EmailTaken)));
     }
 
     #[test]
@@ -1259,17 +1225,14 @@ mod tests {
         let auth = app.required();
         assert!(matches!(
             auth.create_account(NewAccount::prepare("new@example.test", PASSWORD).unwrap()),
-            Err(AuthError::VerificationRequired)
-        ));
+            Err(AuthError::VerificationRequired)));
         let challenge = auth.request_signup("New@Example.test").unwrap().unwrap();
         assert_eq!(challenge.purpose, Purpose::Verification);
         assert_eq!(challenge.email, "new@example.test");
         assert_eq!(state_of(&app, "new@example.test").1, "pending");
         // No password was stored at signup, so none signs in.
         assert!(matches!(sign_in(&auth, "new@example.test", PASSWORD), Err(AuthError::InvalidCredentials)));
-        let session = auth
-            .complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| true)
-            .unwrap();
+        let session = auth.complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| true).unwrap();
         assert_eq!(auth.authenticate(Some(&session.token)).unwrap().unwrap().user_id, session.user.user_id);
         let (_, state, verified_at) = state_of(&app, "new@example.test");
         assert_eq!(state, "active");
@@ -1277,8 +1240,7 @@ mod tests {
         assert!(sign_in(&auth, "new@example.test", PASSWORD).is_ok());
         // The database keeps only the token's hash.
         let stored: i64 = Connection::open(&app.0).unwrap()
-            .query_row("SELECT COUNT(*) FROM account_challenges WHERE token_hash = ?1", [&challenge.token], |row| row.get(0))
-            .unwrap();
+.query_row("SELECT COUNT(*) FROM account_challenges WHERE token_hash = ?1", [&challenge.token], |row| row.get(0)).unwrap();
         assert_eq!(stored, 0);
     }
 
@@ -1292,8 +1254,7 @@ mod tests {
         assert_eq!(state_of(&app, "person@example.test").0, id, "a repeated signup keeps the account ID");
         assert!(matches!(
             auth.complete_challenge(Purpose::Verification, &first.token, password(PASSWORD), |_| true),
-            Err(AuthError::InvalidChallenge)
-        ), "a new link replaces the earlier one");
+            Err(AuthError::InvalidChallenge)), "a new link replaces the earlier one");
         auth.complete_challenge(Purpose::Verification, &second.token, password(PASSWORD), |_| true).unwrap();
         assert!(auth.request_signup("person@example.test").unwrap().is_none());
         auth.suspend("person@example.test").unwrap();
@@ -1310,9 +1271,7 @@ mod tests {
         let refused = |service: &AuthService, purpose: Purpose| {
             matches!(
                 service.complete_challenge(purpose, &challenge.token, password(PASSWORD), |_| true),
-                Err(AuthError::InvalidChallenge)
-            )
-        };
+                Err(AuthError::InvalidChallenge)) };
         assert!(refused(&app.scoped(&deployment_scope("app-two"), Verification::Required), Purpose::Verification));
         assert!(refused(&app.scoped("installation", Verification::Required), Purpose::Verification));
         assert!(refused(&AuthService::open(&app.0).unwrap(), Purpose::Verification));
@@ -1321,19 +1280,15 @@ mod tests {
         assert!(refused(&auth, Purpose::Invitation));
         assert!(matches!(
             auth.complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| false),
-            Err(AuthError::SignupClosed)
-        ));
+            Err(AuthError::SignupClosed)));
         auth.complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| true).unwrap();
         assert!(refused(&auth, Purpose::Verification), "a challenge is single use");
 
         let late = auth.request_recovery("person@example.test").unwrap().unwrap();
-        Connection::open(&app.0).unwrap()
-            .execute("UPDATE account_challenges SET expires_at = ?1", [now_seconds() - 1])
-            .unwrap();
+        Connection::open(&app.0).unwrap().execute("UPDATE account_challenges SET expires_at = ?1", [now_seconds() - 1]).unwrap();
         assert!(matches!(
             auth.complete_challenge(Purpose::Recovery, &late.token, password("a new password"), |_| true),
-            Err(AuthError::InvalidChallenge)
-        ));
+            Err(AuthError::InvalidChallenge)));
         assert!(sign_in(&auth, "person@example.test", PASSWORD).is_ok());
     }
 
@@ -1363,8 +1318,7 @@ mod tests {
         let challenge = auth.request_recovery("victim@example.test").unwrap().unwrap();
         assert_eq!(challenge.purpose, Purpose::Verification);
         let session = auth
-            .complete_challenge(Purpose::Verification, &challenge.token, password("the real password"), |_| true)
-            .unwrap();
+.complete_challenge(Purpose::Verification, &challenge.token, password("the real password"), |_| true).unwrap();
         assert_eq!(session.user.user_id, id);
         assert!(matches!(sign_in(&auth, "victim@example.test", "squatter password"), Err(AuthError::InvalidCredentials)));
         assert!(sign_in(&auth, "victim@example.test", "the real password").is_ok());
@@ -1389,16 +1343,12 @@ mod tests {
                     let auth = AuthService::open_in(&path, &deployment_scope("app-one"), Verification::Required).unwrap();
                     let chosen = password(&format!("password number {index}"));
                     barrier.wait();
-                    auth.complete_challenge(Purpose::Verification, &token, chosen, |_| true)
-                })
-            })
-            .collect();
+                    auth.complete_challenge(Purpose::Verification, &token, chosen, |_| true) }) }).collect();
         let results: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
         assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
         assert!(results.iter().all(|result| matches!(result, Ok(_) | Err(AuthError::InvalidChallenge))));
         let sessions: i64 = Connection::open(&app.0).unwrap()
-            .query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row.get(0))
-            .unwrap();
+.query_row("SELECT COUNT(*) FROM app_sessions", [], |row| row.get(0)).unwrap();
         assert_eq!(sessions, 1);
     }
 
@@ -1414,8 +1364,7 @@ mod tests {
         let recovery = auth.request_recovery("person@example.test").unwrap().unwrap();
         assert!(matches!(
             auth.complete_challenge(Purpose::Verification, &recovery.token, password("a new password"), |_| true),
-            Err(AuthError::InvalidChallenge)
-        ), "a recovery token does not verify");
+            Err(AuthError::InvalidChallenge)), "a recovery token does not verify");
         let fresh = auth.complete_challenge(Purpose::Recovery, &recovery.token, password("a new password"), |_| false).unwrap();
         assert!(auth.authenticate(Some(&first.token)).unwrap().is_none());
         assert!(auth.authenticate(Some(&second.token)).unwrap().is_none());
@@ -1433,8 +1382,7 @@ mod tests {
         let app = TempDb::new();
         let auth = app.required();
         let signed = auth
-            .sign_in_with_identity(&google("Person@Example.test"), &IdentityIntent::SignIn, |_| true, |_| true, |_, _, _| Ok(()))
-            .unwrap();
+.sign_in_with_identity(&google("Person@Example.test"), &IdentityIntent::SignIn, |_| true, |_| true, |_, _, _| Ok(())).unwrap();
         assert_eq!(signed.outcome, IdentityOutcome::Created);
         let user = signed.session.user;
         assert_eq!(user.name, "person@example.test");
@@ -1496,13 +1444,11 @@ mod tests {
         assert!(matches!(sign_in(&auth, "person@example.test", PASSWORD), Err(AuthError::AccountSuspended)));
         assert!(matches!(
             auth.complete_challenge(Purpose::Recovery, &recovery.token, password("a new password"), |_| true),
-            Err(AuthError::InvalidChallenge)
-        ));
+            Err(AuthError::InvalidChallenge)));
         assert!(auth.request_recovery("person@example.test").unwrap().is_none());
         Connection::open(&app.0).unwrap()
             .execute("INSERT INTO app_sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)",
-                params![hash_token("leftover"), id, now_seconds() + 60])
-            .unwrap();
+                params![hash_token("leftover"), id, now_seconds() + 60]).unwrap();
         assert!(auth.authenticate(Some("leftover")).unwrap().is_none());
         assert_eq!(auth.resume("person@example.test").unwrap(), (id.clone(), "active".to_owned()));
         assert!(sign_in(&auth, "person@example.test", PASSWORD).is_ok());
@@ -1545,9 +1491,7 @@ mod tests {
         let app = TempDb::new();
         let local = app.scoped(&deployment_scope("app-one"), Verification::Local);
         let old = local.signup("legacy@example.test", PASSWORD).unwrap();
-        Connection::open(&app.0).unwrap()
-            .execute_batch("ALTER TABLE app_sessions DROP COLUMN entered_by")
-            .unwrap();
+        Connection::open(&app.0).unwrap().execute_batch("ALTER TABLE app_sessions DROP COLUMN entered_by").unwrap();
 
         let reopened = app.scoped(&deployment_scope("app-one"), Verification::Local);
         let session = sign_in(&reopened, "legacy@example.test", PASSWORD).unwrap();
@@ -1578,27 +1522,15 @@ mod tests {
 
     #[test]
     fn dummy_hash_runs_the_full_kdf() {
-        assert!(matches!(
-            verify_password("correct horse battery", DUMMY_PASSWORD_HASH),
-            Err(AuthError::InvalidCredentials)
-        ));
+        assert!(matches!(verify_password("correct horse battery", DUMMY_PASSWORD_HASH), Err(AuthError::InvalidCredentials)));
     }
 
     #[test]
     fn a_stored_hash_naming_an_iteration_count_the_kernel_never_wrote_is_refused_fast() {
         let salt = "00".repeat(PASSWORD_SALT_BYTES);
-        let huge = format!(
-            "pbkdf2-sha256$100000000${salt}${}",
-            "00".repeat(PASSWORD_HASH_BYTES)
-        );
-        assert!(
-            parse_password_hash(&huge).is_none(),
-            "an unwritten count must not reach the KDF"
-        );
-        assert!(matches!(
-            verify_password("correct horse battery", &huge),
-            Err(AuthError::InvalidCredentials)
-        ));
+        let huge = format!("pbkdf2-sha256$100000000${salt}${}", "00".repeat(PASSWORD_HASH_BYTES));
+        assert!(parse_password_hash(&huge).is_none(), "an unwritten count must not reach the KDF");
+        assert!(matches!(verify_password("correct horse battery", &huge), Err(AuthError::InvalidCredentials)));
         let mut weak = [0_u8; PASSWORD_HASH_BYTES];
         pbkdf2::derive(
             pbkdf2::PBKDF2_HMAC_SHA256,
@@ -1609,10 +1541,7 @@ mod tests {
         );
         let one = format!("pbkdf2-sha256$1${salt}${}", hex::encode(weak));
         assert!(parse_password_hash(&one).is_none());
-        assert!(matches!(
-            verify_password("correct horse battery", &one),
-            Err(AuthError::InvalidCredentials)
-        ));
+        assert!(matches!(verify_password("correct horse battery", &one), Err(AuthError::InvalidCredentials)));
     }
 
     #[test]
@@ -1622,45 +1551,22 @@ mod tests {
             "unrecognized",
             "pbkdf2-sha256$600000$00$00",
             &format!("{}$extra", DUMMY_PASSWORD_HASH),
-        ] {
-            assert!(
-                matches!(
-                    verify_password("correct horse battery", encoded),
-                    Err(AuthError::InvalidCredentials)
-                ),
-                "{encoded}"
-            );
+        ] { assert!(matches!(verify_password("correct horse battery", encoded), Err(AuthError::InvalidCredentials)),
+                "{encoded}");
         }
-        assert!(
-            parse_password_hash(&format!(
-                "pbkdf2-sha256$600000${}$00",
-                "00".repeat(1_000_000)
-            ))
-            .is_none()
-        );
+        assert!(parse_password_hash(&format!("pbkdf2-sha256$600000${}$00", "00".repeat(1_000_000))).is_none());
     }
 
     #[test]
     fn the_stored_hash_check_accepts_what_the_kernel_writes() {
         assert!(is_stored_password_hash(NO_PASSWORD));
-        assert!(is_stored_password_hash(
-            &hash_password("correct horse battery").unwrap()
-        ));
+        assert!(is_stored_password_hash(&hash_password("correct horse battery").unwrap()));
         assert!(is_stored_password_hash(&unusable_password_hash().unwrap()));
         assert!(is_stored_password_hash(DUMMY_PASSWORD_HASH));
-        let (salt, hash) = (
-            "00".repeat(PASSWORD_SALT_BYTES),
-            "00".repeat(PASSWORD_HASH_BYTES),
-        );
-        assert!(!is_stored_password_hash(&format!(
-            "pbkdf2-sha256$4294967295${salt}${hash}"
-        )));
-        assert!(!is_stored_password_hash(&format!(
-            "pbkdf2-sha256$1${salt}${hash}"
-        )));
-        assert!(!is_stored_password_hash(&format!(
-            "pbkdf2-sha256$600000${salt}"
-        )));
+        let (salt, hash) = ("00".repeat(PASSWORD_SALT_BYTES), "00".repeat(PASSWORD_HASH_BYTES));
+        assert!(!is_stored_password_hash(&format!("pbkdf2-sha256$4294967295${salt}${hash}")));
+        assert!(!is_stored_password_hash(&format!("pbkdf2-sha256$1${salt}${hash}")));
+        assert!(!is_stored_password_hash(&format!("pbkdf2-sha256$600000${salt}")));
         assert!(!is_stored_password_hash(""));
     }
 }

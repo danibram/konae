@@ -1479,18 +1479,11 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Result<Resp
     let client = state.guards.client_ip(peer, &headers);
     state.guards.auth_attempt("owner", client, a["email"].as_str().unwrap_or("")).map_err(too_many_attempts)?;
 
-    let admission = if signup {
-        Some(super::owners::admission::read(&state, &a).map_err(auth_error)?)
-    } else {
-        None
-    };
+    let admission = if signup { Some(super::owners::admission::read(&state, &a).map_err(auth_error)?) } else { None };
     let email = a["email"].as_str().unwrap_or("").to_owned();
     let password = a["password"].as_str().unwrap_or("").to_owned();
     if let Some(admission) = admission.clone().filter(|_| state.accounts.verification == auth::Verification::Required) {
-        let page = super::owners::admission::account_link_page(
-            &origin(&state, &headers),
-            a["returnTo"].as_str(),
-        );
+        let page = super::owners::admission::account_link_page(&origin(&state, &headers), a["returnTo"].as_str());
         if let Some(user_id) = super::owners::signup_creator(&state, &email, &page, admission, client).await.map_err(auth_error)? {
             claim_for_first_owner(&state, &user_id).await;
         }
@@ -1515,8 +1508,7 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Result<Resp
         if matches!(result, Err(AuthError::InvalidCredentials)) {
             state.guards.auth_failed("owner", client, &failed_email);
         }
-        (result, None)
-    };
+        (result, None) };
     match result {
         Ok(session) => {
             if signup {
@@ -1532,9 +1524,7 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Result<Resp
 
 async fn claim_for_first_owner(state: &Konae, user_id: &str) {
     if let Ok(db) = store(state) {
-        let owners: u64 = db
-            .query_row("SELECT COUNT(*) FROM app_users", [], |r| r.get(0))
-            .unwrap_or(0);
+        let owners: u64 = db.query_row("SELECT COUNT(*) FROM app_users", [], |r| r.get(0)).unwrap_or(0);
         if owners == 1 {
             for d in state.deployments.read().await.values() {
                 let _=db.execute("INSERT OR IGNORE INTO projects(id,owner,body) VALUES(?1,?2,?3)",params![d.project_id,user_id,json!({"id":d.project_id,"name":d.project_name,"manifest":d.manifest}).to_string()]);
@@ -1569,9 +1559,7 @@ async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Respons
         let _ = auth.logout(cookie_value(&headers, cookie_name).as_deref());
     }
     let mut response = Json(json!({"result":{"ok":true}})).into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE, http_only_cookie(cookie_name, "", 0, CookieSameSite::Strict).unwrap(),
-    );
+    response.headers_mut().insert(header::SET_COOKIE, http_only_cookie(cookie_name, "", 0, CookieSameSite::Strict).unwrap());
     kernel::security::no_store(response)
 }
 
@@ -1655,8 +1643,7 @@ mod tests {
 
     #[tokio::test]
     async fn projects_list_batches_saved_metadata_after_project_scope_filtering() {
-        let root = std::env::temp_dir()
-            .join(format!("konae-project-list-batch-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-project-list-batch-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(&root).await.unwrap();
         let state = Konae::for_test(AppState::for_test(&root));
         let db = store(&state).unwrap();
@@ -1668,30 +1655,23 @@ mod tests {
             let source = json!({
                 "id":id,"name":format!("Saved {id}"),"slug":id,
                 "files":{"index.html":"<main></main>"},"directories":[],
-                "manifest":{"version":1,"visibility":"private"},"updatedAt":9
-            });
-            crate::Settings::new(id, "Settings", id, &source["manifest"])
-                .write(&state.data_root).await.unwrap();
-            super::super::sources::write(&state.data_root, id, &source)
-                .await.unwrap();
+                "manifest":{"version":1,"visibility":"private"},"updatedAt":9 });
+            crate::Settings::new(id, "Settings", id, &source["manifest"]).write(&state.data_root).await.unwrap();
+            super::super::sources::write(&state.data_root, id, &source).await.unwrap();
         }
         let owner = Owner {
             id: "o".into(), display: None, scopes: vec!["read".into()],
             projects: vec!["app_visible".into()], session: false,
         };
 
-        let legacy = admin_call(&state, &owner, "owner:o", "projects_list", json!({}))
-            .await.unwrap();
+        let legacy = admin_call(&state, &owner, "owner:o", "projects_list", json!({})).await.unwrap();
         assert_eq!(legacy["projects"].as_array().unwrap().len(), 1);
         assert_eq!(legacy["projects"][0]["project"]["id"], "app_visible");
         assert_eq!(
             legacy["projects"][0].as_object().unwrap().len(), 2,
-            "the default response keeps the existing project and revision fields"
-        );
+            "the default response keeps the existing project and revision fields");
 
-        let batched = admin_call(
-            &state, &owner, "owner:o", "projects_list", json!({"includeMetadata":true}),
-        ).await.unwrap();
+        let batched = admin_call(&state, &owner, "owner:o", "projects_list", json!({"includeMetadata":true})).await.unwrap();
         assert_eq!(batched["projects"].as_array().unwrap().len(), 1);
         let item = &batched["projects"][0];
         assert_eq!(item["project"]["id"], "app_visible");
@@ -1830,21 +1810,18 @@ mod tests {
             db.execute(
                 "INSERT INTO credentials(hash,owner,scopes,projects,expires,audience,client) VALUES(?1,'o','[\"read\"]','[]',?2,?3,?4)",
                 params![digest(token.as_bytes()), expired, audience, client],
-            )
-            .unwrap();
+).unwrap();
         }
         let call = |token: &'static str| {
             let request = Request::builder().method("POST").uri("/mcp").header(header::HOST, "app.konae.es")
                 .header(header::CONTENT_TYPE, "application/json").header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string())).unwrap();
-            crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(request)
-        };
+            crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(request) };
         let read = |response: Response| async move {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             let challenge = response.headers()[header::WWW_AUTHENTICATE].to_str().unwrap().to_owned();
             let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            (challenge, serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str().unwrap().to_owned())
-        };
+            (challenge, serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str().unwrap().to_owned()) };
         let (challenge, unknown) = read(call("lb_unknown").await.unwrap()).await;
         assert_eq!(challenge, "Bearer resource_metadata=\"https://app.konae.es/.well-known/oauth-protected-resource\"");
         assert_eq!(unknown, "Sign in to use Konae MCP.");
@@ -2218,9 +2195,7 @@ mod tests {
             let transfer_id = transfer["transferId"].as_str().unwrap();
             transfer_call(&state.kernel, "owner:o", "transfer_write", &json!({"transferId":transfer_id,"offset":0,"data":base64::engine::general_purpose::STANDARD.encode(&bytes)}), false).await.unwrap();
             transfer_call(&state.kernel, "owner:o", "transfer_complete", &json!({"transferId":transfer_id}), false).await.unwrap();
-            transfer_id.to_owned()
-        }
-        use axum::{http::{Request, header}, Router};
+            transfer_id.to_owned() } use axum::{http::{Request, header}, Router};
         use base64::Engine;
         use sha2::Digest;
         use tower::ServiceExt;
@@ -2248,8 +2223,7 @@ mod tests {
         tokio::fs::write(file_dir.join("index.json"), serde_json::to_vec(&file).unwrap()).await.unwrap();
         let read_as = |token: &str| {
             let request = Request::builder().uri(format!("/_konae/files/{file_id}")).header(header::HOST, deployment.hostname.as_str()).header(header::COOKIE, format!("konae_app_session={token}")).body(axum::body::Body::empty()).unwrap();
-            kernel::stack(state.kernel.clone(), Router::new()).oneshot(request)
-        };
+            kernel::stack(state.kernel.clone(), Router::new()).oneshot(request) };
         let first_read = read_as(&other.token).await.unwrap();
         assert_eq!(first_read.status(), StatusCode::OK);
         assert_eq!(axum::body::to_bytes(first_read.into_body(), 1024).await.unwrap().as_ref(), b"door proof\n");
@@ -2564,10 +2538,7 @@ mod tests {
 
     #[test]
     fn runtime_principals_never_see_owner_tools_and_anonymous_visitors_cannot_upload() {
-        let anonymous = anonymous_runtime_tools()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>();
+        let anonymous = anonymous_runtime_tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(
             anonymous,
             vec![
@@ -2582,8 +2553,7 @@ mod tests {
                 "auth_verify",
                 "auth_recover",
                 "auth_reset",
-            ]
-        );
+            ]);
         for t in runtime_tools() {
             let name = t["name"].as_str().unwrap();
             assert!(!name.starts_with("signup_policy"), "runtime tool {name}");
@@ -2638,8 +2608,7 @@ mod tests {
             let mut deployment: Deployment = serde_json::from_value(json!({
                 "id": "p1", "projectId": "p1", "projectName": "Practice", "slug": "practice", "artifactVersion": "v1", "signupPolicy": {"mode": "closed"}, "signInMethods": ["password"], "url": "http://practice.localhost:8790", "createdAt": 0,
                 "manifest": {"visibility": "private"}, "hostname": "practice.localhost", "actions": "{\"version\":1,\"actions\":{}}"
-            }))
-            .unwrap();
+            })).unwrap();
             let db = super::super::http::secrets_store(&state.data_root, "p1").unwrap();
             if case["clientSet"] == true {
                 for (secret, value) in [("google_client_id", client_id), ("google_client_secret", client_secret)] {
@@ -2676,12 +2645,9 @@ mod tests {
         let state = Konae::for_test(kernel);
         let mut deployment: Deployment = serde_json::from_value(json!({
             "id": "p1", "projectId": "p1", "projectName": "Practice", "slug": "practice", "artifactVersion": "v1", "signupPolicy": {"mode": "closed"}, "signInMethods": ["password"], "url": "http://practice.localhost:8790", "createdAt": 0,
-            "manifest": {"visibility": "private"}, "hostname": "practice.localhost", "actions": "{}"
-        }))
-        .unwrap();
+            "manifest": {"visibility": "private"}, "hostname": "practice.localhost", "actions": "{}" })).unwrap();
         let requested_sign_in_methods = |state: &Konae, deployment: &Deployment, methods: &Value| {
-            kernel::google::requested_sign_in_methods(&state.data_root, &deployment.id, methods)
-        };
+            kernel::google::requested_sign_in_methods(&state.data_root, &deployment.id, methods) };
         let refused = |state: &Konae, deployment: &Deployment, methods: Value| requested_sign_in_methods(state, deployment, &methods).unwrap_err().to_string();
         assert_eq!(refused(&state, &deployment, json!(["password", "google"])), "Set this app's Google client ID and client secret before turning Google on.");
         assert_eq!(refused(&state, &deployment, json!(["google"])), PASSWORD_REQUIRED);
@@ -2694,8 +2660,7 @@ mod tests {
         set("google_client_secret", "GOCSPX-test-secret-value").unwrap();
         assert_eq!(
             requested_sign_in_methods(&state, &deployment, &json!(["google", "password", "google"])).unwrap(),
-            vec![SignInMethod::Password, SignInMethod::Google]
-        );
+            vec![SignInMethod::Password, SignInMethod::Google]);
 
         deployment.sign_in_methods = vec![SignInMethod::Password, SignInMethod::Google];
         let value = sign_in_methods_value(&state, &deployment);
@@ -2846,11 +2811,7 @@ mod tests {
         let served = names(runtime_tools());
         let signed_out = names(anonymous_runtime_tools());
         let calls = guide["modules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|module| module["calls"].as_array().unwrap().clone())
-            .collect::<Vec<_>>();
+.as_array().unwrap().iter().flat_map(|module| module["calls"].as_array().unwrap().clone()).collect::<Vec<_>>();
         assert!(calls.len() >= 6, "the contract lists the auth, actions and files calls");
         for call in &calls {
             let label = call["call"].as_str().unwrap();
@@ -2865,8 +2826,7 @@ mod tests {
             } else {
                 assert!(
                     tools.iter().any(|tool| !signed_out.contains(tool)),
-                    "{label} needs a session, so one of its tools must be refused to signed-out visitors"
-                );
+                    "{label} needs a session, so one of its tools must be refused to signed-out visitors");
             }
         }
     }

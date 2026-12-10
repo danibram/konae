@@ -13,8 +13,7 @@ let kernel: Kernel;
 
 const actions = { version: 1, actions: {
   "notes.add": { kind: "mutation", access: "authenticated", statement: "INSERT INTO notes(title, user_id) VALUES(?1, ?2)", bindings: [{ source: "input", key: "title", type: "string", maxLength: 100 }, { source: "actor", field: "id" }] },
-  "notes.all": { kind: "query", access: "authenticated", statement: "SELECT title FROM notes ORDER BY id LIMIT 50", bindings: [] },
-} };
+  "notes.all": { kind: "query", access: "authenticated", statement: "SELECT title FROM notes ORDER BY id LIMIT 50", bindings: [] } } };
 const schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL, user_id TEXT NOT NULL, extra TEXT);";
 const slimmer = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL, user_id TEXT NOT NULL);";
 const payload = (id: string, schemaSql = schema, page = "v1") => ({
@@ -107,10 +106,7 @@ test("an import replaces data, sources or both after a backup, keeps sessions, a
   const both = payload(id, schema, "v3");
   const { artifact: baseArtifact, ...releasePayload } = both;
   const artifact = {
-    ...baseArtifact,
-    files: { ...baseArtifact.files, "public/logo.png": encodeBase64(logo) },
-    encodings: { "public/logo.png": "base64" },
-  };
+...baseArtifact, files: {...baseArtifact.files, "public/logo.png": encodeBase64(logo) }, encodings: { "public/logo.png": "base64" } };
   const { files, ...project } = releasePayload.project;
   const bothUpload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify({ ...releasePayload, project })), id);
   const sourceUpload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify({ files, directories: ["empty"] })), id);
@@ -209,10 +205,7 @@ test("invalid release settings refuse before a both import changes live rows or 
   try {
     await expect(kernel.owner.call("project_import", {
       projectId: deploymentId,
-      replace: "both",
-      transferId: upload.transferId,
-      package: exported,
-    })).rejects.toThrow("The contact email is not a valid email address.");
+      replace: "both", transferId: upload.transferId, package: exported })).rejects.toThrow("The contact email is not a valid email address.");
   } finally {
     await kernel.owner.cancel(upload.transferId).catch(() => {});
     for (const transferId of Object.values(exported.components)) await kernel.owner.cancel(transferId).catch(() => {});
@@ -234,8 +227,7 @@ test("release_read proves the named publication after the next release", async (
   expect(next.receipt).not.toEqual(first.receipt);
   const before = await kernel.owner.call("project_inspect", { projectId });
   expect(await kernel.owner.call("release_read", { projectId, planId: first.plan.planId })).toMatchObject({
-    receipt: first.receipt, planId: first.plan.planId, projectId, sourcesRevision: 1,
-  });
+    receipt: first.receipt, planId: first.plan.planId, projectId, sourcesRevision: 1 });
   await expect(kernel.owner.call("release_read", { projectId: "import_app", planId: first.plan.planId })).rejects.toThrow("Release plan not found");
   const grant = await kernel.owner.call<{ token: string; tokenId: string }>("token_create", { scopes: ["read"], projectIds: [projectId], ttlSeconds: 300 });
   const reader = new McpClient(new URL("/mcp", kernel.url).href, { token: grant.token });
@@ -258,10 +250,7 @@ test("push imports rows from an indexed app database and rebuilds the published 
       "notes.find": {
         kind: "query", access: "anonymous",
         statement: "SELECT notes.title FROM notes JOIN __konae_fts_notes ON notes.id=__konae_fts_notes.rowid WHERE __konae_fts_notes MATCH ?1 LIMIT 10",
-        bindings: [{ source: "input", key: "text", type: "string", maxLength: 100 }],
-      },
-    } }),
-  } } };
+        bindings: [{ source: "input", key: "text", type: "string", maxLength: 100 }] } } }) } } };
   const { receipt } = await release(kernel.owner, body, id);
   const folder = path.join(root, "search-push");
   await mkdir(path.join(folder, "app"), { recursive: true });

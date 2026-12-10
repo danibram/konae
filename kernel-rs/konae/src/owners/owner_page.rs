@@ -51,12 +51,7 @@ mod tests {
         let get = |host, name| {
             router.clone().oneshot(
                 Request::builder()
-                    .uri(format!("/_konae/owner/fonts/{name}"))
-                    .header(header::HOST, host)
-                    .body(Body::empty())
-                    .unwrap()
-            )
-        };
+.uri(format!("/_konae/owner/fonts/{name}")).header(header::HOST, host).body(Body::empty()).unwrap()) };
 
         let (name, bytes) = kernel::own_page::FONTS[0];
         let response = get("localhost", name).await.unwrap();

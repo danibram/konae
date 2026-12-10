@@ -756,20 +756,8 @@ mod tests {
         let budget = Budget::new(Duration::from_secs(2));
         runtime.block_preparation("refused");
         let refused = "refused:version:server-digest";
-        assert_eq!(
-            runtime
-                .lease(refused.into(), &budget)
-                .await
-                .err()
-                .as_deref(),
-            Some("function.runner-unavailable")
-        );
-        assert!(
-            runtime
-                .lease("other:version:server-digest".into(), &budget)
-                .await
-                .is_ok()
-        );
+        assert_eq!(runtime.lease(refused.into(), &budget).await.err().as_deref(), Some("function.runner-unavailable"));
+        assert!(runtime.lease("other:version:server-digest".into(), &budget).await.is_ok());
         runtime.retain_prepared("refused", PreparedPin::default());
         assert!(runtime.lease(refused.into(), &budget).await.is_ok());
     }
@@ -790,9 +778,7 @@ mod tests {
             while !condition() {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-        })
-        .await
-        .expect("condition did not become true");
+        }).await.expect("condition did not become true");
     }
     fn input(actor: &str, path: &str) -> Input {
         Input {
@@ -809,21 +795,11 @@ mod tests {
     #[tokio::test]
     async fn disabled_and_expired_requests_create_no_slots_or_tasks() {
         let disabled = Arc::new(Runtime::disabled());
-        assert_eq!(
-            disabled.lease("a".into(), &budget()).await.err().unwrap(),
-            "function.runner-unavailable"
-        );
+        assert_eq!(disabled.lease("a".into(), &budget()).await.err().unwrap(), "function.runner-unavailable");
         assert!(disabled.state.lock().unwrap().slots.is_empty());
         assert!(!disabled.state.lock().unwrap().reaper_running);
         let runtime = runtime(Duration::from_secs(60));
-        assert_eq!(
-            runtime
-                .lease("a".into(), &Budget::new(Duration::ZERO))
-                .await
-                .err()
-                .unwrap(),
-            "deadline_exceeded"
-        );
+        assert_eq!(runtime.lease("a".into(), &Budget::new(Duration::ZERO)).await.err().unwrap(), "deadline_exceeded");
         assert!(runtime.state.lock().unwrap().slots.is_empty());
         assert!(!runtime.state.lock().unwrap().reaper_running);
     }
@@ -831,8 +807,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires KONAE_TEST_LEGACY_FUNCTION_WORKER pointing to the frozen IPC v1 runner"]
     async fn legacy_runner_mismatch_is_reaped_and_latched_without_retry() {
-        let executable =
-            PathBuf::from(std::env::var_os("KONAE_TEST_LEGACY_FUNCTION_WORKER").unwrap());
+        let executable = PathBuf::from(std::env::var_os("KONAE_TEST_LEGACY_FUNCTION_WORKER").unwrap());
         let runtime = Arc::new(Runtime::configured(
             executable.clone(),
             MemoryPolicy::DevelopmentPolling,
@@ -841,97 +816,50 @@ mod tests {
         ));
         let root = std::env::temp_dir().join(format!("konae-worker-abi-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("orders.mjs"),
-            "throw new Error('bundle must not execute')",
-        )
-        .unwrap();
+        std::fs::write(root.join("orders.mjs"), "throw new Error('bundle must not execute')").unwrap();
         let first_budget = budget();
         let admission = runtime.admit("a", &first_budget).unwrap();
-        let lease = runtime
-            .lease_admitted("a:orders".into(), &first_budget, admission)
-            .await
-            .unwrap();
+        let lease = runtime.lease_admitted("a:orders".into(), &first_budget, admission).await.unwrap();
         let run_budget = budget();
         let run_root = root.clone();
         let (lease, result) = tokio::task::spawn_blocking(move || {
             let mut lease = lease;
-            let result = lease.run(
-                "orders",
-                &run_root,
-                input("alice", "orders"),
-                &run_budget,
-                &mut |_, _| Ok(Value::Null),
-            );
-            (lease, result)
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            konae_functions_executor::error_code(result.output.as_ref().unwrap_err()),
-            "worker_protocol_mismatch"
-        );
+            let result = lease.run("orders", &run_root, input("alice", "orders"), &run_budget, &mut |_, _| Ok(Value::Null));
+            (lease, result) }).await.unwrap();
+        assert_eq!(konae_functions_executor::error_code(result.output.as_ref().unwrap_err()), "worker_protocol_mismatch");
         assert!(lease.is_cold());
         drop(lease);
-        assert_eq!(
-            runtime.admit("a", &budget()).unwrap_err(),
-            "worker_protocol_mismatch"
-        );
-        let output = std::process::Command::new("ps")
-            .args(["-axo", "pid=,ppid=,command="])
-            .output()
-            .unwrap();
+        assert_eq!(runtime.admit("a", &budget()).unwrap_err(), "worker_protocol_mismatch");
+        let output = std::process::Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output().unwrap();
         let ppid = std::process::id().to_string();
         let command = String::from_utf8_lossy(&output.stdout);
         assert!(!command.lines().any(|line| {
             let fields = line.split_whitespace().collect::<Vec<_>>();
             fields.get(1) == Some(&ppid.as_str())
-                && line.contains(executable.to_str().unwrap())
-                && line.contains("--function-worker")
-        }));
+                && line.contains(executable.to_str().unwrap()) && line.contains("--function-worker") }));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
     async fn leases_obey_per_deployment_pool_cap() {
         let runtime = runtime(Duration::from_secs(60));
-        let other_app = runtime
-            .lease("other:orders".into(), &budget())
-            .await
-            .unwrap();
+        let other_app = runtime.lease("other:orders".into(), &budget()).await.unwrap();
         drop(other_app);
         let first = runtime.lease("app:orders".into(), &budget()).await.unwrap();
         let second = runtime.lease("app:orders".into(), &budget()).await.unwrap();
         let waiting_runtime = runtime.clone();
         let deadline = Budget::new(Duration::from_millis(80));
-        let waiting =
-            tokio::spawn(
-                async move { waiting_runtime.lease("app:orders".into(), &deadline).await },
-            );
+        let waiting = tokio::spawn(async move { waiting_runtime.lease("app:orders".into(), &deadline).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(
-            !waiting.is_finished(),
-            "third request should queue at the app cap"
-        );
+        assert!(!waiting.is_finished(), "third request should queue at the app cap");
         {
             let state = runtime.state.lock().unwrap();
-            let app_slots = state
-                .slots
-                .keys()
-                .filter(|key| key.as_str() == "app:orders" || key.starts_with("app:orders#"))
-                .count();
+            let app_slots = state.slots.keys().filter(|key| key.as_str() == "app:orders" || key.starts_with("app:orders#")).count();
             assert_eq!(app_slots, 2);
             assert!(state.slots.contains_key("other:orders"));
         }
         assert_eq!(waiting.await.unwrap().err().unwrap(), "deadline_exceeded");
-        assert!(
-            runtime
-                .state
-                .lock()
-                .unwrap()
-                .slots
-                .contains_key("other:orders")
-        );
+        assert!(runtime.state.lock().unwrap().slots.contains_key("other:orders"));
         assert!(first.is_cold() && second.is_cold());
     }
 
@@ -952,12 +880,7 @@ mod tests {
         let admission = lease.take_admission().unwrap();
         drop(lease);
         assert_eq!(runtime.admission.available_permits(), ADMISSION - 1);
-        assert!(
-            runtime.state.lock().unwrap().slots["app:orders"]
-                .pins
-                .load(Ordering::SeqCst)
-                == 0
-        );
+        assert!(runtime.state.lock().unwrap().slots["app:orders"].pins.load(Ordering::SeqCst) == 0);
         drop(admission);
         assert_eq!(runtime.admission.available_permits(), ADMISSION);
     }
@@ -969,20 +892,13 @@ mod tests {
         let second = runtime.lease("a".into(), &budget()).await.unwrap();
         let waiting_runtime = runtime.clone();
         let waiting_budget = budget();
-        let waiting =
-            tokio::spawn(async move { waiting_runtime.lease("a".into(), &waiting_budget).await });
+        let waiting = tokio::spawn(async move { waiting_runtime.lease("a".into(), &waiting_budget).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(
-            !waiting.is_finished(),
-            "third request should queue at the app cap"
-        );
+        assert!(!waiting.is_finished(), "third request should queue at the app cap");
         assert_eq!(runtime.admission.available_permits(), ADMISSION - 3);
         drop(held);
         let third = tokio::time::timeout(Duration::from_secs(1), waiting)
-            .await
-            .expect("queued request should wake when a pin is released")
-            .unwrap()
-            .unwrap();
+.await.expect("queued request should wake when a pin is released").unwrap().unwrap();
         assert_eq!(runtime.state.lock().unwrap().slots.len(), 2);
         assert!(second.is_cold());
         assert!(third.is_cold());
@@ -1035,13 +951,8 @@ mod tests {
     #[tokio::test]
     async fn admission_is_bounded_and_released_with_its_permits() {
         let runtime = runtime(Duration::from_secs(60));
-        let mut permits = (0..ADMISSION)
-            .map(|index| runtime.admit(&format!("app-{index}"), &budget()).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            runtime.lease("b".into(), &budget()).await.err().unwrap(),
-            "queue_full"
-        );
+        let mut permits = (0..ADMISSION).map(|index| runtime.admit(&format!("app-{index}"), &budget()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(runtime.lease("b".into(), &budget()).await.err().unwrap(), "queue_full");
         permits.pop();
         assert_eq!(runtime.admission.available_permits(), 1);
         drop(permits);
@@ -1051,9 +962,7 @@ mod tests {
     #[tokio::test]
     async fn one_deployment_cannot_consume_another_deployments_admission_slots() {
         let runtime = runtime(Duration::from_secs(60));
-        let permits = (0..DEPLOYMENT_ADMISSION)
-            .map(|_| runtime.admit("busy", &budget()).unwrap())
-            .collect::<Vec<_>>();
+        let permits = (0..DEPLOYMENT_ADMISSION).map(|_| runtime.admit("busy", &budget()).unwrap()).collect::<Vec<_>>();
         assert_eq!(runtime.admit("busy", &budget()).err().unwrap(), "queue_full");
         assert!(runtime.admit("available", &budget()).is_ok());
         drop(permits);
@@ -1064,16 +973,10 @@ mod tests {
     async fn expired_and_cancelled_requests_do_not_reserve_workers() {
         let runtime = runtime(Duration::from_secs(60));
         let expired = Budget::until(Instant::now() - Duration::from_millis(1));
-        assert_eq!(
-            runtime.lease("a".into(), &expired).await.err().unwrap(),
-            "deadline_exceeded"
-        );
+        assert_eq!(runtime.lease("a".into(), &expired).await.err().unwrap(), "deadline_exceeded");
         let cancelled = budget();
         cancelled.cancel();
-        assert_eq!(
-            runtime.lease("a".into(), &cancelled).await.err().unwrap(),
-            "cancelled"
-        );
+        assert_eq!(runtime.lease("a".into(), &cancelled).await.err().unwrap(), "cancelled");
         assert!(runtime.state.lock().unwrap().slots.is_empty());
         assert_eq!(runtime.admission.available_permits(), ADMISSION);
     }
@@ -1107,10 +1010,7 @@ mod tests {
                 &mut |_, _| panic!("unexpected native callback"),
             );
             assert!(lease.is_cold());
-            result
-        })
-        .await
-        .unwrap();
+            result }).await.unwrap();
         assert!(result.output.is_err());
         assert!(result.cold);
         let progress = progress.lock().unwrap();
@@ -1135,8 +1035,7 @@ export function handle(request, context) {
     return new Response(`${++count}:${context.actor.userId}`);
 }
 "#,
-            )
-            .unwrap();
+).unwrap();
             Self(path)
         }
     }
@@ -1147,9 +1046,7 @@ export function handle(request, context) {
     }
     fn real_runtime(idle: Duration) -> Arc<Runtime> {
         let path = PathBuf::from(
-            std::env::var_os("KONAE_TEST_FUNCTION_WORKER")
-                .expect("set KONAE_TEST_FUNCTION_WORKER to the built spike executable"),
-        );
+            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("set KONAE_TEST_FUNCTION_WORKER to the built spike executable"));
         Arc::new(Runtime::configured(
             path,
             MemoryPolicy::DevelopmentPolling,
@@ -1186,9 +1083,7 @@ export function handle(request, context) {
         let directory = directory.to_owned();
         let input = input(actor, path);
         tokio::task::spawn_blocking(move || {
-            let result = lease.run("example", &directory, input, &budget, &mut |_, _| {
-                panic!("unexpected native callback")
-            });
+            let result = lease.run("example", &directory, input, &budget, &mut |_, _| { panic!("unexpected native callback") });
             let pid = lease.allocation.worker.as_ref().and_then(Worker::pid);
             (result, pid)
         })
@@ -1210,8 +1105,7 @@ export function handle(request, context) {
         assert_eq!(response.body, "1:alice");
         assert!(first.cold);
         let pid = pid.unwrap();
-        let (second, second_pid) =
-            run(&runtime, "app:v1:server-digest-a", &fixture.0, "bob", "").await;
+        let (second, second_pid) = run(&runtime, "app:v1:server-digest-a", &fixture.0, "bob", "").await;
         assert_eq!(second.output.unwrap().body, "1:bob");
         assert!(!second.cold);
         assert_eq!(second_pid, Some(pid));
@@ -1222,36 +1116,21 @@ export function handle(request, context) {
             "alice",
             "spin",
             Duration::from_millis(100),
-        )
-        .await;
-        assert_eq!(
-            konae_functions_executor::error_code(spun.output.as_ref().unwrap_err()),
-            "deadline_exceeded"
-        );
+).await;
+        assert_eq!(konae_functions_executor::error_code(spun.output.as_ref().unwrap_err()), "deadline_exceeded");
         assert_eq!(spin_pid, Some(pid));
-        let (after_spin, after_spin_pid) =
-            run(&runtime, "app:v1:server-digest-a", &fixture.0, "carol", "").await;
+        let (after_spin, after_spin_pid) = run(&runtime, "app:v1:server-digest-a", &fixture.0, "carol", "").await;
         assert_eq!(after_spin.output.unwrap().body, "1:carol");
         assert_eq!(after_spin_pid, Some(pid));
-        let (failed, failed_pid) = run(
-            &runtime,
-            "app:v1:server-digest-a",
-            &fixture.0,
-            "alice",
-            "fail",
-        )
-        .await;
-        let handler_failure =
-            konae_functions_executor::error_code(failed.output.as_ref().unwrap_err());
+        let (failed, failed_pid) = run(&runtime, "app:v1:server-digest-a", &fixture.0, "alice", "fail").await;
+        let handler_failure = konae_functions_executor::error_code(failed.output.as_ref().unwrap_err());
         assert_eq!(handler_failure, "handler_error");
-        let detail =
-            konae_functions_executor::error_detail(failed.output.as_ref().unwrap_err()).unwrap();
+        let detail = konae_functions_executor::error_detail(failed.output.as_ref().unwrap_err()).unwrap();
         assert!(detail.len() <= 4096);
         assert!(!detail.contains("alice"));
         assert_eq!(failed_pid, Some(pid));
         assert!(alive(pid));
-        let (recovered, recovered_pid) =
-            run(&runtime, "app:v1:server-digest-a", &fixture.0, "alice", "").await;
+        let (recovered, recovered_pid) = run(&runtime, "app:v1:server-digest-a", &fixture.0, "alice", "").await;
         assert!(!recovered.cold);
         assert_eq!(recovered.output.unwrap().body, "1:alice");
         assert_eq!(recovered_pid, Some(pid));
@@ -1268,22 +1147,14 @@ export function handle(request, context) {
         let runtime = real_runtime(Duration::from_secs(60));
         let mut pids = Vec::new();
         for version in 0..2 {
-            let (result, pid) = run(
-                &runtime,
-                &format!("app:example:v{version}"),
-                &fixture.0,
-                "alice",
-                "",
-            )
-            .await;
+            let (result, pid) = run(&runtime, &format!("app:example:v{version}"), &fixture.0, "alice", "").await;
             assert!(result.cold);
             let response = result.output.unwrap();
             assert_eq!(response.body, "1:alice");
             pids.push(pid.unwrap());
         }
         assert!(pids.iter().all(|pid| alive(*pid)));
-        let (result, third_pid) =
-            run(&runtime, "app:v2:server-digest-b", &fixture.0, "bob", "").await;
+        let (result, third_pid) = run(&runtime, "app:v2:server-digest-b", &fixture.0, "bob", "").await;
         assert!(result.cold);
         assert_eq!(result.output.unwrap().body, "1:bob");
         assert!(!alive(pids[0]));

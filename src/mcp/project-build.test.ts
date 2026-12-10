@@ -4,29 +4,20 @@ import { checksum, decodeBase64, encodeBase64, McpClient } from "./client";
 import {
   applyProjectBuildPage, cancelProjectBuild, editProjectDependencies, lookupProjectBuild, ProjectBuildReadError,
   readProjectBuild, readProjectBuildArtifacts, readProjectBuildLogPage, readProjectBuildSources, readProjectDependencyDiff,
-  restoreProjectBuild, resumeProjectBuild, startProjectBuild,
-} from "./project-build";
+  restoreProjectBuild, resumeProjectBuild, startProjectBuild } from "./project-build";
 
-const id = {
-  projectId: "project-a", buildId: "build-a",
-  inputDigest: "a".repeat(64), candidateDigest: "b".repeat(64),
-};
+const id = { projectId: "project-a", buildId: "build-a", inputDigest: "a".repeat(64), candidateDigest: "b".repeat(64) };
 const operation = { kind: "build", mode: "production" };
 const admission = { ...id, cursor: 0, state: "queued", baseRevision: 7, operation };
 const encoder = new TextEncoder();
 const json = (value: unknown) => encoder.encode(JSON.stringify(value));
 const event = (seq: number, kind: string, fields: object) => ({
-  v: 1, buildId: id.buildId, candidateDigest: id.candidateDigest, seq, kind, ...fields,
-});
+  v: 1, buildId: id.buildId, candidateDigest: id.candidateDigest, seq, kind,...fields });
 const output = (seq: number, stream = "stdout", text = "text") => event(seq, "output", { stream, text });
 const result = (seq: number, status: string, fields: object = {}) => ({
-  ...event(seq, "result", { status, cause: "completed", inputDigest: id.inputDigest, lastSeq: seq, ...fields }),
-  status,
-});
+...event(seq, "result", { status, cause: "completed", inputDigest: id.inputDigest, lastSeq: seq,...fields }), status });
 const page = (events: { seq: number }[], options: object = {}) => ({
-  ...id, firstSeq: 1, nextCursor: events.at(-1)?.seq ?? 0, truncated: false, state: "running",
-  events, ...options,
-});
+...id, firstSeq: 1, nextCursor: events.at(-1)?.seq ?? 0, truncated: false, state: "running", events,...options });
 const terminalPage = (terminal: ReturnType<typeof result>, events: { seq: number }[] = [terminal]) =>
   page(events, { nextCursor: events.at(-1)?.seq ?? terminal.seq, state: terminal.status, result: terminal });
 
@@ -37,9 +28,7 @@ test("replays an overlapping page, records only unread lost sequences, and keeps
   const running = applyProjectBuildPage(queued, first);
   expect(running).toMatchObject({ cursor: 2, phase: "web", result: null, output: [{ seq: 2, stream: "stdout", text: claimed }] });
   expect(applyProjectBuildPage(running, first, 0)).toEqual(running);
-  const rotated = page([output(5, "stderr", "compiler still running")], {
-    firstSeq: 5, truncated: true, lost: { from: 2, to: 4 },
-  });
+  const rotated = page([output(5, "stderr", "compiler still running")], { firstSeq: 5, truncated: true, lost: { from: 2, to: 4 } });
   const resumed = applyProjectBuildPage(running, rotated, 1);
   expect(resumed.gaps).toEqual([{ from: 3, to: 4 }]);
   expect(resumed.output.map(line => line.seq)).toEqual([2, 5]);
@@ -62,9 +51,7 @@ test("rejects foreign identities, cursor violations and undeclared gaps before c
     page([output(2)], { firstSeq: 2, truncated: true, lost: { from: 2, to: 2 } }),
     page([output(1)], { nextCursor: 3 }),
     page([], { nextCursor: 1 }),
-    page([output(1, "stdin")]),
-  ]) {
-    expect(() => applyProjectBuildPage(run, invalid)).toThrow("Invalid project build response");
+    page([output(1, "stdin")])]) { expect(() => applyProjectBuildPage(run, invalid)).toThrow("Invalid project build response");
     expect(run.cursor).toBe(0);
     expect(run.output).toEqual([]);
   }
@@ -90,11 +77,7 @@ test("reads every output entry in a historical page without changing the saved t
   const response = page(events);
   const run = applyProjectBuildPage(resumeProjectBuild(id), response);
   const client = {
-    async call(tool: string, args: { after: number }) {
-      expect(tool).toBe("project_build_read");
-      expect(args.after).toBe(0);
-      return response;
-    },
+    async call(tool: string, args: { after: number }) { expect(tool).toBe("project_build_read"); expect(args.after).toBe(0); return response; },
   };
   const historical = await readProjectBuildLogPage(client, run, 0);
   expect(historical.cursor).toBe(3);
@@ -105,8 +88,7 @@ test("reads every output entry in a historical page without changing the saved t
 test("keeps a bounded diagnostic tail with valid source paths and positions", () => {
   const long = "broken ".repeat(550);
   const events = Array.from({ length: 10 }, (_, n) => event(n + 1, "diagnostic", {
-    phase: "web", severity: "error", code: "TS1005", message: long, path: "components/card:detail.tsx", line: n + 1,
-  }));
+    phase: "web", severity: "error", code: "TS1005", message: long, path: "components/card:detail.tsx", line: n + 1 }));
   const run = applyProjectBuildPage(resumeProjectBuild(id), page(events));
   expect(run.diagnostics.map(item => item.line)).toEqual([7, 8, 9, 10]);
   expect(() => applyProjectBuildPage(run, page([{ ...events[0]!, seq: 11, path: "../outside.ts" }]))).toThrow("diagnostic source path");
@@ -114,8 +96,7 @@ test("keeps a bounded diagnostic tail with valid source paths and positions", ()
 
 test("reads pending pages before exposing a unique terminal", () => {
   const terminal = result(3, "failed", { cause: "compile_failed", diagnostics: [{
-    phase: "functions", severity: "error", code: "TS1005", message: "Expected a token.", path: "functions/ping.ts", line: 2, column: 8,
-  }] });
+    phase: "functions", severity: "error", code: "TS1005", message: "Expected a token.", path: "functions/ping.ts", line: 2, column: 8 }] });
   const running = applyProjectBuildPage(resumeProjectBuild(id), terminalPage(terminal, [output(1), output(2)]));
   expect(running).toMatchObject({ cursor: 2, state: "failed", result: null });
   const done = applyProjectBuildPage(running, terminalPage(terminal));
@@ -143,8 +124,7 @@ test("rehydrates a console at the terminal cursor through one exclusive reread",
     async call(_tool: string, args: { after: number }) {
       afters.push(args.after);
       return args.after >= 2 ? { ...terminalPage(terminal, []), nextCursor: args.after } : terminalPage(terminal);
-    },
-  };
+    } };
   expect(await readProjectBuild(client, run)).toEqual(done);
   expect(afters).toEqual([2, 1]);
   await expect(readProjectBuild(client, resumeProjectBuild(id, 3))).rejects.toThrow("terminal sequence");
@@ -178,9 +158,7 @@ function mcp(handler: Handler) {
 const snapshot: MiniAppProject = {
   id: id.projectId, name: "Fixture", slug: "fixture", directories: ["public"],
   manifest: { version: 1, visibility: "private" }, updatedAt: 1,
-  files: { "index.html": "<p>Hi</p>", "public/raw.bin": "/w==" },
-  encodings: { "public/raw.bin": "base64" },
-};
+  files: { "index.html": "<p>Hi</p>", "public/raw.bin": "/w==" }, encodings: { "public/raw.bin": "base64" } };
 const start = { projectId: id.projectId, baseRevision: 7, candidateDigest: id.candidateDigest, requestId: "original-key", snapshot };
 
 function uploads(handler: Handler, { wrongChecksum = false } = {}) {
@@ -190,27 +168,21 @@ function uploads(handler: Handler, { wrongChecksum = false } = {}) {
   let complete = false;
   return mcp((name, args, signal) => {
     switch (name) {
-      case "transfer_begin":
-        expect(args.projectId).toBe(id.projectId);
+      case "transfer_begin": expect(args.projectId).toBe(id.projectId);
         size = args.size;
         sha256 = args.sha256;
         return { transferId: "snapshot", size, sha256, chunkBytes: 96 };
-      case "transfer_write":
-        expect(args.transferId).toBe("snapshot");
+      case "transfer_write": expect(args.transferId).toBe("snapshot");
         expect(args.offset).toBe(buffer.length);
         buffer.push(...decodeBase64(String(args.data)));
         return { nextOffset: buffer.length };
-      case "transfer_complete":
-        expect(JSON.parse(new TextDecoder().decode(new Uint8Array(buffer)))).toEqual(snapshot);
+      case "transfer_complete": expect(JSON.parse(new TextDecoder().decode(new Uint8Array(buffer)))).toEqual(snapshot);
         complete = true;
         return { ok: true };
-      case "transfer_status":
-        return { transferId: "snapshot", size, sha256: wrongChecksum ? "f".repeat(64) : sha256, complete };
-      case "transfer_cancel":
-        expect(args.transferId).toBe("snapshot");
+      case "transfer_status": return { transferId: "snapshot", size, sha256: wrongChecksum ? "f".repeat(64) : sha256, complete };
+      case "transfer_cancel": expect(args.transferId).toBe("snapshot");
         return { ok: true };
-      default:
-        return handler(name, args, signal);
+      default: return handler(name, args, signal);
     }
   });
 }
@@ -220,8 +192,7 @@ test("uploads the full snapshot, confirms its bytes, and reads the job back", as
     if (name === "project_build") {
       expect(args).toEqual({
         projectId: id.projectId, baseRevision: 7, sourcesTransferId: "snapshot", candidateDigest: id.candidateDigest,
-        mode: "production", requestId: "original-key",
-      });
+        mode: "production", requestId: "original-key" });
       return admission;
     }
     expect(name).toBe("project_build_read");
@@ -282,10 +253,7 @@ test("a missing lookup can retry but a reused key with a different context is re
 });
 
 test("retains the admitted ID when the read-back fails and leaves explicit refusals alone", async () => {
-  const lost = uploads((name) => {
-    if (name === "project_build") return admission;
-    throw new TypeError("Disconnected before read-back");
-  });
+  const lost = uploads((name) => { if (name === "project_build") return admission; throw new TypeError("Disconnected before read-back"); });
   const failure: unknown = await startProjectBuild(lost.client, start).catch((error: unknown) => error);
   expect(failure instanceof ProjectBuildReadError && failure.run).toMatchObject({ ...id, cursor: 0 });
   const refused = uploads(() => { throw new Refused("Sources changed since revision 7. Current revision is 8."); });
@@ -353,12 +321,10 @@ test("a lookup by scoped build ID validates the operation and restores a depende
   const dependencies = { kind: "dependencies", root: "app", package: "fixture", version: "1.2.3" };
   const terminal = result(1, "succeeded", { dependencyDiff: { files: { "package.json": "{}" } } });
   const { client, calls } = mcp((_name, args) => ({
-    ...terminalPage(terminal, args.after === 1 ? [] : [terminal]), operation: dependencies, baseRevision: 7,
-  }));
+...terminalPage(terminal, args.after === 1 ? [] : [terminal]), operation: dependencies, baseRevision: 7 }));
   const lookedUp = await lookupProjectBuild(client, { ...id, after: 1 });
   expect(lookedUp).toMatchObject({
-    baseRevision: 7, run: { buildId: id.buildId, dependencyRoot: "app", result: { status: "succeeded", lastSeq: 1 } },
-  });
+    baseRevision: 7, run: { buildId: id.buildId, dependencyRoot: "app", result: { status: "succeeded", lastSeq: 1 } } });
   expect(calls.map(call => call.args.after)).toEqual([1, 0]);
   await expect(lookupProjectBuild(client, { ...id, buildId: "another-build" })).rejects.toThrow("another project or build");
   const wrongOperation = mcp(() => ({ ...page([output(1)]), operation: { kind: "deploy" }, baseRevision: 7 }));
@@ -382,8 +348,7 @@ test("dependency admission uses the saved revision and returns only manifest and
   const dependencies = { kind: "dependencies", root: "app/build", package: "@scope/name", version: "2.1.0" };
   const input = {
     projectId: id.projectId, baseRevision: 7, root: "app/build", package: "@scope/name",
-    version: "2.1.0", requestId: "edit-deps",
-  } satisfies Parameters<typeof editProjectDependencies>[1];
+    version: "2.1.0", requestId: "edit-deps" } satisfies Parameters<typeof editProjectDependencies>[1];
   const files = { "build/package.json": '{"dependencies":{"@scope/name":"2.1.0"}}', "build/package-lock.json": "{}" };
   const done = result(1, "succeeded", { dependencyDiff: { files } });
   const { client, calls } = mcp((name, args) => {
@@ -434,11 +399,9 @@ test("verifies the inventory digest and every artifact against the completed run
   const files = {
     "dist/index.html": encoder.encode("<main>Review</main>"),
     "server/manifest.json": encoder.encode('{"version":1}'),
-    "server/ping.mjs": encoder.encode("export const handle = () => new Response('pong');"),
-  };
+    "server/ping.mjs": encoder.encode("export const handle = () => new Response('pong');") };
   const inventory = await Promise.all(Object.entries(files).map(async ([path, data]) => ({
-    path, sha256: await checksum(data), size: data.length,
-  })));
+    path, sha256: await checksum(data), size: data.length })));
   const artifactDigest = await checksum(json(inventory));
   const done = result(1, "succeeded", { buildRef: "verified-reference", artifactDigest });
   const run = applyProjectBuildPage(resumeProjectBuild(id), terminalPage(done));

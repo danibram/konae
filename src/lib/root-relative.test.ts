@@ -24,10 +24,7 @@ describe("root-relative URL warnings in the build and the Gate", () => {
       paths: Object.keys(files),
       read: async (path) => files[path],
       compile: async () => ({ styles: "", script: "" }),
-      bundle: async () => ({ script: "", styles: "" }),
-      runtime: "",
-      warn: (message) => warned.push(message),
-    });
+      bundle: async () => ({ script: "", styles: "" }), runtime: "", warn: (message) => warned.push(message) });
     expect(warned).toEqual(["index.html links to /about, which leaves the app's path address. Write about instead."]);
     expect(Object.keys(artifact).sort()).toEqual(["entrypoint", "files", "version"]);
   });
@@ -36,14 +33,10 @@ describe("root-relative URL warnings in the build and the Gate", () => {
     let sql: Promise<SqlJsStatic> | undefined;
     const validator = createCapsuleValidator(() => (sql ??= initSqlJs()));
     const result = await validator.validate({
-      ...starterProject.files,
-      "pages/menu.html": "<a href=\"/about\">About</a>",
-    }, undefined, { modules: { files: { on: true } } });
+...starterProject.files, "pages/menu.html": "<a href=\"/about\">About</a>" }, undefined, { modules: { files: { on: true } } });
     expect(result.ok).toBe(true);
     expect(result.warnings).toContainEqual({
-      stage: "actions",
-      message: "pages/menu.html links to /about, which leaves the app's path address. Write about instead.",
-    });
+      stage: "actions", message: "pages/menu.html links to /about, which leaves the app's path address. Write about instead." });
   });
 
   test("build and Gate find the same warnings in linked public stylesheets", async () => {
@@ -51,22 +44,18 @@ describe("root-relative URL warnings in the build and the Gate", () => {
       ...starterProject.files,
       "index.html": '<main id="app"></main><link rel="stylesheet" href="site.css">',
       "public/site.css": '@import "detail.css"; .a { background: url(/logo.png); }',
-      "public/detail.css": '.b { background: url(/other.png); }',
-      "public/unused.css": '.c { background: url(/unused.png); }',
-    };
+      "public/detail.css": '.b { background: url(/other.png); }', "public/unused.css": '.c { background: url(/unused.png); }' };
     const warned: string[] = [];
     const artifact = await assembleStaticArtifact({
       paths: Object.keys(files), read: async (path) => files[path as keyof typeof files],
       compile: async () => ({ styles: "", script: "" }), bundle: async () => ({ script: "", styles: "" }),
-      runtime: "", warn: (message) => warned.push(message),
-    });
+      runtime: "", warn: (message) => warned.push(message) });
     let sql: Promise<SqlJsStatic> | undefined;
     const validator = createCapsuleValidator(() => (sql ??= initSqlJs()));
     const result = await validator.validate(files, undefined, { modules: { files: { on: true } } });
     expect(warned).toEqual([
       "public/site.css loads /logo.png, which leaves the app's path address. Write logo.png instead.",
-      "public/detail.css loads /other.png, which leaves the app's path address. Write other.png instead.",
-    ]);
+      "public/detail.css loads /other.png, which leaves the app's path address. Write other.png instead."]);
     expect(result.warnings.filter(({ message }) => message.includes("leaves the app's path address")).map(({ message }) => message)).toEqual(warned);
     expect(artifact.files["site.css"]).toBe(files["public/site.css"]);
     expect(artifact.files["detail.css"]).toBe(files["public/detail.css"]);

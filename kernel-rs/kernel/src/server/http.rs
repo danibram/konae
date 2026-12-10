@@ -243,8 +243,7 @@ mod tests {
             if unavailable_at_entry { state.app_recovery.mark_unavailable(installation); }
             let extra = Router::new().route("/_konae/probe", get(move |State(state): State<AppState>| async move {
                 state.app_recovery.mark_unavailable(installation);
-                StatusCode::OK
-            }));
+                StatusCode::OK }));
             let request = Request::builder().uri("/_konae/probe").header(header::HOST, "editor.example")
                 .body(axum::body::Body::empty()).unwrap();
             let response = tower::ServiceExt::oneshot(stack(state, extra), request).await.unwrap();

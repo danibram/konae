@@ -105,8 +105,7 @@ mod tests {
             ("KONAE_PUBLIC_ORIGIN", "https://apps.example.com"),
             ("KONAE_HOST_SUFFIX", "apps.example.com"),
             ("KONAE_PUBLIC_PORT", "9000"),
-        ]))
-        .unwrap();
+        ])).unwrap();
         assert_eq!(hosts.public_origin, "https://apps.example.com");
         assert_eq!(hosts.host_suffix, "apps.example.com");
     }
@@ -154,8 +153,7 @@ mod tests {
             ("KONAE_DOMAIN", "konae.es"),
             ("KONAE_PUBLIC_ORIGIN", "https://home.example.org"),
             ("KONAE_HOST_SUFFIX", "apps.example.org"),
-        ]))
-        .unwrap();
+        ])).unwrap();
         assert_eq!(hosts.public_origin, "https://home.example.org");
         assert_eq!(hosts.host_suffix, "apps.example.org");
     }

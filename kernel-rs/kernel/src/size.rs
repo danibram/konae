@@ -120,23 +120,13 @@ mod tests {
     fn sizes_and_sentences_match_every_case_the_editor_runs() {
         let file: Value = serde_json::from_str(include_str!("sources-cases.json")).unwrap();
         for case in file["sizes"].as_array().unwrap() {
-            assert_eq!(
-                bytes_rounded_up(case["bytes"].as_u64().unwrap()),
-                case["text"],
-                "{case}"
-            );
+            assert_eq!(bytes_rounded_up(case["bytes"].as_u64().unwrap()), case["text"], "{case}");
         }
         for case in file["sentences"].as_array().unwrap() {
             let refusal = match case["limit"].as_str().unwrap() {
                 "artifact" => {
                     let files = case["files"]
-                        .as_object()
-                        .unwrap()
-                        .iter()
-                        .map(|(path, bytes)| {
-                            (path.clone(), vec![0; bytes.as_u64().unwrap() as usize])
-                        })
-                        .collect();
+.as_object().unwrap().iter().map(|(path, bytes)| { (path.clone(), vec![0; bytes.as_u64().unwrap() as usize]) }).collect();
                     check_decoded_artifact(&files)
                 }
                 "release" => check_release_json_bytes(case["bytes"].as_u64().unwrap()),
@@ -160,7 +150,6 @@ mod tests {
     fn an_owner_upload_refuses_the_full_unsigned_byte_count() {
         assert_eq!(
             check_owner_upload_bytes(u64::MAX).unwrap_err(),
-            "The upload is 17592186044416.0 MiB. An upload holds 1 byte to 32 MiB."
-        );
+            "The upload is 17592186044416.0 MiB. An upload holds 1 byte to 32 MiB.");
     }
 }

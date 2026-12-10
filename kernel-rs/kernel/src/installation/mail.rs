@@ -1410,11 +1410,7 @@ mod tests {
 
     use super::*;
     use ring::hmac;
-    use std::{
-        collections::VecDeque,
-        net::Ipv4Addr,
-        sync::atomic::{AtomicU16, Ordering},
-    };
+    use std::{ collections::VecDeque, net::Ipv4Addr, sync::atomic::{AtomicU16, Ordering}, };
 
     const SECRET: &str = "a mail secret that is long enough for tests";
     const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
@@ -1545,8 +1541,7 @@ mod tests {
                 queue: Some(queue),
                 google: Arc::new(crate::google::Google::real()),
             },
-            ..AppState::for_test(&root)
-        };
+..AppState::for_test(&root) };
         Fixture { state, root, app, other }
     }
 
@@ -1567,8 +1562,7 @@ mod tests {
         fn jobs(&self) -> Vec<(String, String, i64, Option<String>, Option<String>, bool)> {
             let db = self.db();
             let mut statement = db
-                .prepare("SELECT id, state, attempts, provider_id, error_kind, link_sealed IS NOT NULL FROM jobs ORDER BY created_at, rowid")
-                .unwrap();
+.prepare("SELECT id, state, attempts, provider_id, error_kind, link_sealed IS NOT NULL FROM jobs ORDER BY created_at, rowid").unwrap();
             statement
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
                 .unwrap()
@@ -1655,9 +1649,7 @@ mod tests {
         assert_eq!(fixture.queue().run_once().await.unwrap(), 1, "only the other app's job leaves");
         assert_eq!(transport.sent()[0].scope, format!("deployment:{}", fixture.other.id));
         let attempts: i64 = fixture
-            .db()
-            .query_row("SELECT attempts FROM jobs WHERE scope = ?1", [format!("deployment:{}", fixture.app.id)], |row| row.get(0))
-            .unwrap();
+.db().query_row("SELECT attempts FROM jobs WHERE scope = ?1", [format!("deployment:{}", fixture.app.id)], |row| row.get(0)).unwrap();
         assert_eq!(attempts, 0, "a held job keeps its attempts");
         crate::maintenance::pause_for_test(&fixture.root, &fixture.app.id, false);
         fixture.due_now();
@@ -2008,10 +2000,7 @@ mod tests {
                     }
                     let mut emails = fake.emails.lock().unwrap();
                     let id = emails.entry(key).or_insert_with(|| Uuid::new_v4().to_string()).clone();
-                    (StatusCode::OK, Json(json!({"id": id})))
-                }
-            })
-        };
+                    (StatusCode::OK, Json(json!({"id": id}))) } }) };
         let domains = {
             let fake = fake.clone();
             get(move || {
@@ -2024,8 +2013,7 @@ mod tests {
                     let status = fake.domain_status.lock().unwrap().clone();
                     (StatusCode::OK, Json(json!({"object": "list", "has_more": false, "data": [{"id": "d1", "name": "mail.example.test", "status": status}]})))
                 }
-            })
-        };
+            }) };
         let router = Router::new().route("/emails", emails).route("/domains", domains);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2054,11 +2042,7 @@ mod tests {
         let (nonce, sealed) = fixture.queue().key.seal(&id, "http://tasks.localhost/_konae/account#verification=x").unwrap();
         fixture
             .db()
-            .execute(
-                "UPDATE jobs SET state = 'pending', provider_id = NULL, link_nonce = ?1, link_sealed = ?2",
-                params![nonce, sealed],
-            )
-            .unwrap();
+.execute("UPDATE jobs SET state = 'pending', provider_id = NULL, link_nonce = ?1, link_sealed = ?2", params![nonce, sealed]).unwrap();
         let restarted = queue_in(&fixture.root, transport, Limits::default());
         restarted.run_preflight().await;
         assert_eq!(restarted.run_once().await.unwrap(), 1);
@@ -2141,16 +2125,10 @@ mod tests {
                         }
                         let upper = line.to_ascii_uppercase();
                         let reply: &[u8] = if upper.starts_with("EHLO") {
-                            b"250-fake\r\n250 8BITMIME\r\n"
-                        } else if upper.starts_with("DATA") {
-                            data = Some(String::new());
-                            b"354 go ahead\r\n"
-                        } else if upper.starts_with("QUIT") {
-                            write.write_all(b"221 bye\r\n").await.unwrap();
+                            b"250-fake\r\n250 8BITMIME\r\n" } else if upper.starts_with("DATA") { data = Some(String::new());
+                            b"354 go ahead\r\n" } else if upper.starts_with("QUIT") { write.write_all(b"221 bye\r\n").await.unwrap();
                             return;
-                        } else {
-                            b"250 ok\r\n"
-                        };
+                        } else { b"250 ok\r\n" };
                         write.write_all(reply).await.unwrap();
                     }
                 });
@@ -2201,8 +2179,7 @@ mod tests {
                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
              INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at)
                VALUES ('old', 'invitation', 'a@example.test', 'deployment:x', 'Tasks', 'h', 1, 'pending', 1, 1, 1);",
-        )
-        .unwrap();
+).unwrap();
         install(&db).unwrap();
         install(&db).unwrap();
         let inviter: Option<String> = db.query_row("SELECT inviter FROM jobs WHERE id = 'old'", [], |row| row.get(0)).unwrap();
@@ -2265,9 +2242,7 @@ mod tests {
                 .uri("/_konae/auth/signup")
                 .header(header::HOST, "tasks.localhost")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"email": email, "password": "correct horse battery"}).to_string()))
-                .unwrap()
-        };
+.body(Body::from(json!({"email": email, "password": "correct horse battery"}).to_string())).unwrap() };
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("tasks.localhost"));
         let first = signup(State(fixture.state.clone()), headers.clone(), request("person@example.test")).await;
@@ -2290,10 +2265,7 @@ mod tests {
         let entries: Vec<(String, String, Option<String>, bool)> = fixture.db()
             .prepare("SELECT recipient, state, error_kind, link_sealed IS NOT NULL FROM jobs ORDER BY recipient")
             .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].1, "delivered");
         assert_eq!(entries[1].1, "pending");
@@ -2320,8 +2292,7 @@ mod tests {
                  INSERT INTO app_users (id, email, password_hash, created_at, state, verified_at)
                    VALUES ('ana', 'ana@example.test', 'x', 1, 'active', 1), ('ben', 'ben@example.test', 'x', 1, 'active', NULL),
                    ('cy', 'cy@example.test', 'x', 1, 'suspended', 1);",
-            )
-            .unwrap();
+).unwrap();
     }
 
     fn notice_program() -> ActionProgram {
@@ -2707,8 +2678,7 @@ mod tests {
                 "bindings": [{"source": "kernel", "field": "now"}],
                 "notify": {"to": {"column": "assignee"}, "changes": ["title"],
                     "subject": "{changes.count} due", "body": "Due at {kernel.now}:\n{changes}"}}
-        }}))
-        .unwrap();
+        }})).unwrap();
         let rows: Vec<serde_json::Map<String, Value>> = rows.iter().map(|row| row.as_object().unwrap().clone()).collect();
         let caller = crate::notify::Caller { account: None, actor_id: None };
         let changed = crate::notify::Changed { count: rows.len() as u64, rows: &rows, now: 1_793_948_400_000 };
@@ -2772,8 +2742,7 @@ mod tests {
         assert_eq!(read(&fixture.other, None).await.unwrap()["notices"], json!([]), "another app's notices stay out");
         assert_eq!(
             read(&fixture.app, Some("x")).await.unwrap_err().to_string(),
-            "Invalid cursor. Pass back the nextCursor of an earlier page."
-        );
+            "Invalid cursor. Pass back the nextCursor of an earlier page.");
         fixture.queue().run_once().await.unwrap();
         let sent = read(&fixture.app, None).await.unwrap();
         assert!(sent["notices"].as_array().unwrap().iter().all(|n| n["state"] == "accepted" && n["nextAttemptAt"].is_null()));
@@ -2798,8 +2767,7 @@ mod tests {
                 ("alerts.raise: owner-has-no-email".into(), 1),
                 ("bookings.create: no-account".into(), 1),
                 ("bookings.create: unverified-email".into(), 2),
-            ]
-        );
+            ]);
     }
 
     #[tokio::test]
@@ -2829,8 +2797,7 @@ mod tests {
             app_per_day: 2,
             notify_app_per_day: 3,
             notify_recipient_per_day: 2,
-            ..Limits::default()
-        };
+..Limits::default() };
         let fixture = fixture_with(Scripted::new(), limits).await;
         notice_accounts(&fixture);
         for _ in 0..3 {
@@ -2850,8 +2817,7 @@ mod tests {
                 ("alerts.raise: queued".into(), 1),
                 ("bookings.create: queued".into(), 2),
                 ("bookings.create: recipient-limit".into(), 1),
-            ]
-        );
+            ]);
 
         let creator = fixture_with(Scripted::new(), Limits { notify_owner_per_day: 1, ..Limits::default() }).await;
         notice_accounts(&creator);
@@ -2900,8 +2866,7 @@ mod tests {
                provider_id TEXT UNIQUE, error_kind TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, inviter TEXT);
              INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at, inviter, provider_id)
                VALUES ('old', 'invitation', 'a@example.test', 'deployment:x', 'Tasks', 'h', 1, 'accepted', 1, 1, 1, 'o@example.test', 'p-1');",
-        )
-        .unwrap();
+).unwrap();
         assert!(db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at) VALUES ('n', 'notify', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1)", []).is_err());
         install(&db).unwrap();
         install(&db).unwrap();

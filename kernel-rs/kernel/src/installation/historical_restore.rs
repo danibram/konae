@@ -527,9 +527,7 @@ mod tests {
             if path == layout::identity(root, id) {
                 crate::auth::AuthService::open(&path)?;
             }
-            Connection::open(path)?.execute_batch(&format!(
-                "{schema} INSERT INTO fixture VALUES('historical');"
-            ))?;
+            Connection::open(path)?.execute_batch(&format!("{schema} INSERT INTO fixture VALUES('historical');"))?;
         }
         Ok(())
     }
@@ -540,27 +538,18 @@ mod tests {
         let recovered = repository.begin_recovery(&database::path(root), HeadClaim::WhenFree).await?;
         let writer = Database::open_recovered(recovered).await?;
         let stores = AppRecovery::default();
-        stores.install_database(
-            "installation".into(),
-            database::path(root),
-            repository,
-            writer,
-        )?;
+        stores.install_database("installation".into(), database::path(root), repository, writer)?;
         Ok(stores)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated loopback S3 from with-minio-tmpfs.py"]
     async fn interrupted_restore_survives_disk_loss_and_replaces_latest_heads() -> Result<()> {
-        ensure!(
-            StorageConfig::from_env()?.is_none(),
-            "Run this fixture without installation storage environment variables."
-        );
+        ensure!(StorageConfig::from_env()?.is_none(), "Run this fixture without installation storage environment variables.");
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Historical restore test requires loopback S3."
-        );
+            "Historical restore test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: false,
             key: Arc::new(konae_backup::CopyKey::derive(
@@ -597,8 +586,7 @@ mod tests {
             app,
             &crate::file_store::LocalFolder::new(&historical),
             None,
-        )
-        .await?;
+).await?;
         let mut seeds = vec![
             (
                 "installation".to_owned(),
@@ -606,13 +594,7 @@ mod tests {
                 database::path(&live),
                 None,
             ),
-            (
-                app.to_owned(),
-                layout::database(&historical, app),
-                layout::database(&live, app),
-                Some(cut),
-            ),
-        ];
+            (app.to_owned(), layout::database(&historical, app), layout::database(&live, app), Some(cut)), ];
         for kind in KINDS {
             seeds.push((
                 auxiliary::identity(app, kind)?,
@@ -630,13 +612,8 @@ mod tests {
             let writer = match cut {
                 Some(cut) => {
                     Database::create_with_app_cut(repository.clone(), seed, path.clone(), cut)
-                        .await?
-                }
-                None => Database::create(repository.clone(), seed, path.clone()).await?,
-            };
-            state
-                .app_recovery
-                .install_database(identity, path, repository, writer)?;
+.await? } None => Database::create(repository.clone(), seed, path.clone()).await?, };
+            state.app_recovery.install_database(identity, path, repository, writer)?;
         }
         fs::write(live.join("mcp-app-clients.json"), br#"{"version":1,"clients":["current"]}"#)?;
         super::super::configuration::preserve(&live, &config).await?;
@@ -645,22 +622,10 @@ mod tests {
         database::open(&live)?.execute_batch("CREATE TABLE installation_storage_auxiliary(
             app_id TEXT,kind TEXT,state TEXT,PRIMARY KEY(app_id,kind));
             INSERT INTO installation_storage_auxiliary VALUES('app_created_after_copy','identity','confirmed');")?;
-        let interrupted =
-            publish_configured(&state, &historical, &config, Some(InterruptAfter::Store(1)))
-                .await
-                .unwrap_err();
-        assert!(
-            interrupted
-                .to_string()
-                .contains("Injected historical restore interruption"),
-            "{interrupted:#}"
-        );
+        let interrupted = publish_configured(&state, &historical, &config, Some(InterruptAfter::Store(1))).await.unwrap_err();
+        assert!(interrupted.to_string().contains("Injected historical restore interruption"), "{interrupted:#}");
         assert!(read_pending(&live)?.is_some());
-        assert_eq!(
-            database::open(&live)?.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "newer"
-        );
+        assert_eq!(database::open(&live)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "newer");
         drop(state);
         fs::remove_dir_all(&live)?;
         fs::remove_dir_all(&historical)?;
@@ -672,22 +637,14 @@ mod tests {
         let repository = config.repository("installation")?;
         let configuration = repository.read_source_object(&configuration_reference).await?;
         crate::file_store::s3_client(&config.s3)
-            .delete_object()
-            .bucket(&config.s3.bucket)
-            .key(format!("sqlite-wal/v1/installation/sources/{configuration_reference}"))
-            .send()
-            .await?;
+.delete_object().bucket(&config.s3.bucket).key(format!("sqlite-wal/v1/installation/sources/{configuration_reference}")).send().await?;
         let error = apply(&resumed, &stores, &config, &pending, None).await.unwrap_err();
         assert!(error.to_string().contains("historical installation configuration"), "{error:#}");
         assert!(read_pending(&resumed)?.is_some());
         assert_eq!(repository.put_source_object(&configuration).await?, configuration_reference);
         let mut unavailable = config.clone();
         unavailable.s3.secret_key = "wrong-fixture-secret".into();
-        assert!(
-            apply(&resumed, &stores, &unavailable, &pending, None)
-                .await
-                .is_err()
-        );
+        assert!(apply(&resumed, &stores, &unavailable, &pending, None).await.is_err());
         assert!(read_pending(&resumed)?.is_some());
         let interrupted = apply(
             &resumed,
@@ -695,13 +652,8 @@ mod tests {
             &config,
             &pending,
             Some(InterruptAfter::InstallationReplacement),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            interrupted.to_string().contains("installation replacement"),
-            "{interrupted:#}"
-        );
+).await.unwrap_err();
+        assert!(interrupted.to_string().contains("installation replacement"), "{interrupted:#}");
         assert!(read_pending(&resumed)?.is_some());
         drop(stores);
         fs::remove_dir_all(&resumed)?;
@@ -713,10 +665,7 @@ mod tests {
         super::super::configuration::restore(&completed, &config).await?;
         assert_eq!(fs::read(completed.join("mcp-app-clients.json"))?, historical_clients);
         assert!(read_pending(&completed)?.is_none());
-        assert_eq!(
-            crate::app_recovery::storage::list_apps(&completed)?,
-            vec![app]
-        );
+        assert_eq!(crate::app_recovery::storage::list_apps(&completed)?, vec![app]);
         assert_eq!(database::open(&completed)?.query_row(
             "SELECT count(*) FROM installation_storage_auxiliary WHERE app_id='historical_app' AND state='confirmed'",
             [], |row| row.get::<_, i64>(0))?, 3);
@@ -724,11 +673,7 @@ mod tests {
             "SELECT count(*) FROM installation_storage_auxiliary WHERE app_id<>'historical_app'",
             [], |row| row.get::<_, i64>(0))?, 0);
         assert_eq!(
-            database::open(&completed)?
-                .query_row("SELECT value FROM fixture", [], |row| row
-                    .get::<_, String>(0))?,
-            "historical"
-        );
+            database::open(&completed)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         drop(stores);
         fs::remove_dir_all(&completed)?;
         tokio::time::sleep(Duration::from_secs(16)).await;
@@ -736,27 +681,16 @@ mod tests {
         let latest = root.join("latest");
         let stores = recover_installation(&latest, &config).await?;
         assert!(!resume(&latest, &stores, &config).await?);
-        assert_eq!(
-            database::open(&latest)?.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "historical"
-        );
+        assert_eq!(database::open(&latest)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         for identity in std::iter::once(app.to_owned()).chain(
             KINDS
-                .into_iter()
-                .map(|kind| auxiliary::identity(app, kind).unwrap()),
-        ) {
-            let path = latest.join(format!("{identity}.sqlite"));
+.into_iter().map(|kind| auxiliary::identity(app, kind).unwrap())) { let path = latest.join(format!("{identity}.sqlite"));
             let recovery = config.repository(&identity)?.begin_recovery(&path, HeadClaim::WhenFree).await?;
             assert_eq!(
                 Connection::open_with_flags(
                     recovery.destination(),
                     OpenFlags::SQLITE_OPEN_READ_ONLY
-                )?
-                .query_row("SELECT value FROM fixture", [], |row| row
-                    .get::<_, String>(0))?,
-                "historical"
-            );
+)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         }
         drop(stores);
         Ok(())
@@ -764,11 +698,7 @@ mod tests {
 
     #[test]
     fn target_paths_cannot_cross_app_boundaries() {
-        let mut plan = Plan {
-            version: 1,
-            operation: uuid::Uuid::new_v4().to_string(),
-            stores: vec![],
-        };
+        let mut plan = Plan { version: 1, operation: uuid::Uuid::new_v4().to_string(), stores: vec![], };
         assert!(validate_plan(&plan).is_ok());
         plan.stores.push(Target {
             identity: auxiliary::identity("first", Kind::Identity).unwrap(),
@@ -776,19 +706,9 @@ mod tests {
             image: "apps/second/data/identity.sqlite".into(),
             cut: None,
         });
-        assert!(
-            validate_plan(&plan)
-                .unwrap_err()
-                .to_string()
-                .contains("different store")
-        );
+        assert!(validate_plan(&plan).unwrap_err().to_string().contains("different store"));
         plan.stores[0].image = "apps/first/data/identity.sqlite".into();
-        assert!(
-            validate_plan(&plan)
-                .unwrap_err()
-                .to_string()
-                .contains("no main app")
-        );
+        assert!(validate_plan(&plan).unwrap_err().to_string().contains("no main app"));
     }
 
     #[test]
@@ -802,11 +722,7 @@ mod tests {
         drop(db);
         close_image(&path)?;
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        assert_eq!(
-            db.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "historical"
-        );
+        assert_eq!(db.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         Ok(())
     }
 }

@@ -297,8 +297,7 @@ mod tests {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3."
-        );
+            "Test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: true,
             s3: crate::file_store::S3Settings {
@@ -333,10 +332,7 @@ mod tests {
         settings.write(&recovered).await?;
         fs::create_dir_all(crate::layout::files(&original, app_id))?;
         fs::create_dir_all(crate::layout::files(&recovered, app_id))?;
-        fs::write(
-            crate::layout::files(&original, app_id).join("index.json"),
-            b"[]",
-        )?;
+        fs::write(crate::layout::files(&original, app_id).join("index.json"), b"[]")?;
         let seed = root.join("main-seed.sqlite");
         Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;
         let main_path = crate::layout::database(&original, app_id);
@@ -366,56 +362,30 @@ mod tests {
         for kind in [Kind::Usage, Kind::Secrets] {
             let connection = acquire_write(&original, app_id, kind)?;
             connection.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('confirmed-auxiliary');")?;
-            super::super::allow_path_store_change(
-                &path(&original, app_id, kind)?,
-                "write auxiliary",
-            )?;
+            super::super::allow_path_store_change(&path(&original, app_id, kind)?, "write auxiliary")?;
         }
         let replacement = root.join("usage-replacement.sqlite");
         Connection::open(&replacement)?.execute_batch(
             "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('historical-usage');",
         )?;
-        stores
-            .database(&identity(app_id, Kind::Usage)?)
-            .unwrap()
-            .replace_image(replacement)
-            .await?;
+        stores.database(&identity(app_id, Kind::Usage)?).unwrap().replace_image(replacement).await?;
         let package_root = root.join("package");
         fs::create_dir(&package_root)?;
         fs::write(package_root.join("fixture.txt"), b"saved package")?;
         let packages = config.repository("auxiliary-history-fixture")?;
         let permissions = "a".repeat(64);
         let prepared = packages
-            .prepare_app_cut(
-                &package_root,
-                serde_json::json!({"publishedRevision":1,"permissionsSha256":permissions}),
-                1,
-                &permissions,
-            )
-            .await?;
+.prepare_app_cut(&package_root, serde_json::json!({"publishedRevision":1,"permissionsSha256":permissions}), 1, &permissions).await?;
         let encoded = serde_json::to_vec(&prepared)?;
         let mut tampered: serde_json::Value = serde_json::from_slice(&encoded)?;
         tampered["published_revision"] = serde_json::json!(99);
         let tampered = serde_json::from_value(tampered)?;
-        assert!(
-            packages
-                .materialize_prepared(&tampered, &root.join("tampered-package"))
-                .await
-                .is_err()
-        );
+        assert!(packages.materialize_prepared(&tampered, &root.join("tampered-package")).await.is_err());
         let prepared = serde_json::from_slice(&encoded)?;
-        packages
-            .materialize_prepared(&prepared, &root.join("materialized-package"))
-            .await?;
-        assert_eq!(
-            fs::read(root.join("materialized-package/fixture.txt"))?,
-            b"saved package"
-        );
+        packages.materialize_prepared(&prepared, &root.join("materialized-package")).await?;
+        assert_eq!(fs::read(root.join("materialized-package/fixture.txt"))?, b"saved package");
         assert!(!packages.has_head().await?);
-        fs::copy(
-            crate::installation::database::path(&original),
-            crate::installation::database::path(&recovered),
-        )?;
+        fs::copy(crate::installation::database::path(&original), crate::installation::database::path(&recovered))?;
         fs::write(
             crate::layout::files(&recovered, app_id).join("index.json"),
             br#"[{"ownerId":"confirmed-account"}]"#,
@@ -424,10 +394,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(16)).await;
         fs::remove_dir_all(&original)?;
         for kind in KINDS {
-            fs::copy(
-                old_cut.join(format!("{}.sqlite", kind.name())),
-                path(&recovered, app_id, kind)?,
-            )?;
+            fs::copy(old_cut.join(format!("{}.sqlite", kind.name())), path(&recovered, app_id, kind)?)?;
         }
         let stores = AppRecovery::default();
         let repository = config.repository(app_id)?;
@@ -436,48 +403,19 @@ mod tests {
         stores.install_database(app_id.into(), main_path, repository, database)?;
         recover_app(&recovered, &stores, &config, app_id, HeadClaim::WhenFree).await?;
         {
-            let connection = open_auxiliary(
-                &recovered,
-                app_id,
-                Kind::Identity,
-                OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )?;
+            let connection = open_auxiliary(&recovered, app_id, Kind::Identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             assert_eq!(
-                connection.query_row(
-                    "SELECT count(*) FROM app_users WHERE id='confirmed-account'",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )?,
-                1
-            );
-            assert_eq!(
-                connection.query_row("SELECT count(*) FROM app_sessions", [], |r| r
-                    .get::<_, i64>(0))?,
-                0
-            );
+                connection.query_row("SELECT count(*) FROM app_users WHERE id='confirmed-account'", [], |r| r.get::<_, i64>(0))?, 1);
+            assert_eq!(connection.query_row("SELECT count(*) FROM app_sessions", [], |r| r.get::<_, i64>(0))?, 0);
             connection.verify_read()?;
         }
-        let connection = open_auxiliary(
-            &recovered,
-            app_id,
-            Kind::Usage,
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        assert_eq!(
-            connection.query_row("SELECT value FROM fixture", [], |r| r.get::<_, String>(0))?,
-            "historical-usage"
-        );
+        let connection = open_auxiliary(&recovered, app_id, Kind::Usage, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert_eq!(connection.query_row("SELECT value FROM fixture", [], |r| r.get::<_, String>(0))?, "historical-usage");
         drop(connection);
         stores.mark_unavailable(&identity(app_id, Kind::Secrets)?);
         assert!(stores.ensure_available(app_id).is_err());
         assert!(stores.allow_store_change(app_id, "write account").is_err());
-        assert!(
-            super::super::allow_path_store_change(
-                &path(&recovered, app_id, Kind::Identity)?,
-                "write account"
-            )
-            .is_err()
-        );
+        assert!(super::super::allow_path_store_change(&path(&recovered, app_id, Kind::Identity)?, "write account").is_err());
         Ok(())
     }
 }

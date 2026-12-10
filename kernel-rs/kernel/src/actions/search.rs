@@ -287,8 +287,7 @@ mod tests {
         actor: &str,
         terms: &str,
     ) -> Vec<i64> {
-        let params =
-            crate::resolve_bindings(action, &json!({ "terms": terms }), Some(actor)).unwrap();
+        let params = crate::resolve_bindings(action, &json!({ "terms": terms }), Some(actor)).unwrap();
         crate::run_query_on_connection(connection, action, params)
             .unwrap()
             .iter()
@@ -327,69 +326,34 @@ mod tests {
         crate::validate_action("notes.search", &action).unwrap();
         assert!(crate::resolve_bindings(&action, &json!({ "terms": "Apple" }), None).is_err());
         assert_eq!(query_as(&source, &action, "alice", "apple"), [1]);
-        assert!(
-            source
-                .prepare("SELECT * FROM documents_data LIMIT 1")
-                .is_err()
-        );
-        assert!(
-            source
-                .execute_batch("CREATE VIRTUAL TABLE unmanaged USING fts5(body)")
-                .is_err()
-        );
+        assert!(source.prepare("SELECT * FROM documents_data LIMIT 1").is_err());
+        assert!(source.execute_batch("CREATE VIRTUAL TABLE unmanaged USING fts5(body)").is_err());
         {
             let slot = cache_slot(connection_key(&source).unwrap());
             let cache = slot.lock().unwrap();
-            cache
-                .as_ref()
-                .unwrap()
-                .index
-                .execute_batch("PRAGMA user_version = 1")
-                .unwrap();
+            cache.as_ref().unwrap().index.execute_batch("PRAGMA user_version = 1").unwrap();
         }
         assert_eq!(query_as(&source, &action, "bob", "apple"), [2]);
         assert_eq!(
             cache_slot(connection_key(&source).unwrap())
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .index
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
+.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 
         let other = Connection::open(&path).unwrap();
         other.execute_batch("UPDATE notes SET body='Pear tree' WHERE id=1; INSERT INTO notes VALUES(3, 'alice', 'Autumn', 'Apple butter');").unwrap();
         assert_eq!(query_as(&source, &action, "alice", "apple"), [3]);
         assert_eq!(query_as(&source, &action, "alice", "pear tree"), [1]);
-        source
-            .execute_batch("DELETE FROM notes WHERE id=3")
-            .unwrap();
+        source.execute_batch("DELETE FROM notes WHERE id=3").unwrap();
         assert!(query_as(&source, &action, "alice", "apple").is_empty());
-        source
-            .execute_batch("BEGIN; UPDATE notes SET body='Plum tree' WHERE id=1")
-            .unwrap();
+        source.execute_batch("BEGIN; UPDATE notes SET body='Plum tree' WHERE id=1").unwrap();
         assert_eq!(query_as(&source, &action, "alice", "plum"), [1]);
         source.execute_batch("ROLLBACK").unwrap();
         assert!(query_as(&source, &action, "alice", "plum").is_empty());
         assert_eq!(query_as(&source, &action, "alice", "pear"), [1]);
 
-        other
-            .execute("VACUUM INTO ?1", [copied.to_str().unwrap()])
-            .unwrap();
+        other.execute("VACUUM INTO ?1", [copied.to_str().unwrap()]).unwrap();
         let restored = Connection::open(&copied).unwrap();
-        assert!(
-            crate::sql_rules::stored_virtual_table(&restored, "database")
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            crate::sql_rules::stored_trigger_or_view(&restored, "database")
-                .unwrap()
-                .is_none()
-        );
+        assert!(crate::sql_rules::stored_virtual_table(&restored, "database").unwrap().is_none());
+        assert!(crate::sql_rules::stored_trigger_or_view(&restored, "database").unwrap().is_none());
         check_schema(&restored, &action, "notes.search").unwrap();
         assert_eq!(query_as(&restored, &action, "bob", "apple"), [2]);
         assert_eq!(query_as(&restored, &action, "alice", "pear"), [1]);
@@ -417,24 +381,12 @@ mod tests {
                 }),
                 "\"apple\"",
                 Instant::now() + Duration::from_secs(2),
-            )
-        };
+) };
         assert_eq!(found(10, "a")?, "[1,2]");
-        cache
-            .lock().unwrap()
-            .as_ref()
-            .unwrap()
-            .index
-            .execute_batch("PRAGMA user_version=1")?;
+        cache.lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
         assert_eq!(found(10, "a")?, "[1,2]");
         let marker = || {
-            cache
-                .lock().unwrap()
-                .as_ref()
-                .unwrap()
-                .index
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        };
+            cache.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)) };
         assert_eq!(marker()?, 1);
         source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
         assert_eq!(found(11, "a")?, "[2]");
@@ -448,17 +400,13 @@ mod tests {
     #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
     async fn protected_search_reuses_and_invalidates_after_a_confirmed_commit() -> Result<()> {
         use aws_credential_types::Credentials;
-        use aws_sdk_s3::{
-            Client,
-            config::{BehaviorVersion, Region},
-        };
+        use aws_sdk_s3::{ Client, config::{BehaviorVersion, Region}, };
         use konae_backup::database_log::{Database, Repository};
 
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "The test needs a loopback S3 endpoint."
-        );
+            "The test needs a loopback S3 endpoint.");
         let client = Client::from_conf(
             aws_sdk_s3::Config::builder()
                 .behavior_version(BehaviorVersion::latest())
@@ -469,14 +417,9 @@ mod tests {
                     None,
                     None,
                     "protected-search-test",
-                ))
-                .endpoint_url(endpoint)
-                .force_path_style(true)
-                .build(),
-        );
+)).endpoint_url(endpoint).force_path_style(true).build());
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let state =
-            crate::AppState::for_test(&std::env::temp_dir().join(format!("konae-search-{id}")));
+        let state = crate::AppState::for_test(&std::env::temp_dir().join(format!("konae-search-{id}")));
         let root = &state.data_root;
         std::fs::create_dir_all(root)?;
         let seed = root.join("seed.sqlite");
@@ -490,62 +433,33 @@ mod tests {
             Duration::from_secs(30),
         )?;
         let database = Database::create(repository.clone(), seed, path.clone()).await?;
-        state
-            .app_recovery
-            .install_database(id, path.clone(), repository, database.clone())?;
+        state.app_recovery.install_database(id, path.clone(), repository, database.clone())?;
         let action = notes_action();
         let search = |actor: &str| -> Result<_> {
             let connection = crate::app_recovery::open_read_for_response(&path)?;
             let revision = connection.read_revision()?.unwrap();
-            let params =
-                crate::resolve_bindings(&action, &json!({ "terms": "apple" }), Some(actor))
-                    .map_err(anyhow::Error::msg)?;
+            let params = crate::resolve_bindings(&action, &json!({ "terms": "apple" }), Some(actor)).map_err(anyhow::Error::msg)?;
             let rows = super::super::execution::query_protected(&connection, &action, params)?;
-            Ok((revision, rows))
-        };
+            Ok((revision, rows)) };
 
         let ((generation, cold), alice) = search("alice")?;
         assert_eq!(alice, vec![json!({ "id": 1 })]);
-        cache_slot(generation)
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .index
-            .execute_batch("PRAGMA user_version=1")?;
+        cache_slot(generation).lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
         let ((_, warm), bob) = search("bob")?;
         assert_eq!(cold, warm);
         assert_eq!(bob, vec![json!({ "id": 2 })]);
         assert_eq!(
             cache_slot(generation)
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .index
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?,
-            1
-        );
+.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 1);
 
-        database
-            .write(|transaction| {
-                transaction.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-                Ok(())
-            })
-            .await?;
+        database.write(|transaction| { transaction.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
+                Ok(()) }).await?;
         let ((_, updated), alice) = search("alice")?;
         assert!(updated.sequence > warm.sequence);
         assert!(alice.is_empty());
         assert_eq!(
             cache_slot(generation)
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .index
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?,
-            0
-        );
+.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 0);
 
         let replacement = root.join("replacement.sqlite");
         notes(&Connection::open(&replacement)?)?;
@@ -563,8 +477,7 @@ mod tests {
 
     #[test]
     fn shared_search_declarations() {
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../search-cases.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../search-cases.json")).unwrap();
         for case in cases.as_array().unwrap() {
             let name = "notes.search";
             let action: ActionDefinition = serde_json::from_value(case["action"].clone()).unwrap();
@@ -572,18 +485,12 @@ mod tests {
                 crate::validate_action(name, &action)?;
                 let db = Connection::open_in_memory()?;
                 db.execute_batch(case["schema"].as_str().unwrap())?;
-                check_schema(&db, &action, name)
-            })();
+                check_schema(&db, &action, name) })();
             if let Some(code) = case["code"].as_str() {
                 let error = result.unwrap_err();
                 let refusal = crate::refusal::of(&error).unwrap();
                 assert_eq!(refusal.code, code, "{}", case["name"]);
-                assert_eq!(
-                    refusal.message,
-                    case["message"].as_str().unwrap(),
-                    "{}",
-                    case["name"]
-                );
+                assert_eq!(refusal.message, case["message"].as_str().unwrap(), "{}", case["name"]);
             } else {
                 assert!(result.is_ok(), "{}: {result:?}", case["name"]);
             }

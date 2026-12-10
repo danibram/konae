@@ -11,8 +11,7 @@ describe("durable trace privacy and model boundary", () => {
       ["X-API-KEY", "header-secret"],
       ["AUTHORIZATION", "Bearer owner-secret"],
       ["response", "key=sk-real-credential-1234567890 https://user@example.test/x?invitation_code=abc&keep=ok#verify-email=xyz lb_0123456789abcdef"],
-      ["__proto__", { harmless: true }],
-    ]), ["sk-real-credential-1234567890"]);
+      ["__proto__", { harmless: true }]]), ["sk-real-credential-1234567890"]);
     expect(result).toEqual(Object.fromEntries([
       ["apiKey", "[redacted]"],
       ["x-api-key", "[redacted]"],
@@ -21,8 +20,7 @@ describe("durable trace privacy and model boundary", () => {
       ["X-API-KEY", "[redacted]"],
       ["AUTHORIZATION", "[redacted]"],
       ["response", "key=[redacted credential] https://%5Bredacted%5D:%5Bredacted%5D@example.test/x?invitation_code=%5Bredacted%5D&keep=ok#[redacted] [redacted credential]"],
-      ["__proto__", { harmless: true }],
-    ]));
+      ["__proto__", { harmless: true }]]));
   });
 
   test("redacts a pasted fixture key from source and tool argument evidence", () => {
@@ -81,13 +79,9 @@ describe("durable trace privacy and model boundary", () => {
 
   test("ordinary owner input has no inferred declaration", () => {
     expect(durableOwnerMessage("Build a checklist.", 1_700_000_000_123)).toEqual({
-      content: "Build a checklist.",
-      entry: { kind: "konae.owner-message" },
-    });
+      content: "Build a checklist.", entry: { kind: "konae.owner-message" } });
     expect(durableOwnerMessage("A note\nObjective: hidden as a declaration", 1)).toEqual({
-      content: "A note\nObjective: hidden as a declaration",
-      entry: { kind: "konae.owner-message" },
-    });
+      content: "A note\nObjective: hidden as a declaration", entry: { kind: "konae.owner-message" } });
   });
 
   test("redacts credential assignments in the declaration and admitted prompt and bounds the metadata", () => {

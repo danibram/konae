@@ -269,19 +269,11 @@ mod tests {
     fn finished_invocation_disarms_an_abort_already_taken_from_the_budget() {
         let budget = Budget::new(Duration::from_secs(1));
         let registration = AbortRegistration::new(&budget, || panic!("invocation already ended"));
-        let previous = std::mem::replace(
-            &mut *budget.shared.abort.lock().unwrap(),
-            AbortState::Requested,
-        );
-        let AbortState::Armed(handler) = previous else {
-            panic!("expected an armed abort");
-        };
+        let previous = std::mem::replace(&mut *budget.shared.abort.lock().unwrap(), AbortState::Requested);
+        let AbortState::Armed(handler) = previous else { panic!("expected an armed abort"); };
         drop(registration);
         handler();
-        assert!(matches!(
-            *budget.shared.abort.lock().unwrap(),
-            AbortState::Requested
-        ));
+        assert!(matches!(*budget.shared.abort.lock().unwrap(), AbortState::Requested));
     }
 
     #[test]

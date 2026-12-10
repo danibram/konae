@@ -1,16 +1,4 @@
 [
-  {
-    "case": "an index names a missing column",
-    "schema": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL);",
-    "search": {"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["missing"]}}},
-    "code": "search.invalid",
-    "error": "Search index notes names missing column notes.missing."
-  },
-  {
-    "case": "an index needs a rowid alias",
-    "schema": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY DESC, title TEXT NOT NULL);",
-    "search": {"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["title"]}}},
-    "code": "search.invalid",
-    "error": "Search index notes needs notes.id to be an INTEGER PRIMARY KEY in a rowid table."
-  }
+  {"case":"an index names a missing column","schema":"CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL);","search":{"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["missing"]}}},"code":"search.invalid","error":"Search index notes names missing column notes.missing."},
+  {"case":"an index needs a rowid alias","schema":"CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY DESC, title TEXT NOT NULL);","search":{"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["title"]}}},"code":"search.invalid","error":"Search index notes needs notes.id to be an INTEGER PRIMARY KEY in a rowid table."}
 ]

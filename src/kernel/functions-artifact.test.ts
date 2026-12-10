@@ -9,8 +9,7 @@ for (const fixture of cases) test(`server artifact parity: ${fixture.name}`, asy
     ...fixture.artifact,
     bundles: Object.fromEntries(Object.entries(fixture.artifact.bundles).map(([name, bundle]) =>
       [name, `${bundle}/*${"x".repeat(bytes - bundle.length - 4)}*/`]
-    )),
-  } : fixture.artifact;
+)) } : fixture.artifact;
   const run = () => validateServerArtifact(source === null ? undefined : parseFunctions(source), input);
   if (fixture.ok) {
     const artifact = run();
@@ -24,9 +23,7 @@ for (const fixture of cases) test(`server artifact parity: ${fixture.name}`, asy
       if (fixture.folderDigestMismatch) {
         const changed = { ...files, "orders.mjs": new TextEncoder().encode("export const handle=()=>new Response('changed');") };
         await expect(verifyServerFolder(changed)).rejects.toMatchObject({
-          code: "function.artifact-digest",
-          message: "Server Artifact hashes do not match its bundles.",
-        });
+          code: "function.artifact-digest", message: "Server Artifact hashes do not match its bundles." });
       }
     }
   } else {

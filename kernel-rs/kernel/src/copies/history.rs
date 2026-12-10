@@ -279,9 +279,7 @@ mod tests {
         let excluded = std::collections::HashSet::from(["partial".to_owned()]);
 
         stage_records_excluding(&source, &target, &excluded, |from, to| {
-            Ok(fs::copy(from, to)?)
-        })
-        .unwrap();
+            Ok(fs::copy(from, to)?) }).unwrap();
 
         assert!(!target.join("partial.json").exists());
         let _ = fs::remove_dir_all(root);

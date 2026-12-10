@@ -67,8 +67,7 @@ mod tests {
                     serde_json::from_value(serde_json::json!({"version": 1, "actions": case["actions"]})).unwrap();
                 let mut names = program.actions.keys().collect::<Vec<_>>();
                 names.sort();
-                names.into_iter().try_for_each(|name| super::super::validate_action(name, &program.actions[name]))
-            };
+                names.into_iter().try_for_each(|name| super::super::validate_action(name, &program.actions[name])) };
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -109,8 +108,7 @@ mod tests {
              CREATE TABLE IF NOT EXISTS main.q(k, v);
              CREATE INDEX a_v ON a(v);
              ANALYZE;",
-        )
-        .unwrap();
+).unwrap();
         let names: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('sqlite_sequence', 'sqlite_stat1')", [], |row| row.get(0)).unwrap();
         assert_eq!(names, 2, "the internal tables are in the file the test checks");
         assert_eq!(stored_virtual_table(&db, "database").unwrap(), None);

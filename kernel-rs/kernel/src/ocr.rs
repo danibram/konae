@@ -127,18 +127,9 @@ mod tests {
         tokio::fs::create_dir(&root).await.unwrap();
         let scratch = Scratch(root);
         let (state, visitor) = crate::tests::login_test_state(&scratch.0, "public").await;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
-        let (owner_headers, owner) =
-            crate::tests::signed_in(&state, &deployment.id, &visitor, "owner@example.test");
-        let (_, other) =
-            crate::tests::signed_in(&state, &deployment.id, &visitor, "other@example.test");
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
+        let (owner_headers, owner) = crate::tests::signed_in(&state, &deployment.id, &visitor, "owner@example.test");
+        let (_, other) = crate::tests::signed_in(&state, &deployment.id, &visitor, "other@example.test");
         let pdf = state
             .documents
             .execute(
@@ -149,37 +140,18 @@ mod tests {
                     typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
                 },
                 tokio::time::Instant::now() + crate::documents::RENDER_TIMEOUT,
-            )
-            .await
-            .unwrap();
+).await.unwrap();
         let data = tokio::fs::read(pdf.path()).await.unwrap();
-        let upload = json!({
-            "name": "sample.pdf",
-            "type": "application/pdf",
-            "dataUrl": crate::encode_base64(&data),
-        });
+        let upload = json!({ "name": "sample.pdf", "type": "application/pdf", "dataUrl": crate::encode_base64(&data), });
         let saved = crate::tests::response_json(
             crate::files::upload_file(
                 State(state.clone()),
                 owner_headers,
                 Request::new(Body::from(upload.to_string())),
-            )
-            .await,
-        )
-        .await;
+).await).await;
         let id = saved["result"]["id"].as_str().unwrap();
         let budget = Budget::new(std::time::Duration::from_secs(10));
-        assert_eq!(
-            scan(&state, &deployment, &owner, id, None, &budget)
-                .await
-                .unwrap(),
-            Some("The trail is open.".into())
-        );
-        assert_eq!(
-            scan(&state, &deployment, &other, id, None, &budget)
-                .await
-                .unwrap(),
-            None
-        );
+        assert_eq!(scan(&state, &deployment, &owner, id, None, &budget).await.unwrap(), Some("The trail is open.".into()));
+        assert_eq!(scan(&state, &deployment, &other, id, None, &budget).await.unwrap(), None);
     }
 }

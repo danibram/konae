@@ -30,9 +30,7 @@ async function compiledResult(identity: ProjectBuildIdentity, source: string): P
       ...common, status: "failed", cause: "compile_error", exitCode: 1,
       diagnostics: [{
         phase: "functions", severity: "error", code: "compile_error", message: issue.text,
-        path: issue.location.file, line: issue.location.line, column: issue.location.column + 1,
-      }],
-    };
+        path: issue.location.file, line: issue.location.line, column: issue.location.column + 1 }] };
   }
 }
 
@@ -46,10 +44,7 @@ function installBuildTools(workspace: ReturnType<typeof createCapsuleWorkspace>,
       const { files }: MiniAppProject = JSON.parse(new TextDecoder().decode(bytes));
       uploaded = { source: files[sourcePath], sha256: await checksum(bytes), size: bytes.length };
       return { transferId: "snapshot", sha256: uploaded.sha256, size: uploaded.size, chunkBytes: 1024 };
-    },
-    async cancel() {},
-    async call(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
-      operations.push({ name, args });
+    }, async cancel() {}, async call(name: string, args: Record<string, unknown>, signal?: AbortSignal) { operations.push({ name, args });
       if (name === "transfer_status") {
         return { transferId: "snapshot", complete: true, sha256: uploaded.sha256, size: uploaded.size };
       }
@@ -57,8 +52,7 @@ function installBuildTools(workspace: ReturnType<typeof createCapsuleWorkspace>,
         if (typeof args.candidateDigest !== "string") throw new Error("Missing candidate digest.");
         const identity = {
           projectId, buildId: `build-${jobs.size + 1}`,
-          candidateDigest: args.candidateDigest, inputDigest: args.candidateDigest,
-        };
+          candidateDigest: args.candidateDigest, inputDigest: args.candidateDigest };
         jobs.set(identity.buildId, { identity, result: compiledResult(identity, uploaded.source), cancelled: false });
         return { ...identity, state: "queued", cursor: 0, baseRevision: args.baseRevision, operation: { kind: "build", mode: "production" } };
       }
@@ -72,15 +66,12 @@ function installBuildTools(workspace: ReturnType<typeof createCapsuleWorkspace>,
       if (name !== "project_build_read") throw new Error("Unexpected tool " + name);
       if (args.waitMs === 2000 && signal) {
         signal.throwIfAborted();
-        await new Promise<void>((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
+        await new Promise<void>((_resolve, reject) => { signal.addEventListener("abort", () => reject(signal.reason), { once: true }); });
       }
       const after = args.after;
       const output = [
         { v: 1, ...identity, seq: 1, kind: "output", stream: "stdout", text: processText },
-        { v: 1, ...identity, seq: 2, kind: "output", stream: "stderr", text: "Compiling functions" },
-      ];
+        { v: 1,...identity, seq: 2, kind: "output", stream: "stderr", text: "Compiling functions" }];
       const state = { ...identity, firstSeq: 1, truncated: false };
       if (after === 0 && !job.cancelled) {
         return { ...state, events: output, state: "running", nextCursor: 2, result: null };
@@ -92,11 +83,9 @@ function installBuildTools(workspace: ReturnType<typeof createCapsuleWorkspace>,
       const events = [
         ...output,
         { v: 1, ...identity, seq: 3, kind: "phase", phase: "functions" },
-        terminalEvent,
-      ].filter((event) => typeof after === "number" && event.seq > after);
+        terminalEvent].filter((event) => typeof after === "number" && event.seq > after);
       return { ...state, events, state: terminal.status, nextCursor: 4, result: terminalEvent, cancelRequested: job.cancelled };
-    },
-  };
+    } };
   const managedBuild: ManagedBuild = async (request, signal, callId) => {
     requests.push({ request, signal, callId });
     if (request.kind === "start") {
@@ -111,8 +100,7 @@ function installBuildTools(workspace: ReturnType<typeof createCapsuleWorkspace>,
     return readProjectBuild(client, resumeProjectBuild(job.identity, request.after), { waitMs: request.waitMs, signal });
   };
   const tools = createCapsuleTools(workspace, { validate: async () => ({ ok: true, checked: [], errors: [] }) }, {
-    sourceFiles: () => base, managedBuild,
-  });
+    sourceFiles: () => base, managedBuild });
   const tool = (name: string): AgentTool => {
     const found = tools.find((entry) => entry.name === name);
     if (!found) throw new Error("Missing tool " + name);
@@ -124,9 +112,7 @@ function installBuildTools(workspace: ReturnType<typeof createCapsuleWorkspace>,
 test("the public build tool reads a real compiler failure, applies a scratch edit and reads a new successful build", async () => {
   const files = { ...starterProject.files, [sourcePath]: broken, "removed.txt": "old" };
   const { "removed.txt": _removed, ...scratch } = files;
-  const base: MiniAppProject = {
-    ...starterProject, files: { ...files, "public/keep.bin": "/w==" }, encodings: { "public/keep.bin": "base64" },
-  };
+  const base: MiniAppProject = { ...starterProject, files: { ...files, "public/keep.bin": "/w==" }, encodings: { "public/keep.bin": "base64" } };
   const workspace = createCapsuleWorkspace(files, scratch);
   const { tool, requests, operations } = installBuildTools(workspace, base);
   const build = tool("build_candidate");
@@ -136,8 +122,7 @@ test("the public build tool reads a real compiler failure, applies a scratch edi
   if (line?.type !== "text") throw new Error("Missing build report.");
   expect(line.text).not.toContain("\x1b");
   expect(JSON.parse(line.text)).toMatchObject({ state: "running", result: null, output: [
-    { seq: 1, stream: "stdout", text: processText }, { seq: 2, stream: "stderr" },
-  ] });
+    { seq: 1, stream: "stdout", text: processText }, { seq: 2, stream: "stderr" }] });
   const { buildId, cursor } = first.details;
   const failed = await build.execute("read-broken", { kind: "read", buildId, after: cursor, waitMs: 200 });
   expect(failed.details.result).toMatchObject({ status: "failed", diagnostics: [{ path: sourcePath, line: 1 }] });
@@ -154,9 +139,7 @@ test("the public build tool reads a real compiler failure, applies a scratch edi
   expect(requests[2]).toMatchObject({
     callId: "start-fixed", request: {
       kind: "start", files: { [sourcePath]: fixed, "public/keep.bin": "/w==" },
-      encodings: { "public/keep.bin": "base64" }, changedFiles: [sourcePath, "removed.txt"],
-    },
-  });
+      encodings: { "public/keep.bin": "base64" }, changedFiles: [sourcePath, "removed.txt"] } });
   const firstRequest = requests[0]?.request;
   const secondRequest = requests[2]?.request;
   if (firstRequest?.kind !== "start" || secondRequest?.kind !== "start") throw new Error("Missing build starts.");
@@ -185,8 +168,7 @@ test("cancellation reads back the named build and an aborted read leaves the oth
   expect(cancelled.details.result).toMatchObject({ buildId: first.details.buildId, status: "cancelled" });
   expect(requests.at(-1)).toEqual({ request: { kind: "cancel", buildId: first.details.buildId }, signal, callId: "cancel-first" });
   expect(operations.slice(-2).map(({ name, args }) => [name, args.buildId])).toEqual([
-    ["project_build_cancel", first.details.buildId], ["project_build_read", first.details.buildId],
-  ]);
+    ["project_build_cancel", first.details.buildId], ["project_build_read", first.details.buildId]]);
   const stillRunning = await build.execute("read-peer", { kind: "read", buildId: peer.details.buildId });
   expect(stillRunning.details).toMatchObject({ state: "running", result: null });
   await expect(build.execute("bad-cursor", { kind: "read", buildId: peer.details.buildId, after: -1 })).rejects.toThrow("cursor");

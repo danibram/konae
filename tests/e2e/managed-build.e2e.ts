@@ -26,36 +26,27 @@ async function signUpOwner(context: BrowserContext, baseURL: string | undefined)
     data: {
       email: `build-${crypto.randomUUID()}@example.test`,
       password: `Owner-${crypto.randomUUID()}`,
-      setupKey: "local-development-key",
-    },
-  });
+      setupKey: "local-development-key" } });
   expect(signup.ok(), `Disposable owner signup returned HTTP ${signup.status()}`).toBe(true);
   const endpoint = new URL("/mcp", baseURL).href;
   const cookies = await context.cookies(endpoint);
   const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
   const client = new McpClient(endpoint, {
-    fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
-  });
+    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
   const session = await client.call<Session>("session_inspect");
   expect(session, "The installation needs an available managed worker").toMatchObject({
     managedBuilds: true, buildWorkerAvailable: true,
-    can: { write: true, createTokens: true, projectBuild: true, projectBuildCancel: true, projectBuildRead: true },
-  });
+    can: { write: true, createTokens: true, projectBuild: true, projectBuildCancel: true, projectBuildRead: true } });
   return { client, id: session.ownerId };
 }
 
 const test = base.extend<{ owner: Owner; peerOwner: Owner }>({
-  owner: async ({ context, baseURL }, use) => {
-    await use(await signUpOwner(context, baseURL));
-  },
+  owner: async ({ context, baseURL }, use) => { await use(await signUpOwner(context, baseURL)); },
   peerOwner: async ({ browser, baseURL }, use) => {
     const peer = await browser.newContext();
     try {
       await use(await signUpOwner(peer, baseURL));
-    } finally {
-      await peer.close();
-    }
-  },
+    } finally { await peer.close(); } },
 });
 
 function recipeFiles(delayMs: number): Record<string, string> {
@@ -75,26 +66,21 @@ function recipeFiles(delayMs: number): Record<string, string> {
       'await writeFile("dist/index.html", page.replace("Editable page", "Reviewed page"));',
       'await writeFile("dist/proof.txt", page);',
       'console.log("fixture page written");',
-    ].join("\n"),
-    "index.html": "<!doctype html><html><head><title>Build review</title></head><body><h1>Editable page A</h1></body></html>",
-  };
+    ].join("\n"), "index.html": "<!doctype html><html><head><title>Build review</title></head><body><h1>Editable page A</h1></body></html>" };
 }
 
 async function project(owner: Owner, files: Record<string, string>) {
   const id = `build-${crypto.randomUUID()}`;
   const source: MiniAppProject = {
     id, slug: id, name: "Managed build", manifest: { version: 1, visibility: "public" },
-    files, directories: Object.hasOwn(files, "build.json") ? ["build"] : [], updatedAt: Date.now(),
-  };
+    files, directories: Object.hasOwn(files, "build.json") ? ["build"] : [], updatedAt: Date.now() };
   const upload = await owner.client.upload(new TextEncoder().encode(JSON.stringify(source)));
   try {
     expect(await owner.client.call("transfer_status", { transferId: upload.transferId })).toMatchObject({ complete: true, sha256: upload.sha256 });
     const created = await owner.client.call<{ sourcesRevision: number }>("project_create", {
-      projectId: id, slug: id, name: source.name, manifest: source.manifest, sourcesTransferId: upload.transferId,
-    });
+      projectId: id, slug: id, name: source.name, manifest: source.manifest, sourcesTransferId: upload.transferId });
     expect(await owner.client.call("project_inspect", { projectId: id })).toMatchObject({
-      project: { id }, sourcesRevision: created.sourcesRevision,
-    });
+      project: { id }, sourcesRevision: created.sourcesRevision });
     const candidate = await freezeCandidate(source, { ownerId: owner.id, baseRevision: created.sourcesRevision, modules: {} });
     return { source, candidate, path: `/app/${id}` };
   } finally {
@@ -104,20 +90,17 @@ async function project(owner: Owner, files: Record<string, string>) {
 
 async function delegatedClient(owner: Owner, projectIds: string[]) {
   const credential = await owner.client.call<{ token: string; tokenId: string }>("token_create", {
-    scopes: ["read", "write"], ttlSeconds: 600, projectIds,
-  });
+    scopes: ["read", "write"], ttlSeconds: 600, projectIds });
   const list = await owner.client.call<{ credentials: { tokenId: string }[] }>("tokens_list");
   expect(list.credentials.some(item => item.tokenId === credential.tokenId)).toBe(true);
   const client = new McpClient(owner.client.endpoint, { token: credential.token });
   expect(await client.call("session_inspect")).toMatchObject({
-    browserSession: false, projectIds, can: { projectBuild: true, projectBuildRead: true, projectBuildCancel: true },
-  });
+    browserSession: false, projectIds, can: { projectBuild: true, projectBuildRead: true, projectBuildCancel: true } });
   return client;
 }
 
 function rpc(response: Response, tool: string) {
-  return new URL(response.url()).pathname === "/mcp"
-    && response.request().postDataJSON()?.params?.name === tool;
+  return new URL(response.url()).pathname === "/mcp" && response.request().postDataJSON()?.params?.name === tool;
 }
 
 async function admitted(response: Response): Promise<Job> {
@@ -146,9 +129,7 @@ async function startFromEditor(page: Page) {
   const console = buildConsole(page);
   if (!await console.isVisible()) await page.getByRole("button", { name: "Build console", exact: true }).click();
   const [response] = await Promise.all([
-    page.waitForResponse(response => rpc(response, "project_build")),
-    console.getByRole("button", { name: "Build", exact: true }).click(),
-  ]);
+    page.waitForResponse(response => rpc(response, "project_build")), console.getByRole("button", { name: "Build", exact: true }).click()]);
   return admitted(response);
 }
 
@@ -196,8 +177,7 @@ test("both live streams survive closing the editor and resuming its cursor", asy
   const reopened = await context.newPage();
   const resume = reopened.waitForRequest(request => new URL(request.url()).pathname === "/mcp"
     && request.postDataJSON()?.params?.name === "project_build_read"
-    && request.postDataJSON()?.params?.arguments?.buildId === job.buildId
-    && request.postDataJSON()?.params?.arguments?.after > 0);
+    && request.postDataJSON()?.params?.arguments?.buildId === job.buildId && request.postDataJSON()?.params?.arguments?.after > 0);
   await reopened.goto(app.path);
   await resume;
   await expect(logLine(reopened, "stdout", "fixture page written")).toBeVisible();
@@ -210,8 +190,7 @@ test("cancel the running editor build while another MCP job completes with the e
   const peerAgent = await delegatedClient(peerOwner, [peer.source.id]);
   const startPeer = {
     projectId: peer.source.id, baseRevision: peer.candidate.baseRevision,
-    candidateDigest: peer.candidate.candidateDigest, mode: "production", requestId: crypto.randomUUID(),
-  };
+    candidateDigest: peer.candidate.candidateDigest, mode: "production", requestId: crypto.randomUUID() };
   await page.goto(slow.path);
   const job = await startFromEditor(page);
   await expect(logLine(page, "stderr", "fixture stderr ready")).toBeVisible({ timeout: 120_000 });
@@ -226,8 +205,7 @@ test("cancel the running editor build while another MCP job completes with the e
   await expect.poll(async () => (await read(peerAgent, other, 0)).state).toBe("running");
   const [cancellation] = await Promise.all([
     reopened.waitForResponse(response => rpc(response, "project_build_cancel")),
-    buildConsole(reopened).getByRole("button", { name: "Cancel build", exact: true }).click(),
-  ]);
+    buildConsole(reopened).getByRole("button", { name: "Cancel build", exact: true }).click()]);
   expect(cancellation.request().postDataJSON().params.arguments.buildId).toBe(job.buildId);
   await expect(selectedBuild(reopened).getByText("Cancelled", { exact: true })).toBeVisible();
   await reopened.close();
@@ -247,17 +225,12 @@ test("the review origin and Deploy serve the bytes named by the editor's build",
   while (!run.result) run = await readProjectBuild(owner.client, run, { waitMs: 5000 });
   expect(run.result.status).toBe("succeeded");
   const artifact = await readProjectBuildArtifacts(owner.client, run);
-  const reviewIdentity = {
-    projectId: app.source.id, candidateDigest: job.candidateDigest,
-    buildRef: run.result.buildRef,
-  };
+  const reviewIdentity = { projectId: app.source.id, candidateDigest: job.candidateDigest, buildRef: run.result.buildRef };
   const [response] = await Promise.all([
     page.waitForResponse(response => rpc(response, "project_build_review")),
-    buildConsole(page).getByRole("button", { name: "Review", exact: true }).click(),
-  ]);
+    buildConsole(page).getByRole("button", { name: "Review", exact: true }).click()]);
   expect(response.request().postDataJSON().params.arguments).toMatchObject({
-    ...reviewIdentity, reviewedArtifactDigest: artifact.artifactDigest,
-  });
+...reviewIdentity, reviewedArtifactDigest: artifact.artifactDigest });
   const body = await response.json();
   expect(body.result?.isError, body.result?.content?.[0]?.text).toBeFalsy();
   const result = body.result.structuredContent.result;
@@ -282,12 +255,9 @@ test("the review origin and Deploy serve the bytes named by the editor's build",
   const [planned, applied] = await Promise.all([
     page.waitForResponse(response => rpc(response, "release_plan")),
     page.waitForResponse(response => rpc(response, "release_apply")),
-    confirm.getByRole("button", { name: "Deploy public", exact: true }).click(),
-  ]);
+    confirm.getByRole("button", { name: "Deploy public", exact: true }).click()]);
   expect(planned.request().postDataJSON().params.arguments).toMatchObject({
-    ...reviewIdentity, reviewedArtifactDigest: artifact.artifactDigest,
-    observedSourcesRevision: app.candidate.baseRevision,
-  });
+...reviewIdentity, reviewedArtifactDigest: artifact.artifactDigest, observedSourcesRevision: app.candidate.baseRevision });
   const planBody = await planned.json();
   expect(planBody.result?.isError, planBody.result?.content?.[0]?.text).toBeFalsy();
   const plan = planBody.result.structuredContent.result;
@@ -300,13 +270,10 @@ test("the review origin and Deploy serve the bytes named by the editor's build",
   }>("release_read", { projectId: app.source.id, planId: plan.planId });
   expect(observed).toMatchObject({
     sourcesRevision: app.candidate.baseRevision + 1,
-    receipt: { ...reviewIdentity, artifactDigest: artifact.artifactDigest, artifactVersion: expect.any(String) },
-  });
+    receipt: {...reviewIdentity, artifactDigest: artifact.artifactDigest, artifactVersion: expect.any(String) } });
   const { receipt, sourcesRevision } = observed;
   expect(await owner.client.call("project_inspect", { projectId: app.source.id })).toMatchObject({
-    sourcesRevision,
-    deployment: { id: receipt.id, projectId: receipt.projectId, url: receipt.url, artifactVersion: receipt.artifactVersion },
-  });
+    sourcesRevision, deployment: { id: receipt.id, projectId: receipt.projectId, url: receipt.url, artifactVersion: receipt.artifactVersion } });
   const published = page.getByRole("dialog", { name: "Managed build is published", exact: true });
   await expect(published.getByRole("link", { name: receipt.url })).toHaveAttribute("href", receipt.url);
 
@@ -360,33 +327,24 @@ test("a delayed success for A cannot review or replace the edited candidate B", 
   else await page.getByRole("navigation", { name: "Project files" }).getByRole("button", { name: "index.html", exact: true }).click();
   const source = app.source.files["index.html"].replace("page A", "page B");
   const [saved] = await Promise.all([
-    page.waitForResponse(response => rpc(response, "project_sources_save")),
-    page.getByLabel("index.html code editor").fill(source),
-  ]);
+    page.waitForResponse(response => rpc(response, "project_sources_save")), page.getByLabel("index.html code editor").fill(source)]);
   expect(saved.ok(), `Source save returned HTTP ${saved.status()}`).toBe(true);
   const savedBody = await saved.json();
   expect(savedBody.result.isError).toBeFalsy();
   expect(await owner.client.call("project_sources_read", { projectId: app.source.id, metadataOnly: true })).toMatchObject({
-    revision: savedBody.result.structuredContent.result.revision,
-  });
+    revision: savedBody.result.structuredContent.result.revision });
   const second = await startFromEditor(page);
   expect(second.buildId).not.toBe(first.buildId);
   expect(second.candidateDigest).not.toBe(a);
-  await page.evaluate(async () => {
-    const delay = window.delayedBuildRead;
-    delay.release();
-    await delay.delivered;
-  });
+  await page.evaluate(async () => { const delay = window.delayedBuildRead; delay.release(); await delay.delivered; });
   const result = await terminal(owner.client, second);
   expect(result.status).toBe("succeeded");
   await expect(selectedBuild(page)).toContainText(second.candidateDigest);
   const [reviewed] = await Promise.all([
     page.waitForResponse(response => rpc(response, "project_build_review")),
-    console.getByRole("button", { name: "Review", exact: true }).click(),
-  ]);
+    console.getByRole("button", { name: "Review", exact: true }).click()]);
   expect(reviewed.request().postDataJSON().params.arguments).toMatchObject({
-    candidateDigest: second.candidateDigest, buildRef: result.buildRef, reviewedArtifactDigest: result.artifactDigest,
-  });
+    candidateDigest: second.candidateDigest, buildRef: result.buildRef, reviewedArtifactDigest: result.artifactDigest });
   await console.getByRole("complementary", { name: "Build history" }).getByRole("button", { name: new RegExp(first.buildId) }).click();
   await expect(selectedBuild(page).getByText("Succeeded", { exact: true })).toBeVisible();
   await expect(selectedBuild(page)).toContainText("This build belongs to an earlier candidate.");
@@ -396,8 +354,7 @@ test("a delayed success for A cannot review or replace the edited candidate B", 
 test("the web agent reads a failed build, corrects the source and builds a new candidate", async ({ owner, page }) => {
   const app = await project(owner, {
     "index.html": '<!doctype html><h1>Agent build</h1><script type="module" src="./app.js"></script>',
-    "app.js": 'document.body.dataset.build = ;',
-  });
+    "app.js": 'document.body.dataset.build = ;' });
   await page.goto(app.path);
   const first = await startFromEditor(page);
   const failed = await terminal(owner.client, first);
@@ -425,8 +382,7 @@ test("the web agent reads a failed build, corrects the source and builds a new c
       await route.fulfill({ status: 204, headers: {
         "access-control-allow-origin": browserOrigin,
         "access-control-allow-methods": "POST",
-        "access-control-allow-headers": request.headers()["access-control-request-headers"] ?? "content-type",
-      } });
+        "access-control-allow-headers": request.headers()["access-control-request-headers"] ?? "content-type" } });
       return;
     }
     const body = request.postDataJSON();
@@ -443,22 +399,12 @@ test("the web agent reads a failed build, corrects the source and builds a new c
           "anthropic-version": request.headers()["anthropic-version"] ?? "2023-06-01",
           "content-type": "application/json",
           "x-api-key": "synthetic-local-model",
-        },
-        body: request.postData(),
-        redirect: "error",
-        signal: AbortSignal.any([transport.signal, AbortSignal.timeout(120_000)]),
-      });
+        }, body: request.postData(), redirect: "error", signal: AbortSignal.any([transport.signal, AbortSignal.timeout(120_000)]) });
       await route.fulfill({
         status: response.status,
         contentType: response.headers.get("content-type") ?? "application/json",
-        headers: { "access-control-allow-origin": browserOrigin },
-        body: Buffer.from(await response.arrayBuffer()),
-      });
-    } catch (error) {
-      await route.abort().catch(() => undefined);
-      if (!transport.signal.aborted) throw error;
-    }
-  });
+        headers: { "access-control-allow-origin": browserOrigin }, body: Buffer.from(await response.arrayBuffer()) });
+    } catch (error) { await route.abort().catch(() => undefined); if (!transport.signal.aborted) throw error; } });
   try {
     const describe = page.getByRole("tab", { name: "Describe", exact: true });
     if (await describe.isVisible()) await describe.click();
@@ -472,38 +418,26 @@ test("the web agent reads a failed build, corrects the source and builds a new c
     const send = page.getByRole("button", { name: "Send", exact: true });
     const readArgs = JSON.stringify({ kind: "read", buildId: first.buildId });
     const editArgs = JSON.stringify({
-      path: "/workspace/app.js",
-      old_string: "document.body.dataset.build = ;",
-      new_string: 'document.body.dataset.build = "fixed";',
-    });
+      path: "/workspace/app.js", old_string: "document.body.dataset.build = ;", new_string: 'document.body.dataset.build = "fixed";' });
     await composer.fill(`Call build_candidate with ${readArgs} to inspect the failed build. Then call edit with ${editArgs}. Stop after the edit so I can check the proposal.`);
     await Promise.all([
       page.waitForResponse(response => rpc(response, "project_build_read")
-        && response.request().postDataJSON().params.arguments.buildId === first.buildId, { timeout: 120_000 }),
-      send.click(),
-    ]);
+        && response.request().postDataJSON().params.arguments.buildId === first.buildId, { timeout: 120_000 }), send.click()]);
     await expect(page.getByRole("button", { name: "Apply", exact: true })).toBeEnabled({ timeout: 120_000 });
 
     await composer.fill('Call build_candidate with exactly {"kind":"start"} using the current proposal. Omit buildId, after and waitMs on start. Then read that new build with its returned buildId and cursor and waitMs 15000 until you receive its terminal result.');
     const [nextBuild] = await Promise.all([
-      page.waitForResponse(response => rpc(response, "project_build"), { timeout: 120_000 }),
-      send.click(),
-    ]);
+      page.waitForResponse(response => rpc(response, "project_build"), { timeout: 120_000 }), send.click()]);
     const second = await admitted(nextBuild);
     expect(second.buildId).not.toBe(first.buildId);
     expect(second.candidateDigest).not.toBe(first.candidateDigest);
     const success = await terminal(owner.client, second);
     expect(success.status).toBe("succeeded");
     const saved = await owner.client.call<{ sourcesTransfer: Transfer }>("project_build_read", {
-      projectId: app.source.id, buildId: second.buildId, after: success.lastSeq, sources: true,
-    });
+      projectId: app.source.id, buildId: second.buildId, after: success.lastSeq, sources: true });
     const corrected = JSON.parse(new TextDecoder().decode(await owner.client.download(saved.sourcesTransfer)));
     expect(corrected.files["app.js"]).toMatch(/document\.body\.dataset\.build\s*=\s*["']fixed["']/);
     await expect.poll(() => [...modelToolResults].some(result => result.includes(first.buildId) && result.includes("failed"))).toBe(true);
     await expect.poll(() => [...modelToolResults].some(result => result.includes(second.buildId) && result.includes("succeeded")), { timeout: 120_000 }).toBe(true);
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeHidden({ timeout: 120_000 });
-  } finally {
-    transport.abort();
-    await page.unrouteAll({ behavior: "wait" });
-  }
-});
+  } finally { transport.abort(); await page.unrouteAll({ behavior: "wait" }); } });

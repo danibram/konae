@@ -16,8 +16,7 @@ import { readSourceTree } from "./source-tree";
 
 const settings = {
   id: "offline_export", name: "Offline export", slug: "offline-export", visibility: "private",
-  signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["password"], kernel: "0.1.0", manifest: { version: 1 },
-};
+  signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["password"], kernel: "0.1.0", manifest: { version: 1 } };
 
 async function appFolder(prefix: string) {
   const root = await mkdtemp(path.join(tmpdir(), prefix));
@@ -83,8 +82,7 @@ test("export writes the app folder offline: settings, sources, dist and the gene
     const files = await listed(output);
     expect(files).toEqual(expect.arrayContaining([
       "konae.json", "app/app.js", "app/actions.json", "app/schema.sql", "dist/index.html",
-      "AGENTS.md", "action-contract.md", "actions.d.ts", "compose.yaml", ".env.example", ".gitignore", "package.json", "scripts/build.mjs",
-    ]));
+      "AGENTS.md", "action-contract.md", "actions.d.ts", "compose.yaml", ".env.example", ".gitignore", "package.json", "scripts/build.mjs"]));
     expect(files.some((file) => file.startsWith(".konae") || file.startsWith("data/"))).toBe(false);
     expect(JSON.parse(await readFile(path.join(output, "konae.json"), "utf8"))).toEqual(settings);
     expect(await readFile(path.join(output, "dist/index.html"), "utf8")).not.toContain("data-konae-runtime");
@@ -169,9 +167,7 @@ async function exportServer(refuse = false, extraEntries: { path: string; conten
     { path: "konae.json", contents: JSON.stringify(settings) },
     { path: "app/app.js", contents: "console.log('published');" },
     { path: "app/actions.json", contents: JSON.stringify({ version: 1, actions: {} }) },
-    { path: "dist/index.html", contents: "published" },
-    ...extraEntries,
-  ]);
+    { path: "dist/index.html", contents: "published" },...extraEntries]);
   const digest = async (bytes: Uint8Array) => Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
   const manifest = {
     format: "konae-package", version: 1, packageId: "package-1", createdAt: 1, deploymentId: "offline_export", projectId: "offline_export",
@@ -194,8 +190,7 @@ async function exportServer(refuse = false, extraEntries: { path: string; conten
         : name === "project_export" ? { manifest, downloads: { database: await transfer("database"), files: await transfer("files") }, folder: await transfer("folder"), sourcesAhead: false }
         : name === "transfer_read" ? (() => { const body = bodies[message.params!.arguments.transferId!]; return { data: Buffer.from(body).toString("base64"), offset: 0, nextOffset: body.length }; })() : {};
       return Response.json({ jsonrpc: "2.0", id: message.id, result: { structuredContent: { result } } });
-    },
-  });
+    } });
   return { server, calls, database };
 }
 
@@ -235,9 +230,7 @@ test("export --with-data recovers projected legacy duplicates and refuses duplic
     { path: "app/build.json", contents: '{"version":1,"files":["package.json","package-lock.json"]}' },
     { path: "app/build/package.json", contents: packageSource },
     { path: "app/build/package-lock.json", contents: "{}" },
-    { path: "package.json", contents: packageSource },
-    { path: "package.json", contents: "{}" },
-  ];
+    { path: "package.json", contents: packageSource }, { path: "package.json", contents: "{}" }];
   const valid = await exportServer(false, projected);
   const invalid = await exportServer(false, [...projected, { path: "data/database.sqlite", contents: "stale database" }]);
   const root = await appFolder("konae-export-legacy-");
@@ -259,8 +252,7 @@ test("export --with-data recovers projected legacy duplicates and refuses duplic
 
 async function cli(command: string, root: string, ...args: string[]) {
   const child = Bun.spawn([process.execPath, path.resolve(import.meta.dir, "konae.ts"), command, "--dir", root, ...args], {
-    cwd: root, stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, npm_config_offline: "true" },
-  });
+    cwd: root, stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, npm_config_offline: "true" } });
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   if (code !== 0) throw new Error(`konae ${command} exited with ${code}\n${stdout}${stderr}`);
 }
@@ -286,9 +278,7 @@ test("a web source export builds and re-exports both trees in two empty folders"
       "actions.json": JSON.stringify({ version: 1, actions: { "notes.list": { kind: "query", access: "authenticated", bindings: [], statement: "SELECT 1 AS n LIMIT 1" } } }),
       "functions.json": JSON.stringify({ version: 1, functions: { notes: { entry: "functions/notes.js", mount: "/api/notes", methods: ["GET"], access: "authenticated", actions: ["notes.list"] } } }),
       "functions/notes.js": 'export const handle = () => new Response("portable");',
-    },
-    encodings: { "image.bin": "base64", "ascii.bin": "base64" },
-  };
+    }, encodings: { "image.bin": "base64", "ascii.bin": "base64" } };
   try {
     const web = await createProjectExport(project);
     expect(web.sourcesOnly).toBe(true);
@@ -336,9 +326,7 @@ test("CLI export reads both trees from the recorded generation after the project
   try {
     const entries = [
       { path: "dist/index.html", contents: "pinned page" },
-      { path: "server/manifest.json", contents: "{}" },
-      { path: "server/health.mjs", contents: "pinned ESM" },
-    ];
+      { path: "server/manifest.json", contents: "{}" }, { path: "server/health.mjs", contents: "pinned ESM" }];
     const folderSettings = JSON.parse(await readFile(path.join(root, "konae.json"), "utf8"));
     const { candidateDigest } = await folderBuildCandidate(root, await readSourceTree(path.join(root, "app")), folderSettings);
     await commitBuildGeneration(root, entries, { candidateDigest, mode: "production" });
@@ -346,11 +334,7 @@ test("CLI export reads both trees from the recorded generation after the project
     await rm(path.join(root, "server"), { recursive: true });
     await cli("export", root, "--out", output);
     for (const { path: file, contents } of entries) expect(await readFile(path.join(output, file), "utf8")).toBe(contents);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-    await rm(output, { recursive: true, force: true });
-  }
-});
+  } finally { await rm(root, { recursive: true, force: true }); await rm(output, { recursive: true, force: true }); } });
 
 test("CLI export recovers the legacy trees from an interrupted first generation", async () => {
   const root = await appFolder("konae-export-pending-");
@@ -369,11 +353,7 @@ test("CLI export recovers the legacy trees from an interrupted first generation"
     await cli("export", root, "--out", output);
     expect(await readFile(path.join(output, "dist/index.html"), "utf8")).toBe("legacy page");
     expect(await readFile(path.join(output, "server/health.mjs"), "utf8")).toBe("legacy ESM");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-    await rm(output, { recursive: true, force: true });
-  }
-});
+  } finally { await rm(root, { recursive: true, force: true }); await rm(output, { recursive: true, force: true }); } });
 
 
 test("CLI export rebuilds an unpublished standard folder after the draft changes", async () => {

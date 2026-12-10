@@ -266,10 +266,7 @@ mod tests {
                 "valid": {"data": {"version": 1, "components": ["database"]}},
                 "invalid": {"data": data}
             }});
-            assert!(
-                parse_data_registry(&registry).is_err(),
-                "accepted malformed metadata: {data}"
-            );
+            assert!(parse_data_registry(&registry).is_err(), "accepted malformed metadata: {data}");
         }
 
         let registry = json!({"modules": {"without-data": {"summary": "metadata-free module"}}});
@@ -289,19 +286,14 @@ mod tests {
                 "file-index" => Ok(vec![("00000000-0000-4000-8000-000000000001".into(), 4)]),
                 "private-test" => Ok(vec![("00000000-0000-4000-8000-000000000002".into(), 9)]),
                 _ => unreachable!(),
-            })
-            .unwrap();
+            }).unwrap();
         assert!(!is_on(&defaults(), "files"));
         assert_eq!(
             references
                 .iter()
                 .map(|reference| reference.id.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "00000000-0000-4000-8000-000000000001",
-                "00000000-0000-4000-8000-000000000002",
-            ]
-        );
+            [ "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", ]);
         assert_eq!(references[1].module, "private-test");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -316,19 +308,9 @@ mod tests {
         assert!(check_data_versions(&legacy).is_ok());
         let mut unknown = current.clone();
         unknown.insert("future-private".into(), 1);
-        assert!(
-            check_data_versions(&unknown)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown module data future-private")
-        );
+        assert!(check_data_versions(&unknown).unwrap_err().to_string().contains("unknown module data future-private"));
         let mut incompatible = current;
         incompatible.insert("files".into(), 99);
-        assert!(
-            check_data_versions(&incompatible)
-                .unwrap_err()
-                .to_string()
-                .contains("Module files data version 99 is not supported")
-        );
+        assert!(check_data_versions(&incompatible).unwrap_err().to_string().contains("Module files data version 99 is not supported"));
     }
 }

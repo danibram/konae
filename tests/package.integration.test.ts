@@ -27,8 +27,7 @@ beforeAll(async () => {
   url = `http://127.0.0.1:${port}`;
   kernel = Bun.spawn(["kernel-rs/target/debug/konae"], {
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))), KONAE_DATA_DIR: path.join(root, "data"), KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1" },
-    stdout: "ignore", stderr: "inherit",
-  });
+    stdout: "ignore", stderr: "inherit" });
   for (let attempt = 0; attempt < 100; attempt++) {
     try { if ((await fetch(`${url}/_konae/health`)).ok) break; } catch {}
     if (kernel.exitCode !== null) throw Error("The package test Kernel stopped.");
@@ -156,8 +155,7 @@ describe("chunked package", () => {
       project: { id, name: "Static", slug: id.replaceAll("_", "-"), manifest: { version: 1, visibility: "public" }, files: { "index.html": "<!doctype html><title>Static</title>" } },
       visibility: "public",
       initialModules: { seo: { on: true } },
-      artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><title>Static</title>" } },
-    });
+      artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><title>Static</title>" } } });
     await owner.call("project_create", { projectId: sourceId, name: "Static" });
     const source = (await release(owner, staticPayload(sourceId), sourceId)).receipt;
     const exported = await owner.call<Exported>("project_export", { projectId: source.id });
@@ -191,8 +189,7 @@ describe("chunked package", () => {
     await writeFile(recordPath, JSON.stringify(record));
     await writeFile(path.join(folder, ".konae", "sources.json"), JSON.stringify({
       name: "Legacy saved draft", slug: "legacy-draft", updatedAt: 77, directories: ["empty/nested"],
-      manifest: { version: 1, visibility: "private", fileAccess: "app-users" },
-    }));
+      manifest: { version: 1, visibility: "private", fileAccess: "app-users" } }));
 
     const exported = await owner.call<Exported>("project_export", { projectId: receipt.id });
     try {
@@ -235,10 +232,7 @@ describe("chunked package", () => {
     const ahead = async () => {
       const exported = await owner.call<Exported>("project_export", { projectId: receipt.id });
       try { return exported.sourcesAhead; }
-      finally {
-        for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(transfer.transferId);
-      }
-    };
+      finally { for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(transfer.transferId); } };
     expect(await ahead()).toBe(false);
     await save({ ...original, "app.js": "console.log('edited');\n" });
     expect(await ahead()).toBe(true);
@@ -287,8 +281,7 @@ describe("chunked package", () => {
       }
       await release(owner, {
         ...sourcesPayload(imported, target, "public"), initialModules: imported.settings.modules,
-        initialPackage: { manifest: exported.manifest, components },
-      }, target.id);
+        initialPackage: { manifest: exported.manifest, components } }, target.id);
       expect(await readSources(target.id)).toMatchObject({ files: binary, encodings });
       const folder = new Map(readTar(archive).map((entry) => [entry.path, entry.contents]));
       expect(folder.get("app/public/logo.png")).toEqual(png);
@@ -299,8 +292,7 @@ describe("chunked package", () => {
 
     const delta = {
       format: "delta", metadata: { name: source.name, slug: source.slug, directories: [], manifest, updatedAt: 2 },
-      files: { "public/utf8.bin": "é" }, removedPaths: ["public/logo.png"],
-    };
+      files: { "public/utf8.bin": "é" }, removedPaths: ["public/logo.png"] };
     const next = await owner.upload(new TextEncoder().encode(JSON.stringify(delta)), id);
     try { await owner.call("project_sources_save", { projectId: id, transferId: next.transferId, expectedRevision: 2 }); }
     finally { await owner.cancel(next.transferId); }
@@ -361,8 +353,7 @@ describe("chunked package", () => {
       const readOnly = await delegate(["read"], ["pkg_target"]);
       await expect(readOnly.call("release_plan", replayArgs)).rejects.toThrow("insufficient permission");
       expect(await owner.call("release_plan", replayArgs)).toEqual({
-        planId: plan.planId, projectId: "pkg_target", applied: true, packageId: manifest.packageId, receipt,
-      });
+        planId: plan.planId, projectId: "pkg_target", applied: true, packageId: manifest.packageId, receipt });
     } finally {
       await owner.cancel(secondUpload.transferId);
     }
@@ -388,27 +379,22 @@ describe("chunked package", () => {
     const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
     const usage = await owner.call<{ usage: { totals: { kind: string; name: string; count: number }[] } }>("usage_summary", { projectId: first.receipt.id, from: yesterday, to: today });
     expect(usage.usage.totals).toEqual(expect.arrayContaining([
-      { kind: "signup", name: "", count: 1 }, { kind: "action", name: "notes.create", count: 1 }, { kind: "upload", name: "", count: 1 },
-    ]));
+      { kind: "signup", name: "", count: 1 }, { kind: "action", name: "notes.create", count: 1 }, { kind: "upload", name: "", count: 1 }]));
 
     const monitor = await owner.call<UsageSummary>("usage_summary", { projectId: first.receipt.id, from: yesterday, to: today });
     expect(monitor.coverage.startedAt).toBeNumber();
     expect(monitor.metrics).toEqual(expect.arrayContaining([expect.objectContaining({ name: "notes.create", origin: "runtime", count: 1 })]));
-    expect(monitor.accounts).toMatchObject({ active: 1, opens: 0, actions: 1, top: [
-      { email: "writer@pkg_source.test", actions: 1 },
-    ] });
+    expect(monitor.accounts).toMatchObject({ active: 1, opens: 0, actions: 1, top: [ { email: "writer@pkg_source.test", actions: 1 }] });
     expect(monitor.storage?.files).toBe(1);
 
     const moved = runtime(first.receipt.hostname, await account(first.receipt.hostname, "login", "writer@pkg_source.test"));
     expect(await moved.call("actions_invoke", { name: "notes.list" })).toMatchObject([{ title: "Moved with the package" }]);
     const continued = await owner.call<UsageSummary>("usage_summary", { projectId: first.receipt.id, from: yesterday, to: today });
     expect(continued.accounts).toMatchObject({ active: 1, actions: 2, top: [
-      { account: monitor.accounts!.top[0].account, email: "writer@pkg_source.test", actions: 2 },
-    ] });
+      { account: monitor.accounts!.top[0].account, email: "writer@pkg_source.test", actions: 2 }] });
     expect(continued.metrics).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "notes.create", origin: "runtime", count: 1 }),
-      expect.objectContaining({ name: "notes.list", origin: "runtime", count: 1 }),
-    ]));
+      expect.objectContaining({ name: "notes.list", origin: "runtime", count: 1 })]));
     expect(new TextDecoder().decode(await moved.download(await moved.call<Transfer>("files_read", { fileId })))).toBe("attachment bytes");
     expect(await runtime(first.receipt.hostname, cookie).call("auth_session")).toMatchObject({ role: "anonymous" });
     const keys = await owner.call<{ keys: { keyId: string; name: string; files: string[]; revokedAt: number | null; revokedReason: string | null }[] }>("api_keys_list", { projectId: first.receipt.id });

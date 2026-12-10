@@ -500,26 +500,13 @@ mod tests {
         let root = temp_root();
         let member = issue_member(&root, "app", "app", "photos", "user-1").unwrap();
         assert_eq!(member.upload_id.as_deref().unwrap().len(), 36);
-        assert_eq!(
-            crate::layout::secrets(&root, "app"),
-            root.join("apps/app/data/secrets.sqlite")
-        );
+        assert_eq!(crate::layout::secrets(&root, "app"), root.join("apps/app/data/secrets.sqlite"));
         let debug = format!("{:?}", member.credential);
         assert!(!debug.contains(&hex::encode(&member.credential.salt)));
         assert!(!debug.contains(&hex::encode(&member.credential.verifier)));
         assert_eq!(
-            verify(&root, "app", &member.credential.username, &member.password)
-                .unwrap()
-                .unwrap()
-                .user_id
-                .as_deref(),
-            Some("user-1")
-        );
-        assert!(
-            verify(&root, "app", &member.credential.username, "wrong")
-                .unwrap()
-                .is_none()
-        );
+            verify(&root, "app", &member.credential.username, &member.password).unwrap().unwrap().user_id.as_deref(), Some("user-1"));
+        assert!(verify(&root, "app", &member.credential.username, "wrong").unwrap().is_none());
         let upload_id = member.upload_id.as_deref().unwrap();
         let id = &member.credential.id;
         assert!(!reserve_slot(&root, "app", id, 1, upload_id, Some("user-2")));
@@ -535,11 +522,7 @@ mod tests {
         assert!(reserve_slot(&root, "app", device_id, 1, "device-b", None));
         assert!(revoke(&root, "app", device_id).unwrap());
         assert!(!reserve_slot(&root, "app", device_id, 1, "device-c", None));
-        assert!(
-            verify(&root, "app", &device.credential.username, &device.password)
-                .unwrap()
-                .is_none()
-        );
+        assert!(verify(&root, "app", &device.credential.username, &device.password).unwrap().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -566,12 +549,7 @@ mod tests {
         let device = create_device(&root, "app", "app", "meters", "sensor").unwrap();
         assert!(reserve_slot(&root, "app", &device.credential.id, 1, "pending", None));
         database(&root, "app")
-            .unwrap()
-            .execute(
-                "UPDATE __konae_ftps_credentials SET reserved_at=0 WHERE id=?1",
-                [&device.credential.id],
-            )
-            .unwrap();
+.unwrap().execute("UPDATE __konae_ftps_credentials SET reserved_at=0 WHERE id=?1", [&device.credential.id]).unwrap();
         assert!(reserve_slot(&root, "app", &device.credential.id, 1, "interrupted", None));
         assert_eq!(clear_stopped_reservations(&root, "app").unwrap(), 1);
         assert!(reserve_slot(&root, "app", &device.credential.id, 1, "after-restart", None));
@@ -579,25 +557,9 @@ mod tests {
         assert_eq!(rotated.credential.id, device.credential.id);
         assert_eq!(rotated.credential.username, device.credential.username);
         assert_eq!(rotated.credential.label, device.credential.label);
-        assert_eq!(
-            rotated.credential.generation,
-            device.credential.generation + 1
-        );
-        assert!(
-            verify(&root, "app", &device.credential.username, &device.password)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            verify(
-                &root,
-                "app",
-                &rotated.credential.username,
-                &rotated.password
-            )
-            .unwrap()
-            .is_some()
-        );
+        assert_eq!(rotated.credential.generation, device.credential.generation + 1);
+        assert!(verify(&root, "app", &device.credential.username, &device.password).unwrap().is_none());
+        assert!(verify(&root, "app", &rotated.credential.username, &rotated.password).unwrap().is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -617,9 +579,7 @@ mod tests {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-        })
-        .await
-        .unwrap();
+        }).await.unwrap();
         retry.finish(true);
         assert!(reserve_slot().is_none());
         std::fs::remove_dir_all(root).unwrap();

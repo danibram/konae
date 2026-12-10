@@ -244,8 +244,7 @@ mod pinned_tests {
             "mcp":{"description":"Read published rows."}
         })).unwrap();
         let replacement: crate::actions::ActionDefinition = serde_json::from_value(serde_json::json!({
-            "kind":"mutation","access":"authenticated","statement":"DELETE FROM notes","bindings":[]
-        })).unwrap();
+            "kind":"mutation","access":"authenticated","statement":"DELETE FROM notes","bindings":[] })).unwrap();
         assert!(pinned_mcp_query(&published));
         assert!(!pinned_mcp_query(&replacement));
     }

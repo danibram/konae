@@ -24,9 +24,7 @@ beforeAll(async () => {
     env: {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))),
       KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: origin,
-      KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: root, KONAE_SETUP_KEY: setupKey,
-    }, stdout: "ignore", stderr: "inherit",
-  });
+      KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: root, KONAE_SETUP_KEY: setupKey }, stdout: "ignore", stderr: "inherit" });
   let ready = false;
   for (let attempt = 0; attempt < 100; attempt++) {
     if (kernel.exitCode !== null) throw Error("Security test Kernel stopped.");
@@ -37,8 +35,7 @@ beforeAll(async () => {
   expect(ready).toBe(true);
   const response = await fetch(`${origin}/_konae/owner/signup`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@security.test", password: setupKey, setupKey }),
-  });
+    body: JSON.stringify({ email: "owner@security.test", password: setupKey, setupKey }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!.split(";")[0];
   owner = new McpClient(`${origin}/mcp`, { fetch: (input, init) => {
@@ -54,11 +51,7 @@ beforeAll(async () => {
   publisher = await delegate(["publish"]);
 }, 120_000);
 
-afterAll(async () => {
-  kernel?.kill();
-  if (kernel) await kernel.exited;
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
 
 const database = () => new Database(path.join(root, "konae.sqlite"), { readwrite: true });
 

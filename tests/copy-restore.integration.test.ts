@@ -16,9 +16,7 @@ const s3Bucket = process.env.KONAE_TEST_S3_BUCKET ?? "";
 const s3Env = {
   KONAE_S3_ENDPOINT: s3Endpoint ?? "",
   KONAE_S3_ACCESS_KEY: process.env.KONAE_TEST_S3_ACCESS_KEY ?? "",
-  KONAE_S3_SECRET_KEY: process.env.KONAE_TEST_S3_SECRET_KEY ?? "",
-  KONAE_S3_BUCKET: s3Bucket,
-};
+  KONAE_S3_SECRET_KEY: process.env.KONAE_TEST_S3_SECRET_KEY ?? "", KONAE_S3_BUCKET: s3Bucket };
 const minio = Boolean(s3Endpoint);
 if (!minio) console.warn("SKIP S3 restore: no disposable KONAE_TEST_S3_ENDPOINT supplied.");
 else if (new URL(s3Endpoint!).hostname !== "127.0.0.1" || Object.values(s3Env).some(value => !value)) {
@@ -83,8 +81,7 @@ const project = {
     "notes.tick": { kind: "mutation", access: "anonymous", statement: "INSERT INTO notes(title,user_id) VALUES('scheduled','timer')", bindings: [], schedule: { daily: "10:00" } },
     "notes.list": { kind: "query", access: "authenticated", statement: "SELECT id,title FROM notes WHERE user_id=?1 LIMIT 50", bindings: [{ source: "actor", field: "id" }] },
     "notes.create": { kind: "mutation", access: "authenticated", statement: "INSERT INTO notes(title,user_id) VALUES(?1,?2)", bindings: [{ source: "input", key: "title", type: "string", maxLength: 100 }, { source: "actor", field: "id" }] },
-  } }),
-};
+  } }) };
 
 const projectId = `copy_proof_${crypto.randomUUID().slice(0, 8)}`;
 const historicalBytes = new TextEncoder().encode("Private file before the import");
@@ -119,8 +116,7 @@ async function savedSources(owner: McpClient) {
 
 async function verifyHistory(from: string, copy: string, env: Record<string, string> = {}) {
   const child = Bun.spawn([binary, "verify-history", "--from", from, "--copy", copy], {
-    env: kernelEnv("/unused", env), stdout: "pipe", stderr: "inherit",
-  });
+    env: kernelEnv("/unused", env), stdout: "pipe", stderr: "inherit" });
   const output = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
   const report = JSON.parse(output);
@@ -174,8 +170,7 @@ async function publishAndCopy(root: string, copyEnv: Record<string, string>) {
     refusedDraft.files.collision = "a file cannot also be a directory";
     const invalid = await owner.upload(new TextEncoder().encode(JSON.stringify(refusedDraft)), projectId);
     await expect(owner.call("project_sources_save", {
-      projectId, transferId: invalid.transferId, expectedRevision: saved.revision,
-    })).rejects.toThrow();
+      projectId, transferId: invalid.transferId, expectedRevision: saved.revision })).rejects.toThrow();
     await owner.cancel(invalid.transferId);
     expect((await savedSources(owner)).revision).toBe(saved.revision);
     const original = await savedSources(owner);
@@ -189,8 +184,7 @@ async function publishAndCopy(root: string, copyEnv: Record<string, string>) {
     expect(current.files["history.txt"]).toBe("second revision");
 
     const draft = await owner.upload(new TextEncoder().encode(JSON.stringify({
-      ...payload.project, directories: [], updatedAt: Date.now(), files: { ...project, "index.html": "<main>Unpublished draft</main>" },
-    })), projectId);
+...payload.project, directories: [], updatedAt: Date.now(), files: {...project, "index.html": "<main>Unpublished draft</main>" } })), projectId);
     await owner.call("project_sources_save", { projectId, expectedRevision: current.revision, transferId: draft.transferId });
     const atCut = await savedSources(owner);
     expect(atCut.files["index.html"]).toContain("Unpublished draft");
@@ -212,8 +206,7 @@ async function publishAndCopy(root: string, copyEnv: Record<string, string>) {
     let copies: { targets: { kind: string; lastCopyId: string; lastAttemptAt: number | null; lastSuccessAt: number | null; lastError: string | null }[]; alert: string | null } | undefined;
     for (let attempt = 0; attempt < 200; attempt++) {
       copies = (await (await fetch(`${url}/_konae/health`)).json()).copies;
-      expect(copies!.targets.map(target => target.kind).sort()).toEqual(
-        copyEnv.KONAE_COPY_S3 ? ["directory", "s3"] : ["directory"]);
+      expect(copies!.targets.map(target => target.kind).sort()).toEqual(copyEnv.KONAE_COPY_S3 ? ["directory", "s3"] : ["directory"]);
       const done = copies!.targets.every((target) => target.lastAttemptAt !== null && target.lastAttemptAt > written && target.lastSuccessAt !== null && target.lastSuccessAt >= target.lastAttemptAt);
       if (done) break;
       await Bun.sleep(100);
@@ -230,8 +223,7 @@ async function publishAndCopy(root: string, copyEnv: Record<string, string>) {
     await owner.call("app_user_suspend", { projectId, userId: userId("retired@copy.test") });
     await owner.call("api_keys_revoke", { projectId, keyId: revoked.keyId });
     expect(await owner.call("api_keys_list", { projectId })).toMatchObject({ keys: expect.arrayContaining([
-      expect.objectContaining({ keyId: revoked.keyId, revokedAt: expect.any(Number) }),
-    ]) });
+      expect.objectContaining({ keyId: revoked.keyId, revokedAt: expect.any(Number) })]) });
     return { copy, reset, id, hostname, cookie, entry: new URL(entry.url).hash.slice(7), good, revoked, atCut, modules, fileId: file.id, heldFile: heldFile.id, data: data.backup.id, sources: sources.backup.id, flat: flat.id, original };
   } finally {
     await stop(child);
@@ -292,8 +284,7 @@ async function expectSameApp(root: string, app: Awaited<ReturnType<typeof publis
     };
     await restorePoint(app.data);
     expect(await writer.call("actions_invoke", { name: "notes.list" })).toEqual([
-      { id: 1, title: "Before the copy" }, { id: 2, title: "Before the import" },
-    ]);
+      { id: 1, title: "Before the copy" }, { id: 2, title: "Before the import" }]);
     expect(await writer.download(await writer.call<Transfer>("files_read", { fileId: app.heldFile }))).toEqual(historicalBytes);
     const stranger = withHeaders(`${url}/_konae/mcp`, { host: app.hostname, cookie: await sign(url, "/_konae/auth/signup", { email: "other@copy.test", password }, app.hostname) });
     await expect(stranger.call("files_read", { fileId: app.heldFile })).rejects.toThrow("File not found");

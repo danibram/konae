@@ -50,13 +50,11 @@ fn concurrent_admission_replays_after_database_reopen() -> Result<()> {
             let db = Connection::open(&path)?;
             db.busy_timeout(Duration::from_secs(5))?;
             barrier.wait();
-            enqueue(&db, "one", "app", "request")
-        };
+            enqueue(&db, "one", "app", "request") };
         let (first, second) = std::thread::scope(|scope| {
             let first = scope.spawn(admit);
             let second = scope.spawn(admit);
-            (first.join().unwrap(), second.join().unwrap())
-        });
+            (first.join().unwrap(), second.join().unwrap()) });
         let id = first?;
         assert_eq!(id, second?);
         let db = Connection::open(&path)?;
@@ -66,15 +64,11 @@ fn concurrent_admission_replays_after_database_reopen() -> Result<()> {
         assert_eq!(replayed["baseRevision"], 7);
         assert_eq!(replayed["cursor"], 0);
         assert!(replay(&db, "one", "app", "request", "other-signature").is_err());
-        assert_eq!(
-            replay(&db, "two", "app", "request", "request-signature")?,
-            None
-        );
+        assert_eq!(replay(&db, "two", "app", "request", "request-signature")?, None);
         let lease = claim_required(&db)?;
         assert_eq!(lease.build_id, id);
         assert!(claim(&db)?.is_none());
-        Ok(())
-    };
+        Ok(()) };
     let result = run();
     std::fs::remove_dir_all(&root)?;
     result
@@ -85,49 +79,26 @@ fn scopes_and_caps_apply_before_claiming() -> Result<()> {
     let db = database()?;
     let first = enqueue(&db, "one", "app", "a")?;
     enqueue(&db, "one", "app", "b")?;
-    assert!(
-        enqueue(&db, "one", "app", "c")
-            .unwrap_err()
-            .to_string()
-            .contains("project")
-    );
+    assert!(enqueue(&db, "one", "app", "c").unwrap_err().to_string().contains("project"));
     enqueue(&db, "one", "second", "a")?;
     enqueue(&db, "one", "second", "b")?;
-    assert!(
-        enqueue(&db, "one", "third", "c")
-            .unwrap_err()
-            .to_string()
-            .contains("owner")
-    );
+    assert!(enqueue(&db, "one", "third", "c").unwrap_err().to_string().contains("owner"));
 
     let peer = enqueue(&db, "two", "app", "a")?;
     enqueue(&db, "two", "app", "b")?;
     enqueue(&db, "two", "second", "a")?;
     enqueue(&db, "three", "app", "a")?;
-    assert!(
-        enqueue(&db, "three", "app", "b")
-            .unwrap_err()
-            .to_string()
-            .contains("installation")
-    );
+    assert!(enqueue(&db, "three", "app", "b").unwrap_err().to_string().contains("installation"));
     assert_eq!(enqueue(&db, "one", "app", "a")?, first);
 
     for (owner, project) in [("two", "app"), ("one", "second")] {
-        assert_eq!(
-            read(&db, owner, project, &first, 0)
-                .unwrap_err()
-                .to_string(),
-            NOT_FOUND
-        );
+        assert_eq!(read(&db, owner, project, &first, 0).unwrap_err().to_string(), NOT_FOUND);
         assert!(cancel(&db, owner, project, &first).is_err());
         assert!(snapshot(&db, owner, project, &first).is_err());
     }
     let one = claim_required(&db)?;
     let two = claim_required(&db)?;
-    assert_eq!(
-        (one.build_id.as_str(), two.build_id.as_str()),
-        (first.as_str(), peer.as_str())
-    );
+    assert_eq!((one.build_id.as_str(), two.build_id.as_str()), (first.as_str(), peer.as_str()));
     assert!(claim(&db)?.is_none());
     finish(&db, &one, "failed", "error", &json!({}))?;
     assert_eq!(claim_required(&db)?.owner, "one");
@@ -148,25 +119,11 @@ fn cancelled_jobs_keep_their_retention_reservation() -> Result<()> {
         let replay = admit_with_budget(&db, &input, budgets)?;
         assert_eq!(replay["buildId"], id);
         let second = admission("one", "app", "b", &snapshot, &operation);
-        assert!(
-            admit_with_budget(&db, &second, budgets)
-                .unwrap_err()
-                .to_string()
-                .contains("retention")
-        );
+        assert!(admit_with_budget(&db, &second, budgets).unwrap_err().to_string().contains("retention"));
         db.execute("UPDATE build_jobs SET expires_at=0", [])?;
-        assert_eq!(
-            find_by_request(&db, "one", "app", "a")
-                .unwrap_err()
-                .to_string(),
-            NOT_FOUND
-        );
+        assert_eq!(find_by_request(&db, "one", "app", "a").unwrap_err().to_string(), NOT_FOUND);
         assert_eq!(expire(&db)?, 1);
-        assert_eq!(
-            db.query_row("SELECT count(*) FROM build_job_events", [], |row| row
-                .get::<_, u64>(0))?,
-            0
-        );
+        assert_eq!(db.query_row("SELECT count(*) FROM build_job_events", [], |row| row.get::<_, u64>(0))?, 0);
         admit_with_budget(&db, &second, budgets)?;
     }
     Ok(())
@@ -230,18 +187,10 @@ fn verified_result_registration_commits_or_rolls_back_with_terminal() -> Result<
     let id = &lease.build_id;
     let register = |tx: &Transaction<'_>| -> Result<Value> {
         tx.execute("INSERT INTO verified VALUES (?1)", [id])?;
-        Ok(json!({"buildRef": id, "artifactDigest":"verified-digest"}))
-    };
-    let count = || -> Result<usize> {
-        Ok(db.query_row("SELECT count(*) FROM verified", [], |row| row.get(0))?)
-    };
-    assert!(
-        finish_verified(&db, &lease, |tx| {
-            register(tx)?;
-            Ok(json!({}))
-        })
-        .is_err()
-    );
+        Ok(json!({"buildRef": id, "artifactDigest":"verified-digest"})) };
+    let count = || -> Result<usize> { Ok(db.query_row("SELECT count(*) FROM verified", [], |row| row.get(0))?) };
+    assert!(finish_verified(&db, &lease, |tx| { register(tx)?;
+            Ok(json!({})) }).is_err());
     assert_eq!(count()?, 0);
     assert_eq!(read(&db, "one", "app", id, 0)?["state"], "running");
     assert!(finish(&db, &lease, "succeeded", "completed", &json!({})).is_err());
@@ -256,10 +205,7 @@ fn verified_result_registration_commits_or_rolls_back_with_terminal() -> Result<
     let input = admission("one", "app", "b", &Value::Null, &operation);
     admit(&db, &input)?;
     let cancelled = claim_required(&db)?;
-    assert_eq!(
-        cancel(&db, "one", "app", &cancelled.build_id)?["state"],
-        "running"
-    );
+    assert_eq!(cancel(&db, "one", "app", &cancelled.build_id)?["state"], "running");
     assert!(renew(&db, &cancelled)?);
     finish_verified(&db, &cancelled, |_| panic!("Cancelled job wrote artifacts"))?;
     let page = read(&db, "one", "app", &cancelled.build_id, 0)?;
@@ -274,21 +220,11 @@ fn pages_resume_after_rotation_and_report_terminal_early() -> Result<()> {
     let db = database()?;
     let id = enqueue(&db, "one", "app", "request")?;
     let lease = claim_required(&db)?;
-    append(
-        &db,
-        &lease,
-        &json!({
-            "kind":"diagnostic","phase":"web","severity":"error","code":"E","message":"fixture"
-        }),
-    )?;
+    append(&db, &lease, &json!({ "kind":"diagnostic","phase":"web","severity":"error","code":"E","message":"fixture" }))?;
     let chunk = "a".repeat(8 * 1024);
     for seq in 0..145 {
         let stream = if seq % 2 == 0 { "stdout" } else { "stderr" };
-        append(
-            &db,
-            &lease,
-            &json!({"kind":"output","stream":stream,"text":chunk}),
-        )?;
+        append(&db, &lease, &json!({"kind":"output","stream":stream,"text":chunk}))?;
     }
     finish(&db, &lease, "failed", "error", &json!({"exitCode":1}))?;
 
@@ -309,17 +245,12 @@ fn pages_resume_after_rotation_and_report_terminal_early() -> Result<()> {
             assert_eq!(page["truncated"], true);
             assert_eq!(page["lost"], json!({"from":1,"to":first_seq-1}));
             assert_eq!(events[0]["seq"], first_seq);
-            assert!(
-                page["nextCursor"].as_u64().unwrap() < page["result"]["lastSeq"].as_u64().unwrap()
-            );
+            assert!(page["nextCursor"].as_u64().unwrap() < page["result"]["lastSeq"].as_u64().unwrap());
         } else {
             assert_eq!(page["truncated"], false);
             assert_eq!(events[0]["seq"], after + 1);
         }
-        seen += events
-            .iter()
-            .filter(|event| event["kind"] == "result")
-            .count();
+        seen += events.iter().filter(|event| event["kind"] == "result").count();
         after = page["nextCursor"].as_u64().unwrap();
         if page["nextCursor"] == page["result"]["lastSeq"] {
             break;
@@ -335,18 +266,12 @@ fn pages_resume_after_rotation_and_report_terminal_early() -> Result<()> {
 #[test]
 fn escaped_output_fits_alongside_a_large_inline_result() -> Result<()> {
     let db = database()?;
-    let operation = json!({
-        "kind":"dependencies", "root":"app", "profile":{"mock": "x".repeat(7 * 1024)}
-    });
+    let operation = json!({ "kind":"dependencies", "root":"app", "profile":{"mock": "x".repeat(7 * 1024)} });
     let input = admission("one", "app", "request", &Value::Null, &operation);
     admit(&db, &input)?;
     let lease = claim_required(&db)?;
     let chunk = "\u{1}".repeat(8192);
-    append(
-        &db,
-        &lease,
-        &json!({"kind":"output","stream":"stdout","text":chunk}),
-    )?;
+    append(&db, &lease, &json!({"kind":"output","stream":"stdout","text":chunk}))?;
     let details = json!({"dependencyDiff":{"files":{"package-lock.json":"x".repeat(15_000)}}});
     finish(&db, &lease, "succeeded", "completed", &details)?;
 
@@ -393,21 +318,14 @@ fn event_count_caps_independently_of_event_bytes() -> Result<()> {
 fn dependency_results_keep_the_original_diff_bytes() -> Result<()> {
     let db = database()?;
     let snapshot = json!({"files":{"index.html":"old"}});
-    let operation =
-        json!({"kind":"dependencies","root":"app/build","profile":{"mode":"dependencies"}});
+    let operation = json!({"kind":"dependencies","root":"app/build","profile":{"mode":"dependencies"}});
     for (request, length) in [("inline", 64), ("transfer", 100_000)] {
         let input = admission("one", "app", request, &snapshot, &operation);
         assert_eq!(admit(&db, &input)?["dependencyRoot"], "app/build");
         let lease = claim_required(&db)?;
         assert_eq!(lease.operation, operation);
         let diff = json!({"files":{"build/package-lock.json": "x".repeat(length)}});
-        finish(
-            &db,
-            &lease,
-            "succeeded",
-            "completed",
-            &json!({"dependencyDiff":diff}),
-        )?;
+        finish(&db, &lease, "succeeded", "completed", &json!({"dependencyDiff":diff}))?;
         let id = &lease.build_id;
         let page = read(&db, "one", "app", id, 2)?;
         assert_eq!(page["result"]["status"], "succeeded");

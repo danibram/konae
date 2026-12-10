@@ -216,27 +216,16 @@ mod tests {
             ("plans", "package_id"),
             ("plans", "reviewed_build"),
             ("plans", "managed_policy"),
-        ] {
-            assert!(
-                table_columns(&db, table).unwrap().contains(expected),
-                "{table}.{expected}"
-            );
+        ] { assert!(table_columns(&db, table).unwrap().contains(expected), "{table}.{expected}");
         }
-        let sources: i64 = db
-            .query_row(
-                "SELECT sources FROM projects WHERE id='legacy-app'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let sources: i64 = db.query_row("SELECT sources FROM projects WHERE id='legacy-app'", [], |row| row.get(0)).unwrap();
         assert_eq!(sources, 0);
         let plan: (i64, String) = db
             .query_row(
                 "SELECT source_revision,cleanup_uploads FROM plans WHERE id='legacy-plan'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+).unwrap();
         assert_eq!(plan, (0, "[]".to_owned()));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();

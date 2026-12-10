@@ -589,10 +589,7 @@ mod tests {
 
     async fn seed(root: &Path, id: &str) -> Value {
         let source = source(id);
-        Settings::new(id, "Saved app", "saved-app", &source["manifest"])
-            .write(root)
-            .await
-            .unwrap();
+        Settings::new(id, "Saved app", "saved-app", &source["manifest"]).write(root).await.unwrap();
         sources::write(root, id, &source).await.unwrap();
         source
     }
@@ -641,41 +638,18 @@ mod tests {
 
         restore(&recovered, id, &version).await.unwrap();
         assert_eq!(sources::read(&recovered, id).await.unwrap().unwrap(), draft);
-        assert_eq!(
-            std::fs::read(layout::sources(&recovered, id).join("public/image.bin")).unwrap(),
-            [0, 255, 128]
-        );
-        assert_eq!(
-            std::fs::read(layout::sources(&recovered, id).join("empty.txt")).unwrap(),
-            b""
-        );
-        assert!(
-            layout::sources(&recovered, id)
-                .join("empty/nested")
-                .is_dir()
-        );
+        assert_eq!(std::fs::read(layout::sources(&recovered, id).join("public/image.bin")).unwrap(), [0, 255, 128]);
+        assert_eq!(std::fs::read(layout::sources(&recovered, id).join("empty.txt")).unwrap(), b"");
+        assert!(layout::sources(&recovered, id).join("empty/nested").is_dir());
         let settings = Settings::read(&recovered, id).unwrap();
         assert_eq!(settings.name, "Draft app");
-        assert_eq!(
-            settings.released.as_ref().unwrap().actions,
-            "published actions"
-        );
-        assert_eq!(
-            settings.released.as_ref().unwrap().schema_sql,
-            "CREATE TABLE published(id INTEGER);"
-        );
+        assert_eq!(settings.released.as_ref().unwrap().actions, "published actions");
+        assert_eq!(settings.released.as_ref().unwrap().schema_sql, "CREATE TABLE published(id INTEGER);");
         assert_eq!(settings.released.as_ref().unwrap().visibility, "private");
         assert!(!layout::database(&recovered, id).exists());
         assert!(!layout::dist(&recovered, id).exists());
-        assert!(
-            layout::private(&recovered, id)
-                .join(REBUILD_PENDING)
-                .is_file()
-        );
-        assert_eq!(
-            published_version.source.unwrap()["files"]["index.html"],
-            "released page"
-        );
+        assert!(layout::private(&recovered, id).join(REBUILD_PENDING).is_file());
+        assert_eq!(published_version.source.unwrap()["files"]["index.html"], "released page");
         restore(&recovered, id, &version).await.unwrap();
         assert_eq!(sources::read(&recovered, id).await.unwrap().unwrap(), draft);
         tokio::fs::remove_dir_all(recovered).await.unwrap();
@@ -688,41 +662,17 @@ mod tests {
         let id = "app_retry";
         let source = seed(&original, id).await;
         let version = capture_version(&original, id).await.unwrap();
-        tokio::fs::create_dir_all(layout::settings(&recovered, id))
-            .await
-            .unwrap();
-        tokio::fs::create_dir_all(layout::data(&recovered, id))
-            .await
-            .unwrap();
+        tokio::fs::create_dir_all(layout::settings(&recovered, id)).await.unwrap();
+        tokio::fs::create_dir_all(layout::data(&recovered, id)).await.unwrap();
         let db = Connection::open(layout::database(&recovered, id)).unwrap();
-        db.execute_batch(
-            "CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES('same row');",
-        )
-        .unwrap();
+        db.execute_batch("CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES('same row');").unwrap();
         assert!(restore(&recovered, id, &version).await.is_err());
-        tokio::fs::remove_dir(layout::settings(&recovered, id))
-            .await
-            .unwrap();
+        tokio::fs::remove_dir(layout::settings(&recovered, id)).await.unwrap();
         restore(&recovered, id, &version).await.unwrap();
+        assert_eq!(sources::read(&recovered, id).await.unwrap().unwrap(), source);
+        assert_eq!(db.query_row("SELECT value FROM retained", [], |row| row.get::<_, String>(0)).unwrap(), "same row");
         assert_eq!(
-            sources::read(&recovered, id).await.unwrap().unwrap(),
-            source
-        );
-        assert_eq!(
-            db.query_row("SELECT value FROM retained", [], |row| row
-                .get::<_, String>(0))
-                .unwrap(),
-            "same row"
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE name='published'",
-                [],
-                |row| row.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
+            db.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name='published'", [], |row| row.get::<_, u64>(0)).unwrap(), 0);
         drop(db);
         tokio::fs::remove_dir_all(original).await.unwrap();
         tokio::fs::remove_dir_all(recovered).await.unwrap();
@@ -733,15 +683,7 @@ mod tests {
         let original = root();
         let recovered = root();
         let id = "app_empty";
-        Settings::new(
-            id,
-            "Empty",
-            "empty",
-            &json!({"version":1,"visibility":"private"}),
-        )
-        .write(&original)
-        .await
-        .unwrap();
+        Settings::new(id, "Empty", "empty", &json!({"version":1,"visibility":"private"})).write(&original).await.unwrap();
         let version = capture_version(&original, id).await.unwrap();
         assert!(version.source.is_none());
         restore(&recovered, id, &version).await.unwrap();
@@ -754,11 +696,7 @@ mod tests {
         let version = capture_version(&original, id).await.unwrap();
         restore(&recovered, id, &version).await.unwrap();
         assert_eq!(sources::read(&recovered, id).await.unwrap().unwrap(), empty);
-        assert!(
-            layout::sources(&recovered, id)
-                .join("empty/nested")
-                .is_dir()
-        );
+        assert!(layout::sources(&recovered, id).join("empty/nested").is_dir());
         tokio::fs::remove_dir_all(original).await.unwrap();
         tokio::fs::remove_dir_all(recovered).await.unwrap();
     }
@@ -770,8 +708,7 @@ mod tests {
         let mut next = seed(&root, id).await;
         let legacy = layout::private(&root, id).join("sources.json");
         tokio::fs::write(&legacy, br#"{"name":"Legacy draft","directories":["legacy-empty"]}"#)
-            .await
-            .unwrap();
+.await.unwrap();
         next["name"] = json!("New draft");
         next["files"]["index.html"] = json!("New bytes");
 
@@ -782,10 +719,7 @@ mod tests {
             assert_eq!(source["name"], "New draft");
             assert_eq!(source["files"]["index.html"], "New bytes");
             assert_eq!(source["directories"], next["directories"]);
-            Ok(())
-        })
-        .await
-        .unwrap();
+            Ok(()) }).await.unwrap();
         assert!(!legacy.exists());
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
@@ -802,42 +736,18 @@ mod tests {
         {
             let tx = db.transaction().unwrap();
             record_draft(&tx, Some(&new)).unwrap();
-            assert_eq!(
-                tx.execute(
-                    "UPDATE projects SET sources=4 WHERE id='app_refs' AND sources=2",
-                    []
-                )
-                .unwrap(),
-                0
-            );
+            assert_eq!(tx.execute("UPDATE projects SET sources=4 WHERE id='app_refs' AND sources=2", []).unwrap(), 0);
         }
-        assert_eq!(
-            reference(&db, "app_refs", "draft").unwrap().as_deref(),
-            Some(old.as_str())
-        );
+        assert_eq!(reference(&db, "app_refs", "draft").unwrap().as_deref(), Some(old.as_str()));
         db.execute_batch("CREATE TRIGGER refuse_revision BEFORE UPDATE ON projects BEGIN SELECT RAISE(ABORT,'injected revision failure'); END;").unwrap();
         {
             let tx = db.transaction().unwrap();
             record_versions(&tx, &new.app, Some(&new.reference), Some(&new.reference)).unwrap();
-            assert!(
-                tx.execute("UPDATE projects SET sources=4 WHERE id='app_refs'", [])
-                    .is_err()
-            );
+            assert!(tx.execute("UPDATE projects SET sources=4 WHERE id='app_refs'", []).is_err());
         }
-        assert_eq!(
-            reference(&db, "app_refs", "draft").unwrap().as_deref(),
-            Some(old.as_str())
-        );
-        assert_eq!(
-            reference(&db, "app_refs", "released").unwrap().as_deref(),
-            Some(old.as_str())
-        );
-        assert_eq!(
-            db.query_row("SELECT sources FROM projects", [], |row| row
-                .get::<_, u64>(0))
-                .unwrap(),
-            3
-        );
+        assert_eq!(reference(&db, "app_refs", "draft").unwrap().as_deref(), Some(old.as_str()));
+        assert_eq!(reference(&db, "app_refs", "released").unwrap().as_deref(), Some(old.as_str()));
+        assert_eq!(db.query_row("SELECT sources FROM projects", [], |row| row.get::<_, u64>(0)).unwrap(), 3);
     }
 
     #[tokio::test]
@@ -848,8 +758,7 @@ mod tests {
         let state = crate::AppState::for_test(&root);
         let bundle = "export function handle() { return new Response('published'); }";
         let mut payload = crate::functions::tests::release(id, bundle);
-        payload["project"]["files"]["schema.sql"] =
-            json!("CREATE TABLE IF NOT EXISTS retained(body TEXT);");
+        payload["project"]["files"]["schema.sql"] = json!("CREATE TABLE IF NOT EXISTS retained(body TEXT);");
         let mut input = crate::functions::parse_deploy_input(payload)?;
         let response = crate::deploy_input(&state, input.clone()).await;
         crate::runtime::response_value(response).await?;
@@ -860,19 +769,10 @@ mod tests {
         let mut saved = capture_version(&root, id).await?;
         saved.settings.modules.remove("search");
         saved.settings.modules.remove("ocr");
-        let old_server = saved
-            .settings
-            .released
-            .as_ref()
-            .unwrap()
-            .server
-            .clone()
-            .unwrap();
+        let old_server = saved.settings.released.as_ref().unwrap().server.clone().unwrap();
         std::fs::create_dir_all(layout::data(&root, id))?;
         let db = Connection::open(layout::database(&root, id))?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS retained(body TEXT); INSERT INTO retained VALUES('kept');",
-        )?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS retained(body TEXT); INSERT INTO retained VALUES('kept');")?;
         drop(db);
         std::fs::remove_dir_all(layout::dist(&root, id))?;
         std::fs::remove_dir_all(layout::server(&root, id))?;
@@ -880,10 +780,7 @@ mod tests {
         std::fs::write(&marker, "{}")?;
         state.deployments.write().await.clear();
         input.initial_modules = None;
-        input
-            .artifact
-            .files
-            .insert("index.html".into(), "<p>rebuilt page</p>".into());
+        input.artifact.files.insert("index.html".into(), "<p>rebuilt page</p>".into());
         input
             .server_artifact
             .as_mut()
@@ -895,76 +792,34 @@ mod tests {
         assert_ne!(rebuilt.hashes, old_server.hashes);
         assert_eq!(rebuilt.manifest, old_server.manifest);
         let recovered = root.with_extension("restarted");
-        sources::materialize_version(
-            &recovered,
-            id,
-            saved.source.as_ref(),
-            &saved.settings,
-            saved.installed.as_ref(),
-        )
-        .await?;
+        sources::materialize_version(&recovered, id, saved.source.as_ref(), &saved.settings, saved.installed.as_ref()).await?;
         std::fs::create_dir_all(layout::data(&recovered, id))?;
-        std::fs::copy(
-            layout::database(&root, id),
-            layout::database(&recovered, id),
-        )?;
+        std::fs::copy(layout::database(&root, id), layout::database(&recovered, id))?;
         let recovered_marker = layout::private(&recovered, id).join(REBUILD_PENDING);
         std::fs::write(&recovered_marker, "{}")?;
-        assert!(
-            crate::deployments::retain_recovered_build(
-                &layout::folder(&root, id),
-                &layout::folder(&recovered, id),
-                id
-            )
-            .await?
-        );
+        assert!(crate::deployments::retain_recovered_build(&layout::folder(&root, id), &layout::folder(&recovered, id), id).await?);
         restore(&recovered, id, &saved).await?;
         assert!(!recovered_marker.exists());
-        assert_eq!(
-            Settings::read(&recovered, id)?
-                .released
-                .unwrap()
-                .server
-                .unwrap(),
-            rebuilt
-        );
-        assert!(
-            crate::functions::read_artifact_with_metadata(
-                &layout::server(&recovered, id),
-                Some(&rebuilt)
-            )?
-            .is_some()
-        );
+        assert_eq!(Settings::read(&recovered, id)?.released.unwrap().server.unwrap(), rebuilt);
+        assert!(crate::functions::read_artifact_with_metadata(&layout::server(&recovered, id), Some(&rebuilt))?.is_some());
         assert_eq!(sources::read(&recovered, id).await?.unwrap(), draft);
         let recovered_db = Connection::open(layout::database(&recovered, id))?;
-        assert_eq!(
-            recovered_db.query_row("SELECT body FROM retained", [], |row| row
-                .get::<_, String>(0))?,
-            "kept"
-        );
+        assert_eq!(recovered_db.query_row("SELECT body FROM retained", [], |row| row.get::<_, String>(0))?, "kept");
         drop(recovered_db);
         tokio::fs::remove_dir_all(recovered).await?;
         restore(&root, id, &saved).await?;
         assert!(!marker.exists());
         let reopened = Settings::read(&root, id)?.released.unwrap().server.unwrap();
         assert_eq!(reopened, rebuilt);
-        let installed: Installed =
-            serde_json::from_slice(&std::fs::read(layout::record(&root, id))?)?;
+        let installed: Installed = serde_json::from_slice(&std::fs::read(layout::record(&root, id))?)?;
         assert_eq!(installed.released.unwrap().server.unwrap(), rebuilt);
         assert_eq!(sources::read(&root, id).await?.unwrap(), draft);
         let db = Connection::open(layout::database(&root, id))?;
-        assert_eq!(
-            db.query_row("SELECT body FROM retained", [], |row| row
-                .get::<_, String>(0))?,
-            "kept"
-        );
+        assert_eq!(db.query_row("SELECT body FROM retained", [], |row| row.get::<_, String>(0))?, "kept");
         drop(db);
         assert_eq!(
             crate::load_deployments(&root, "http://localhost")
-                .await?
-                .len(),
-            1
-        );
+.await?.len(), 1);
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
     }
@@ -983,31 +838,19 @@ mod tests {
         let inside_app = layout::sources(&root, id).join("exported");
         assert!(write_released(&root, id, &inside_app).await.is_err());
         assert!(!inside_app.exists());
-        assert_eq!(
-            write_released_version(&version, &output).await.unwrap(),
-            output.canonicalize().unwrap()
-        );
-        assert_eq!(
-            std::fs::read(output.join("app/public/image.bin")).unwrap(),
-            [0, 255, 128]
-        );
+        assert_eq!(write_released_version(&version, &output).await.unwrap(), output.canonicalize().unwrap());
+        assert_eq!(std::fs::read(output.join("app/public/image.bin")).unwrap(), [0, 255, 128]);
         assert_eq!(std::fs::read(output.join("app/empty.txt")).unwrap(), b"");
         assert!(output.join("app/empty/nested").is_dir());
-        let exported: Value =
-            serde_json::from_slice(&std::fs::read(output.join("konae.json")).unwrap()).unwrap();
+        let exported: Value = serde_json::from_slice(&std::fs::read(output.join("konae.json")).unwrap()).unwrap();
         assert_eq!(exported["name"], "Saved app");
         assert_eq!(exported["visibility"], "private");
         assert!(!output.join(".konae").exists());
         assert!(!output.join("data").exists());
         assert_eq!(sources::read(&root, id).await.unwrap().unwrap(), draft);
-        tokio::fs::write(output.join("keep.txt"), "owner file")
-            .await
-            .unwrap();
+        tokio::fs::write(output.join("keep.txt"), "owner file").await.unwrap();
         assert!(write_released_version(&version, &output).await.is_err());
-        assert_eq!(
-            std::fs::read_to_string(output.join("keep.txt")).unwrap(),
-            "owner file"
-        );
+        assert_eq!(std::fs::read_to_string(output.join("keep.txt")).unwrap(), "owner file");
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
@@ -1026,23 +869,18 @@ mod tests {
         source["directories"] = json!(["draft-only"]);
         sources::write(&root, id, &source).await.unwrap();
         let settings = Settings::read(&root, id).unwrap();
-        let installed =
-            serde_json::from_slice(&std::fs::read(layout::record(&root, id)).unwrap()).unwrap();
+        let installed = serde_json::from_slice(&std::fs::read(layout::record(&root, id)).unwrap()).unwrap();
         let mut deployment = settings.deployment(installed, "http://localhost");
         deployment.modules.get_mut("files").unwrap()["on"] = json!(true);
         deployment.contact_email = Some("owner@example.test".into());
-        crate::persist_deployment(&crate::AppState::for_test(&root), &deployment)
-            .await
-            .unwrap();
+        crate::persist_deployment(&crate::AppState::for_test(&root), &deployment).await.unwrap();
         let draft = capture_version(&root, id).await.unwrap();
         assert!(configured_release(&draft, None).is_err());
         let released = configured_release(&draft, Some(old)).unwrap();
         let document = released_document(&released).unwrap();
         let output = root.join("rebuild");
         write_released_version(&released, &output).await.unwrap();
-        let exported: Value = serde_json::from_slice(
-            &std::fs::read(output.join(layout::SETTINGS_FILE)).unwrap(),
-        ).unwrap();
+        let exported: Value = serde_json::from_slice(&std::fs::read(output.join(layout::SETTINGS_FILE)).unwrap()).unwrap();
         assert_eq!(exported["directories"], document["directories"]);
         assert_eq!(exported["sourceEncodings"], document["encodings"]);
         assert!(exported["sourceEncodings"].get("draft.bin").is_none());
@@ -1050,30 +888,15 @@ mod tests {
         assert!(!output.join("app/draft-only").exists());
         assert_eq!(draft.settings.directories, ["draft-only"]);
         assert_eq!(document["files"]["index.html"], "released page");
-        assert_eq!(
-            document["files"]["schema.sql"],
-            "CREATE TABLE published(id INTEGER);"
-        );
+        assert_eq!(document["files"]["schema.sql"], "CREATE TABLE published(id INTEGER);");
         assert_eq!(released.settings.modules["files"]["on"], true);
-        assert_eq!(
-            released
-                .settings
-                .released
-                .as_ref()
-                .unwrap()
-                .contact_email
-                .as_deref(),
-            Some("owner@example.test")
-        );
+        assert_eq!(released.settings.released.as_ref().unwrap().contact_email.as_deref(), Some("owner@example.test"));
         restore(&restored, id, &draft).await.unwrap();
         let restored_draft = sources::read(&restored, id).await.unwrap().unwrap();
         assert_eq!(restored_draft["files"]["index.html"], "draft page");
         assert_eq!(restored_draft["files"]["draft.bin"], "QQ==");
         assert_eq!(restored_draft["encodings"]["draft.bin"], "base64");
-        assert_eq!(
-            Settings::read(&restored, id).unwrap().modules["files"]["on"],
-            true
-        );
+        assert_eq!(Settings::read(&restored, id).unwrap().modules["files"]["on"], true);
         assert!(!layout::database(&restored, id).exists());
         tokio::fs::remove_dir_all(root).await.unwrap();
         tokio::fs::remove_dir_all(restored).await.unwrap();
@@ -1110,51 +933,28 @@ mod tests {
         settings.released.as_mut().unwrap().actions = "new published actions".into();
         settings.modules.get_mut("files").unwrap()["on"] = json!(true);
         settings.write(&root).await.unwrap();
-        let mut installed: Installed =
-            serde_json::from_slice(&std::fs::read(layout::record(&root, id)).unwrap()).unwrap();
+        let mut installed: Installed = serde_json::from_slice(&std::fs::read(layout::record(&root, id)).unwrap()).unwrap();
         installed.actions = "new published actions".into();
         installed.source_digest = Some("new-published-source".into());
         installed.released = settings.released.clone();
-        std::fs::write(
-            layout::record(&root, id),
-            serde_json::to_vec(&installed).unwrap(),
-        )
-        .unwrap();
-        tokio::fs::create_dir_all(layout::dist(&root, id))
-            .await
-            .unwrap();
-        tokio::fs::write(
-            layout::dist(&root, id).join("index.html"),
-            "new published build",
-        )
-        .await
-        .unwrap();
+        std::fs::write(layout::record(&root, id), serde_json::to_vec(&installed).unwrap()).unwrap();
+        tokio::fs::create_dir_all(layout::dist(&root, id)).await.unwrap();
+        tokio::fs::write(layout::dist(&root, id).join("index.html"), "new published build").await.unwrap();
         restore(&root, id, &old).await.unwrap();
         let settings = Settings::read(&root, id).unwrap();
         assert_eq!(settings.released.unwrap().actions, "new published actions");
         assert_eq!(settings.modules["files"]["on"], true);
-        let installed: Installed =
-            serde_json::from_slice(&std::fs::read(layout::record(&root, id)).unwrap()).unwrap();
-        assert_eq!(
-            installed.source_digest.as_deref(),
-            Some("new-published-source")
-        );
+        let installed: Installed = serde_json::from_slice(&std::fs::read(layout::record(&root, id)).unwrap()).unwrap();
+        assert_eq!(installed.source_digest.as_deref(), Some("new-published-source"));
         assert_eq!(installed.actions, "new published actions");
         let marker: Value = serde_json::from_slice(
             &std::fs::read(layout::private(&root, id).join(REBUILD_PENDING)).unwrap(),
-        )
-        .unwrap();
+).unwrap();
         assert_eq!(marker["sourceVersionMismatch"], true);
-        assert_eq!(
-            sources::read(&root, id).await.unwrap().unwrap()["files"]["actions.json"],
-            "published actions"
-        );
+        assert_eq!(sources::read(&root, id).await.unwrap().unwrap()["files"]["actions.json"], "published actions");
         assert!(
             crate::load_deployments(&root, "http://localhost")
-                .await
-                .unwrap()
-                .is_empty()
-        );
+.await.unwrap().is_empty());
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 

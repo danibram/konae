@@ -601,24 +601,11 @@ mod tests {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
         )?;
-        connection.execute_batch(
-            "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('memory');",
-        )?;
-        assert_eq!(
-            connection.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "memory"
-        );
+        connection.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('memory');")?;
+        assert_eq!(connection.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "memory");
         assert!(!super::protects_path(path));
         let other = super::ProtectedConnection::open_in_memory()?;
-        assert_eq!(
-            other.query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name='fixture'",
-                [],
-                |row| row.get::<_, i64>(0)
-            )?,
-            0
-        );
+        assert_eq!(other.query_row("SELECT count(*) FROM sqlite_schema WHERE name='fixture'", [], |row| row.get::<_, i64>(0))?, 0);
         Ok(())
     }
 
@@ -659,13 +646,8 @@ fn copy_read_guard(path: &Path) -> Result<Option<(CopyReadFence, OwnedRwLockRead
     registered_database(path)?
         .map(|app| {
             let guard = app.database.try_local_read().with_context(|| {
-                format!("Database {} still has a durable write in progress.", app.id)
-            })?;
-            ensure!(
-                app.is_ready(),
-                "Database {} has no valid S3 writer lease.",
-                app.id
-            );
+                format!("Database {} still has a durable write in progress.", app.id) })?;
+            ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
             Ok((CopyReadFence(app), guard))
         })
         .transpose()
@@ -710,50 +692,22 @@ fn open_database_with_fence(
         return Ok(ProtectedConnection::unprotected(Connection::open_with_flags(path, flags)?));
     }
     let app = registered_database(path)?;
-    let flags = if app.is_some() {
-        flags & !OpenFlags::SQLITE_OPEN_CREATE
-    } else {
-        flags
-    };
-    let (mut guard, reader) = if let Some(app) = app {
-        ensure!(
-            app.is_ready(),
-            "App {} has no valid S3 writer lease.",
-            app.id
-        );
+    let flags = if app.is_some() { flags & !OpenFlags::SQLITE_OPEN_CREATE } else { flags };
+    let (mut guard, reader) = if let Some(app) = app { ensure!(app.is_ready(), "App {} has no valid S3 writer lease.", app.id);
         if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
-            let writer = app.hold_writer()
-                .with_context(|| format!("Could not hold the durable writer for app {}.", app.id))?;
-            (Some(writer), None)
-        } else {
-            let database = app.database.clone();
+            let writer = app.hold_writer().with_context(|| format!("Could not hold the durable writer for app {}.", app.id))?;
+            (Some(writer), None) } else { let database = app.database.clone();
             let local = match database.try_local_read() {
                 Some(guard) => guard,
-                None => blocking_runtime(app.runtime.clone(), async move {
-                    Ok(database.begin_local_read().await)
-                })?,
-            };
-            ensure!(
-                app.is_ready(),
-                "App {} has no valid S3 writer lease.",
-                app.id
-            );
+                None => blocking_runtime(app.runtime.clone(), async move { Ok(database.begin_local_read().await) })?, };
+            ensure!(app.is_ready(), "App {} has no valid S3 writer lease.", app.id);
             if matches!(verification, ReadVerification::Connection) {
-                app.verify_connection()
-                    .with_context(|| format!("Could not verify the durable reader for app {}.", app.id))?;
+                app.verify_connection().with_context(|| format!("Could not verify the durable reader for app {}.", app.id))?;
             }
-            (None, Some(ProtectedRead { _local: local, fence: Some((app, verification)) }))
-        }
-    } else {
-        (None, None)
-    };
+            (None, Some(ProtectedRead { _local: local, fence: Some((app, verification)) })) } } else { (None, None) };
     let connection = match Connection::open_with_flags(path, flags) {
         Ok(connection) => connection,
-        Err(failure) => {
-            drop(guard);
-            return Err(failure.into());
-        }
-    };
+        Err(failure) => { drop(guard); return Err(failure.into()); } };
     if let Some(guard) = guard.as_mut() {
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         guard.install_wal_hook(&connection, "main", guard.app.clone());
@@ -772,10 +726,7 @@ fn blocking_runtime<T: Send + 'static>(
     let run = move || {
         std::thread::Builder::new()
             .name("konae-s3-database-request".into())
-            .spawn(move || runtime.block_on(work))?
-            .join()
-            .map_err(|_| anyhow::anyhow!("Durable database request thread failed."))?
-    };
+.spawn(move || runtime.block_on(work))?.join().map_err(|_| anyhow::anyhow!("Durable database request thread failed."))? };
     match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
         Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(run),
         Ok(_) => bail!(
@@ -786,11 +737,7 @@ fn blocking_runtime<T: Send + 'static>(
 }
 
 pub(crate) fn open_read_write(path: &Path) -> Result<ProtectedConnection> {
-    let create = if protects_path(path) {
-        OpenFlags::empty()
-    } else {
-        OpenFlags::SQLITE_OPEN_CREATE
-    };
+    let create = if protects_path(path) { OpenFlags::empty() } else { OpenFlags::SQLITE_OPEN_CREATE };
     open_database(path, OpenFlags::SQLITE_OPEN_READ_WRITE | create)
 }
 
@@ -805,32 +752,17 @@ pub(crate) fn protects_path(path: &Path) -> bool {
 }
 
 pub fn allow_path_store_change(path: &Path, operation: &str) -> Result<()> {
-    let Some(app) = registered_database(path)? else {
-        return Ok(());
-    };
-    ensure!(
-        app.is_ready(),
-        "Database {} has no available S3 writer.",
-        app.id
-    );
+    let Some(app) = registered_database(path)? else { return Ok(()); };
+    ensure!(app.is_ready(), "Database {} has no available S3 writer.", app.id);
     if app.id == storage::INSTALLATION_ID {
         return Ok(());
     }
-    let members = app
-        .store_group
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let Some(members) = members else {
-        return cut_change_result(&app.id, true, operation);
-    };
+    let members = app.store_group.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(members) = members else { return cut_change_result(&app.id, true, operation); };
     ensure!(
         members.len() == 4
             && members
-                .iter()
-                .all(|member| member.upgrade().is_some_and(|store| store.is_ready())),
-        "App databases are not all available for {operation}."
-    );
+.iter().all(|member| member.upgrade().is_some_and(|store| store.is_ready())), "App databases are not all available for {operation}.");
     Ok(())
 }
 
@@ -875,7 +807,6 @@ pub(crate) fn reject_offline_command(root: &std::path::Path, command: &str) -> R
     let enrolled = config::enrolled_app(root)?;
     ensure!(
         enrolled.is_none() && durability.is_none(),
-        "Offline command {command} cannot use an S3-enrolled app. Run it through a Kernel with the matching durability settings."
-    );
+        "Offline command {command} cannot use an S3-enrolled app. Run it through a Kernel with the matching durability settings.");
     Ok(())
 }

@@ -29,8 +29,7 @@ beforeAll(async () => {
     "index.html": files["index.html"],
     "post.html": files["post.html"],
     "posts/static.html": "<!doctype html><html><head><title>Static file</title></head><body>Static</body></html>",
-    "app.js": files["app.js"],
-  } } };
+    "app.js": files["app.js"] } } };
   deployment = (await release(kernel.owner, payload, id)).receipt;
   await kernel.owner.call("database_execute", { projectId: id, operation: "sql", input: { sql: "INSERT INTO posts VALUES ('hello', 'Hello <world> & friends', 'A short summary', 'cover.png', 'Post body', 1, 1)" } });
 }, 300_000);

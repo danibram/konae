@@ -220,18 +220,12 @@ mod tests {
         streams.opened(&opened(2, 1)).unwrap();
         streams.opened(&opened(3, 10)).unwrap();
         let read = ResourceRequest::Read { maximum: 3 };
-        assert_eq!(
-            streams.exchange(1, 4, read, &[]).err().as_deref(),
-            Some("worker_protocol_error")
-        );
+        assert_eq!(streams.exchange(1, 4, read, &[]).err().as_deref(), Some("worker_protocol_error"));
         let chunk = streams.exchange(2, 1, read, &[]).unwrap();
         assert!(chunk.done);
         assert_eq!(chunk.bytes, [0xff; 3]);
         streams.exchange(3, 2, ResourceRequest::Close, &[]).unwrap();
-        assert_eq!(
-            streams.opened(&opened(1, 3)).unwrap_err(),
-            "worker_protocol_error"
-        );
+        assert_eq!(streams.opened(&opened(1, 3)).unwrap_err(), "worker_protocol_error");
         assert_eq!(&*provider.closed.borrow(), &[1, 2]);
         drop(streams);
         assert_eq!(&*provider.closed.borrow(), &[1, 2, 3]);
@@ -243,21 +237,13 @@ mod tests {
         let mut streams = Streams::new(Some(&provider));
         streams.reads.bytes = RESOURCE_BYTE_LIMIT - 1;
         streams.opened(&opened(1, 1)).unwrap();
-        let read = ResourceRequest::Read {
-            maximum: BODY_CHUNK_BYTES,
-        };
+        let read = ResourceRequest::Read { maximum: BODY_CHUNK_BYTES, };
         streams.exchange(1, 1, read, &[]).unwrap();
         assert_eq!(provider.capacity.get(), 1);
         streams.opened(&opened(2, 1)).unwrap();
-        assert_eq!(
-            streams.exchange(2, 2, read, &[]).err().as_deref(),
-            Some("resource_byte_limit")
-        );
+        assert_eq!(streams.exchange(2, 2, read, &[]).err().as_deref(), Some("resource_byte_limit"));
         streams.reads.messages = MESSAGE_LIMIT;
-        assert_eq!(
-            streams.exchange(3, 2, read, &[]).err().as_deref(),
-            Some("resource_message_limit"),
-        );
+        assert_eq!(streams.exchange(3, 2, read, &[]).err().as_deref(), Some("resource_message_limit"));
     }
 
     #[test]
@@ -273,16 +259,10 @@ mod tests {
         streams.began(&json!({"handle": 3})).unwrap();
         assert_eq!(streams.writer(&writer).unwrap(), 2);
         let write = ResourceRequest::Write;
-        assert_eq!(
-            streams.exchange(1, 1, write, &[3]).err().as_deref(),
-            Some("worker_protocol_error"),
-        );
+        assert_eq!(streams.exchange(1, 1, write, &[3]).err().as_deref(), Some("worker_protocol_error"));
         let ack = streams.exchange(2, 2, write, &[0, 0xff]).unwrap();
         assert!(ack.done && ack.bytes.is_empty());
-        assert_eq!(
-            streams.exchange(3, 2, write, &[3]).err().as_deref(),
-            Some("resource_byte_limit"),
-        );
+        assert_eq!(streams.exchange(3, 2, write, &[3]).err().as_deref(), Some("resource_byte_limit"));
         streams.finished(2);
         assert!(streams.writer(&writer).is_err());
         assert_eq!(&*provider.writes.borrow(), &[(2, vec![0, 0xff])]);

@@ -5,9 +5,7 @@ import { starterProject } from "../lib/starter";
 
 const originalFetch = globalThis.fetch;
 
-afterEach(() => {
-  globalThis.fetch = originalFetch;
-});
+afterEach(() => { globalThis.fetch = originalFetch; });
 
 describe("signup policy", () => {
   test("reads and saves the policy through the owner MCP tools", async () => {
@@ -45,9 +43,7 @@ describe("signup policy", () => {
       { name: "modules_read", args: { projectId: "deploy/a" } },
       { name: "module_set", args: { projectId: "deploy/a", module: "auth", options: { signupPolicy: { mode: "allowlist", allowlist: ["@example.com"] } }, expected: { on: true, signupPolicy: { mode: "open", allowlist: [] }, signInMethods: ["password"] } } },
       { name: "modules_read", args: { projectId: "deploy/a" } },
-      { name: "modules_read", args: { projectId: "deploy/a" } },
-      { name: "project_inspect", args: { projectId: "deploy/a" } },
-    ]);
+      { name: "modules_read", args: { projectId: "deploy/a" } }, { name: "project_inspect", args: { projectId: "deploy/a" } }]);
   });
 });
 
@@ -185,7 +181,6 @@ describe("app users and invitations", () => {
     expect(calls).toEqual([
       { name: "app_users_list", args: { projectId: "deploy/a", limit: 25, cursor: "b@example.com", state: "suspended" } },
       { name: "app_invitations_create", args: { projectId: "deploy/a", emails: ["ana@example.com"], idempotencyKey: "invite-key-1" } },
-      { name: "app_invitation_resend", args: { projectId: "deploy/a", invitationId: "inv_1", idempotencyKey: "resend-key-1" } },
-    ]);
+      { name: "app_invitation_resend", args: { projectId: "deploy/a", invitationId: "inv_1", idempotencyKey: "resend-key-1" } }]);
   });
 });

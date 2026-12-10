@@ -431,8 +431,7 @@ mod tests {
         assert_eq!(send(alice, changed).await.unwrap_err().to_string(), "Upload size or SHA-256 mismatch.");
         // The retry starts over, so the earlier bytes leave nothing behind.
         let frames: Vec<_> = bytes.chunks(CHUNK / 3).map(|chunk| {
-            Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(chunk))
-        }).collect();
+            Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(chunk)) }).collect();
         let done = receive_body(&state, alice, id, Body::from_stream(futures_util::stream::iter(frames))).await.unwrap();
         assert_eq!(done["complete"], true);
         assert_eq!(tokio::fs::read(transfer_path(&state, id).unwrap()).await.unwrap(), bytes);
@@ -454,8 +453,7 @@ mod tests {
         let body = Body::from_stream(futures_util::stream::once(async move {
             receiving.send(()).unwrap();
             body_released.await.unwrap();
-            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(bytes))
-        }));
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(bytes)) }));
 
         let (first, second) = tokio::join!(receive_body(&state, principal, id, body), async {
             receive_started.await.unwrap();
@@ -463,8 +461,7 @@ mod tests {
             let attempt = std::future::poll_fn(|context| std::task::Poll::Ready(second.as_mut().poll(context))).await;
             assert!(attempt.is_pending());
             finish_body.send(()).unwrap();
-            second.await
-        });
+            second.await });
 
         assert_eq!(first.unwrap()["complete"], true);
         assert_eq!(second.unwrap_err().to_string(), "Transfer is immutable.");
@@ -506,8 +503,7 @@ mod tests {
         }
         assert!(
             new_transfer(&state, "runtime:app-a:user-0", body()).await.is_err(),
-            "one app user holds at most {per_user} transfers"
-        );
+            "one app user holds at most {per_user} transfers");
         for user in 1..MAX_DEPLOYMENT_TRANSFERS / per_user {
             for _ in 0..per_user {
                 new_transfer(&state, &format!("runtime:app-a:user-{user}"), body()).await.unwrap();

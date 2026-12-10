@@ -3,14 +3,7 @@ import { McpError } from "../mcp/client";
 import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, type PathView } from "./paths";
 
 const view = (overrides: Partial<PathView> = {}): PathView => ({
-  deploymentId: "deployment-1",
-  enabled: false,
-  name: null,
-  acceptSharedOrigin: false,
-  addresses: [],
-  domainConfigured: true,
-  ...overrides,
-});
+  deploymentId: "deployment-1", enabled: false, name: null, acceptSharedOrigin: false, addresses: [], domainConfigured: true,...overrides });
 
 describe("path address state", () => {
   test("the installation without a domain shows no switch, whether the path is on or off", () => {

@@ -228,56 +228,25 @@ mod tests {
     async fn concurrent_saves_reuse_the_same_file_and_refuse_changed_payloads() {
         let root = std::env::temp_dir().join(format!("konae-save-{}", Uuid::new_v4()));
         let (state, _) = crate::tests::login_test_state(&root, "public").await;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
         let attempt = |actor, name, bytes: &'static [u8]| {
             let state = &state;
             let deployment = &deployment;
             async move {
                 let mut writer = FileSave::begin(state, deployment, actor, options(name)).await?;
                 writer.append(bytes).await?;
-                writer
-                    .finish(state, deployment, actor, pending(), || Ok(()))
-                    .await
-            }
-        };
-        let (first, replay) = tokio::join!(
-            attempt("alice", "report.txt", b"report"),
-            attempt("alice", "report.txt", b"report"),
-        );
+                writer.finish(state, deployment, actor, pending(), || Ok(())).await } };
+        let (first, replay) = tokio::join!(attempt("alice", "report.txt", b"report"), attempt("alice", "report.txt", b"report"));
         let first = first.unwrap();
         assert_eq!(first, replay.unwrap());
         assert_eq!(first["folder"], "reports/2026");
         assert!(first.get(SAVE_KEY).is_none());
         assert!(first.get(SAVE_FINGERPRINT).is_none());
-        assert!(matches!(
-            attempt("alice", "report.txt", b"changed").await,
-            Err(SaveError::Conflict)
-        ));
-        assert!(matches!(
-            attempt("alice", "different-name.txt", b"report").await,
-            Err(SaveError::Conflict)
-        ));
-        assert_ne!(
-            first["id"],
-            attempt("bob", "report.txt", b"report").await.unwrap()["id"]
-        );
-        assert_eq!(
-            state.files.store.list(&deployment.id).await.unwrap().len(),
-            2
-        );
-        assert!(
-            std::fs::read_dir(root.join("transfers"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
+        assert!(matches!(attempt("alice", "report.txt", b"changed").await, Err(SaveError::Conflict)));
+        assert!(matches!(attempt("alice", "different-name.txt", b"report").await, Err(SaveError::Conflict)));
+        assert_ne!(first["id"], attempt("bob", "report.txt", b"report").await.unwrap()["id"]);
+        assert_eq!(state.files.store.list(&deployment.id).await.unwrap().len(), 2);
+        assert!(std::fs::read_dir(root.join("transfers")).unwrap().next().is_none());
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -286,79 +255,32 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-save-cancel-{}", Uuid::new_v4()));
         let (mut state, _) = crate::tests::login_test_state(&root, "public").await;
         state.files.limits.max_file_bytes = 4;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
-        let mut writer = FileSave::begin(&state, &deployment, "alice", options("report.txt"))
-            .await
-            .unwrap();
-        assert!(matches!(
-            writer.append(b"too large").await,
-            Err(SaveError::Limit)
-        ));
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
+        let mut writer = FileSave::begin(&state, &deployment, "alice", options("report.txt")).await.unwrap();
+        assert!(matches!(writer.append(b"too large").await, Err(SaveError::Limit)));
         writer.append(b"four").await.unwrap();
-        let result = writer
-            .finish(&state, &deployment, "alice", ready("cancelled"), || Ok(()))
-            .await;
+        let result = writer.finish(&state, &deployment, "alice", ready("cancelled"), || Ok(())).await;
         assert!(matches!(result, Err(SaveError::Interrupted("cancelled"))));
-        assert!(
-            state
-                .files
-                .store
-                .list(&deployment.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            std::fs::read_dir(root.join("transfers"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
+        assert!(state.files.store.list(&deployment.id).await.unwrap().is_empty());
+        assert!(std::fs::read_dir(root.join("transfers")).unwrap().next().is_none());
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
     #[tokio::test]
     async fn a_destination_rechecks_upload_at_confirmation_and_read_on_every_path() {
         use crate::tests::{response_json, signed_in};
-        use axum::{
-            extract::{Path as AxumPath, State},
-            http::StatusCode,
-        };
+        use axum::{ extract::{Path as AxumPath, State}, http::StatusCode, };
         use rusqlite::{Connection, params};
 
-        let fixtures: Value =
-            serde_json::from_str(include_str!("../file-destinations-cases.json")).unwrap();
+        let fixtures: Value = serde_json::from_str(include_str!("../file-destinations-cases.json")).unwrap();
         let root = std::env::temp_dir().join(format!("konae-save-destination-{}", Uuid::new_v4()));
         let (state, visitor) = crate::tests::login_test_state(&root, "public").await;
-        let mut deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        let mut deployment = state.deployments.read().await.values().next().unwrap().clone();
         deployment.actions = fixtures["program"].to_string();
         let program = crate::action_shape::read(&deployment.actions).unwrap();
-        super::super::pin_destinations(
-            &mut deployment.manifest,
-            Some(&fixtures["cases"][0]["value"].to_string()),
-            &program,
-        )
-        .unwrap();
+        super::super::pin_destinations(&mut deployment.manifest, Some(&fixtures["cases"][0]["value"].to_string()), &program).unwrap();
         deployment.modules.get_mut("files").unwrap()["fileAccess"] = json!("app-users");
-        state
-            .deployments
-            .write()
-            .await
-            .insert(deployment.hostname.clone(), deployment.clone());
+        state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
         let (alice, alice_id) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
         let (bob, bob_id) = signed_in(&state, &deployment.id, &visitor, "bob@example.test");
         let db_path = crate::layout::database(&root, &deployment.id);
@@ -366,119 +288,42 @@ mod tests {
         let database = Connection::open(db_path).unwrap();
         database.execute_batch("CREATE TABLE file_access(patient_id TEXT, member_id TEXT, may_upload INTEGER, may_read INTEGER);").unwrap();
         database
-            .execute(
-                "INSERT INTO file_access VALUES('demo', ?1, 1, 1), ('elsewhere', ?2, 1, 1)",
-                params![alice_id, bob_id],
-            )
-            .unwrap();
+.execute("INSERT INTO file_access VALUES('demo', ?1, 1, 1), ('elsewhere', ?2, 1, 1)", params![alice_id, bob_id]).unwrap();
         let destination = || FileSaveOptions {
             to: Some("attachments".into()),
             input: Some(BTreeMap::from([("patientId".into(), json!("demo"))])),
             folder: None,
-            ..options("summary.txt")
-        };
-        assert!(matches!(
-            FileSave::begin(&state, &deployment, &bob_id, destination()).await,
-            Err(SaveError::DestinationRefused)
-        ));
-        let mut writer = FileSave::begin(&state, &deployment, &alice_id, destination())
-            .await
-            .unwrap();
+..options("summary.txt") };
+        assert!(matches!(FileSave::begin(&state, &deployment, &bob_id, destination()).await, Err(SaveError::DestinationRefused)));
+        let mut writer = FileSave::begin(&state, &deployment, &alice_id, destination()).await.unwrap();
         writer.append(b"synthetic note").await.unwrap();
-        database
-            .execute(
-                "UPDATE file_access SET may_upload=0 WHERE member_id=?1",
-                [&alice_id],
-            )
-            .unwrap();
+        database.execute("UPDATE file_access SET may_upload=0 WHERE member_id=?1", [&alice_id]).unwrap();
         assert!(matches!(
-            writer
-                .finish(&state, &deployment, &alice_id, pending(), || Ok(()))
-                .await,
-            Err(SaveError::DestinationRefused)
-        ));
-        assert!(
-            state
-                .files
-                .store
-                .list(&deployment.id)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+            writer.finish(&state, &deployment, &alice_id, pending(), || Ok(())).await, Err(SaveError::DestinationRefused)));
+        assert!(state.files.store.list(&deployment.id).await.unwrap().is_empty());
 
-        database
-            .execute(
-                "UPDATE file_access SET may_upload=1 WHERE member_id=?1",
-                [&alice_id],
-            )
-            .unwrap();
-        let mut writer = FileSave::begin(&state, &deployment, &alice_id, destination())
-            .await
-            .unwrap();
+        database.execute("UPDATE file_access SET may_upload=1 WHERE member_id=?1", [&alice_id]).unwrap();
+        let mut writer = FileSave::begin(&state, &deployment, &alice_id, destination()).await.unwrap();
         writer.append(b"synthetic note").await.unwrap();
-        let saved = writer
-            .finish(&state, &deployment, &alice_id, pending(), || Ok(()))
-            .await
-            .unwrap();
+        let saved = writer.finish(&state, &deployment, &alice_id, pending(), || Ok(())).await.unwrap();
         let id = saved["id"].as_str().unwrap();
         assert_eq!(saved["folder"], "patients/demo");
         assert_eq!(saved["destination"], "attachments");
         assert!(saved.get(FILE_DESTINATION).is_none());
         let files = super::super::FileReads::open(&state, &deployment).unwrap();
-        assert!(
-            files
-                .open_file(Some(&alice_id), id, 100)
-                .await
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            files
-                .open_file(Some(&bob_id), id, 100)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(files.open_file(Some(&alice_id), id, 100).await.unwrap().is_some());
+        assert!(files.open_file(Some(&bob_id), id, 100).await.unwrap().is_none());
         assert_eq!(
-            super::super::serve_file(State(state.clone()), AxumPath(id.to_owned()), alice.clone())
-                .await
-                .status(),
-            StatusCode::OK
-        );
-        assert_eq!(
-            response_json(super::super::list_files(State(state.clone()), alice.clone()).await)
-                .await["result"][0]["id"],
-            id
-        );
-        assert_eq!(
-            response_json(super::super::list_files(State(state.clone()), bob).await).await["result"],
-            json!([])
-        );
+            super::super::serve_file(State(state.clone()), AxumPath(id.to_owned()), alice.clone()).await.status(), StatusCode::OK);
+        assert_eq!(response_json(super::super::list_files(State(state.clone()), alice.clone()).await).await["result"][0]["id"], id);
+        assert_eq!(response_json(super::super::list_files(State(state.clone()), bob).await).await["result"], json!([]));
 
-        database
-            .execute(
-                "UPDATE file_access SET may_read=0 WHERE member_id=?1",
-                [&alice_id],
-            )
-            .unwrap();
-        assert!(
-            files
-                .open_file(Some(&alice_id), id, 100)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        database.execute("UPDATE file_access SET may_read=0 WHERE member_id=?1", [&alice_id]).unwrap();
+        assert!(files.open_file(Some(&alice_id), id, 100).await.unwrap().is_none());
         assert_eq!(
             super::super::serve_file(State(state.clone()), AxumPath(id.to_owned()), alice.clone())
-                .await
-                .status(),
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            response_json(super::super::list_files(State(state.clone()), alice).await).await["result"],
-            json!([])
-        );
+.await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(super::super::list_files(State(state.clone()), alice).await).await["result"], json!([]));
         drop(database);
         let _ = tokio::fs::remove_dir_all(root).await;
     }

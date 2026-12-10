@@ -10,8 +10,7 @@ const openssl = Bun.which("openssl");
 const integration = binary && curl && openssl ? test : test.skip;
 
 function freePorts() {
-  const servers = Array.from({ length: 3 }, () =>
-    Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }));
+  const servers = Array.from({ length: 3 }, () => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }));
   const ports = servers.map((server) => server.port);
   for (const server of servers) server.stop(true);
   return ports;
@@ -38,15 +37,10 @@ integration("a member can upload once through FTPS and only that member can read
     const settings = await initLocal(folder, { name: "FTPS acceptance" });
     settings.visibility = "public";
     settings.signupPolicy = { mode: "open", allowlist: [] };
-    settings.modules = {
-      ...settings.modules,
-      auth: { on: true },
-      files: { on: true, fileAccess: "app-users" },
-    };
+    settings.modules = { ...settings.modules, auth: { on: true }, files: { on: true, fileAccess: "app-users" } };
     await writeFile(path.join(folder, "konae.json"), JSON.stringify(settings));
     await writeFile(path.join(folder, "app/ftp.json"), JSON.stringify({
-      version: 1, destinations: { photos: { kind: "member" } },
-    }));
+      version: 1, destinations: { photos: { kind: "member" } } }));
     await buildLocal(folder);
     const apps = path.join(installation, "apps");
     await mkdir(apps, { recursive: true });
@@ -63,9 +57,7 @@ integration("a member can upload once through FTPS and only that member can read
     await chmod(key, 0o600);
     await writeFile(path.join(installation, "ftp.json"), JSON.stringify({
       bind: `127.0.0.1:${ftpsPort}`, passivePorts: [passivePort, passivePort],
-      advertisedHost: "127.0.0.1", advertisedPort: ftpsPort,
-      certificate: "cert.pem", privateKey: "key.pem",
-    }), { mode: 0o600 });
+      advertisedHost: "127.0.0.1", advertisedPort: ftpsPort, certificate: "cert.pem", privateKey: "key.pem" }), { mode: 0o600 });
     const origin = `http://${settings.slug}.localhost:${httpPort}`;
     const log = Bun.file(path.join(root, "kernel.log"));
     server = Bun.spawn([binary!], { stdout: "ignore", stderr: log, env: {
@@ -73,8 +65,7 @@ integration("a member can upload once through FTPS and only that member can read
       KONAE_DATA_DIR: installation, KONAE_BIND: "127.0.0.1",
       KONAE_KERNEL_PORT: String(httpPort), KONAE_HOST_SUFFIX: "localhost",
       KONAE_PUBLIC_ORIGIN: `http://localhost:${httpPort}`, KONAE_ACCOUNT_VERIFICATION: "local",
-      KONAE_EXECUTION_MODE: "test", KONAE_MAIL_TRANSPORT: "development",
-    } });
+      KONAE_EXECUTION_MODE: "test", KONAE_MAIL_TRANSPORT: "development" } });
     for (let attempt = 0; attempt < 160; attempt++) {
       const ready = await fetch(origin + "/_konae/health").then((response) => response.ok, () => false);
       if (ready) break;
@@ -82,9 +73,7 @@ integration("a member can upload once through FTPS and only that member can read
       await Bun.sleep(50);
     }
     const post = (route: string, payload: object, cookie?: string) => fetch(origin + route, {
-      method: "POST", body: JSON.stringify(payload),
-      headers: { "content-type": "application/json", origin, ...(cookie ? { cookie } : {}) },
-    });
+      method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json", origin,...(cookie ? { cookie } : {}) } });
     const join = async (email: string) => {
       const response = await post("/_konae/auth/signup", { email, password: "integration test password" });
       expect(response.status, `${await response.clone().text()}\n${await log.text()}`).toBe(200);
@@ -92,8 +81,7 @@ integration("a member can upload once through FTPS and only that member can read
     };
     const call = async (cookie: string, name: string, args: object) => {
       const response = await post("/_konae/mcp", {
-        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
-      }, cookie);
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, cookie);
       expect(response.status).toBe(200);
       return object(object(await response.json()).result);
     };

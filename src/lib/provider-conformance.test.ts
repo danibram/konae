@@ -32,9 +32,7 @@ const actionsSource = JSON.stringify({
       http: { method: "POST", path: "/hooks/email", signature: { scheme: "svix", secret: "email_webhook" }, fields: { id: "$.data.email_id" } },
       statement: "INSERT INTO events (source, external_id, title) VALUES ('email', ?1, ?2)",
       bindings: [{ source: "input", key: "id", type: "string", maxLength: 100 }, { source: "input", key: "type", type: "string", maxLength: 60 }],
-    },
-  },
-});
+    } } });
 const schemaSource = "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL, title TEXT);";
 const secrets = { github_webhook: "github-secret-0123456", payments_webhook: "whsec_payments_0123456789", email_webhook: `whsec_${Buffer.from("email-key-0123456789").toString("base64")}` };
 const NOW = 1_700_000_000;
@@ -70,14 +68,9 @@ function providerBackend(subject: ActionContract): ConformanceTarget {
   };
   const at = (value: unknown, path: string) => path.slice(1).split(".").filter(Boolean).reduce<unknown>((node, key) => (node as Record<string, unknown> | undefined)?.[key], value);
   return {
-    hasSession: false,
-    secrets,
-    async invoke(name) {
-      const action = subject.actions.find((candidate) => candidate.name === name);
+    hasSession: false, secrets, async invoke(name) { const action = subject.actions.find((candidate) => candidate.name === name);
       return { ok: false, message: action?.http ? `Action ${name} answers only on its HTTP route, ${action.http.method} ${action.http.path}.` : "Server action not declared." };
-    },
-    async route(request) {
-      const action = subject.actions.find((candidate) => candidate.http?.path === request.path);
+    }, async route(request) { const action = subject.actions.find((candidate) => candidate.http?.path === request.path);
       if (!action) return { status: 405, body: { error: "No route accepts POST on this path." } };
       if (request.headers?.authorization?.startsWith("Bearer lbk_")) return { status: 401, body: { error: "invalid-api-key" } };
       const refused = verify(request.path, request);
@@ -91,8 +84,7 @@ function providerBackend(subject: ActionContract): ConformanceTarget {
         if (value !== undefined && typeof value !== "string") return { status: 400, body: { error: `${input.key} must be a non-empty string.` } };
       }
       return { status: 200, body: { result: { changes: 1, lastInsertId: 1 } } };
-    },
-  };
+    } };
 }
 
 describe("a route in a provider's scheme", () => {
@@ -137,13 +129,10 @@ describe("a route in a provider's scheme", () => {
     const subject = contract();
     const honest = providerBackend(subject);
     const flat: ConformanceTarget = {
-      ...honest,
-      async route(request) {
-        if (request.path !== "/hooks/github") return honest.route!(request);
+...honest, async route(request) { if (request.path !== "/hooks/github") return honest.route!(request);
         const answer = await honest.route!(request);
         return answer.status === 200 ? { status: 400, body: { error: "Missing action input: id" } } : answer;
-      },
-    };
+      } };
     const report = await runConformance(subject, flat, { wait: async () => {}, nonce: "test", now: () => NOW });
     expect(report.results.filter((result) => result.outcome === "fail").map((result) => `${result.action}: ${result.check}`)).toContain("issues.receive: answers POST /hooks/github");
   });

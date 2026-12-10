@@ -29,35 +29,20 @@ async fn app_oauth_revocation_waits_for_the_installation_write() -> anyhow::Resu
             "SELECT revoked_at FROM app_oauth_tokens WHERE token_hash=?1",
             [hash(token)],
             |row| row.get::<_, Option<i64>>(0),
-        )
-    };
+) };
     let call = |client_id: String| {
-        revoke(
-            State(state.clone()),
-            headers.clone(),
-            Form(RevokeForm {
-                client_id,
-                token: token.into(),
-            }),
-        )
-    };
+        revoke(State(state.clone()), headers.clone(), Form(RevokeForm { client_id, token: token.into(), })) };
     let revoke_known = || call(registration.client_id.clone());
     assert_eq!(revoke_known().await.status(), StatusCode::OK);
     std::fs::write(&clients_file, "{")?;
-    assert_eq!(
-        revoke_known().await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert_eq!(revoke_known().await.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(revoked()?, None);
 
     std::fs::write(&clients_file, registry)?;
     assert_eq!(call("unknown-client".into()).await.status(), StatusCode::OK);
     assert_eq!(revoked()?, None);
     db.execute_batch("CREATE TRIGGER reject_revocation BEFORE UPDATE ON app_oauth_tokens BEGIN SELECT RAISE(ABORT, 'fixture'); END;")?;
-    assert_eq!(
-        revoke_known().await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert_eq!(revoke_known().await.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(revoked()?, None);
 
     db.execute_batch("DROP TRIGGER reject_revocation")?;
@@ -124,51 +109,27 @@ fn app_oauth_store_keeps_only_hashed_codes_and_tokens_and_can_revoke_them() {
             "SELECT user_id FROM app_oauth_tokens WHERE token_hash=?1 AND app_id='other-app'",
             [hash(token)],
             |row| row.get(0),
-        )
-        .optional()
-        .unwrap();
+).optional().unwrap();
     assert_eq!(other_app_lookup, None);
     drop(db);
     let bytes = std::fs::read(&path).unwrap();
-    assert!(
-        !bytes
-            .windows(code.len())
-            .any(|window| window == code.as_bytes())
-    );
-    assert!(
-        !bytes
-            .windows(token.len())
-            .any(|window| window == token.as_bytes())
-    );
+    assert!(!bytes.windows(code.len()).any(|window| window == code.as_bytes()));
+    assert!(!bytes.windows(token.len()).any(|window| window == token.as_bytes()));
     revoke_user_tokens_at(&root, "app", "user").unwrap();
     let db = open_store(&path).unwrap();
     let revoked_at: Option<i64> = db
-        .query_row(
-            "SELECT revoked_at FROM app_oauth_tokens WHERE token_hash=?1",
-            [hash(token)],
-            |row| row.get(0),
-        )
-        .unwrap();
+.query_row("SELECT revoked_at FROM app_oauth_tokens WHERE token_hash=?1", [hash(token)], |row| row.get(0)).unwrap();
     assert!(revoked_at.is_some());
     drop(db);
     revoke_app_tokens_at(&root, "app").unwrap();
     let db = open_store(&path).unwrap();
     let app_revoked_at: Option<i64> = db
-        .query_row(
-            "SELECT revoked_at FROM app_oauth_tokens WHERE token_hash=?1",
-            [hash("kma_other-user")],
-            |row| row.get(0),
-        )
-        .unwrap();
+.query_row("SELECT revoked_at FROM app_oauth_tokens WHERE token_hash=?1", [hash("kma_other-user")], |row| row.get(0)).unwrap();
     assert!(app_revoked_at.is_some());
     drop(db);
     store_signout(&path).unwrap();
     let db = open_store(&path).unwrap();
-    let count: i64 = db
-        .query_row("SELECT count(*) FROM app_oauth_tokens", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
+    let count: i64 = db.query_row("SELECT count(*) FROM app_oauth_tokens", [], |row| { row.get(0) }).unwrap();
     assert_eq!(count, 0);
     let _ = std::fs::remove_dir_all(root);
 }

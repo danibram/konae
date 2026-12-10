@@ -278,34 +278,21 @@ mod tests {
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = UnixOcr::new(socket.clone(), "eng".into());
         client.check().await.unwrap();
-        assert_eq!(
-            UnixOcr::new(socket, "eng+spa".into()).check().await,
-            Err(Error::Unavailable),
-        );
+        assert_eq!(UnixOcr::new(socket, "eng+spa".into()).check().await, Err(Error::Unavailable));
 
         let request = Request::post(SCAN_PATH)
             .header(header::HOST, "konae-ocr")
             .header(header::CONTENT_TYPE, "image/png")
-            .header(header::CONTENT_LENGTH, "0")
-            .header(BUDGET, "2000")
-            .header(LANGUAGE, "eng")
-            .body(Body::empty())
-            .unwrap();
+.header(header::CONTENT_LENGTH, "0").header(BUDGET, "2000").header(LANGUAGE, "eng").body(Body::empty()).unwrap();
         let (status, body) = client.request(request, MAX_TEXT_BYTES).await.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body.as_ref(), vec![0; MAX_TEXT_BYTES]);
 
         let result = client
             .execute(
-                ScanInput {
-                    body: Box::pin(tokio::io::empty()),
-                    size: 0,
-                    content_type: "image/png".into(),
-                    language: "spa".into(),
-                },
+                ScanInput { body: Box::pin(tokio::io::empty()), size: 0, content_type: "image/png".into(), language: "spa".into(), },
                 Instant::now() + Duration::from_secs(2),
-            )
-            .await;
+).await;
         assert_eq!(result, Err(Error::Limit));
 
         worker.abort();
@@ -319,14 +306,8 @@ mod tests {
         tokio::fs::create_dir(&root).await.unwrap();
         let socket = root.join("ocr.sock");
         let listener = listen(&socket).await.unwrap();
-        assert_eq!(
-            listen(&socket).await.unwrap_err().kind(),
-            io::ErrorKind::AddrInUse
-        );
-        let processor = Arc::new(BlockingProcessor {
-            started: Notify::new(),
-            stopped: Notify::new(),
-        });
+        assert_eq!(listen(&socket).await.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        let processor = Arc::new(BlockingProcessor { started: Notify::new(), stopped: Notify::new(), });
         let app = router(processor.clone(), vec!["eng".into(), "spa".into()]);
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = Arc::new(UnixOcr::new(socket.clone(), "spa+eng".into()));
@@ -344,18 +325,11 @@ mod tests {
                             language: "spa+eng".into(),
                         },
                         Instant::now() + Duration::from_secs(30),
-                    )
-                    .await
-            }
-        });
-        timeout(Duration::from_secs(2), processor.started.notified())
-            .await
-            .unwrap();
+).await } });
+        timeout(Duration::from_secs(2), processor.started.notified()).await.unwrap();
         scan.abort();
         assert!(scan.await.unwrap_err().is_cancelled());
-        timeout(Duration::from_secs(2), processor.stopped.notified())
-            .await
-            .unwrap();
+        timeout(Duration::from_secs(2), processor.stopped.notified()).await.unwrap();
         client.check().await.unwrap();
 
         worker.abort();

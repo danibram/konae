@@ -637,8 +637,7 @@ mod tests {
             &format!("/p/{}/_konae/mcp", first.id),
             &[("content-type", "application/json"), ("accept", "application/json, text/event-stream")],
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
-        )
-        .await;
+).await;
         assert_eq!(runtime.status(), 200);
         assert!(text(runtime).await.contains("result"));
         let _ = tokio::fs::remove_dir_all(root).await;
@@ -721,11 +720,7 @@ mod tests {
                     &path,
                     &[("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("referer", referer.as_str())],
                     &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
-                )
-                .await
-                .status()
-            }
-        };
+).await.status() } };
         assert_eq!(call_with(&format!("https://konae.es/p/{}/", first.id)).await, 200);
         assert_eq!(call_with("https://konae.es/p/spring-menu/").await, 200);
         assert_eq!(call_with(&format!("https://konae.es/p/{}/", second.id)).await, 403);
@@ -745,8 +740,7 @@ mod tests {
             &format!("/p/{}/_konae/auth/signup", first.id),
             &[("content-type", "application/json")],
             &json!({"email": "reader@example.com", "password": "correct horse battery"}).to_string(),
-        )
-        .await;
+).await;
         assert_eq!(signup.status(), 200);
         let cookie = signup.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
         let name = format!("__Secure-konae_app_session_{}", first.id);

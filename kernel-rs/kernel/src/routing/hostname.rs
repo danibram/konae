@@ -377,11 +377,7 @@ mod tests {
 
         let app = stack(state.clone(), Router::new());
         let request = Request::builder()
-            .method("POST")
-            .uri("/_konae/invitation?x=1")
-            .header(header::HOST, "notes.apps.example.com")
-            .body(Body::empty())
-            .unwrap();
+.method("POST").uri("/_konae/invitation?x=1").header(header::HOST, "notes.apps.example.com").body(Body::empty()).unwrap();
         let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
         assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
         assert_eq!(response.headers()[header::LOCATION], "https://journal.apps.example.com/_konae/invitation?x=1");
@@ -410,16 +406,12 @@ mod tests {
 
     #[tokio::test]
     async fn installation_hosts_in_previous_records_do_not_redirect() {
-        let root =
-            std::env::temp_dir().join(format!("konae-hostname-installation-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root))
-            .await
-            .unwrap();
+        let root = std::env::temp_dir().join(format!("konae-hostname-installation-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = AppState {
             public_origin: "https://editor.apps.example.com".into(),
             own_origins: vec!["https://mcp.apps.example.com".into()],
-            ..test_state(&root)
-        };
+..test_state(&root) };
         let deployment = publish(&state, "notes").await;
 
         let mut legacy = deployment.clone();
@@ -433,8 +425,7 @@ mod tests {
         let moved = set(&state, &legacy.id, "journal").await.unwrap();
         assert_eq!(moved["previousHostnames"], json!([]));
 
-        let restored_root =
-            std::env::temp_dir().join(format!("konae-hostname-restored-{}", Uuid::new_v4()));
+        let restored_root = std::env::temp_dir().join(format!("konae-hostname-restored-{}", Uuid::new_v4()));
         let moved_deployment = deployment_by_id(&state, &legacy.id).await.unwrap();
         let restored = AppState {
             data_root: restored_root.clone(),
@@ -442,39 +433,18 @@ mod tests {
                 moved_deployment.hostname.clone(),
                 moved_deployment,
             )]))),
-            ..state.clone()
-        };
-        tokio::fs::create_dir_all(crate::layout::private(&restored_root, &legacy.id))
-            .await
-            .unwrap();
+..state.clone() };
+        tokio::fs::create_dir_all(crate::layout::private(&restored_root, &legacy.id)).await.unwrap();
         tokio::fs::write(
             crate::layout::private(&restored_root, &legacy.id).join(RECORD_FILE),
-            serde_json::to_vec(&Record {
-                previous: vec![
-                    "editor.apps.example.com".into(),
-                    "mcp.apps.example.com".into(),
-                ],
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+            serde_json::to_vec(&Record { previous: vec![ "editor.apps.example.com".into(), "mcp.apps.example.com".into(), ],
+            }).unwrap()).await.unwrap();
 
         let app = stack(restored, Router::new());
         for hostname in ["editor.apps.example.com", "mcp.apps.example.com"] {
-            let request = Request::builder()
-                .uri("/owner?tab=apps")
-                .header(header::HOST, hostname)
-                .body(Body::empty())
-                .unwrap();
-            let response = tower::ServiceExt::oneshot(app.clone(), request)
-                .await
-                .unwrap();
-            assert_ne!(
-                response.status(),
-                StatusCode::PERMANENT_REDIRECT,
-                "{hostname} redirected to the moved app"
-            );
+            let request = Request::builder().uri("/owner?tab=apps").header(header::HOST, hostname).body(Body::empty()).unwrap();
+            let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+            assert_ne!(response.status(), StatusCode::PERMANENT_REDIRECT, "{hostname} redirected to the moved app");
         }
         let _ = tokio::fs::remove_dir_all(root).await;
         let _ = tokio::fs::remove_dir_all(restored_root).await;

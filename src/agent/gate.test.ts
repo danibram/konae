@@ -15,8 +15,7 @@ const loadSql = () => (sql ??= initSqlJs());
 const gate = createCapsuleValidator(loadSql);
 const validator = {
   validate: (files: CapsuleFiles, live?: LiveDatabase, facts: Parameters<typeof gate.validate>[2] = {}) =>
-    gate.validate(files, live, { modules: { files: { on: true } }, ...facts }),
-};
+    gate.validate(files, live, { modules: { files: { on: true } },...facts }) };
 
 function capsule(overrides: Partial<CapsuleFiles> = {}): CapsuleFiles {
   return { ...starterProject.files, ...overrides };
@@ -66,8 +65,7 @@ describe("validation gate", () => {
       "schema.sql": "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, user_id TEXT);",
       "actions.json": JSON.stringify({ version: 1, actions: {
         "notes.mine": { kind: "query", access: "authenticated", statement: "SELECT id FROM notes WHERE user_id=?1 LIMIT 20", bindings: [{ source: "actor", field: "id" }], mcp: { description: "List my notes." } },
-      } }),
-    }), { state: "absent" }, { modules: { actions: { on: true }, auth: { on: true }, mcp: { on: false } } });
+      } }) }), { state: "absent" }, { modules: { actions: { on: true }, auth: { on: true }, mcp: { on: false } } });
     expect(result.errors[0]).toMatchObject({
       code: "module.off",
       message: "Module mcp is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.",
@@ -81,9 +79,7 @@ describe("validation gate", () => {
   });
   test("checks files before actions when both modules are off", async () => {
     const files = capsule({
-      "actions.json": JSON.stringify({ version: 1, actions: { "notes.list": { kind: "query" } } }),
-      "app.js": "await miniapp.files.list();",
-    });
+      "actions.json": JSON.stringify({ version: 1, actions: { "notes.list": { kind: "query" } } }), "app.js": "await miniapp.files.list();" });
     const result = await validator.validate(files, undefined, { modules: { actions: { on: false }, files: { on: false } } });
     expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run." });
   });
@@ -140,17 +136,13 @@ describe("validation gate", () => {
     for (let index = 0; Object.keys(files).length < 1_000; index += 1) files[`extra-${index}.txt`] = "";
     const project = {
       files: { ...starterProject.files, "public/logo.bin": Buffer.from([0, 255, 1]).toString("base64") },
-      encodings: { "public/logo.bin": "base64" as const },
-    };
+      encodings: { "public/logo.bin": "base64" as const } };
     const result = await validator.validate(files, { state: "absent" }, { sourceFiles: project });
 
     expect(result.ok).toBe(false);
     expect(result.checked).toEqual([]);
     expect(result.errors[0]).toMatchObject({
-      stage: "sources",
-      code: "sources.file-count",
-      message: "app/ holds 1001 files. A project's sources hold at most 1000 files.",
-    });
+      stage: "sources", code: "sources.file-count", message: "app/ holds 1001 files. A project's sources hold at most 1000 files." });
     expect(result.errors[0].hint?.remedy).toBeTruthy();
   });
 
@@ -166,9 +158,7 @@ describe("validation gate", () => {
   test("counts retained binary bytes against the shared decoded source size", async () => {
     const bytes = Buffer.alloc(20 * 1024 * 1024 + 1, 255);
     const project = {
-      files: { ...starterProject.files, "public/large.bin": bytes.toString("base64") },
-      encodings: { "public/large.bin": "base64" as const },
-    };
+      files: {...starterProject.files, "public/large.bin": bytes.toString("base64") }, encodings: { "public/large.bin": "base64" as const } };
     const result = await validator.validate(capsule(), { state: "absent" }, { sourceFiles: project });
 
     expect(result.ok).toBe(false);
@@ -184,14 +174,11 @@ describe("validation gate", () => {
       "schema.sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL);",
       "actions.json": actions({ version: 1, actions: {
         "tasks.count": { kind: "query", access: "anonymous", statement: "SELECT count(*) FROM tasks", bindings: [] },
-        "tasks.total": { kind: "query", access: "anonymous", statement: "SELECT count(*) AS n FROM tasks", bindings: [] },
-      } }),
-    }));
+        "tasks.total": { kind: "query", access: "anonymous", statement: "SELECT count(*) AS n FROM tasks", bindings: [] } } }) }));
     expect(result.ok).toBe(true);
     expect(result.warnings).toEqual([{
       stage: "actions",
-      message: "Server action tasks.count returns count(*) without a name. Add AS <name> so every backend returns the same key.",
-    }]);
+      message: "Server action tasks.count returns count(*) without a name. Add AS <name> so every backend returns the same key." }]);
     expect(formatValidation(result)).toContain("Warning: Server action tasks.count returns count(*) without a name.");
     expect((await validator.validate(capsule())).warnings).toBeUndefined();
   });
@@ -209,16 +196,8 @@ describe("validation gate", () => {
     const result = await validator.validate(capsule({
       "actions.json": actions({
         version: 1,
-        actions: {
-          "tasks.list": {
-            kind: "query",
-            access: "anonymous",
-            statement: "SELECT id, title, due_at FROM tasks LIMIT 50",
-            bindings: [],
-          },
-        },
-      }),
-    }));
+        actions: { "tasks.list": { kind: "query", access: "anonymous", statement: "SELECT id, title, due_at FROM tasks LIMIT 50", bindings: [] },
+        } }) }));
     expect(result.ok).toBe(false);
     expect(result.errors.map((error) => error.stage)).toEqual(["actions"]);
     expect(result.errors[0].message).toContain("tasks.list");
@@ -233,19 +212,14 @@ describe("validation gate", () => {
 
     const structural = await validator.validate(capsule({
       "actions.json": actions({
-        version: 1,
-        actions: { "tasks.wipe": { kind: "mutation", access: "anonymous", statement: "DROP TABLE tasks", bindings: [] } },
-      }),
-    }));
+        version: 1, actions: { "tasks.wipe": { kind: "mutation", access: "anonymous", statement: "DROP TABLE tasks", bindings: [] } } }) }));
     expect(structural.ok).toBe(false);
     expect(structural.errors[0].stage).toBe("actions");
   });
 
   test("refuses an http binding the Kernel refuses and accepts one it serves", async () => {
     const program = (http: unknown, access = "anonymous") => actions({
-      version: 1,
-      actions: { "tasks.feed": { kind: "query", access, statement: "SELECT id, title FROM tasks LIMIT 50", bindings: [], http } },
-    });
+      version: 1, actions: { "tasks.feed": { kind: "query", access, statement: "SELECT id, title FROM tasks LIMIT 50", bindings: [], http } } });
     const served = await validator.validate(capsule({ "actions.json": program({ method: "GET", path: "/api/tasks" }) }));
     expect(served.errors).toEqual([]);
     for (const [http, access, message] of [
@@ -266,9 +240,7 @@ describe("validation gate", () => {
       actions: {
         ...JSON.parse(starterProject.files["actions.json"]).actions,
         "tasks.like": { kind, access: "anonymous", bindings: [{ source: "input", key: "title", type: "string", maxLength: 80 }],
-          ...(kind === "query" ? { statement: "SELECT id FROM tasks LIMIT 5" } : {}), signal },
-      },
-    });
+...(kind === "query" ? { statement: "SELECT id FROM tasks LIMIT 5" } : {}), signal } } });
     const passed = await validator.validate(capsule({ "actions.json": program({ name: "task.liked", properties: ["title"] }) }));
     expect(passed.errors).toEqual([]);
     for (const [signal, kind, message] of [
@@ -292,11 +264,7 @@ describe("validation gate", () => {
             kind: "mutation",
             access: "anonymous",
             statement: "INSERT INTO tasks (title, done, created_at) VALUES (?, 0, ?)",
-            bindings: [{ source: "input", key: "title", type: "string" }],
-          },
-        },
-      }),
-    }));
+            bindings: [{ source: "input", key: "title", type: "string" }] } } }) }));
     expect(tooFew.ok).toBe(false);
     expect(tooFew.errors[0].stage).toBe("actions");
     expect(tooFew.errors[0].message).toContain("more parameters");
@@ -309,14 +277,7 @@ describe("validation gate", () => {
             kind: "mutation",
             access: "anonymous",
             statement: "UPDATE tasks SET done = 1 WHERE id = ?",
-            bindings: [
-              { source: "input", key: "id", type: "number" },
-              { source: "kernel", field: "now" },
-            ],
-          },
-        },
-      }),
-    }));
+            bindings: [ { source: "input", key: "id", type: "number" }, { source: "kernel", field: "now" }] } } }) }));
     expect(tooMany.ok).toBe(false);
     expect(tooMany.errors[0].message).toContain("fewer parameters");
   });
@@ -326,13 +287,10 @@ describe("validation gate", () => {
       "tasks.filter": {
         kind: "query", access: "anonymous",
         statement: "SELECT id, title FROM tasks WHERE (?1 IS NULL OR title LIKE '%' || ?1 || '%') LIMIT 50",
-        bindings: [{ source: "input", key: "q", type: "string", nullable: true }],
-      },
-    } }) }));
+        bindings: [{ source: "input", key: "q", type: "string", nullable: true }] } } }) }));
     expect(filtered.ok).toBe(true);
     const returning = await validator.validate(capsule({ "actions.json": actions({ version: 1, actions: {
-      "tasks.remove": { kind: "mutation", access: "anonymous", statement: "DELETE FROM tasks RETURNING id", bindings: [] },
-    } }) }));
+      "tasks.remove": { kind: "mutation", access: "anonymous", statement: "DELETE FROM tasks RETURNING id", bindings: [] } } }) }));
     expect(returning.ok).toBe(false);
     expect(returning.errors[0].stage).toBe("actions");
     expect(returning.errors[0].detail).toContain("cannot use RETURNING");
@@ -354,14 +312,7 @@ describe("validation gate", () => {
             kind: "mutation",
             access: "authenticated",
             statement: "INSERT INTO notes (owner_id, body) VALUES (?, ?)",
-            bindings: [
-              { source: "actor", field: "id" },
-              { source: "input", key: "body", type: "string", maxLength: 500 },
-            ],
-          },
-        },
-      }),
-    }));
+            bindings: [ { source: "actor", field: "id" }, { source: "input", key: "body", type: "string", maxLength: 500 }] } } }) }));
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
   });
@@ -380,15 +331,8 @@ describe("validation gate", () => {
       "actions.json": actions({
         version: 1,
         actions: {
-          "tasks.list": {
-            kind: "query",
-            access: "anonymous",
-            statement: "SELECT id, title, due_at FROM tasks LIMIT 100",
-            bindings: [],
-          },
-        },
-      }),
-    }), loaded(live));
+          "tasks.list": { kind: "query", access: "anonymous", statement: "SELECT id, title, due_at FROM tasks LIMIT 100", bindings: [] },
+        } }) }), loaded(live));
 
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
@@ -398,9 +342,7 @@ describe("validation gate", () => {
   });
 
   test("stage schema rejects a schema that cannot be re-run, with or without a live database", async () => {
-    const files = capsule({
-      "schema.sql": starterProject.files["schema.sql"].replace("CREATE TABLE IF NOT EXISTS", "CREATE TABLE"),
-    });
+    const files = capsule({ "schema.sql": starterProject.files["schema.sql"].replace("CREATE TABLE IF NOT EXISTS", "CREATE TABLE") });
 
     const fresh = await validator.validate(files);
     expect(fresh.ok).toBe(false);
@@ -416,8 +358,7 @@ describe("validation gate", () => {
   test("stage schema refuses a schema.sql that destroys what is already there", async () => {
     const dropped = await validator.validate(
       capsule({ "schema.sql": "DROP TABLE IF EXISTS tasks;\nCREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL);" }),
-      loaded(await exportDatabase(starterProject.files["schema.sql"])),
-    );
+      loaded(await exportDatabase(starterProject.files["schema.sql"])));
     expect(dropped.ok).toBe(false);
     expect(dropped.errors[0].stage).toBe("schema");
     expect(dropped.errors[0].message).toContain("DROP");

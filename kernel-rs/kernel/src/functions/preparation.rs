@@ -964,18 +964,14 @@ mod tests {
             fs::write(
                 &tool,
                 format!("#!/bin/sh\n[ \"$1\" = --functions-ipc-abi ] || exit 2\nprintf '%s\\n' '{abi}'\nexit {exit}\n"),
-            )
-            .unwrap();
+).unwrap();
             fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
             let result = require_operation_ipc(&tool, "runner", Instant::now() + PREPARE_LIMIT);
             if compatible {
                 result.unwrap();
             } else {
                 let failure = result.unwrap_err();
-                assert_eq!(
-                    crate::refusal::of(&failure).unwrap().code,
-                    "worker_protocol_mismatch"
-                );
+                assert_eq!(crate::refusal::of(&failure).unwrap().code, "worker_protocol_mismatch");
             }
         }
     }
@@ -1007,8 +1003,7 @@ fi
                 if result < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                Ok(())
-            });
+                Ok(()) });
         }
         isolate_preparation_command(&mut command);
         assert!(command.status().unwrap().success());
@@ -1042,51 +1037,31 @@ fi
         let path = cache.path.join(format!("{}.cwasm", "a".repeat(64)));
         let key = "b".repeat(64);
         fs::write(&path, b"good").unwrap();
-        install_alias(
-            &cache.path,
-            &key,
-            &path,
-            &format!("{:x}", Sha256::digest(b"good")),
-        )
-        .unwrap();
+        install_alias(&cache.path, &key, &path, &format!("{:x}", Sha256::digest(b"good"))).unwrap();
         let pin = Arc::new(Mutex::new(PreparedPin::default()));
         let entries = || vec![("orders".to_owned(), key.clone())];
         let read = |cache: CachedComponents| {
-            let CachedComponents::Ready(files) = cache else {
-                panic!("expected a verified function component");
-            };
+            let CachedComponents::Ready(files) = cache else { panic!("expected a verified function component"); };
             let mut bytes = [0; 4];
             files["orders"].read_exact_at(&mut bytes, 0).unwrap();
-            bytes
-        };
-        let first = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap();
+            bytes };
+        let first = verified_objects(&cache.path, entries(), Some(&pin)).unwrap();
         assert_eq!(&read(first), b"good");
 
         let replacement = cache.path.join("replacement");
         fs::write(&replacement, b"evil").unwrap();
         fs::rename(&replacement, &path).unwrap();
-        install_alias(
-            &cache.path,
-            &key,
-            &path,
-            &format!("{:x}", Sha256::digest(b"evil")),
-        )
-        .unwrap();
-        let pinned = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap();
+        install_alias(&cache.path, &key, &path, &format!("{:x}", Sha256::digest(b"evil"))).unwrap();
+        let pinned = verified_objects(&cache.path, entries(), Some(&pin)).unwrap();
         assert_eq!(&read(pinned), b"good");
-        let unpinned = verified_objects(&cache.path, entries(), None)
-            .unwrap();
+        let unpinned = verified_objects(&cache.path, entries(), None).unwrap();
         assert_eq!(&read(unpinned), b"evil");
 
         fs::remove_file(&path).unwrap();
         assert!(matches!(
             verified_objects(&cache.path, entries(), None).unwrap(),
-            CachedComponents::MissingAlias(missing) if missing == key
-        ));
-        let still_pinned = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap();
+            CachedComponents::MissingAlias(missing) if missing == key));
+        let still_pinned = verified_objects(&cache.path, entries(), Some(&pin)).unwrap();
         assert_eq!(&read(still_pinned), b"good");
     }
 
@@ -1097,14 +1072,10 @@ fi
             engine_sha256: "e".repeat(64),
             builder_fingerprint: "builder".into(),
         };
-        let target = NativeTarget {
-            wasmtime: "38.0.4".into(),
-            target_fingerprint: "430b97da8d3bc6db".into(),
-        };
+        let target = NativeTarget { wasmtime: "38.0.4".into(), target_fingerprint: "430b97da8d3bc6db".into(), };
         assert_eq!(
             alias_key("export default {}", &identity, &target),
-            "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2"
-        );
+            "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2");
     }
 
     #[test]
@@ -1118,18 +1089,9 @@ fi
             &["-c", code, "sh", pid_path.to_str().unwrap()],
             start + Duration::from_millis(250),
         );
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("exceeded its deadline")
-        );
+        assert!(result.unwrap_err().to_string().contains("exceeded its deadline"));
         assert!(start.elapsed() < Duration::from_secs(10));
-        let pid: i32 = fs::read_to_string(pid_path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let pid: i32 = fs::read_to_string(pid_path).unwrap().trim().parse().unwrap();
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
     }
@@ -1139,9 +1101,7 @@ fi
         let candidate = JobKey::Candidate("project".into());
         let first = PreparationJob::claim(Some(candidate.clone())).unwrap();
         assert!(PreparationJob::claim(Some(candidate.clone())).is_err());
-        let others = (1..PREPARATION_JOBS)
-            .map(|_| PreparationJob::claim(None).unwrap())
-            .collect::<Vec<_>>();
+        let others = (1..PREPARATION_JOBS).map(|_| PreparationJob::claim(None).unwrap()).collect::<Vec<_>>();
         assert!(PreparationJob::claim(None).is_err());
         drop(first);
         assert!(PreparationJob::claim(Some(candidate)).is_ok());

@@ -846,9 +846,7 @@ mod tests {
         let state = crate::AppState::for_test(&root);
         let app = "app_module_auth";
         let options = json!({"signInMethods":["google","password","google"]});
-        Settings::new(app, "Auth", "auth", &json!({"version":1,"visibility":"private"}))
-            .write(&root)
-            .await?;
+        Settings::new(app, "Auth", "auth", &json!({"version":1,"visibility":"private"})).write(&root).await?;
         let changed = set_for_app(&state, app, "auth", None, Some(&options), Some(&json!({"on":false}))).await.unwrap_err();
         assert_eq!(crate::refusal::of(&changed).unwrap().code, "module.changed");
         let error = set_for_app(&state, app, "auth", None, Some(&options), None).await.unwrap_err();
@@ -1192,10 +1190,8 @@ mod tests {
 
     #[tokio::test]
     async fn module_state_survives_release_rewrite_and_export_import() {
-        let source =
-            std::env::temp_dir().join(format!("konae-modules-export-{}", uuid::Uuid::new_v4()));
-        let target =
-            std::env::temp_dir().join(format!("konae-modules-import-{}", uuid::Uuid::new_v4()));
+        let source = std::env::temp_dir().join(format!("konae-modules-export-{}", uuid::Uuid::new_v4()));
+        let target = std::env::temp_dir().join(format!("konae-modules-import-{}", uuid::Uuid::new_v4()));
         let mut before = Settings::new("app", "App", "app", &json!({"visibility":"public"}));
         before.modules.get_mut("seo").unwrap()["on"] = json!(true);
         before.modules.get_mut("seo").unwrap()["canonical"] = json!("path");
@@ -1216,20 +1212,14 @@ mod tests {
             "https://example.test",
         );
         let mut next = Settings::of(&deployment);
-        preserve_release_state(
-            &mut next,
-            Some(Settings::read(&source, "app").unwrap()),
-            None,
-        );
+        preserve_release_state(&mut next, Some(Settings::read(&source, "app").unwrap()), None);
         assert_eq!(next.updated_at, 42);
         assert_eq!(next.modules["seo"]["on"], true);
         assert_eq!(next.modules["seo"]["canonical"], "path");
         assert_eq!(next.modules["files"]["on"], true);
         next.write(&source).await.unwrap();
 
-        let exported = crate::sources::settings_for_export(&source, "app")
-            .await
-            .unwrap();
+        let exported = crate::sources::settings_for_export(&source, "app").await.unwrap();
         exported.write(&target).await.unwrap();
         let imported = Settings::read(&target, "app").unwrap();
         assert_eq!(imported.modules["seo"]["on"], true);

@@ -22,30 +22,17 @@ const fakeModel = {
   provider: "anthropic",
   api: "anthropic-messages",
   baseUrl: "https://example.invalid",
-  reasoning: true,
-} as unknown as Model<"anthropic-messages">;
+  reasoning: true } as unknown as Model<"anthropic-messages">;
 
 const emptyUsage = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
+  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 function assistant(content: AssistantMessage["content"], overrides: Partial<AssistantMessage> = {}): AssistantMessage {
   return {
     role: "assistant",
     content,
     api: "anthropic-messages",
-    provider: "anthropic",
-    model: "fake-model",
-    usage: emptyUsage,
-    stopReason: "stop",
-    timestamp: Date.now(),
-    ...overrides,
-  };
+    provider: "anthropic", model: "fake-model", usage: emptyUsage, stopReason: "stop", timestamp: Date.now(),...overrides };
 }
 
 type Turn = (stream: ReturnType<typeof createAssistantMessageEventStream>) => void;
@@ -67,9 +54,7 @@ function call(...calls: { name: string; arguments: Record<string, unknown> }[]):
     const content = calls.map((entry, index): ToolCall => ({
       type: "toolCall",
       id: `call_${index}`,
-      name: entry.name,
-      arguments: entry.arguments,
-    }));
+      name: entry.name, arguments: entry.arguments }));
     const partial = assistant(content, { stopReason: "pending" });
     stream.push({ type: "start", partial });
     stream.push({ type: "done", reason: "toolUse", message: assistant(content, { stopReason: "toolUse" }) });
@@ -77,12 +62,7 @@ function call(...calls: { name: string; arguments: Record<string, unknown> }[]):
 }
 
 function fail(message: string): Turn {
-  return (stream) => {
-    stream.push({
-      type: "error",
-      reason: "error",
-      error: assistant([], { stopReason: "error", errorMessage: message }),
-    });
+  return (stream) => { stream.push({ type: "error", reason: "error", error: assistant([], { stopReason: "error", errorMessage: message }) });
   };
 }
 
@@ -110,15 +90,12 @@ function stubModels(turns: Turn[]): Harness {
         systemPrompt: context.systemPrompt ?? "",
         messageCount: context.messages.length,
         lastMessage: messageText(context.messages[context.messages.length - 1]),
-        reasoning: options?.reasoning,
-        apiKey: options?.apiKey as string | undefined,
-      });
+        reasoning: options?.reasoning, apiKey: options?.apiKey as string | undefined });
       const stream = createAssistantMessageEventStream();
       const turn = queue.shift() ?? say("done");
       queueMicrotask(() => turn(stream));
       return stream;
-    },
-  } as unknown as Models;
+    } } as unknown as Models;
   return { models, requests };
 }
 
@@ -126,11 +103,7 @@ function agentFor(turns: Turn[], options: Partial<KonaeAgentOptions> = {}) {
   const harness = stubModels(turns);
   const events: AgentUiEvent[] = [];
   const agent = createKonaeAgent(starterProject, sessionConfig, emptyAgentKeyStore(), {
-    models: harness.models,
-    loadSql,
-    releaseFacts: async () => ({ modules: { files: { on: true } } }),
-    ...options,
-  });
+    models: harness.models, loadSql, releaseFacts: async () => ({ modules: { files: { on: true } } }),...options });
   agent.subscribe((event) => events.push(event));
   return { agent, events, harness };
 }
@@ -151,15 +124,11 @@ function stubValidator(result: ValidationResult) {
         databases.push(live);
         facts.push(known);
         return result;
-      },
-    },
-  };
+      } } };
 }
 
 const cssEdit = {
-  name: "edit",
-  arguments: { path: "/workspace/styles.css", old_string: "--ds-orange: #f45d35;", new_string: "--ds-orange: #3157d5;" },
-};
+  name: "edit", arguments: { path: "/workspace/styles.css", old_string: "--ds-orange: #f45d35;", new_string: "--ds-orange: #3157d5;" } };
 
 describe("konae agent", () => {
   test("the browser harness offers the build tool when connected and passes its call identity", async () => {
@@ -170,8 +139,7 @@ describe("konae agent", () => {
         expect(callId).toBe("call_1");
         expect(signal?.aborted).toBe(false);
         return resumeProjectBuild(identity);
-      },
-    });
+      } });
     const local = agentFor([say("Local preview only.")]);
     try {
       await agent.send("Update the accent and compile it.");
@@ -179,11 +147,7 @@ describe("konae agent", () => {
       expect(JSON.parse(harness.requests[1].lastMessage)).toMatchObject({ buildId: identity.buildId, state: "queued" });
       await local.agent.send("Can you build?");
       expect(local.harness.requests[0].tools).not.toContain("build_candidate");
-    } finally {
-      agent.dispose();
-      local.agent.dispose();
-    }
-  });
+    } finally { agent.dispose(); local.agent.dispose(); } });
 
   test("seeds the whole capsule in the first message and only the prompt afterwards", async () => {
     const { agent, harness } = agentFor([say("Listo."), say("Listo otra vez.")]);
@@ -204,8 +168,7 @@ describe("konae agent", () => {
     await agent.send("ponlo azul");
 
     expect(events.filter((event) => event.type === "assistant-delta").map((event) => (event as { text: string }).text).join("")).toBe(
-      "He cambiado el acento.",
-    );
+      "He cambiado el acento.");
     const start = events.find((event) => event.type === "tool-start") as { id: string; name: string; detail: string };
     expect(start).toEqual({ type: "tool-start", id: "call_0", name: "edit", detail: "styles.css" });
     const end = events.find((event) => event.type === "tool-end") as { id: string; name: string; ok: boolean };
@@ -252,8 +215,7 @@ describe("konae agent", () => {
       say("Prepared locally."),
     ], {
       releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true }, files: { on: true } } }),
-      functionPreparation: async () => { throw new Error("owner MCP disconnected"); },
-    });
+      functionPreparation: async () => { throw new Error("owner MCP disconnected"); } });
     await agent.send("add a function");
     expect(agent.applyGateStatus().state).toBe("blocked");
     expect(agent.proposal()?.validation?.functionPreparation?.status).toBe("pending");
@@ -266,9 +228,7 @@ describe("konae agent", () => {
         ...starterProject.files, "replace.bin": "/w==", "keep.bin": "/g==",
         "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
         "functions/main.ts": "export const handle = () => new Response('ok');",
-      },
-      encodings: { "replace.bin": "base64" as const, "keep.bin": "base64" as const },
-    };
+      }, encodings: { "replace.bin": "base64" as const, "keep.bin": "base64" as const } };
     const seen: Array<Pick<MiniAppProject, "files" | "encodings">> = [];
     const { agent } = agentFor([
       call({ name: "write", arguments: { path: "/workspace/replace.bin", content: "/w==" } }),
@@ -278,8 +238,7 @@ describe("konae agent", () => {
       functionPreparation: async (files, encodings) => {
         seen.push({ files, encodings });
         return { status: "accepted", scratchRevision: "checked", buildFingerprint: "built" };
-      },
-    });
+      } });
     agent.retarget(project);
     await agent.send("replace the image with its base64 text");
     const proposal = agent.proposal()!;
@@ -291,15 +250,10 @@ describe("konae agent", () => {
   });
 
   test("an edit after the model's own validate_capsule makes that result stale", async () => {
-    const secondEdit = {
-      name: "edit",
-      arguments: { path: "/workspace/index.html", old_string: "Guest", new_string: "invitado" },
-    };
+    const secondEdit = { name: "edit", arguments: { path: "/workspace/index.html", old_string: "Guest", new_string: "invitado" } };
     const gate = stubValidator(passing);
     const { agent, events } = agentFor(
-      [call(cssEdit), call({ name: "validate_capsule", arguments: {} }), call(secondEdit), say("Hecho.")],
-      { validator: gate.validator },
-    );
+      [call(cssEdit), call({ name: "validate_capsule", arguments: {} }), call(secondEdit), say("Hecho.")], { validator: gate.validator });
 
     await agent.send("dos cambios");
 
@@ -313,10 +267,7 @@ describe("konae agent", () => {
 
   test("an edit in the same message as validate_capsule is never reported as validated", async () => {
     const gate = stubValidator(passing);
-    const { agent } = agentFor(
-      [call(cssEdit, { name: "validate_capsule", arguments: {} }), say("Hecho.")],
-      { validator: gate.validator },
-    );
+    const { agent } = agentFor([call(cssEdit, { name: "validate_capsule", arguments: {} }), say("Hecho.")], { validator: gate.validator });
 
     await agent.send("cambia y valida");
 
@@ -327,10 +278,7 @@ describe("konae agent", () => {
   });
 
   test("both edits of a two-edit message reach the validated proposal", async () => {
-    const second = {
-      name: "edit",
-      arguments: { path: "/workspace/styles.css", old_string: "--ds-bar: 3px;", new_string: "--ds-bar: 4px;" },
-    };
+    const second = { name: "edit", arguments: { path: "/workspace/styles.css", old_string: "--ds-bar: 3px;", new_string: "--ds-bar: 4px;" } };
     const { agent } = agentFor([call(cssEdit, second), say("Hecho.")]);
 
     await agent.send("dos cambios en el mismo archivo");
@@ -345,9 +293,7 @@ describe("konae agent", () => {
     const gate = stubValidator(passing);
     const live = new Uint8Array([1, 2, 3]);
     const { agent } = agentFor([call(cssEdit, { name: "validate_capsule", arguments: {} }), say("Hecho.")], {
-      validator: gate.validator,
-      liveDatabase: async () => live,
-    });
+      validator: gate.validator, liveDatabase: async () => live });
 
     await agent.send("ponlo azul");
 
@@ -359,9 +305,7 @@ describe("konae agent", () => {
     const gate = stubValidator(passing);
     const known: ReleaseFacts = { secrets: [{ name: "orders_hook", use: "route" }] };
     const { agent } = agentFor([call(cssEdit, { name: "validate_capsule", arguments: {} }), call({ ...cssEdit, arguments: { ...cssEdit.arguments, old_string: "#3157d5", new_string: "#2147c5" } }), say("Hecho.")], {
-      validator: gate.validator,
-      releaseFacts: async () => known,
-    });
+      validator: gate.validator, releaseFacts: async () => known });
 
     await agent.send("ponlo azul");
 
@@ -417,11 +361,7 @@ describe("konae agent", () => {
     const schemaEdit = {
       name: "edit",
       arguments: {
-        path: "/workspace/schema.sql",
-        old_string: "CREATE TABLE IF NOT EXISTS tasks",
-        new_string: "CREATE TABLE IF NOT EXISTS tasks",
-      },
-    };
+        path: "/workspace/schema.sql", old_string: "CREATE TABLE IF NOT EXISTS tasks", new_string: "CREATE TABLE IF NOT EXISTS tasks" } };
     const { agent, harness } = agentFor([call({ ...schemaEdit, arguments: { ...schemaEdit.arguments, new_string: "CREATE TABLE IF NOT EXISTS tasks -- edited" } }), say("Hecho.")]);
 
     await agent.send("añade una columna");
@@ -443,10 +383,7 @@ describe("konae agent", () => {
 
   test("discard during a live run leaves nothing seeded and no transcript", async () => {
     let session: ReturnType<typeof agentFor> | undefined;
-    const discardMidRun: Turn = (stream) => {
-      session?.agent.discard();
-      say("interrumpido")(stream);
-    };
+    const discardMidRun: Turn = (stream) => { session?.agent.discard(); say("interrumpido")(stream); };
     session = agentFor([call(cssEdit), discardMidRun, say("de nuevo")]);
 
     await session.agent.send("ponlo azul");
@@ -492,15 +429,11 @@ describe("konae agent", () => {
   });
 
   test("a discard after an apply restores the applied files, not the ones they replaced", async () => {
-    const write = (content: string) => ({
-      name: "write",
-      arguments: { path: "/workspace/styles.css", content },
-    });
+    const write = (content: string) => ({ name: "write", arguments: { path: "/workspace/styles.css", content } });
     const { agent, harness } = agentFor([
       call(write("/* v2 applied */")), say("Hecho."),
       call(write("/* v3 rejected */")), say("Hecho."),
-      say("Y ahora otra cosa."),
-    ]);
+      say("Y ahora otra cosa.")]);
 
     await agent.send("cambia el css");
     const applied = agent.proposal();
@@ -524,9 +457,7 @@ describe("konae agent", () => {
     expect(agent.applyGateStatus().state).toBe("ready");
 
     const handEdited = {
-      ...starterProject,
-      files: { ...starterProject.files, "schema.sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);" },
-    };
+...starterProject, files: {...starterProject.files, "schema.sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY);" } };
     agent.retarget(handEdited);
 
     expect(agent.proposal()).toBeNull();
@@ -646,20 +577,16 @@ describe("agent platform binding", () => {
       listTools: async () => domainTools,
       call: async (name: string, args: Record<string, unknown>) => { calls.push({ name, args }); return { projectId: args.projectId, hostname: null }; },
       deploymentForProject: (projectId: string) => { seen.push(projectId); return projectId; },
-      confirm: async () => { throw new Error("Unexpected confirmation"); },
-    };
+      confirm: async () => { throw new Error("Unexpected confirmation"); } };
     const { agent, events } = agentFor([
       call({ name: "domain_read", arguments: {} }), say("Read the domain."),
-      call({ name: "domain_read", arguments: {} }), say("Read the other domain."),
-    ], { platform });
+      call({ name: "domain_read", arguments: {} }), say("Read the other domain.")], { platform });
     await agent.send("Read my domain");
     agent.retarget({ ...starterProject, id: "other-project" });
     await agent.send("Read this domain");
     expect(seen).toEqual([starterProject.id, "other-project"]);
     expect(calls).toEqual([
-      { name: "domain_read", args: { projectId: starterProject.id } },
-      { name: "domain_read", args: { projectId: "other-project" } },
-    ]);
+      { name: "domain_read", args: { projectId: starterProject.id } }, { name: "domain_read", args: { projectId: "other-project" } }]);
     expect(events.filter((event) => event.type === "tool-end" && event.name === "domain_read").every((event) => event.type === "tool-end" && event.ok)).toBe(true);
     expect(agent.proposal()).toBeNull();
     expect(agent.applyGateStatus().state).toBe("empty");
@@ -676,9 +603,7 @@ describe("agent platform binding", () => {
         listTools: async () => domainTools,
         call: async (name) => { calls.push(name); return {}; },
         deploymentForProject: (projectId) => `projectId`,
-        confirm: () => { entered(); return new Promise<boolean>((resolve) => { confirm = resolve; }); },
-      },
-    });
+        confirm: () => { entered(); return new Promise<boolean>((resolve) => { confirm = resolve; }); } } });
     const run = agent.send("Remove my custom domain");
     await waiting;
     agent.retarget({ ...starterProject, id: "other-project" });
@@ -693,11 +618,7 @@ describe("agent platform binding", () => {
     const { agent, harness } = agentFor([say("Only files here.")], {
       platform: {
         listTools: async () => { throw Object.assign(new Error("Unauthorized"), { status: 401 }); },
-        call: async () => { throw new Error("Unexpected call"); },
-        deploymentForProject: () => null,
-        confirm: async () => false,
-      },
-    });
+        call: async () => { throw new Error("Unexpected call"); }, deploymentForProject: () => null, confirm: async () => false } });
     await agent.send("hola");
     expect(harness.requests[0].tools).toEqual(["read", "edit", "edit_json", "write", "validate_capsule", "preview_test", "preview_errors"]);
     agent.dispose();

@@ -410,8 +410,7 @@ mod tests {
             assert_eq!(
                 Clock::parse("127.0.0.1", Some(bad)).unwrap_err().to_string(),
                 "KONAE_SCHEDULE_MIN_SECONDS must be a whole number of seconds from 1 to 300.",
-                "{bad}"
-            );
+                "{bad}");
         }
         let clock = Clock { test_seconds: Some(2) };
         assert_eq!(clock.tick(), Duration::from_millis(500));
@@ -604,9 +603,7 @@ mod tests {
 
         let publication = crate::AppLock::Publication.acquire(&rig.state, &rig.id, true).await;
         let state = rig.state.clone();
-        let timer = tokio::spawn(async move {
-            run_due(&state, clock, &previous, &|| utc("2026-11-07T10:15:00")).await
-        });
+        let timer = tokio::spawn(async move { run_due(&state, clock, &previous, &|| utc("2026-11-07T10:15:00")).await });
         rig.publish(&json!({})).await;
         drop(publication);
         timer.await.unwrap().unwrap();
@@ -768,7 +765,6 @@ mod tests {
         }));
         assert_eq!(
             parameters(&program.actions["holds.release"], 42),
-            vec![SqlValue::Integer(42), SqlValue::Null, SqlValue::Text("room".into())]
-        );
+            vec![SqlValue::Integer(42), SqlValue::Null, SqlValue::Text("room".into())]);
     }
 }

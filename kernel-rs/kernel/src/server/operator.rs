@@ -623,10 +623,8 @@ mod tests {
         let keys = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| {
                 start.wait();
-                mail_key(&root)
-            })).collect();
-            workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Result<Vec<_>>>()
-        })?;
+                mail_key(&root) })).collect();
+            workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Result<Vec<_>>>() })?;
         let path = root.join(MAIL_KEY_FILE);
         let saved = std::fs::read_to_string(&path)?;
         assert_eq!(saved.len(), 64);
@@ -678,19 +676,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-mail-key-{}", Uuid::new_v4()));
         let key = mail_key(&root).unwrap();
         assert!(key.len() >= 32 && key != crate::DEFAULT_SETUP_KEY);
-        let mode = std::fs::metadata(root.join(MAIL_KEY_FILE))
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = std::fs::metadata(root.join(MAIL_KEY_FILE)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(mail_key(&root).unwrap(), key);
         std::fs::write(root.join(MAIL_KEY_FILE), "short").unwrap();
-        assert!(
-            mail_key(&root)
-                .unwrap_err()
-                .to_string()
-                .contains("holds no key")
-        );
+        assert!(mail_key(&root).unwrap_err().to_string().contains("holds no key"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -281,14 +281,8 @@ mod watchdog_tests {
         let stopped = Arc::new(AtomicBool::new(false));
         let (stop, signal) = mpsc::channel();
         let watchdog_stopped = stopped.clone();
-        let thread = thread::spawn(move || {
-            assert!(signal.recv().is_err());
-            watchdog_stopped.store(true, Ordering::Release);
-        });
-        let mut watchdog = Watchdog::Armed(ExecutionWatchdog {
-            stop: Some(stop),
-            thread: Some(thread),
-        });
+        let thread = thread::spawn(move || { assert!(signal.recv().is_err()); watchdog_stopped.store(true, Ordering::Release); });
+        let mut watchdog = Watchdog::Armed(ExecutionWatchdog { stop: Some(stop), thread: Some(thread), });
 
         watchdog.disarm();
 
@@ -311,15 +305,12 @@ mod watchdog_tests {
 }
 
 pub fn worker_main() -> Result<()> {
-    let strict_linux =
-        std::env::var("KONAE_INTERNAL_FUNCTIONS_SANDBOX").as_deref() == Ok("linux-v1");
+    let strict_linux = std::env::var("KONAE_INTERNAL_FUNCTIONS_SANDBOX").as_deref() == Ok("linux-v1");
     let mut input = io::stdin();
     if strict_linux {
         let mut bootstrap = [0u8; protocol::STRICT_WORKER_BOOTSTRAP.len()];
         if input.read_exact(&mut bootstrap).is_err()
-            || bootstrap != protocol::STRICT_WORKER_BOOTSTRAP
-        {
-            return worker_start_failure("sandbox_unavailable");
+            || bootstrap != protocol::STRICT_WORKER_BOOTSTRAP { return worker_start_failure("sandbox_unavailable");
         }
         if let Err(error) = drop_worker_identity() {
             eprintln!("strict worker identity drop failed: {error:#}");
@@ -327,9 +318,7 @@ pub fn worker_main() -> Result<()> {
         }
         if let Err(error) = executor::sandbox::enter_worker_sandbox() {
             eprintln!("strict worker OS sandbox failed: {error:#}");
-            let code = error
-                .downcast_ref::<executor::WorkerError>()
-                .map_or("sandbox_unavailable", executor::WorkerError::code);
+            let code = error.downcast_ref::<executor::WorkerError>().map_or("sandbox_unavailable", executor::WorkerError::code);
             return worker_start_failure(code);
         }
     }
@@ -339,9 +328,7 @@ pub fn worker_main() -> Result<()> {
         bundles,
         generation,
         limits,
-    } = protocol::read(&mut input)?
-    else {
-        return Err(anyhow!("init_required"));
+    } = protocol::read(&mut input)? else { return Err(anyhow!("init_required"));
     };
     if let Err(code) = protocol::validate_worker_init(&abi, &limits, || protocol::validate_bundles(&bundles).is_ok()) {
         return worker_start_failure(code);
@@ -382,9 +369,7 @@ pub fn worker_main() -> Result<()> {
         generation: generation.clone(),
         engine: Some(protocol::EngineKind::Deno),
     })?;
-    let executor = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let executor = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
 
     while let Ok(command) = command_rx.recv() {
         let (capability, invocation) = match command {
@@ -416,9 +401,7 @@ pub fn worker_main() -> Result<()> {
         } else {
             executor.block_on(async {
                 let mut runtime = Runtime::new(function, source.clone(), &limits, bridge.clone()).await?;
-                runtime.spin(capability.clone()).await
-            })
-        };
+                runtime.spin(capability.clone()).await }) };
         bridge.end();
         send_invocation_result(&bridge, capability, result)?;
         drop(active_runtime);
@@ -436,14 +419,7 @@ fn send_invocation_result(
 }
 
 fn worker_start_failure(code: &str) -> Result<()> {
-    let _ = protocol::write(
-        &mut io::stdout(),
-        &ChildMessage::Failure {
-            capability: None,
-            code: code.into(),
-            detail: None,
-        },
-    );
+    let _ = protocol::write(&mut io::stdout(), &ChildMessage::Failure { capability: None, code: code.into(), detail: None, });
     Err(executor::WorkerError::new(code).into())
 }
 
@@ -455,9 +431,7 @@ fn drop_worker_identity() -> Result<()> {
     if unsafe { libc::setgroups(0, std::ptr::null()) } != 0
         || unsafe { libc::setresgid(gid, gid, gid) } != 0
         || unsafe { libc::setresuid(uid, uid, uid) } != 0
-        || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0
-    {
-        return Err(std::io::Error::last_os_error().into());
+        || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 { return Err(std::io::Error::last_os_error().into());
     }
     if unsafe { libc::getppid() } != supervisor {
         return Err(anyhow!("worker supervisor exited during identity drop"));

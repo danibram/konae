@@ -5,11 +5,7 @@ pub const NAMED_BUNDLES: &[(&str, &str)] = &[
         "orders",
         "export function handle() { return new Response('orders'); }",
     ),
-    (
-        "users",
-        "export function handle() { return new Response('users'); }",
-    ),
-];
+    ("users", "export function handle() { return new Response('users'); }"), ];
 
 pub fn webcrypto_vectors() -> String {
     include_str!("webcrypto.js").replace(
@@ -27,10 +23,7 @@ pub fn holds_memory(held: &str) -> String {
 }
 
 pub fn resident_kib(pid: u32) -> usize {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid.to_string()])
-        .output()
-        .unwrap();
+    let output = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().unwrap();
     String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse()
@@ -115,8 +108,7 @@ pub fn verify_module_clients(
                         json!({"name": "verify", "input": {
                             "id": "read", "name": "file.bin", "type": "application/octet-stream",
                             "size": 3, "bytes": [0, 0xff, 0x80],
-                        }})
-                    );
+                        }}));
                     assert_eq!(&*resources.closes.borrow(), &[7, 8]);
                     return Ok(json!({"verified": true}));
                 }
@@ -132,12 +124,8 @@ pub fn verify_module_clients(
                 Ok(json!({"handle": handle, "id": id, "name": "file.bin",
                 "type": "application/octet-stream", "size": 3}))
             },
-        )
-        .unwrap_or_else(|error| panic!("{error:#}; detail={:?}", error_detail(&error)));
-    assert_eq!(
-        serde_json::from_str::<Value>(&reply.body).unwrap(),
-        json!({"verified": true})
-    );
+).unwrap_or_else(|error| panic!("{error:#}; detail={:?}", error_detail(&error)));
+    assert_eq!(serde_json::from_str::<Value>(&reply.body).unwrap(), json!({"verified": true}));
     assert_eq!(&*resources.reads.borrow(), &[7, 7]);
     assert_eq!(&*resources.closes.borrow(), &[7, 8, 9]);
 }
@@ -149,10 +137,7 @@ pub fn verify_module_save(
 ) {
     use konae_functions_executor::{
         Budget, InvocationResources, RequestBodyChunk, error_detail,
-        protocol::{
-            BODY_CHUNK_BYTES, DOCUMENTS_RENDER, FILES_SAVE, FILES_SAVE_BEGIN, FILES_SAVE_FINISH,
-            OCR_SCAN,
-        },
+        protocol::{ BODY_CHUNK_BYTES, DOCUMENTS_RENDER, FILES_SAVE, FILES_SAVE_BEGIN, FILES_SAVE_FINISH, OCR_SCAN, },
     };
     use serde_json::{Value, json};
     use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
@@ -170,11 +155,7 @@ pub fn verify_module_save(
 
         fn write(&self, handle: u32, bytes: &[u8]) -> Result<(), String> {
             assert!((1..=BODY_CHUNK_BYTES).contains(&bytes.len()));
-            self.staged
-                .borrow_mut()
-                .get_mut(&handle)
-                .unwrap()
-                .extend_from_slice(bytes);
+            self.staged.borrow_mut().get_mut(&handle).unwrap().extend_from_slice(bytes);
             Ok(())
         }
 
@@ -204,15 +185,11 @@ pub fn verify_module_save(
                             args,
                             json!({"name":"text", "idempotencyKey":"text-key",
                             "type":"text/plain", "folder":"notes", "visibility":"private",
-                            "to":"reports", "input":{"period":"2026-12"}})
-                        );
+                            "to":"reports", "input":{"period":"2026-12"}}));
                     }
                     next += 1;
                     resources.staged.borrow_mut().insert(next, Vec::new());
-                    Ok(json!({"handle": next}))
-                }
-                FILES_SAVE_FINISH => {
-                    let handle = args["handle"].as_u64().unwrap() as u32;
+                    Ok(json!({"handle": next})) } FILES_SAVE_FINISH => { let handle = args["handle"].as_u64().unwrap() as u32;
                     let staged = resources.staged.borrow();
                     let bytes = &staged[&handle];
                     match handle {
@@ -229,10 +206,7 @@ pub fn verify_module_save(
                 }
                 OCR_SCAN if args["id"] == "missing" => {
                     assert_eq!(args, json!({"id": "missing"}));
-                    Ok(Value::Null)
-                }
-                OCR_SCAN => {
-                    assert_eq!(args, json!({"id": "saved-1", "language": "eng"}));
+                    Ok(Value::Null) } OCR_SCAN => { assert_eq!(args, json!({"id": "saved-1", "language": "eng"}));
                     assert!(resources.staged.borrow().is_empty());
                     Ok(json!("words"))
                 }
@@ -240,18 +214,13 @@ pub fn verify_module_save(
                     assert_eq!(
                         args,
                         json!({"template":"statement", "snapshot":{"total":17},
-                        "name":"statement.pdf", "resources":{"logo":"saved-1"}})
-                    );
+                        "name":"statement.pdf", "resources":{"logo":"saved-1"}}));
                     Ok(json!({"handle":5, "id":"render-1", "name":"statement.pdf",
                         "type":"application/pdf", "size":4}))
                 }
                 _ => panic!("unexpected operation {operation}"),
             },
-        )
-        .unwrap_or_else(|error| panic!("{error:#}; detail={:?}", error_detail(&error)));
-    assert_eq!(
-        serde_json::from_str::<Value>(&reply.body).unwrap(),
-        json!({"scan":"words","missing":null,"pdf":"%PDF"})
-    );
+).unwrap_or_else(|error| panic!("{error:#}; detail={:?}", error_detail(&error)));
+    assert_eq!(serde_json::from_str::<Value>(&reply.body).unwrap(), json!({"scan":"words","missing":null,"pdf":"%PDF"}));
     assert_eq!(&*resources.closed.borrow(), &[1, 2, 3, 4, 5]);
 }

@@ -1,10 +1,5 @@
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    process::{Command, Output},
-};
+use std::{ collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, Output}, };
 
 struct Volume(PathBuf);
 impl Volume {
@@ -205,10 +200,7 @@ fn policy_uses_the_real_konae_registry_and_needs_no_data_directory() {
     let v = Volume::new();
     let unused = v.0.join("absent");
     let output = Command::new(env!("CARGO_BIN_EXE_konae"))
-        .env("KONAE_DATA_DIR", &unused)
-        .args(["inventory", "--policy"])
-        .output()
-        .unwrap();
+.env("KONAE_DATA_DIR", &unused).args(["inventory", "--policy"]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let policies = report["policies"].as_array().unwrap();
@@ -218,17 +210,8 @@ fn policy_uses_the_real_konae_registry_and_needs_no_data_directory() {
     assert_eq!(mail_key["binary"], "both");
     assert_eq!(mail_key["presence"], "optional");
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(
-        report["operations"]["installationCopy"]["recover"],
-        "restore --from <copy repository>"
-    );
-    assert_eq!(
-        report["operations"]["appExport"]["recover"],
-        "project_import or kernel import"
-    );
-    assert_eq!(
-        report["operations"]["internalBackup"]["recover"],
-        "database_execute restore-backup"
-    );
+    assert_eq!(report["operations"]["installationCopy"]["recover"], "restore --from <copy repository>");
+    assert_eq!(report["operations"]["appExport"]["recover"], "project_import or kernel import");
+    assert_eq!(report["operations"]["internalBackup"]["recover"], "database_execute restore-backup");
     assert!(!unused.exists());
 }

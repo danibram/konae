@@ -1093,11 +1093,7 @@ mod tests {
 
     #[test]
     fn preserves_authored_framing_headers_for_kernel_validation() {
-        let output = Output {
-            status: 200,
-            headers: vec![("content-length".into(), "1".into())],
-            body: "x".into(),
-        };
+        let output = Output { status: 200, headers: vec![("content-length".into(), "1".into())], body: "x".into(), };
         assert!(validate_output(&output, &WorkerLimits::default()).is_ok());
     }
 
@@ -1112,10 +1108,7 @@ mod tests {
         loop {
             let written = unsafe { libc::write(write_fd, bytes.as_ptr().cast(), bytes.len()) };
             if written < 0 {
-                assert_eq!(
-                    std::io::Error::last_os_error().kind(),
-                    std::io::ErrorKind::WouldBlock
-                );
+                assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
                 break;
             }
         }
@@ -1139,10 +1132,7 @@ mod tests {
             libc::close(write_fd);
         }
         assert_eq!(error_code(&error), "cancelled");
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "poll waited {elapsed:?}"
-        );
+        assert!(elapsed < Duration::from_millis(500), "poll waited {elapsed:?}");
     }
 
     #[test]
@@ -1150,30 +1140,18 @@ mod tests {
         let valid = BTreeMap::from([("orders".into(), "export function handle() {}".into())]);
         assert!(validate_bundles(&valid).is_ok());
         let oversized = BTreeMap::from([("orders".into(), "x".repeat(1024 * 1024 + 1))]);
-        assert_eq!(
-            error_code(&validate_bundles(&oversized).unwrap_err()),
-            "bundle_too_large"
-        );
-        let total_oversized = (0..9)
-            .map(|index| (format!("function-{index}"), "x".repeat(1024 * 1024)))
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(
-            error_code(&validate_bundles(&total_oversized).unwrap_err()),
-            "bundle_too_large"
-        );
+        assert_eq!(error_code(&validate_bundles(&oversized).unwrap_err()), "bundle_too_large");
+        let total_oversized = (0..9).map(|index| (format!("function-{index}"), "x".repeat(1024 * 1024))).collect::<BTreeMap<_, _>>();
+        assert_eq!(error_code(&validate_bundles(&total_oversized).unwrap_err()), "bundle_too_large");
         let invalid_name = BTreeMap::from([("orders/1".into(), "x".into())]);
-        assert_eq!(
-            error_code(&validate_bundles(&invalid_name).unwrap_err()),
-            "invalid_function_name"
-        );
+        assert_eq!(error_code(&validate_bundles(&invalid_name).unwrap_err()), "invalid_function_name");
     }
 
     #[test]
     fn bounds_worker_error_detail_to_four_kibibytes() {
         let error = WorkerError::with_detail("handler_error", Some("x".repeat(4097))).to_string();
         assert_eq!(error, "handler_error");
-        let error: anyhow::Error =
-            WorkerError::with_detail("handler_error", Some("x".repeat(4097))).into();
+        let error: anyhow::Error = WorkerError::with_detail("handler_error", Some("x".repeat(4097))).into();
         assert_eq!(error_detail(&error).unwrap().len(), 4096);
     }
 
@@ -1193,9 +1171,7 @@ fn header_bytes(headers: &[(String, String)]) -> usize {
 }
 fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
     if output.body.len() > limits.response_bytes
-        || header_bytes(&output.headers) > protocol::MAX_HEADER_BYTES
-    {
-        return Err(fail("response_too_large"));
+        || header_bytes(&output.headers) > protocol::MAX_HEADER_BYTES { return Err(fail("response_too_large"));
     }
     if !(200..=599).contains(&output.status) || output.headers.len() > 128 {
         return Err(fail("invalid_response"));
@@ -1205,9 +1181,7 @@ fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-            || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-        {
-            return Err(fail("invalid_response"));
+            || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) { return Err(fail("invalid_response"));
         }
     }
     Ok(())
@@ -1216,15 +1190,7 @@ fn validate_output(output: &Output, limits: &WorkerLimits) -> Result<()> {
 fn resident_bytes(pid: u32) -> Option<usize> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_taskinfo>();
-    let read = unsafe {
-        libc::proc_pidinfo(
-            pid as i32,
-            libc::PROC_PIDTASKINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size as i32,
-        )
-    };
+    let read = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32) };
     (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
 }
 #[cfg(target_os = "linux")]

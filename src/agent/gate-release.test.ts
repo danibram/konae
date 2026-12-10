@@ -44,8 +44,7 @@ describe("the release plan at the editor's door", () => {
         expect(result.errors, item.case).toEqual([]);
         expect(result.warnings, item.case).toEqual([{
           stage: "actions", message: item.error, detail: "Deploy refuses this until the owner sets the secret in Access > Integrations. No edit to the files clears it.", owner: true,
-          code: item.code as never, hint: expect.objectContaining({ fix: "owner", tool: "secret_set" }),
-        }]);
+          code: item.code as never, hint: expect.objectContaining({ fix: "owner", tool: "secret_set" }) }]);
       } else {
         expect(result.ok, item.case).toBe(false);
         expect(result.warnings, item.case).toBeUndefined();

@@ -358,10 +358,7 @@ fn user(owner: String, subject: String) -> AuthUser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::{
-        rand::SystemRandom,
-        signature::{RSA_PKCS1_SHA256, RsaKeyPair},
-    };
+    use ring::{ rand::SystemRandom, signature::{RSA_PKCS1_SHA256, RsaKeyPair}, };
     use serde_json::{Value, json};
 
     const NOW: i64 = 1_800_000_000;
@@ -388,21 +385,10 @@ mod tests {
             .replace('/', "_")
     }
     fn signed(header: Value, claims: Value) -> String {
-        let key =
-            RsaKeyPair::from_pkcs8(include_bytes!("../../../test-fixtures/clerk/test-key.pk8")).unwrap();
-        let message = format!(
-            "{}.{}",
-            encode(header.to_string().as_bytes()),
-            encode(claims.to_string().as_bytes())
-        );
+        let key = RsaKeyPair::from_pkcs8(include_bytes!("../../../test-fixtures/clerk/test-key.pk8")).unwrap();
+        let message = format!("{}.{}", encode(header.to_string().as_bytes()), encode(claims.to_string().as_bytes()));
         let mut signature = vec![0; key.public().modulus_len()];
-        key.sign(
-            &RSA_PKCS1_SHA256,
-            &SystemRandom::new(),
-            message.as_bytes(),
-            &mut signature,
-        )
-        .unwrap();
+        key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), message.as_bytes(), &mut signature).unwrap();
         format!("{message}.{}", encode(&signature))
     }
     fn token(claims: Value) -> String {
@@ -412,10 +398,7 @@ mod tests {
     #[test]
     fn verifies_signature_and_required_claims() {
         let config = config();
-        assert_eq!(
-            config.verify(&token(claims()), ORIGIN, NOW).unwrap().sub,
-            "user_alice"
-        );
+        assert_eq!(config.verify(&token(claims()), ORIGIN, NOW).unwrap().sub, "user_alice");
         for (field, value) in [
             ("iss", json!("https://attacker.example")),
             ("azp", json!("https://app.example.test")),
@@ -429,35 +412,23 @@ mod tests {
         ] {
             let mut claims = claims();
             claims[field] = value;
-            assert!(
-                config.verify(&token(claims), ORIGIN, NOW).is_err(),
-                "accepted {field}"
-            );
+            assert!(config.verify(&token(claims), ORIGIN, NOW).is_err(), "accepted {field}");
         }
         for field in ["exp", "nbf", "iat", "sub", "sid", "azp", "iss"] {
             let mut claims = claims();
             claims.as_object_mut().unwrap().remove(field);
-            assert!(
-                config.verify(&token(claims), ORIGIN, NOW).is_err(),
-                "missing {field}"
-            );
+            assert!(config.verify(&token(claims), ORIGIN, NOW).is_err(), "missing {field}");
         }
         assert!(
             config
                 .verify(&token(claims()), "https://app.example.test", NOW)
-                .is_err()
-        );
+.is_err());
         for header in [
             json!({"alg":"none","kid":"local-test"}),
             json!({"alg":"HS256","kid":"local-test"}),
             json!({"alg":"RS256","kid":"unknown"}),
             json!({"alg":"RS256","kid":"local-test","crit":["b64"]}),
-        ] {
-            assert!(
-                config
-                    .verify(&signed(header, claims()), ORIGIN, NOW)
-                    .is_err()
-            );
+        ] { assert!(config.verify(&signed(header, claims()), ORIGIN, NOW).is_err());
         }
         let good = token(claims());
         let mut parts: Vec<String> = good.split('.').map(str::to_owned).collect();
@@ -465,11 +436,7 @@ mod tests {
         forged["sub"] = json!("user_bob");
         parts[1] = encode(forged.to_string().as_bytes());
         assert!(config.verify(&parts.join("."), ORIGIN, NOW).is_err());
-        assert!(
-            config
-                .verify(&format!("{good}.extra"), ORIGIN, NOW)
-                .is_err()
-        );
+        assert!(config.verify(&format!("{good}.extra"), ORIGIN, NOW).is_err());
         assert!(config.verify(&"x".repeat(16385), ORIGIN, NOW).is_err());
     }
 
@@ -486,17 +453,8 @@ mod tests {
         alice["sub"] = json!("user_bob");
         let bob = exchange(&mut db, &config, &token(alice), ORIGIN, NOW).unwrap();
         assert_ne!(first.user.user_id, bob.user.user_id);
-        assert_eq!(
-            db.query_row("SELECT count(*) FROM creator_identities", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-        let stored: String = db
-            .query_row("SELECT hash FROM creator_sessions LIMIT 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM creator_identities", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        let stored: String = db.query_row("SELECT hash FROM creator_sessions LIMIT 1", [], |r| { r.get(0) }).unwrap();
         assert_ne!(stored, first.token);
         assert!(db.prepare("SELECT * FROM app_users").is_err());
     }
@@ -506,43 +464,19 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         let mut config = config();
         let session = exchange(&mut db, &config, &token(claims()), ORIGIN, NOW).unwrap();
-        assert!(
-            authenticate(&db, &config, Some(&session.token), NOW)
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            authenticate(&db, &config, Some(&session.token), session.expires_at)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            authenticate(&db, &config, Some(&token(claims())), NOW)
-                .unwrap()
-                .is_none()
-        );
+        assert!(authenticate(&db, &config, Some(&session.token), NOW).unwrap().is_some());
+        assert!(authenticate(&db, &config, Some(&session.token), session.expires_at).unwrap().is_none());
+        assert!(authenticate(&db, &config, Some(&token(claims())), NOW).unwrap().is_none());
         config.beta_subjects.clear();
-        assert!(
-            authenticate(&db, &config, Some(&session.token), NOW)
-                .unwrap()
-                .is_none()
-        );
+        assert!(authenticate(&db, &config, Some(&session.token), NOW).unwrap().is_none());
         assert!(!owner_allowed(&db, &config, &session.user.user_id).unwrap());
         assert!(exchange(&mut db, &config, &token(claims()), ORIGIN, NOW).is_err());
         config.beta_subjects.push("user_alice".into());
         revoke(&db, Some(&session.token)).unwrap();
-        assert!(
-            authenticate(&db, &config, Some(&session.token), NOW)
-                .unwrap()
-                .is_none()
-        );
+        assert!(authenticate(&db, &config, Some(&session.token), NOW).unwrap().is_none());
         let session = exchange(&mut db, &config, &token(claims()), ORIGIN, NOW).unwrap();
         suspend(&mut db, &session.user.user_id).unwrap();
-        assert!(
-            authenticate(&db, &config, Some(&session.token), NOW)
-                .unwrap()
-                .is_none()
-        );
+        assert!(authenticate(&db, &config, Some(&session.token), NOW).unwrap().is_none());
         assert!(!owner_allowed(&db, &config, &session.user.user_id).unwrap());
         assert!(exchange(&mut db, &config, &token(claims()), ORIGIN, NOW).is_err());
     }
@@ -567,21 +501,12 @@ mod tests {
         ] {
             assert!(ClerkConfig::new(ISSUER.into(), vec![origin.into()], vec![], jwks).is_err());
         }
-        let empty_beta =
-            ClerkConfig::new(ISSUER.into(), vec![ORIGIN.into()], vec![], jwks).unwrap();
+        let empty_beta = ClerkConfig::new(ISSUER.into(), vec![ORIGIN.into()], vec![], jwks).unwrap();
         assert!(empty_beta.verify(&token(claims()), ORIGIN, NOW).is_err());
         let mut duplicate: Value = serde_json::from_str(jwks).unwrap();
         let key = duplicate["keys"][0].clone();
         duplicate["keys"].as_array_mut().unwrap().push(key);
-        assert!(
-            ClerkConfig::new(
-                ISSUER.into(),
-                vec![ORIGIN.into()],
-                vec![],
-                &duplicate.to_string()
-            )
-            .is_err()
-        );
+        assert!(ClerkConfig::new(ISSUER.into(), vec![ORIGIN.into()], vec![], &duplicate.to_string()).is_err());
         for malformed in ["A", "AA=", "AA+", "AB", "AA\n"] {
             assert!(base64url(malformed).is_err());
         }
@@ -594,17 +519,7 @@ mod tests {
             INSERT INTO credentials VALUES('a','alice'),('b','bob');
             INSERT INTO oauth_codes VALUES('a','{\"owner\":\"alice\"}'),('b','{\"owner\":\"bob\"}');").unwrap();
         revoke_delegations(&mut db, "alice").unwrap();
-        assert_eq!(
-            db.query_row("SELECT owner FROM credentials", [], |row| row
-                .get::<_, String>(0))
-                .unwrap(),
-            "bob"
-        );
-        assert_eq!(
-            db.query_row("SELECT hash FROM oauth_codes", [], |row| row
-                .get::<_, String>(0))
-                .unwrap(),
-            "b"
-        );
+        assert_eq!(db.query_row("SELECT owner FROM credentials", [], |row| row.get::<_, String>(0)).unwrap(), "bob");
+        assert_eq!(db.query_row("SELECT hash FROM oauth_codes", [], |row| row.get::<_, String>(0)).unwrap(), "b");
     }
 }

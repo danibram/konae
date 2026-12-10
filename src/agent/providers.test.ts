@@ -8,9 +8,7 @@ function memoryStorage(): KeyStorage & { entries: Map<string, string> } {
   return {
     entries,
     getItem: (name) => entries.get(name) ?? null,
-    setItem: (name, value) => void entries.set(name, value),
-    removeItem: (name) => void entries.delete(name),
-  };
+    setItem: (name, value) => void entries.set(name, value), removeItem: (name) => void entries.delete(name) };
 }
 
 const models = createAgentModels();
@@ -146,9 +144,7 @@ describe("agent key store", () => {
   test("survives a storage that refuses to persist", () => {
     const denied: KeyStorage = {
       getItem: () => { throw new Error("denied"); },
-      setItem: () => { throw new Error("denied"); },
-      removeItem: () => { throw new Error("denied"); },
-    };
+      setItem: () => { throw new Error("denied"); }, removeItem: () => { throw new Error("denied"); } };
     const keyStore = createAgentKeyStore(denied);
     expect(() => keyStore.setKey("openai", "sk-openai-test")).not.toThrow();
     expect(keyStore.getKey("openai")).toBeNull();

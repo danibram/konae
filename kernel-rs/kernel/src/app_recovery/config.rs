@@ -102,8 +102,7 @@ mod tests {
     fn durability_requires_an_explicit_app_and_separate_credentials() -> Result<()> {
         assert!(Config::parse(&|_| None)?.is_none());
         assert!(Config::parse(&|name| (name == BUCKET).then(|| "app-recovery".into())).is_err());
-        let config =
-            Config::parse(&settings)?.expect("The complete configuration enables recovery.");
+        let config = Config::parse(&settings)?.expect("The complete configuration enables recovery.");
         assert_eq!(config.app_id, "app_recovery-test");
         assert_eq!(config.s3.bucket, "app-recovery");
         assert_eq!(config.s3.region, "us-east-1");
@@ -114,19 +113,9 @@ mod tests {
 
     #[test]
     fn bootstrapping_requires_an_explicit_flag() -> Result<()> {
-        let enabled = |name: &str| {
-            if name == BOOTSTRAP {
-                return Some("1".into());
-            }
-            settings(name)
-        };
+        let enabled = |name: &str| { if name == BOOTSTRAP { return Some("1".into()); } settings(name) };
         assert!(Config::parse(&enabled)?.unwrap().bootstrap);
-        let invalid = |name: &str| {
-            if name == BOOTSTRAP {
-                return Some("skip".into());
-            }
-            settings(name)
-        };
+        let invalid = |name: &str| { if name == BOOTSTRAP { return Some("skip".into()); } settings(name) };
         assert!(Config::parse(&invalid).is_err());
         Ok(())
     }
@@ -143,8 +132,7 @@ mod tests {
             assert!(enroll(&root, "app_other").is_err());
             fs::write(root.join(ENROLLMENT), "")?;
             assert!(enrolled_app(&root).is_err());
-            Ok(())
-        })();
+            Ok(()) })();
         fs::remove_dir_all(root)?;
         result
     }
