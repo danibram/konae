@@ -678,9 +678,7 @@ mod tests {
 
     #[test]
     fn legacy_package_replay_survives_confirmation_before_or_after_migration() {
-        let owner = Owner {
-            id: "owner".into(), display: None, scopes: vec!["publish".into()], projects: vec![], session: false,
-        };
+        let owner = Owner { id: "owner".into(), display: None, scopes: vec!["publish".into()], projects: vec![], session: false, };
         let receipt = json!({"id":"app"});
         for migrate_first in [false, true] {
             let root = std::env::temp_dir().join(format!("konae-package-replay-{}", Uuid::new_v4()));

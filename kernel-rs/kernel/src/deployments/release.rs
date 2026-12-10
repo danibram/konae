@@ -553,8 +553,7 @@ mod persistence_tests {
         stage_local_artifact(&state, id, "next", &files).await?;
         functions::stage(&staged_server(&state, id, "next"), None).await?;
         let artifacts = switch_release_artifacts(&state, id, "next").await?;
-        let retired_server = artifacts.changed.iter().find(|tree| tree.live == server)
-            .and_then(|tree| tree.retired.as_ref()).unwrap();
+        let retired_server = artifacts.changed.iter().find(|tree| tree.live == server).and_then(|tree| tree.retired.as_ref()).unwrap();
         tokio::fs::rename(retired_server, root.join("displaced-server")).await?;
 
         let failure = artifacts.rollback().await.unwrap_err();
@@ -582,10 +581,7 @@ mod persistence_tests {
         assert_eq!(tokio::fs::read_to_string(server.join("previous.mjs")).await?, "previous");
 
         stage_local_artifact(&state, id, "next", &files("next")).await?;
-        assert_eq!(
-            switch_release_artifacts(&state, id, "next").await.err().unwrap().kind(),
-            std::io::ErrorKind::NotFound,
-        );
+        assert_eq!(switch_release_artifacts(&state, id, "next").await.err().unwrap().kind(), std::io::ErrorKind::NotFound);
         assert_eq!(tokio::fs::read_to_string(&shell).await?, "static");
         assert_eq!(tokio::fs::read_to_string(server.join("previous.mjs")).await?, "previous");
 

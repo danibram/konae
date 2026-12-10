@@ -219,16 +219,9 @@ mod tests {
 
     #[test]
     fn strict_policy_refuses_missing_delegation_without_creating_it() {
-        let root =
-            std::env::temp_dir().join(format!("konae-missing-delegation-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("konae-missing-delegation-{}", std::process::id()));
         assert!(!root.exists());
-        let result = Containment::prepare(
-            MemoryPolicy::LinuxCgroup {
-                delegated_root: root.clone(),
-            },
-            1024 * 1024,
-            "test",
-        );
+        let result = Containment::prepare(MemoryPolicy::LinuxCgroup { delegated_root: root.clone(), }, 1024 * 1024, "test");
         assert!(result.is_err());
         assert!(!root.exists());
     }
@@ -236,17 +229,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn ordinary_files_cannot_impersonate_cgroup_controls() {
-        let root =
-            std::env::temp_dir().join(format!("konae-fake-delegation-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("konae-fake-delegation-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("cgroup.subtree_control"), "memory pids").unwrap();
-        let result = Containment::prepare(
-            MemoryPolicy::LinuxCgroup {
-                delegated_root: root.clone(),
-            },
-            1024 * 1024,
-            "test",
-        );
+        let result = Containment::prepare(MemoryPolicy::LinuxCgroup { delegated_root: root.clone(), }, 1024 * 1024, "test");
         assert!(result.is_err());
         assert!(!root.join("konae-worker-test").exists());
         std::fs::remove_file(root.join("cgroup.subtree_control")).unwrap();
@@ -255,18 +241,9 @@ mod tests {
 
     #[test]
     fn oom_counter_uses_only_kernel_oom_events() {
-        assert_eq!(
-            Containment::parse_oom_kill_count("low 0\noom 3\noom_kill 2\n"),
-            Some(2)
-        );
-        assert_eq!(
-            Containment::parse_oom_kill_count("oom_group_kill 1\noom_kill 2\n"),
-            Some(3)
-        );
-        assert_eq!(
-            Containment::parse_oom_kill_count("low 8\nhigh 0\nmax 4\n"),
-            None
-        );
+        assert_eq!(Containment::parse_oom_kill_count("low 0\noom 3\noom_kill 2\n"), Some(2));
+        assert_eq!(Containment::parse_oom_kill_count("oom_group_kill 1\noom_kill 2\n"), Some(3));
+        assert_eq!(Containment::parse_oom_kill_count("low 8\nhigh 0\nmax 4\n"), None);
     }
 
     #[test]
@@ -274,16 +251,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "konae-cgroup-handle-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or_default()
-        ));
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_nanos()).unwrap_or_default()));
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("cgroup.kill"), "0").unwrap();
-        let containment = Containment {
-            path: Some(path.clone()),
-        };
+        let containment = Containment { path: Some(path.clone()), };
 
         {
             let kill = containment.kill_handle();

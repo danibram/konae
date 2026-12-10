@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  assertRuntimeDatabaseWithinLimits,
-  assertRuntimeResultWithinLimits,
-  assertRuntimeSql,
-  runtimeLimits,
-  validateRuntimeParams,
-} from "./security";
+  assertRuntimeDatabaseWithinLimits, assertRuntimeResultWithinLimits, assertRuntimeSql, runtimeLimits, validateRuntimeParams } from "./security";
 
 describe("runtime SQL policy", () => {
   test("allows data queries and mutations used by mini-apps", () => {

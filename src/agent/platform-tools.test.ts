@@ -19,8 +19,7 @@ const listed: McpToolDefinition[] = [
   { name: "transfer_begin", description: "Begin a transfer.", inputSchema: { type: "object", properties: {} } },
   { name: "project_build", inputSchema: { type: "object", properties: { projectId: text } } },
   { name: "project_build_read", inputSchema: { type: "object", properties: { projectId: text } } },
-  { name: "project_build_cancel", inputSchema: { type: "object", properties: { projectId: text } } },
-];
+  { name: "project_build_cancel", inputSchema: { type: "object", properties: { projectId: text } } }];
 
 function binding(overrides: Partial<AgentPlatformBinding> = {}) {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
@@ -28,10 +27,7 @@ function binding(overrides: Partial<AgentPlatformBinding> = {}) {
   const value: AgentPlatformBinding = {
     listTools: async () => listed,
     call: async (name, args) => { calls.push({ name, args }); return { ok: name }; },
-    deploymentForProject: (projectId) => projectId,
-    confirm: async (request) => { confirmations.push(request); return true; },
-    ...overrides,
-  };
+    deploymentForProject: (projectId) => projectId, confirm: async (request) => { confirmations.push(request); return true; },...overrides };
   return { value, calls, confirmations };
 }
 
@@ -76,10 +72,7 @@ describe("the build agent's tools from the owner's MCP", () => {
     expect("required" in (tools.project_inspect!.parameters as object)).toBe(false);
     await run(tools.project_inspect);
     await run(tools.domain_read);
-    expect(calls).toEqual([
-      { name: "project_inspect", args: { projectId: "p1" } },
-      { name: "domain_read", args: { projectId: "p1" } },
-    ]);
+    expect(calls).toEqual([ { name: "project_inspect", args: { projectId: "p1" } }, { name: "domain_read", args: { projectId: "p1" } }]);
     await expect(run(tools.domain_read, { projectId: "other-project" })).rejects.toThrow("acts on the open project only. Leave out projectId.");
     await expect(run(tools.project_inspect, { projectId: "p2" })).rejects.toThrow("Leave out projectId.");
     expect(calls).toHaveLength(2);
@@ -119,9 +112,7 @@ describe("the build agent's tools from the owner's MCP", () => {
     expect(confirmations[1]!.summary).toBe("The agent will turn off this app's path address and remove its name. The generated address and any custom domain keep working.");
     expect(calls).toEqual([
       { name: "path_read", args: { projectId: "p1" } },
-      { name: "path_set", args: { enabled: true, name: "spring-menu", projectId: "p1" } },
-      { name: "path_clear", args: { projectId: "p1" } },
-    ]);
+      { name: "path_set", args: { enabled: true, name: "spring-menu", projectId: "p1" } }, { name: "path_clear", args: { projectId: "p1" } }]);
   });
 
   test("module_set asks the owner, pins the project, and reads can run without confirmation", async () => {
@@ -134,8 +125,7 @@ describe("the build agent's tools from the owner's MCP", () => {
     expect(calls).toEqual([
       { name: "modules_read", args: { projectId: "p1" } },
       { name: "module_set", args: { module: "seo", on: true, options: { canonical: "path" }, expected: state, projectId: "p1" } },
-      { name: "modules_read", args: { projectId: "p1" } },
-    ]);
+      { name: "modules_read", args: { projectId: "p1" } }]);
     const decline = binding({ confirm: async () => false });
     const declinedTools = await toolsFor(decline.value);
     await expect(run(declinedTools.module_set, { module: "seo", on: true, expected: state })).rejects.toThrow("The owner declined module_set. Nothing was changed.");
@@ -153,9 +143,7 @@ describe("the build agent's tools from the owner's MCP", () => {
       expect(confirmations[0]?.summary).toBe(`The agent will turn on ${title} (${module}).`);
       expect(calls).toEqual([
         { name: "modules_read", args: { projectId: "p1" } },
-        { name: "module_set", args: { module, on: true, expected, projectId: "p1" } },
-        { name: "modules_read", args: { projectId: "p1" } },
-      ]);
+        { name: "module_set", args: { module, on: true, expected, projectId: "p1" } }, { name: "modules_read", args: { projectId: "p1" } }]);
       expect(result.details).toMatchObject({ outcome: "observed", readBackTool: "modules_read" });
     }
   });
@@ -254,9 +242,7 @@ describe("the build agent's tools from the owner's MCP", () => {
   test("publish opens the owner's Deploy dialog and reports what the owner chose", async () => {
     const outcomes = [
       { status: "published", url: "https://notes.example.org", visibility: "private" },
-      { status: "declined" },
-      { status: "failed", error: "Every query names its LIMIT." },
-    ] as const;
+      { status: "declined" }, { status: "failed", error: "Every query names its LIMIT." }] as const;
     const opened: string[] = [];
     for (const outcome of outcomes) {
       const { value } = binding({ publish: async (projectId) => { opened.push(projectId); return outcome; } });

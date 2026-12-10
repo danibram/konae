@@ -171,8 +171,7 @@ describe("authenticated native Durable Storage bridge", () => {
     const api = nativeApi({ failBlobOnce: true });
     const storage = await openDurableStorage({
       projectId: "p", conversationId: "c", fetch: api.fetcher,
-      checkpoint: async () => ({ payload: {}, blobs: [{ key: "scratch:app.js", bytes: new Uint8Array([1, 2, 3]) }] }),
-    });
+      checkpoint: async () => ({ payload: {}, blobs: [{ key: "scratch:app.js", bytes: new Uint8Array([1, 2, 3]) }] }) });
     await (storage as any).claimWriter(0, "fixture-executor", true);
     try {
       await expect(storage.commit([initialConversation], () => {}, BACKGROUND_CONTEXT)).rejects.toThrow("Could not store immutable conversation file");
@@ -180,10 +179,7 @@ describe("authenticated native Durable Storage bridge", () => {
       expect((await storage.commit([initialConversation], () => {}, BACKGROUND_CONTEXT)).stored).toBe(1);
       expect(api.requests.filter(({ method }) => method === "PUT")).toHaveLength(2);
       expect(api.checkpoints).toHaveLength(1);
-    } finally {
-      await storage.close(BACKGROUND_CONTEXT);
-    }
-  });
+    } finally { await storage.close(BACKGROUND_CONTEXT); } });
 
   test("normal close releases the writer once after a failed commit closes the view", async () => {
     const api = nativeApi({ fenceCommit: true });
@@ -224,9 +220,7 @@ describe("authenticated native Durable Storage bridge", () => {
         id: "checkpoint-file-result",
         payload: { formatVersion: 1, sequence: seq, status: "working", blobFiles: { "scratch:public/pixel.png": "" }, blobs: [],
           context: { messages: [{ role: "user", content: "add an image" }] }, sourcesRevision: 4 },
-        blobs: [{ key: "scratch:public/pixel.png", bytes: new Uint8Array([0, 255, 1, 128]) }],
-      }),
-    });
+        blobs: [{ key: "scratch:public/pixel.png", bytes: new Uint8Array([0, 255, 1, 128]) }] }) });
     await (storage as any).claimWriter(0, "fixture-executor", true);
     const result = await storage.commit([initialConversation], () => {}, BACKGROUND_CONTEXT);
     expect(result.stored).toBe(1);

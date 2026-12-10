@@ -23,8 +23,7 @@ describe("pull source tree", () => {
     const folder = { transferId: "folder", size: tar.length, sha256: createHash("sha256").update(tar).digest("hex"), chunkBytes: 65_536 };
     const manifest = {
       format: "konae-package", version: 1, packageId: "pkg_source_tree", createdAt: 1, deploymentId: id, projectId: id,
-      visibility: "private", publishedRevision: 2, sourcesRevision: 2, modules: { actions: { on: false } }, contents: [], excluded: [],
-    };
+      visibility: "private", publishedRevision: 2, sourcesRevision: 2, modules: { actions: { on: false } }, contents: [], excluded: [] };
     return {
       async call(name: string) {
         if (name === "project_inspect") return { deployment: { id } };
@@ -32,9 +31,7 @@ describe("pull source tree", () => {
         if (name === "project_sources_read") return { revision: 2, project: { ...settings, directories } };
         if (name === "transfer_read") return { data: Buffer.from(tar).toString("base64"), offset: 0, nextOffset: tar.length };
         throw Error(`Unexpected MCP call ${name}`);
-      },
-      async cancel() {},
-    } as unknown as McpClient;
+      }, async cancel() {} } as unknown as McpClient;
   }
 
   test.each(["current", "legacy"] as const)("preserves a local empty directory with a %s marker", async (format) => {
@@ -46,8 +43,7 @@ describe("pull source tree", () => {
     await mkdir(path.join(root, ".konae"));
     await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
       ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings),
-      sourceDigest, ...(format === "current" ? { treeDigest } : {}),
-    }));
+      sourceDigest,...(format === "current" ? { treeDigest } : {}) }));
     await mkdir(path.join(root, "app/local/empty"), { recursive: true });
 
     const pulled = await pullLocal(root, remoteTree(["remote/empty"]), url, id);
@@ -65,8 +61,7 @@ describe("pull source tree", () => {
     const old = await fingerprintSourceTree(await readSourceTree(path.join(root, "app")));
     await mkdir(path.join(root, ".konae"));
     await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
-      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings), ...old,
-    }));
+...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings),...old }));
 
     const pulled = await pullLocal(root, remoteTree(["remote/empty"]), url, id);
 
@@ -86,8 +81,7 @@ describe("pull source tree", () => {
     const markerPath = path.join(root, ".konae/source-revision.json");
     const old = await fingerprintSourceTree(await readSourceTree(path.join(root, "app")));
     const marker = JSON.stringify({
-      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(localSettings), ...old,
-    });
+...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(localSettings),...old });
     await mkdir(path.join(root, PULL_DIRECTORY), { recursive: true });
     const previousPull = path.join(root, PULL_DIRECTORY, "previous");
     await writeFile(previousPull, "Previous snapshot");
@@ -99,8 +93,7 @@ describe("pull source tree", () => {
           throw Error("Could not install source marker.");
         }
         await rename(from, to);
-      },
-    })).rejects.toThrow("Could not install source marker.");
+      } })).rejects.toThrow("Could not install source marker.");
 
     expect(await readFile(path.join(root, "app/index.html"), "utf8")).toBe("Local page");
     expect(await readFile(path.join(root, "konae.json"), "utf8")).toBe(JSON.stringify(localSettings));
@@ -117,8 +110,7 @@ describe("pull source tree", () => {
     const old = await fingerprintSourceTree({ ...snapshot, directories: exportDirectories(undefined, snapshot) ?? [] });
     await mkdir(path.join(root, ".konae"));
     await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
-      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings), ...old,
-    }));
+...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings),...old }));
     if (state === "added empty directory") await mkdir(path.join(root, "app/new"));
 
     const pulled = await pullLocal(root, remoteTree([], "Remote"), url, id);
@@ -137,8 +129,7 @@ describe("pull source tree", () => {
     const { sourceDigest } = await fingerprintSourceTree(await readSourceTree(path.join(root, "app")));
     await mkdir(path.join(root, ".konae"));
     await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
-      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings), sourceDigest,
-    }));
+...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings), sourceDigest }));
 
     const pulled = await pullLocal(root, remoteTree(["remote/empty"], "Remote page"), url, id);
 
@@ -159,8 +150,7 @@ describe("data-only pull", () => {
     const manifest = {
       format: "konae-package", version: 1, packageId: "pkg_new", createdAt: Date.now(), deploymentId: "dep_1", projectId: "app_1",
       visibility: "private", publishedRevision: 8, sourcesRevision: 42,
-      contents: [{ name: "database", size: data.length, sha256 }], excluded: [],
-    };
+      contents: [{ name: "database", size: data.length, sha256 }], excluded: [] };
     const calls: string[] = [];
     const client = {
       async call(name: string) {
@@ -169,14 +159,11 @@ describe("data-only pull", () => {
         if (name === "project_export") return { manifest, downloads: { database: { transferId: "transfer_1", size: data.length, sha256, chunkBytes: 65_536 } } };
         if (name === "transfer_read") return { data: Buffer.from(data).toString("base64"), offset: 0, nextOffset: data.length };
         throw Error(`Unexpected MCP call ${name}`);
-      },
-      async cancel() {},
-    } as unknown as McpClient;
+      }, async cancel() {} } as unknown as McpClient;
 
     const before = {
       app: new TextEncoder().encode("local source"), settings: new TextEncoder().encode("local settings"),
-      marker: new TextEncoder().encode('{"sourceDigest":"local base"}'),
-    };
+      marker: new TextEncoder().encode('{"sourceDigest":"local base"}') };
     await mkdir(path.join(root, "app"));
     await mkdir(path.join(root, ".konae/pull/app"), { recursive: true });
     await mkdir(path.join(root, ".konae/pull/data"), { recursive: true });

@@ -278,8 +278,7 @@ mod tests {
         for case in cases {
             let source = serde_json::json!({"version": 1, "actions": case["actions"]}).to_string();
             let outcome = super::read(&source).map(|_| ()).map_err(|error_value| {
-                crate::refusal::of(&error_value).cloned().unwrap_or_else(|| panic!("{}: {error_value} has no code", case["case"]))
-            });
+                crate::refusal::of(&error_value).cloned().unwrap_or_else(|| panic!("{}: {error_value} has no code", case["case"])) });
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -290,8 +289,7 @@ mod tests {
         for case in cases {
             let source = serde_json::json!({"version": 1, "actions": case["actions"]}).to_string();
             let outcome = super::read(&source).map(|_| ()).map_err(|error_value| {
-                crate::refusal::of(&error_value).cloned().unwrap_or_else(|| panic!("{}: {error_value} has no code", case["case"]))
-            });
+                crate::refusal::of(&error_value).cloned().unwrap_or_else(|| panic!("{}: {error_value} has no code", case["case"])) });
             crate::refusal::assert_case(&case, outcome);
         }
     }
@@ -305,8 +303,7 @@ mod tests {
             let outcome = super::read(&source).and_then(|program| {
                 crate::schema_change::apply(&database, case["schema"].as_str().unwrap(), &program, crate::schema_change::Mode::Plan).map(|_| ())
             }).map_err(|error| {
-                crate::refusal::of(&error).cloned().unwrap_or_else(|| panic!("{}: {error} has no code", case["case"]))
-            });
+                crate::refusal::of(&error).cloned().unwrap_or_else(|| panic!("{}: {error} has no code", case["case"])) });
             let _ = std::fs::remove_file(database);
             crate::refusal::assert_case(&case, outcome);
         }

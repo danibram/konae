@@ -623,9 +623,7 @@ mod function_tests {
             .env("KONAE_FUNCTIONS_PREPARER", helper)
             .env("KONAE_FUNCTIONS_WASM_CACHE", &cache)
             .env("KONAE_FUNCTIONS_DEVELOPMENT", "1")
-            .env("KONAE_FUNCTIONS_TIMEOUT_MS", "5000")
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(&log).unwrap());
+.env("KONAE_FUNCTIONS_TIMEOUT_MS", "5000").stdout(Stdio::null()).stderr(fs::File::create(&log).unwrap());
         if !wasm {
             command.env("KONAE_FUNCTIONS_RUNNER_KIND", "deno");
         }

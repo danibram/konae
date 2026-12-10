@@ -14,9 +14,7 @@ const actions = JSON.stringify({ version: 1, actions: {
   },
   "notes.replace": {
     kind: "mutation", access: "authenticated", statement: "REPLACE INTO notes VALUES(1,?1,'Otro')",
-    bindings: [{ source: "actor", field: "id" }],
-  },
-} });
+    bindings: [{ source: "actor", field: "id" }] } } });
 
 test("the Gate and preview use FTS5 and keep matches correct across REPLACE and exports", async () => {
   const files = { "index.html": "<!doctype html><title>Notes</title>", "schema.sql": schema, "actions.json": actions, "search.json": search };
@@ -47,10 +45,7 @@ test("the Gate and preview use FTS5 and keep matches correct across REPLACE and 
     const exported = new SQL.Database(await host.exportDatabase());
     expect(exported.exec("SELECT name FROM sqlite_schema WHERE name GLOB '__konae_fts_*'")).toEqual([]);
     exported.close();
-  } finally {
-    await host.dispose(true);
-  }
-});
+  } finally { await host.dispose(true); } });
 
 test("search declaration refusals match the Kernel", async () => {
   const { default: cases } = await import("../../kernel-rs/kernel/src/search-index-cases.json");
@@ -60,8 +55,7 @@ test("search declaration refusals match the Kernel", async () => {
       "index.html": "<!doctype html><title>Notes</title>",
       "schema.sql": item.schema,
       "actions.json": '{"version":1,"actions":{}}',
-      "search.json": JSON.stringify(item.search),
-    }, { state: "absent" }, { modules: { actions: { on: true }, search: { on: true } } });
+      "search.json": JSON.stringify(item.search) }, { state: "absent" }, { modules: { actions: { on: true }, search: { on: true } } });
     expect(result.errors.map(({ code, message }) => [code, message])).toEqual([[item.code, item.error]]);
   }
 });
@@ -75,10 +69,7 @@ test("an explicit off state keeps the preview from installing declared indexes",
   try {
     host.setPreviewActor("alice");
     await expect(host.handle("actions.invoke", { name: "notes.find", input: { q: "cancion" } })).rejects.toThrow("no such table: __konae_fts_notes");
-  } finally {
-    await host.dispose(true);
-  }
-});
+  } finally { await host.dispose(true); } });
 
 test("restoring rows that cannot support the applied search index keeps the current preview", async () => {
   const values = new Map<string, string>();
@@ -92,10 +83,7 @@ test("restoring rows that cannot support the applied search index keeps the curr
     await expect(host.restoreDatabaseBackup(backup.id)).rejects.toThrow("Search index notes needs notes.id");
     host.setPreviewActor("alice");
     expect(await host.handle("actions.invoke", { name: "notes.find", input: { q: "cancion" } })).toEqual([{ id: 1 }]);
-  } finally {
-    await host.dispose(true);
-  }
-});
+  } finally { await host.dispose(true); } });
 
 test("an index-like value in an action remains ordinary text", () => {
   const ordinary = { kind: "mutation", access: "anonymous", statement: "UPDATE notes SET title='__konae_fts_notes'", bindings: [] };

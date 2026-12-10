@@ -543,12 +543,7 @@ mod tests {
         fs::write(layout::files(root, id).join("index.json"), b"[]")?;
         let schema = "CREATE TABLE IF NOT EXISTS fixture(value TEXT);";
         let digest = crate::sources::digest_folder(&layout::sources(root, id)).await?;
-        let mut settings = Settings::new(
-            id,
-            "Import fixture",
-            "import-fixture",
-            &json!({"visibility":"private"}),
-        );
+        let mut settings = Settings::new(id, "Import fixture", "import-fixture", &json!({"visibility":"private"}));
         settings.modules.get_mut("auth").unwrap()["on"] = json!(false);
         let actions = json!({"version": 1, "actions": {}}).to_string();
         let released = crate::ReleasedSettings {
@@ -579,8 +574,7 @@ mod tests {
             released: Some(released),
         };
         fs::write(layout::record(root, id), serde_json::to_vec(&installed)?)?;
-        Connection::open(layout::database(root, id))?
-            .execute_batch(&format!("{schema} INSERT INTO fixture VALUES('before');"))?;
+        Connection::open(layout::database(root, id))?.execute_batch(&format!("{schema} INSERT INTO fixture VALUES('before');"))?;
         Ok(settings.deployment(installed, "http://localhost"))
     }
 
@@ -590,8 +584,7 @@ mod tests {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3."
-        );
+            "Test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: true,
             s3: file_store::S3Settings {
@@ -626,12 +619,7 @@ mod tests {
         let seed = root.join("installation-seed.sqlite");
         Connection::open(&seed)?.execute_batch("VACUUM;")?;
         let repository = config.repository("installation")?;
-        let database = Database::create(
-            repository.clone(),
-            seed,
-            crate::installation::database::path(&original),
-        )
-        .await?;
+        let database = Database::create(repository.clone(), seed, crate::installation::database::path(&original)).await?;
         state.app_recovery.install_database(
             "installation".into(),
             crate::installation::database::path(&original),
@@ -639,30 +627,12 @@ mod tests {
             database,
         )?;
         let repository = config.repository(id)?;
-        let cut = crate::app_recovery::repository::prepare(
-            &repository,
-            &original,
-            id,
-            state.files.store.as_ref(),
-            None,
-        )
-        .await?;
+        let cut = crate::app_recovery::repository::prepare(&repository, &original, id, state.files.store.as_ref(), None).await?;
         let seed = root.join("main-seed.sqlite");
         SqliteSnapshot::pin(&layout::database(&original, id))?.materialize(&seed, || Ok(()))?;
         remove_database(&layout::database(&original, id));
-        let database = Database::create_with_app_cut(
-            repository.clone(),
-            seed,
-            layout::database(&original, id),
-            cut,
-        )
-        .await?;
-        state.app_recovery.install_database(
-            id.into(),
-            layout::database(&original, id),
-            repository,
-            database,
-        )?;
+        let database = Database::create_with_app_cut(repository.clone(), seed, layout::database(&original, id), cut).await?;
+        state.app_recovery.install_database(id.into(), layout::database(&original, id), repository, database)?;
         let identity = root.join("incoming-identity.sqlite");
         let usage = root.join("incoming-usage.sqlite");
         AuthService::open(&layout::identity(&original, id))?;
@@ -702,31 +672,19 @@ mod tests {
             assert_eq!(preserved, (receipt, "pending".to_owned(), None));
         }
         let incoming = root.join("incoming.sqlite");
-        Connection::open(&incoming)?.execute_batch(
-            "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');",
-        )?;
+        Connection::open(&incoming)?.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');")?;
         let held = crate::app_recovery::open_read_only(&layout::database(&original, id))?;
         let error = replace_configured(
             &state,
             &deployment,
-            Incoming {
-                database: Some(incoming),
-                identity: Some(identity),
-                files: None,
-                usage: Some(usage),
-            },
+            Incoming { database: Some(incoming), identity: Some(identity), files: None, usage: Some(usage), },
             Replacement::Data(None),
             &config,
-        )
-        .await
-        .err()
-        .context("The held main reader allowed image replacement.")?;
+).await.err().context("The held main reader allowed image replacement.")?;
         assert!(error.is::<tokio::sync::TryLockError>(), "{error:#}");
         for kind in [Kind::Identity, Kind::Usage] {
-            let connection =
-                crate::app_recovery::open_read_only(&auxiliary::path(&original, id, kind)?)?;
-            let value: String =
-                connection.query_row("SELECT value FROM import_fixture", [], |row| row.get(0))?;
+            let connection = crate::app_recovery::open_read_only(&auxiliary::path(&original, id, kind)?)?;
+            let value: String = connection.query_row("SELECT value FROM import_fixture", [], |row| row.get(0))?;
             connection.verify_read()?;
             assert_eq!(value, "imported");
         }
@@ -742,11 +700,7 @@ mod tests {
         fs::create_dir(&recovered)?;
         let state = AppState::for_test(&recovered);
         let repository = config.repository("installation")?;
-        let database = Database::recover(
-            repository.clone(),
-            crate::installation::database::path(&recovered),
-        )
-        .await?;
+        let database = Database::recover(repository.clone(), crate::installation::database::path(&recovered)).await?;
         state.app_recovery.install_database(
             "installation".into(),
             crate::installation::database::path(&recovered),
@@ -757,36 +711,19 @@ mod tests {
         let replayed = root.join("main-replayed.sqlite");
         let mut recovery = repository.begin_recovery(&replayed, HeadClaim::WhenFree).await?;
         let package = recovery.materialize_app_cut(&recovered.join("cut")).await?;
-        crate::app_recovery::repository::validate_restored(
-            &recovered.join("cut"),
-            id,
-            &package,
-            &replayed,
-        )?;
+        crate::app_recovery::repository::validate_restored(&recovered.join("cut"), id, &package, &replayed)?;
         fs::create_dir_all(layout::apps(&recovered))?;
-        fs::rename(
-            layout::folder(&recovered.join("cut"), id),
-            layout::folder(&recovered, id),
-        )?;
+        fs::rename(layout::folder(&recovered.join("cut"), id), layout::folder(&recovered, id))?;
         recovery.relocate_database(&layout::database(&recovered, id))?;
         recovery.mark_app_cut_ready().await?;
         let database = Database::open_recovered(recovery).await?;
-        state.app_recovery.install_database(
-            id.into(),
-            layout::database(&recovered, id),
-            repository,
-            database,
-        )?;
+        state.app_recovery.install_database(id.into(), layout::database(&recovered, id), repository, database)?;
         auxiliary::recover_app(&recovered, &state.app_recovery, &config, id, HeadClaim::WhenFree).await?;
         resume_configured(&state, &config).await?;
         assert!(!has_pending(&recovered, id)?);
         assert!(crate::maintenance::pause(&recovered, id).is_none());
         let connection = crate::app_recovery::open_read_only(&layout::database(&recovered, id))?;
-        assert_eq!(
-            connection.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "imported"
-        );
+        assert_eq!(connection.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "imported");
         connection.verify_read()?;
         Ok(())
     }

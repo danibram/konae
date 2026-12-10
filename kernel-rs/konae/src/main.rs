@@ -275,10 +275,7 @@ mod startup_tests {
         assert!(setup_key_for("0.0.0.0", local, None, Some(DEFAULT_SETUP_KEY), false).is_err());
         assert!(setup_key_for("192.168.1.4", local, None, Some(DEFAULT_SETUP_KEY), false).is_err());
         assert_eq!(setup_key_for("0.0.0.0", local, None, Some("s3cret"), false).unwrap(), "s3cret");
-        assert_eq!(
-            setup_key_for("0.0.0.0", local, None, Some(DEFAULT_SETUP_KEY), true).unwrap(),
-            DEFAULT_SETUP_KEY
-        );
+        assert_eq!(setup_key_for("0.0.0.0", local, None, Some(DEFAULT_SETUP_KEY), true).unwrap(), DEFAULT_SETUP_KEY);
     }
 
     #[test]

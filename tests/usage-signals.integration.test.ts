@@ -30,10 +30,7 @@ const actions = {
       bindings: [{ source: "input", key: "topic", type: "string", maxLength: 40 }, { source: "input", key: "body", type: "string", maxLength: 400 }],
       signal: { name: "note.added", properties: ["topic"] },
     },
-    "notes.list": {
-      kind: "query", access: "anonymous",
-      statement: "SELECT topic, body FROM notes ORDER BY id LIMIT 50", bindings: [],
-    },
+    "notes.list": { kind: "query", access: "anonymous", statement: "SELECT topic, body FROM notes ORDER BY id LIMIT 50", bindings: [] },
     "notes.mine": {
       kind: "query", access: "authenticated",
       statement: "SELECT body FROM notes WHERE topic = ?1 LIMIT 50", bindings: [{ source: "actor", field: "id" }],
@@ -47,11 +44,7 @@ const actions = {
       kind: "mutation", access: "anonymous",
       statement: "INSERT INTO notes (topic, body) VALUES ('order', ?1)",
       bindings: [{ source: "input", key: "id", type: "string", maxLength: 64 }],
-      http: { method: "POST", path: "/hooks/orders" },
-      signal: { name: "order.received", properties: ["id"] },
-    },
-  },
-};
+      http: { method: "POST", path: "/hooks/orders" }, signal: { name: "order.received", properties: ["id"] } } } };
 const schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, body TEXT NOT NULL CHECK (length(body) < 100));";
 
 async function release(id: string, files: Record<string, string>) {
@@ -59,8 +52,7 @@ async function release(id: string, files: Record<string, string>) {
   const initialModules = (await owner.call<any>("project_inspect", { projectId: id })).deployment ? undefined : { auth: { on: true }, files: { on: true } };
   const transfer = await owner.upload(new TextEncoder().encode(JSON.stringify({
     project: { ...project, files }, visibility: "public", ...(initialModules ? { initialModules } : {}),
-    artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Usage</main>" } },
-  })), id);
+    artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Usage</main>" } } })), id);
   try {
     const observed = await owner.call<{ sourcesRevision: number }>("project_inspect", { projectId: id });
     const plan = await owner.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });
@@ -79,8 +71,7 @@ function runtime(cookie?: string) {
 function post(pathname: string, body: unknown, headers: Record<string, string> = {}) {
   return fetch(url + pathname, {
     method: "POST", body: JSON.stringify(body),
-    headers: { host, "content-type": "application/json", "x-forwarded-for": freshAddress(), ...headers },
-  });
+    headers: { host, "content-type": "application/json", "x-forwarded-for": freshAddress(),...headers } });
 }
 
 type Totals = { usage: { totals: { kind: string; name: string; count: number }[] } };
@@ -100,10 +91,7 @@ beforeAll(async () => {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
       KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
       KONAE_DATA_DIR: root, KONAE_SETUP_KEY: setupKey, KONAE_HOST_SUFFIX: "localhost",
-      KONAE_TRUSTED_PROXIES: "127.0.0.1",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
+      KONAE_TRUSTED_PROXIES: "127.0.0.1" }, stdout: "ignore", stderr: "inherit" });
   let ready = false;
   for (let attempt = 0; attempt < 100; attempt++) {
     if (kernel.exitCode !== null) throw Error("Usage test Kernel stopped before startup. Set KONAE_USAGE_TEST_PORT to a free port.");
@@ -113,9 +101,7 @@ beforeAll(async () => {
   }
   expect(ready).toBe(true);
   const response = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@usage.test", password, setupKey }),
-  });
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "owner@usage.test", password, setupKey }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!.split(";")[0];
   owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
@@ -128,11 +114,7 @@ beforeAll(async () => {
   deploymentId = receipt.id;
 }, 120_000);
 
-afterAll(async () => {
-  kernel?.kill();
-  if (kernel) await kernel.exited;
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
 
 describe("Usage and Signals", () => {
   test("a new Deployment has no store and reads as empty", async () => {
@@ -163,15 +145,12 @@ describe("Usage and Signals", () => {
 
     expect(await totals()).toEqual({
       session: 1, "action notes.add": 1, "action page.like": 2, "action notes.list": 1, "route POST /hooks/orders": 1,
-      signup: 1, login: 1, upload: 1, file_read: 2,
-    });
+      signup: 1, login: 1, upload: 1, file_read: 2 });
     const signals = await owner.call<{ signals: { name: string; at: number; properties: Record<string, unknown> }[] }>("signals_read", { projectId: deploymentId });
     expect(signals.signals.map(({ name, properties }) => ({ name, properties }))).toEqual([
       { name: "order.received", properties: { id: "A-1" } },
       { name: "page.liked", properties: { page: "/about", stars: null } },
-      { name: "page.liked", properties: { page: "/home", stars: 5 } },
-      { name: "note.added", properties: { topic: "garden" } },
-    ]);
+      { name: "page.liked", properties: { page: "/home", stars: 5 } }, { name: "note.added", properties: { topic: "garden" } }]);
     const liked = await owner.call<{ signals: unknown[] }>("signals_read", { projectId: deploymentId, name: "page.liked" });
     expect(liked.signals).toHaveLength(2);
     expect((await stat(path.join(root, "apps", deploymentId, "data", "usage.sqlite"))).isFile()).toBe(true);
@@ -220,8 +199,7 @@ describe("Usage and Signals", () => {
     expect(summary.metrics).toEqual(expect.arrayContaining([
       expect.objectContaining({ feature: "execution", name: "notes.add", origin: "runtime", outcome: "failed", count: 1 }),
       expect.objectContaining({ feature: "execution", name: "orders.receive", origin: "route", outcome: "ok", count: 1 }),
-      expect.objectContaining({ feature: "signal", name: "page.liked", count: 2 }),
-    ]));
+      expect.objectContaining({ feature: "signal", name: "page.liked", count: 2 })]));
     expect(summary.metrics.some((m) => m.name === "orders.receive" && m.origin === "runtime")).toBe(false);
     expect(summary.metrics.some((m) => m.name === "notes.mine")).toBe(false);
     expect(JSON.stringify(summary)).not.toContain("Tomatoes");
@@ -290,8 +268,7 @@ describe("Usage and Signals", () => {
     expect(summary.accounts).toMatchObject({ active: 2, opens: 3, actions: 4, days: [{ day: today(), active: 2 }] });
     expect(summary.accounts?.top).toEqual([
       expect.objectContaining({ account: session.userId, email: "ana@usage.test", opens: 1, actions: 3, activeDays: 1 }),
-      expect.objectContaining({ email: "bea@usage.test", opens: 2, actions: 1, activeDays: 1 }),
-    ]);
+      expect.objectContaining({ email: "bea@usage.test", opens: 2, actions: 1, activeDays: 1 })]);
     expect(summary.storage?.files).toBe(1);
     expect(summary.storage?.total).toBeGreaterThan(0);
     const overview = await owner.call<UsageOverview>("usage_overview", { from: today(), to: today() });

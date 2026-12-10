@@ -234,18 +234,14 @@ mod tests {
             )?;
             let database = Database::create(repository.clone(), seed, destination.clone()).await?;
             state.app_recovery.install_database(INSTALLATION_ID.into(), destination, repository, database.clone())?;
-            Ok(database)
-        };
+            Ok(database) };
 
         let legacy = crate::accounts::tests::fixture(crate::auth::Verification::Local, false);
         let app = protect(&legacy.state, crate::layout::database(&legacy.root, INSTALLATION_ID)).await?;
         transaction(&legacy.state, |tx| {
             tx.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('installation');")?;
-            Ok(())
-        }).await?;
-        let value = |db: &Connection| -> Result<String> {
-            Ok(db.query_row("SELECT value FROM fixture", [], |row| row.get(0))?)
-        };
+            Ok(()) }).await?;
+        let value = |db: &Connection| -> Result<String> { Ok(db.query_row("SELECT value FROM fixture", [], |row| row.get(0))?) };
         assert_eq!(read(&legacy.state, value).await?, "installation");
         assert_eq!(app.read(value).await?, "protected");
 

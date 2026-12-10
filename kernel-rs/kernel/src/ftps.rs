@@ -1030,9 +1030,7 @@ mod tests {
                 let opened = open_staged_file(&staging).unwrap();
                 opened_tx.send(opened.0.path().to_owned()).unwrap();
                 release_rx.recv().unwrap();
-                opened
-            }
-        });
+                opened } });
         let path = opened_rx.await.unwrap();
         assert!(path.is_file());
         drop(task);
@@ -1041,9 +1039,7 @@ mod tests {
             while path.exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-        })
-        .await
-        .unwrap();
+        }).await.unwrap();
         std::fs::remove_dir(staging).unwrap();
     }
 
@@ -1096,14 +1092,8 @@ mod tests {
         let mut value = settings_json();
         value["bind"] = json!("0.0.0.0:2121");
         let settings = settings_from_json(value);
-        assert_eq!(
-            advertised_endpoint(&settings, "0.0.0.0:2121".parse().unwrap()),
-            ("localhost".into(), 2121)
-        );
-        assert_eq!(
-            advertised_endpoint(&settings, "127.0.0.1:2121".parse().unwrap()),
-            ("127.0.0.1".into(), 2121)
-        );
+        assert_eq!(advertised_endpoint(&settings, "0.0.0.0:2121".parse().unwrap()), ("localhost".into(), 2121));
+        assert_eq!(advertised_endpoint(&settings, "127.0.0.1:2121".parse().unwrap()), ("127.0.0.1".into(), 2121));
     }
 
     #[test]

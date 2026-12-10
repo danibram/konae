@@ -316,8 +316,7 @@ mod tests {
             "slug": "notice-app", "url": "http://notice-app.localhost", "createdAt": 1,
             "manifest": {}, "hostname": "notice-app.localhost", "actions": "{}",
             "artifactVersion": "v1", "signupPolicy": {"mode": "open", "allowlist": []},
-            "signInMethods": ["password"]
-        })).unwrap();
+            "signInMethods": ["password"] })).unwrap();
         state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
         let database = crate::layout::data(&root, &deployment.id).join("database.sqlite");
         std::fs::create_dir_all(database.parent().unwrap()).unwrap();
@@ -363,8 +362,7 @@ mod tests {
             connection.execute_batch(case["schema"].as_str().unwrap()).unwrap();
             let outcome = program.actions.iter().try_for_each(|(name, action)| {
                 connection.prepare(&action.statement).expect("the statement prepares on its own");
-                check_columns(&connection, name, action)
-            });
+                check_columns(&connection, name, action) });
             crate::refusal::assert_case(&case, outcome);
         }
     }

@@ -54,8 +54,7 @@ async function startAndStop(kernel: Awaited<ReturnType<typeof localKernel>>, aft
 
 async function rawOperator(kernel: Awaited<ReturnType<typeof localKernel>>, appId: string, mode: "live" | "test") {
   const child = Bun.spawn([kernel.binary, "test", "calls", "--app", appId], {
-    env: { ...kernel.env, KONAE_EXECUTION_MODE: mode }, stdout: "pipe", stderr: "pipe",
-  });
+    env: {...kernel.env, KONAE_EXECUTION_MODE: mode }, stdout: "pipe", stderr: "pipe" });
   const [, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { code: child.exitCode, stdout, stderr };
 }
@@ -72,8 +71,7 @@ function addMailRows(file: string, appId: string, prefix: string) {
       $id: `${prefix}-${suffix}`, $purpose: purpose, $recipient: `${suffix}@example.test`,
       $scope: suffix === "other" ? "deployment:app_other" : `deployment:${appId}`,
       $app: "Reset test", $hash: "fixture-hash", $nonce: Buffer.from("nonce"), $sealed: Buffer.from("sealed"),
-      $expires: now + 86400_000, $state: state, $next: now, $now: now,
-    });
+      $expires: now + 86400_000, $state: state, $next: now, $now: now });
   }
   db.close();
 }
@@ -100,8 +98,7 @@ async function createPull(root: string, settings: { id: string; visibility: "pub
   const raw = {
     database: new Uint8Array(await readFile(path.join(sourceData, "database.sqlite"))),
     identity: new Uint8Array(await readFile(path.join(sourceData, "identity.sqlite"))),
-    files: new Uint8Array(),
-  } satisfies Partial<Record<PackageComponentName, Uint8Array>>;
+    files: new Uint8Array() } satisfies Partial<Record<PackageComponentName, Uint8Array>>;
   const fileId = "00000000-0000-4000-8000-000000000001";
   const fileBytes = new TextEncoder().encode("pulled file");
   await writeFile(path.join(files, "index.json"), JSON.stringify([{ id: fileId, name: "pulled.txt", type: "text/plain", size: fileBytes.length, visibility: "public", createdAt: Date.now() }]));
@@ -115,14 +112,12 @@ async function createPull(root: string, settings: { id: string; visibility: "pub
   const completeRaw = raw as Record<PackageComponentName, Uint8Array>;
   const contents = Object.entries(completeRaw).map(([name, bytes]) => ({
     name: name as PackageComponentName, bytes,
-    component: { name: name as PackageComponentName, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") },
-  }));
+    component: { name: name as PackageComponentName, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") } }));
   for (const { name, bytes } of contents) await writeFile(path.join(pull, packageComponentFiles[name]), bytes);
   const manifest = {
     format: "konae-package" as const, version: 1 as const, packageId: `pkg_${randomUUID()}`, createdAt: Date.now(),
     deploymentId: settings.id, projectId: settings.id, visibility: settings.visibility, publishedRevision: 1,
-    contents: contents.map(({ component }) => component), excluded: [],
-  };
+    contents: contents.map(({ component }) => component), excluded: [] };
   const pulled: Pulled = { manifest, from: "https://published.example.test", at: Date.now(), snapshotId: `snapshot_${randomUUID()}` };
   await writeFile(path.join(pull, "pull.json"), JSON.stringify(pulled));
   return (await readPulled(root))!;
@@ -149,8 +144,7 @@ test.skipIf(!enabled)("compiled Kernel imports raw verified data and retires onl
     const host = `${settings.slug}.localhost:${port}`;
     const response = await fetch(`http://127.0.0.1:${port}/_konae/auth/signup`, {
       method: "POST", headers: { host, origin: `http://${host}`, "content-type": "application/json" },
-      body: JSON.stringify({ email: "old@example.test", password: "correct horse battery" }),
-    });
+      body: JSON.stringify({ email: "old@example.test", password: "correct horse battery" }) });
     expect(response.status, await response.clone().text()).toBe(200);
   });
   await kernel.run(["sql", "INSERT INTO tasks (title, done, created_at) VALUES ('old local row', 0, 10)"]);
@@ -244,8 +238,7 @@ test.skipIf(!enabled)("compiled Kernel imports raw verified data and retires onl
     expect(mail.query("SELECT state, error_kind, link_nonce, link_sealed FROM jobs WHERE id LIKE '%-auth' OR id LIKE '%-notice'").all())
       .toEqual(expect.arrayContaining([
         { state: "failed", error_kind: "local-reset", link_nonce: null, link_sealed: null },
-        { state: "failed", error_kind: "local-reset", link_nonce: null, link_sealed: null },
-      ]));
+        { state: "failed", error_kind: "local-reset", link_nonce: null, link_sealed: null }]));
     expect(mail.query("SELECT state FROM jobs WHERE id LIKE '%-done'").get()).toEqual({ state: "delivered" });
     expect(mail.query("SELECT state FROM jobs WHERE id LIKE '%-other'").get()).toEqual({ state: "pending" });
     mail.close();

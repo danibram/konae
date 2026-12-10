@@ -495,9 +495,7 @@ mod tests {
         assert!(static_page.text().await.unwrap().contains("Still serving"));
         let response = reqwest::Client::new().post(format!("http://{address}/hooks/events"))
             .header("host", "legacy_http.localhost")
-            .header("content-type", "application/json")
-            .header("X-Konae-Signature", signature)
-            .body(body.to_vec()).send().await.unwrap();
+.header("content-type", "application/json").header("X-Konae-Signature", signature).body(body.to_vec()).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         server.abort();
         let stored: String = Connection::open(layout::database(&root, "legacy_http")).unwrap().query_row("SELECT name FROM events", [], |row| row.get(0)).unwrap();
@@ -949,9 +947,7 @@ mod tests {
                 "before": before,
                 "after": crate::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 10,
-                "statements": ["ALTER TABLE notes ADD COLUMN extra TEXT"]
-            }]
-        }).to_string();
+                "statements": ["ALTER TABLE notes ADD COLUMN extra TEXT"] }] }).to_string();
         std::fs::write(layout::sources(&root, "notes_app").join("schema.sql"), schema).unwrap();
         std::fs::write(layout::sources(&root, "notes_app").join("schema-transforms.json"), &document).unwrap();
 

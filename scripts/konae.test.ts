@@ -37,9 +37,7 @@ async function mockPulled(root: string, packageId: string, snapshotId: string) {
     manifest: {
       format: "konae-package", version: 1, packageId, createdAt: 1, deploymentId: "app_test", projectId: "app_test",
       visibility: "public", publishedRevision: 1,
-      contents: [{ name: "database", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }], excluded: [],
-    },
-  } as never;
+      contents: [{ name: "database", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }], excluded: [] } } as never;
 }
 
 beforeAll(() => {
@@ -67,19 +65,15 @@ beforeAll(() => {
         transfer_begin: { transferId: `transfer_${uploads.length}`, size: 0, sha256: "", chunkBytes: 65_536 },
         release_plan: { planId: "plan_1", projectId: "app_test", expectedSourcesRevision: 0, expiresAt: Date.now() + 900_000, schema: { statements: [], losses: [], confirmation: null } },
         release_apply: { id: "dep_1", url: "http://test.localhost/" },
-        projects_list: { projects: [{ project: { id: "app_test" } }] },
-      };
+        projects_list: { projects: [{ project: { id: "app_test" } }] } };
       if (name === "release_read") {
         results.release_read = {
           planId: args.planId,
           projectId: args.projectId,
-          receipt: failing.has("release_apply") ? null : answers.release_apply ?? results.release_apply,
-          sourcesRevision: 1,
-        };
+          receipt: failing.has("release_apply") ? null : answers.release_apply ?? results.release_apply, sourcesRevision: 1 };
       }
       return reply({ isError: false, structuredContent: { result: answers[name] ?? results[name] ?? {} } });
-    },
-  });
+    } });
 });
 
 afterAll(() => server.stop(true));
@@ -102,10 +96,7 @@ const origin = () => `http://127.0.0.1:${server.port}`;
 
 function cli(...args: string[]) {
   return Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "konae.ts"), ...args], {
-    env: { ...process.env, KONAE_MCP_TOKEN: "token" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+    env: {...process.env, KONAE_MCP_TOKEN: "token" }, stdout: "pipe", stderr: "pipe" });
 }
 
 const rootPackage = JSON.parse(await readFile(path.join(import.meta.dir, "../package.json"), "utf8")) as { version: string };
@@ -183,10 +174,7 @@ test("init keeps existing .gitignore entries and adds required entries once", as
     expect(lines.filter((line) => line === "node_modules/")).toHaveLength(1);
     expect(lines).toContain("data/");
     expect(lines).toContain(".konae/");
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
-});
+  } finally { await rm(folder, { recursive: true, force: true }); } });
 
 test("downloadKernel verifies the release checksum and repairs a changed cached binary", async () => {
   const folder = await mkdtemp(path.join(tmpdir(), "konae-kernel-cache-"));
@@ -240,9 +228,7 @@ describe("konae CLI", () => {
         'miniapp.actions.call("tasks.feed");',
         'const { actions } = window.miniapp; actions.call("tasks.feed");',
         'const api = window.miniapp; api.actions.call("tasks.feed");',
-        'window.miniapp?.actions.call("tasks.feed");',
-      ]) {
-        await writeFile(script, source);
+        'window.miniapp?.actions.call("tasks.feed");']) { await writeFile(script, source);
         const child = Bun.spawn(["node", "scripts/build.mjs"], { cwd: root, stdout: "pipe", stderr: "pipe" });
         const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
         expect(code, stdout + stderr).toBe(0);
@@ -409,10 +395,7 @@ describe("konae CLI", () => {
         throw Error("schema validation failed");
       })).rejects.toThrow("schema validation failed");
       expect(await readFile(localData)).toEqual(localBytes);
-    } finally {
-      await rm(folder, { recursive: true, force: true });
-    }
-  });
+    } finally { await rm(folder, { recursive: true, force: true }); } });
 
   test.each(["release_plan", "release_apply"])("a failed %s releases its upload so later publishes can proceed", async (step) => {
     await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
@@ -473,8 +456,7 @@ describe("konae CLI", () => {
     await writeFile(settingsFile, JSON.stringify(settings));
     answers.release_plan = {
       planId: "plan_1", expectedSourcesRevision: 0, expiresAt: Date.now() + 900_000,
-      schema: { statements: [], losses: [], confirmation: "confirm-fixture" },
-    };
+      schema: { statements: [], losses: [], confirmation: "confirm-fixture" } };
     const receipt = await publishLocal(directory, configOf(settings, origin()), "token", undefined, async () => {
       await writeFile(settingsFile, JSON.stringify(edited));
       return true;
@@ -491,8 +473,7 @@ describe("konae CLI", () => {
     const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: {} } };
     const markerFile = path.join(directory, ".konae/source-revision.json");
     const mark = (sourcesRevision: number) => writeFile(markerFile, JSON.stringify({
-      ...sourceRevisionScope(config.url, config.project.id), sourcesRevision,
-    }));
+...sourceRevisionScope(config.url, config.project.id), sourcesRevision }));
     await mkdir(path.dirname(markerFile));
     await mark(3);
     answers.project_inspect = { deployment: { id: "app_test" }, sourcesRevision: 4 };
@@ -563,31 +544,25 @@ describe("konae CLI", () => {
   test("login --browser checks state, exchanges the code with its PKCE verifier, and gives up after the timeout", async () => {
     let challenge = ""; let exchanged: URLSearchParams | undefined;
     const issuer = Bun.serve({
-      port: 0,
-      async fetch(request) {
-        const url = new URL(request.url); const origin = url.origin;
+      port: 0, async fetch(request) { const url = new URL(request.url); const origin = url.origin;
         if (url.pathname === "/.well-known/oauth-protected-resource") return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin] });
         if (url.pathname === "/.well-known/oauth-authorization-server") return Response.json({ issuer: origin, authorization_endpoint: `${origin}/oauth/authorize`, token_endpoint: `${origin}/oauth/token`, registration_endpoint: `${origin}/oauth/register` });
         if (url.pathname === "/oauth/register") return Response.json({ client_id: "cli", ...(await request.json() as object) }, { status: 201 });
         if (url.pathname === "/oauth/token") { exchanged = new URLSearchParams(await request.text()); return Response.json({ access_token: "lb_token", expires_in: 86400 }); }
         return new Response("", { status: 404 });
-      },
-    });
+      } });
     const origin = `http://127.0.0.1:${issuer.port}`;
     const lines: string[] = [];
     try {
       const signedIn = await browserLogin(origin, ["read", "write", "publish", "export_data"], {
-        print: (line) => lines.push(line),
-        openUrl: (address) => void (async () => {
-          const authorize = new URL(address);
+        print: (line) => lines.push(line), openUrl: (address) => void (async () => { const authorize = new URL(address);
           challenge = authorize.searchParams.get("code_challenge")!;
           const callback = new URL(authorize.searchParams.get("redirect_uri")!);
           callback.searchParams.set("code", "the-code"); callback.searchParams.set("state", "forged");
           expect((await fetch(callback)).status).toBe(400);
           callback.searchParams.set("state", authorize.searchParams.get("state")!); callback.searchParams.set("iss", origin);
           expect((await fetch(callback)).status).toBe(200);
-        })(),
-      });
+        })() });
       expect(signedIn).toEqual({ token: "lb_token", expiresIn: 86400 });
       expect(exchanged?.get("code")).toBe("the-code");
       expect(exchanged?.get("resource")).toBe(`${origin}/mcp`);
@@ -614,8 +589,7 @@ describe("konae CLI", () => {
     const line = await setSecret(client, "p1", "google_client_secret", "a-value-of-16-chars", "google");
     expect(made).toEqual([
       ["secret_set", { projectId: "p1", name: "google_client_secret", value: "a-value-of-16-chars", use: "google" }],
-      ["secrets_list", { projectId: "p1" }],
-    ]);
+      ["secrets_list", { projectId: "p1" }]]);
     expect(line).toContain("google_client_secret on p1 for use google");
     expect(line).not.toContain("a-value-of-16-chars");
     await expect(setSecret(client, "p1", "other", "a-value-of-16-chars")).rejects.toThrow("secrets_list does not list other");
@@ -629,9 +603,7 @@ describe("konae CLI", () => {
       line("ada@example.test", "deployment:app", "verification", "app-account"),
       line("bob@example.test", "creator", "verification", "bob"),
       line("ada@example.test", "creator", "recovery", "recovery"),
-      "not json",
-      line("Ada@Example.test", "creator", "verification", "new"),
-    ].join("\n");
+      "not json", line("Ada@Example.test", "creator", "verification", "new")].join("\n");
     expect(creatorVerificationToken(mailbox, "ada@example.test")).toBe("new");
     expect(creatorVerificationToken(mailbox, "ada@example.test", 6)).toBeUndefined();
     expect(creatorVerificationToken(mailbox, "cara@example.test")).toBeUndefined();
@@ -640,8 +612,7 @@ describe("konae CLI", () => {
     expect(HELP).toContain("--verify-from <mailbox.jsonl>");
     expect(VERIFY_BY_LINK).toContain("--verify-from");
     const run = Bun.spawn([process.execPath, "run", "scripts/konae.ts", "login", "--dir", tmpdir(), "--url", "https://konae.example.com", "--verify-from", "/tmp/mailbox.jsonl"], {
-      env: { ...process.env, KONAE_EMAIL: "ada@example.test", KONAE_PASSWORD: "a-long-password" }, stderr: "pipe", stdout: "ignore",
-    });
+      env: {...process.env, KONAE_EMAIL: "ada@example.test", KONAE_PASSWORD: "a-long-password" }, stderr: "pipe", stdout: "ignore" });
     expect(await run.exited).toBe(1);
     expect(await new Response(run.stderr).text()).toContain("--verify-from reads a development mailbox on this machine, so it works only with a Kernel on localhost or 127.0.0.1, not konae.example.com.");
   });
@@ -652,8 +623,7 @@ describe("konae CLI", () => {
     await expect(loginCredentials({ KONAE_PASSWORD: "a-long-password" }, { isTTY: undefined })).rejects.toThrow(refusal);
     const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))) as Record<string, string>;
     const run = Bun.spawn([process.execPath, "run", "scripts/konae.ts", "login", "--dir", tmpdir(), "--url", origin()], {
-      env: { ...environment, KONAE_EMAIL: "ada@example.test" }, stdin: "ignore", stderr: "pipe", stdout: "ignore",
-    });
+      env: {...environment, KONAE_EMAIL: "ada@example.test" }, stdin: "ignore", stderr: "pipe", stdout: "ignore" });
     expect(await run.exited).toBe(1);
     expect(await new Response(run.stderr).text()).toContain(refusal);
   });
@@ -677,8 +647,7 @@ describe("konae CLI", () => {
       const state = { raw: [] as boolean[], paused: 0, output: "" };
       const input: PromptInput = {
         setRawMode: (on) => { state.raw.push(on); }, resume: () => {}, pause: () => { state.paused++; },
-        on: (_, next) => { listener = next; }, off: () => { listener = undefined; },
-      };
+        on: (_, next) => { listener = next; }, off: () => { listener = undefined; } };
       return { state, input, type: (text: string) => listener?.(text), listening: () => listener !== undefined, output: { write: (text: string) => { state.output += text; } } };
     };
     const typed = stream();
@@ -713,9 +682,7 @@ describe("konae CLI", () => {
       line("other@example.com", "deployment:app", "invitation", "other"),
       line("test@example.com", "creator", "invitation", "owner"),
       line("test@example.com", "deployment:app", "recovery", "recovery"),
-      "not json",
-      line("Test@Example.com", "deployment:app", "invitation", "new"),
-    ].join("\n");
+      "not json", line("Test@Example.com", "deployment:app", "invitation", "new")].join("\n");
     expect(invitationLink(mailbox, "test@example.com")).toBe("http://localhost:8796/_konae/account#invitation=new");
     expect(invitationLink(mailbox, "test@example.com", 6)).toBeUndefined();
     expect(invitationLink(mailbox, "cara@example.com")).toBeUndefined();
@@ -801,10 +768,7 @@ describe("konae CLI", () => {
         KONAE_FUNCTIONS_RUNNER: "/tmp/functions-runner",
         KONAE_FUNCTIONS_RUNNER_KIND: "wasm",
         KONAE_FUNCTIONS_DEVELOPMENT: "1",
-        KONAE_FUNCTIONS_CGROUP: "/tmp/functions-cgroup",
-        KONAE_FUNCTIONS_UID: "20002",
-        KONAE_FUNCTIONS_GID: "20002",
-      });
+        KONAE_FUNCTIONS_CGROUP: "/tmp/functions-cgroup", KONAE_FUNCTIONS_UID: "20002", KONAE_FUNCTIONS_GID: "20002" });
       expect(local.env.KONAE_FUNCTIONS_PREPARER).toBe("/tmp/functions-prepare");
       expect(local.env.KONAE_FUNCTIONS_WASM_CACHE).toBe("/tmp/functions-cache");
       expect(local.env.KONAE_FUNCTIONS_WASM_CACHE_BYTES).toBe("4294967296");
@@ -852,8 +816,7 @@ describe("konae CLI", () => {
   test("domain takes the Deployment from the id in konae.json, and refuses naming both ways when neither is given", async () => {
     answers.domain_read = { status: "none", generatedUrl: "http://notes.localhost" };
     const withUrl = (...args: string[]) => Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "konae.ts"), "domain", "--url", origin(), ...args], {
-      env: { ...process.env, KONAE_MCP_TOKEN: "token" }, stdout: "pipe", stderr: "pipe", cwd: tmpdir(),
-    });
+      env: {...process.env, KONAE_MCP_TOKEN: "token" }, stdout: "pipe", stderr: "pipe", cwd: tmpdir() });
     await writeFile(path.join(directory, "konae.json"), JSON.stringify({ id: "app_from_folder", name: "Notes", slug: "notes" }));
     const fromFolder = withUrl("--dir", directory);
     expect(await fromFolder.exited).toBe(0);
@@ -890,16 +853,14 @@ describe("konae CLI", () => {
         }
         if (name === "domain_clear") return { cleared: state.hostname, generatedUrl: state.generatedUrl } as T;
         return state as T;
-      },
-    };
+      } };
     await expect(domainLocal(client, "d1", { set: "shop.apps.example.com" })).rejects.toThrow(
       "shop.apps.example.com is under this installation's app suffix apps.example.com, where Konae names apps itself. Move the app's generated hostname there with hostname_set, or name a hostname outside the suffix.");
     expect(calls).toEqual(["domain_read"]);
     expect(await domainLocal(client, "d1", { set: "Notes.Example.org" })).toEqual([
       "notes.example.org does not serve yet. No TXT record at _konae.notes.example.org yet.",
       'Add this record at your DNS provider: TXT _konae.notes.example.org "konae-verify-abc"',
-      "Point notes.example.org at this installation's proxy, then run this command again with --set notes.example.org.",
-    ]);
+      "Point notes.example.org at this installation's proxy, then run this command again with --set notes.example.org."]);
     expect(await domainLocal(client, "d1", { set: "notes.example.org" })).toEqual([
       "https://notes.example.org serves this app, next to https://notes-1a2b3c.apps.example.com. Your proxy must terminate TLS for notes.example.org and forward Host unchanged.",
     ]);
@@ -917,8 +878,7 @@ describe("konae CLI", () => {
         expect(input.expected).toBe("notes-1a2b3c.apps.example.com");
         return { url: `https://${input.name}.apps.example.com`, changed: true, previousHostnames: ["notes-1a2b3c.apps.example.com"],
           googleCallback: `https://${input.name}.apps.example.com/_konae/auth/google/callback` } as T;
-      },
-    };
+      } };
     expect(await hostnameLocal(client, "d1")).toEqual(["This app answers at https://notes-1a2b3c.apps.example.com."]);
     await expect(hostnameLocal(client, "d1", "other")).rejects.toThrow(refusal);
     expect(await hostnameLocal(client, "d1", "notes")).toEqual([
@@ -1007,10 +967,7 @@ describe("konae CLI", () => {
       expect(await pendingPull(folder)).toBeTruthy();
       await writeFile(path.join(folder, ".konae/pull-imported.json"), JSON.stringify({ packageId: "pkg_1" }));
       expect(await pendingPull(folder)).toBeUndefined();
-    } finally {
-      await rm(folder, { recursive: true, force: true });
-    }
-  });
+    } finally { await rm(folder, { recursive: true, force: true }); } });
 
   test("a failed import leaves local data and reset records untouched", async () => {
     await mkdir(path.join(directory, "data"));
@@ -1076,8 +1033,7 @@ setInterval(() => {}, 1000);
 `);
     await chmod(binary, 0o755);
     const launch = () => Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "konae.ts"), "dev", "--dir", folder, "--port", "8898", "--events-port", "0"], {
-      env: { ...process.env, KONAE_KERNEL_BIN: binary }, stdout: "pipe", stderr: "pipe",
-    });
+      env: {...process.env, KONAE_KERNEL_BIN: binary }, stdout: "pipe", stderr: "pipe" });
     const waitForStart = async (child?: ReturnType<typeof Bun.spawn>, output?: { stdout: string; stderr: string }) => {
       for (let attempt = 0; attempt < 200; attempt++) {
         if (await stat(marker).then(() => true, () => false)) return;
@@ -1152,8 +1108,7 @@ setInterval(() => {}, 1000);
 `);
     await chmod(binary, 0o755);
     const launch = () => Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "konae.ts"), "dev", "--dir", folder, "--port", "8899", "--events-port", "0"], {
-      env: { ...process.env, KONAE_KERNEL_BIN: binary }, stdout: "pipe", stderr: "pipe",
-    });
+      env: {...process.env, KONAE_KERNEL_BIN: binary }, stdout: "pipe", stderr: "pipe" });
     const track = (child: ReturnType<typeof Bun.spawn>) => {
       const output = { stdout: "", stderr: "" };
       void (async () => { for await (const chunk of child.stdout as ReadableStream<Uint8Array>) output.stdout += new TextDecoder().decode(chunk); })();
@@ -1320,8 +1275,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
           throw Error("retirement stopped");
         }
         throw Error(`Unexpected command ${args.join(" ")}`);
-      },
-    };
+      } };
     const pulled = await mockPulled(directory, "package_1", "snapshot_1");
     await expect(resetData(directory, kernel, pulled)).rejects.toThrow("retirement stopped");
     expect(readQueue(path.join(directory, "data/database.sqlite"))).toBe("app before");
@@ -1343,17 +1297,14 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
     await writeFile(path.join(directory, "kernel/calls.sqlite"), "calls before");
     const commands: string[] = [];
     const kernel = {
-      data: path.join(directory, "kernel"),
-      async run(args: string[]) {
-        commands.push(args.join(" "));
+      data: path.join(directory, "kernel"), async run(args: string[]) { commands.push(args.join(" "));
         if (args[0] === "import") {
           await writeFile(path.join(directory, "data/database.sqlite"), "imported");
           return JSON.stringify({ backup: { id: "kernel-backup" } });
         }
         if (args[0] === "test") return JSON.stringify({ callsRetired: 2, mailRetired: 3 });
         throw Error(`Unexpected command ${args.join(" ")}`);
-      },
-    };
+      } };
     const pulled = await mockPulled(directory, "package_2", "snapshot_2");
     const reset = await resetData(directory, kernel, pulled);
     expect(commands.map((command) => command.split(" ")[0])).toEqual(["import", "test"]);
@@ -1480,8 +1431,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
     await writeFile(path.join(directory, "konae.json"), JSON.stringify({ id: "app_test", name: "Test", slug: "test", visibility: "private", signupPolicy: { mode: "invitation" }, signInMethods: ["password"], kernel: "0.1.0", manifest: {} }));
     for (const command of [["sql", "SELECT 1"], ["events"]]) {
       const run = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "konae.ts"), command[0], "--dir", directory, ...command.slice(1)], {
-        env: { ...process.env, KONAE_MCP_TOKEN: "token", KONAE_KERNEL_BIN: path.join(directory, "no-kernel") }, stdout: "pipe", stderr: "pipe",
-      });
+        env: {...process.env, KONAE_MCP_TOKEN: "token", KONAE_KERNEL_BIN: path.join(directory, "no-kernel") }, stdout: "pipe", stderr: "pipe" });
       expect(await run.exited).toBe(1);
       expect(await new Response(run.stderr).text()).toContain(`No kernel binary at ${path.join(directory, "no-kernel")}`);
     }
@@ -1505,9 +1455,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
     expect(calls.filter((call) => call.name !== "project_inspect")).toEqual(expect.arrayContaining([
       { name: "usage_summary", arguments: { projectId: "dep_1", ...usageRange(3) } },
       { name: "calls_read", arguments: { projectId: "dep_1" } },
-      { name: "notices_read", arguments: { projectId: "dep_1" } },
-      { name: "signals_read", arguments: { projectId: "dep_1" } },
-    ]));
+      { name: "notices_read", arguments: { projectId: "dep_1" } }, { name: "signals_read", arguments: { projectId: "dep_1" } }]));
   });
 
   test("events lists a development mailbox line as mail, with its recipient and text, and only the Deployment's own", () => {
@@ -1516,8 +1464,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
       JSON.stringify({ to: "ana@app.test", purpose: "recovery", scope: "deployment:dep_1", link: "http://app.localhost/_konae/account#recovery=abc" }),
       JSON.stringify({ to: "other@app.test", purpose: "notify", scope: "deployment:dep_2", action: "x", subject: "s", text: "t" }),
       JSON.stringify({ to: "creator@app.test", purpose: "verification", scope: "creator", link: "http://localhost/#verification=abc" }),
-      "not json",
-    ].join("\n");
+      "not json"].join("\n");
     const seen = new Map<number, number>();
     const events = mailEvents(mailbox, "dep_1", seen, 1_000);
     expect(events.map((event) => event.title)).toEqual(["Email from messages.send to owner@app.test", "Account email (recovery) to ana@app.test"]);
@@ -1579,8 +1526,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
       await writeFile(filename, JSON.stringify({ version: 1, responses: [{ action: "mail.send", match: {}, response: { responseNumber: 2, status: 200, body: {} } }] }));
       const ambiguous = { run: async () => JSON.stringify({ calls: [
         { callId: "c1", action: "mail.send", responseNumber: 2, awaitingAt: 4 },
-        { callId: "c2", action: "mail.send", responseNumber: 2, awaitingAt: 5 },
-      ] }) };
+        { callId: "c2", action: "mail.send", responseNumber: 2, awaitingAt: 5 }] }) };
       await expect(runScenario(ambiguous, filename)).rejects.toThrow("matched 2 awaiting calls");
       const backoffUntil = Date.now() + 60_000;
       const backoff = { run: async () => JSON.stringify({ calls: [{ callId: "retry-1", action: "mail.send", responseNumber: 2, state: "pending", awaitingAt: null, nextAttemptAt: backoffUntil }] }) };
@@ -1621,8 +1567,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
       await expect(readReplyInput(new Blob([" ".repeat(64 * 1024 + 1)]).stream())).rejects.toThrow("Reply JSON exceeds");
       await writeFile(filename, JSON.stringify({ version: 1, responses: [
         { action: "mail.send", match: { input: { recipient: "one" } }, response: { responseNumber: 1, status: 200, body: {} } },
-        { action: "mail.send", match: { input: { recipient: "two" } }, response: { responseNumber: 99, status: 200, body: {} } },
-      ] }));
+        { action: "mail.send", match: { input: { recipient: "two" } }, response: { responseNumber: 99, status: 200, body: {} } }] }));
       let reads = 0;
       const partial = { run: async (args: string[], input?: string) => {
         if (args[1] === "calls") return JSON.stringify({ calls: reads++ === 0 ? [
@@ -1680,8 +1625,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
       summary: { usage: { days: [], scheduled: [{ action: "digest.send", at: 20, outcome: "ok", changes: 2 }] }, metrics: [], actions: [] },
       calls: [{ callId: "c1", action: "orders.ship", state: "failed", attempts: 3, method: "POST", url: "https://api.example.test/ship", status: 500, error: "Server error", answer: null, createdAt: 30, updatedAt: 31, nextAttemptAt: null, then: null }],
       notices: [notice("n1", "delivered"), notice("n2", "failed")],
-      signals: [{ name: "order.placed", at: 40, properties: { total: 3 } }],
-    } as unknown as Sources;
+      signals: [{ name: "order.placed", at: 40, properties: { total: 3 } }] } as unknown as Sources;
     const asked: Array<{ name: string; input: Record<string, unknown> }> = [];
     const client = { async call<T>(name: string, input: Record<string, unknown>): Promise<T> {
       asked.push({ name, input });
@@ -1699,9 +1643,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
     expect(asked.slice(0, 4)).toEqual([
       { name: "usage_summary", input: { projectId: "dep_1", ...usageRange(3) } },
       { name: "calls_read", input: { projectId: "dep_1" } },
-      { name: "notices_read", input: { projectId: "dep_1" } },
-      { name: "signals_read", input: { projectId: "dep_1" } },
-    ]);
+      { name: "notices_read", input: { projectId: "dep_1" } }, { name: "signals_read", input: { projectId: "dep_1" } }]);
     const runs: string[][] = [];
     expect(await kernelRecord({ async run(args) { runs.push(args); return JSON.stringify(record); } })(usageRange(3))).toEqual(record);
     expect(runs).toEqual([["events", "--from", usageRange(3).from, "--to", usageRange(3).to]]);
@@ -1730,8 +1672,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
 
   test("tool --stdin reads one argument from standard input, so a secret stays off the command line", async () => {
     const piped = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "konae.ts"), "tool", "secret_set", '{"projectId":"app_test","name":"hook"}', "--stdin", "value", "--url", origin()], {
-      env: { ...process.env, KONAE_MCP_TOKEN: "token" }, stdin: new Blob(["whsec_piped\n"]), stdout: "pipe", stderr: "pipe",
-    });
+      env: {...process.env, KONAE_MCP_TOKEN: "token" }, stdin: new Blob(["whsec_piped\n"]), stdout: "pipe", stderr: "pipe" });
     expect(await piped.exited).toBe(0);
     expect(calls).toEqual([{ name: "secret_set", arguments: { projectId: "app_test", name: "hook", value: "whsec_piped" } }]);
   });

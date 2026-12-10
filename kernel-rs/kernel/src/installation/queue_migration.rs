@@ -282,8 +282,7 @@ mod tests {
 
     #[test]
     fn corrupt_backup_is_rejected_before_any_database_is_replaced() {
-        let root =
-            std::env::temp_dir().join(format!("konae-queue-rollback-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-queue-rollback-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("mail.sqlite"), b"mail before").unwrap();
         std::fs::write(root.join("calls.sqlite"), b"calls before").unwrap();
@@ -292,20 +291,9 @@ mod tests {
         std::fs::write(root.join("calls.sqlite"), b"calls after").unwrap();
         std::fs::write(backup.join("calls.sqlite"), b"corrupt").unwrap();
 
-        assert!(
-            rollback(&root, &backup)
-                .unwrap_err()
-                .to_string()
-                .contains("SHA-256")
-        );
-        assert_eq!(
-            std::fs::read(root.join("mail.sqlite")).unwrap(),
-            b"mail after"
-        );
-        assert_eq!(
-            std::fs::read(root.join("calls.sqlite")).unwrap(),
-            b"calls after"
-        );
+        assert!(rollback(&root, &backup).unwrap_err().to_string().contains("SHA-256"));
+        assert_eq!(std::fs::read(root.join("mail.sqlite")).unwrap(), b"mail after");
+        assert_eq!(std::fs::read(root.join("calls.sqlite")).unwrap(), b"calls after");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

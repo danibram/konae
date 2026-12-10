@@ -301,13 +301,7 @@ mod tests {
 
     #[test]
     fn plans_segments_at_the_exact_encoded_limit() -> Result<()> {
-        let cursor = WalCursor {
-            header: [0; WAL_HEADER],
-            order: ByteOrder::Little,
-            checksum: [0; 2],
-            frames: 10,
-            page_size: 512,
-        };
+        let cursor = WalCursor { header: [0; WAL_HEADER], order: ByteOrder::Little, checksum: [0; 2], frames: 10, page_size: 512, };
         assert!(cursor.plan_segments(&[])?.is_empty());
         assert!(cursor.plan_segments(&[10]).is_err());
         assert!(cursor.plan_segments(&[11, 12, 11]).is_err());
@@ -321,10 +315,7 @@ mod tests {
         assert_eq!(encoded_bytes(512, last - 10, 123), MAX_SEGMENT_BYTES as u64);
         assert_eq!(cursor.plan_segments(&boundaries)?, [&boundaries[..]]);
         boundaries[122] = last + 1;
-        assert_eq!(
-            cursor.plan_segments(&boundaries)?,
-            [&boundaries[..122], &boundaries[122..]]
-        );
+        assert_eq!(cursor.plan_segments(&boundaries)?, [&boundaries[..122], &boundaries[122..]]);
         assert!(cursor.plan_segments(&[11, last + 3]).is_err());
         Ok(())
     }
@@ -347,8 +338,7 @@ mod tests {
         std::fs::copy(&path, &restored)?;
         db.wal_hook(Some(|_, frames| {
             FRAMES.set(frames as u32);
-            Ok(())
-        }));
+            Ok(()) }));
         db.execute("INSERT INTO items VALUES (17)", [])?;
         let frames = FRAMES.get();
         let wal_path = root.0.join("source.sqlite-wal");
@@ -358,50 +348,28 @@ mod tests {
         let mut invalid = bytes;
         invalid[WAL_HEADER + FRAME_HEADER] ^= 1;
         assert!(reader.capture(&mut Cursor::new(invalid), frames).is_err());
-        let first = reader
-            .capture(&mut wal, frames)?
-            .context("Missing first commit.")?;
+        let first = reader.capture(&mut wal, frames)?.context("Missing first commit.")?;
         assert_eq!(first.commit_count(), 1);
         assert!(reader.capture(&mut wal, frames)?.is_none());
 
-        db.execute_batch(
-            "PRAGMA synchronous=FULL; BEGIN; INSERT INTO items VALUES (42); ROLLBACK;",
-        )?;
+        db.execute_batch("PRAGMA synchronous=FULL; BEGIN; INSERT INTO items VALUES (42); ROLLBACK;")?;
         db.execute("INSERT INTO items VALUES (99)", [])?;
         let second_boundary = FRAMES.get();
         db.execute("INSERT INTO items VALUES (100)", [])?;
         let third_boundary = FRAMES.get();
         let mut wal = File::open(&wal_path)?;
-        let raw_markers = reader
-            .clone()
-            .capture(&mut wal, third_boundary)?
-            .context("Missing WAL frames.")?
-            .commit_count();
+        let raw_markers = reader.clone().capture(&mut wal, third_boundary)?.context("Missing WAL frames.")?.commit_count();
         assert!(raw_markers > 2);
         assert!(reader.capture_commits(&mut wal, &[third_boundary]).is_err());
-        assert!(
-            reader
-                .capture_commits(&mut wal, &[second_boundary, third_boundary + 1])
-                .is_err()
-        );
+        assert!(reader.capture_commits(&mut wal, &[second_boundary, third_boundary + 1]).is_err());
         let next = reader.capture_commits(&mut wal, &[second_boundary, third_boundary])?;
         assert_eq!(next.commit_count(), 2);
-        assert_eq!(
-            next.encode().len() as u64,
-            encoded_bytes(reader.page_size, third_boundary - frames, 2)
-        );
+        assert_eq!(next.encode().len() as u64, encoded_bytes(reader.page_size, third_boundary - frames, 2));
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         db.execute("INSERT INTO items VALUES (123)", [])?;
-        assert!(
-            reader
-                .capture(&mut File::open(&wal_path)?, FRAMES.get())
-                .is_err()
-        );
+        assert!(reader.capture(&mut File::open(&wal_path)?, FRAMES.get()).is_err());
 
-        let mut image = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&restored)?;
+        let mut image = std::fs::OpenOptions::new().read(true).write(true).open(&restored)?;
         for segment in [first, next] {
             let bytes = segment.encode();
             assert!(Segment::decode(&bytes[..bytes.len() - 1]).is_err());
@@ -412,9 +380,7 @@ mod tests {
         let check: String = recovered.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
         assert_eq!(check, "ok");
         let mut query = recovered.prepare("SELECT value FROM items ORDER BY value")?;
-        let rows = query
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let rows = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         assert_eq!(rows, [17, 99, 100]);
         Ok(())
     }

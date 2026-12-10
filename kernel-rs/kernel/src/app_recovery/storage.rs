@@ -346,27 +346,11 @@ mod tests {
     #[test]
     fn configuration_requires_explicit_storage_and_refuses_legacy_mixture() -> Result<()> {
         assert!(StorageConfig::parse(&|_| None)?.is_none());
-        assert!(
-            StorageConfig::parse(&|n| (n == "KONAE_FILES_S3_BUCKET").then(|| "legacy".into()))?
-                .is_none()
-        );
+        assert!(StorageConfig::parse(&|n| (n == "KONAE_FILES_S3_BUCKET").then(|| "legacy".into()))?.is_none());
         assert!(StorageConfig::parse(&settings)?.is_some());
         assert!(
-            StorageConfig::parse(&|n| if n == "KONAE_DURABILITY_APP_ID" {
-                Some("app_test".into())
-            } else {
-                settings(n)
-            })
-            .is_err()
-        );
-        assert!(
-            StorageConfig::parse(&|n| if n == "KONAE_STORAGE_SECRET" {
-                None
-            } else {
-                settings(n)
-            })
-            .is_err()
-        );
+            StorageConfig::parse(&|n| if n == "KONAE_DURABILITY_APP_ID" { Some("app_test".into()) } else { settings(n) }).is_err());
+        assert!(StorageConfig::parse(&|n| if n == "KONAE_STORAGE_SECRET" { None } else { settings(n) }).is_err());
         Ok(())
     }
 
@@ -418,8 +402,7 @@ mod tests {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3."
-        );
+            "Test requires loopback S3.");
         let mut config = StorageConfig {
             bootstrap: true,
             s3: S3Settings {
@@ -432,8 +415,7 @@ mod tests {
             },
             key: Arc::new(CopyKey::derive("isolated installation storage test secret")),
         };
-        let root =
-            std::env::temp_dir().join(format!("konae-recover-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-recover-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
         let _cleanup = TemporaryDirectory(root.clone());
         let original = root.join("original");
@@ -455,19 +437,15 @@ mod tests {
             readers.push(tokio::spawn(async move {
                 barrier.wait().await;
                 let connection = super::super::open_read_write(&path)?;
-                let count: i64 =
-                    connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
+                let count: i64 = connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
                 ensure!(count == 1, "Concurrent opener saw unexpected rows.");
-                connection.verify_read()
-            }));
+                connection.verify_read() }));
         }
         tokio::time::timeout(Duration::from_secs(30), async move {
             for reader in readers {
                 reader.await??;
             }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
+            Ok::<_, anyhow::Error>(()) }).await??;
         let app_path = original.join("app.sqlite");
         let seed = original.join("app-seed.sqlite");
         rusqlite::Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;
@@ -507,20 +485,11 @@ mod tests {
         assert!(pending_app_enrollments(&original)?.is_empty());
         assert_eq!(list_apps(&original)?, vec!["app_test"]);
         let source_repository = config.repository(INSTALLATION_ID)?;
-        let reference = source_repository
-            .put_source_object(b"source fixture")
-            .await?;
-        assert_eq!(
-            source_repository.read_source_object(&reference).await?,
-            b"source fixture"
-        );
+        let reference = source_repository.put_source_object(b"source fixture").await?;
+        assert_eq!(source_repository.read_source_object(&reference).await?, b"source fixture");
         config.bootstrap = false;
         let second = root.join("second");
-        assert!(
-            start_configured_installation(&second, &AppRecovery::default(), &config, HeadClaim::WhenFree)
-                .await
-                .is_err()
-        );
+        assert!(start_configured_installation(&second, &AppRecovery::default(), &config, HeadClaim::WhenFree).await.is_err());
         stores.mark_unavailable("app_test");
         assert!(stores.ensure_available("app_test").is_err());
         stores.verify_available(INSTALLATION_ID).await?;
@@ -531,21 +500,16 @@ mod tests {
         let empty = root.join("empty");
         start_configured_installation(&empty, &recovered, &config, HeadClaim::WhenFree).await?;
         let connection = super::super::open_read_only(&empty.join("konae.sqlite"))?;
-        let rows: i64 =
-            connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
+        let rows: i64 = connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
         assert_eq!(rows, 4);
-        let value: String = connection.query_row(
-            "SELECT value FROM fixture WHERE value = 'both-main'", [], |row| row.get(0),
-        )?;
+        let value: String = connection.query_row("SELECT value FROM fixture WHERE value = 'both-main'", [], |row| row.get(0))?;
         assert_eq!(value, "both-main");
         connection.verify_read()?;
         drop(connection);
         let restored_app = empty.join("app-restored.sqlite");
         let _app = Database::recover(config.repository("app_test")?, restored_app.clone()).await?;
         let connection = rusqlite::Connection::open_with_flags(&restored_app, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let value: String = connection.query_row(
-            "SELECT value FROM fixture WHERE value = 'both-attached'", [], |row| row.get(0),
-        )?;
+        let value: String = connection.query_row("SELECT value FROM fixture WHERE value = 'both-attached'", [], |row| row.get(0))?;
         assert_eq!(value, "both-attached");
         drop(recovered);
         Ok(())

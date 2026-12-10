@@ -401,20 +401,9 @@ mod tests {
         }
         let wait = limiter.check_at("a", start).unwrap_err();
         assert!(wait > Duration::ZERO && wait <= Duration::from_secs(1));
-        assert!(
-            limiter.check_at("b", start).is_ok(),
-            "other keys keep their own bucket"
-        );
-        assert!(
-            limiter
-                .check_at("a", start + Duration::from_millis(350))
-                .is_ok()
-        );
-        assert!(
-            limiter
-                .check_at("a", start + Duration::from_millis(350))
-                .is_err()
-        );
+        assert!(limiter.check_at("b", start).is_ok(), "other keys keep their own bucket");
+        assert!(limiter.check_at("a", start + Duration::from_millis(350)).is_ok());
+        assert!(limiter.check_at("a", start + Duration::from_millis(350)).is_err());
     }
 
     #[test]
@@ -435,36 +424,21 @@ mod tests {
         let proxy: SocketAddr = "10.0.0.2:5000".parse().unwrap();
         let direct: SocketAddr = "203.0.113.9:5000".parse().unwrap();
         let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static("6.6.6.6, 198.51.100.7"),
-        );
+        headers.insert("x-forwarded-for", HeaderValue::from_static("6.6.6.6, 198.51.100.7"));
 
         let untrusting = Guards::new(Vec::new());
         assert_eq!(untrusting.client_ip(Some(proxy), &headers), proxy.ip());
 
         let guards = Guards::new(trusted_proxies("10.0.0.2, 10.0.0.3").unwrap());
         assert_eq!(guards.client_ip(Some(direct), &headers), direct.ip());
-        assert_eq!(
-            guards.client_ip(Some(proxy), &headers),
-            "198.51.100.7".parse::<IpAddr>().unwrap()
-        );
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static("6.6.6.6, 198.51.100.7, 10.0.0.3"),
-        );
-        assert_eq!(
-            guards.client_ip(Some(proxy), &headers),
-            "198.51.100.7".parse::<IpAddr>().unwrap()
-        );
+        assert_eq!(guards.client_ip(Some(proxy), &headers), "198.51.100.7".parse::<IpAddr>().unwrap());
+        headers.insert("x-forwarded-for", HeaderValue::from_static("6.6.6.6, 198.51.100.7, 10.0.0.3"));
+        assert_eq!(guards.client_ip(Some(proxy), &headers), "198.51.100.7".parse::<IpAddr>().unwrap());
         headers.insert("x-forwarded-for", HeaderValue::from_static("garbage"));
         assert_eq!(guards.client_ip(Some(proxy), &headers), proxy.ip());
         assert_eq!(guards.client_ip(Some(proxy), &HeaderMap::new()), proxy.ip());
         assert!(trusted_proxies("10.0.0.0/8").is_err());
-        assert_eq!(
-            client_key("2001:db8:1:2:aaaa::1".parse().unwrap()),
-            client_key("2001:db8:1:2:bbbb::9".parse().unwrap())
-        );
+        assert_eq!(client_key("2001:db8:1:2:aaaa::1".parse().unwrap()), client_key("2001:db8:1:2:bbbb::9".parse().unwrap()));
     }
 
     #[test]
@@ -480,44 +454,19 @@ mod tests {
         let guards = Guards::new(Vec::new());
         let client: IpAddr = "192.0.2.1".parse().unwrap();
         for i in 0..AUTH_CLIENT_ATTEMPTS {
-            assert!(
-                guards
-                    .auth_attempt("app", client, &format!("user{i}@example.test"))
-                    .is_ok()
-            );
+            assert!(guards.auth_attempt("app", client, &format!("user{i}@example.test")).is_ok());
         }
-        let wait = guards
-            .auth_attempt("app", client, "other@example.test")
-            .unwrap_err();
+        let wait = guards.auth_attempt("app", client, "other@example.test").unwrap_err();
         assert!(wait > Duration::ZERO && wait <= AUTH_ATTEMPTS_PERIOD);
-        assert!(
-            guards
-                .auth_attempt("other-app", client, "user0@example.test")
-                .is_ok(),
-            "each app has its own buckets"
-        );
+        assert!(guards.auth_attempt("other-app", client, "user0@example.test").is_ok(), "each app has its own buckets");
 
         let other: IpAddr = "198.51.100.1".parse().unwrap();
         for _ in 0..AUTH_EMAIL_ATTEMPTS {
-            assert!(
-                guards
-                    .auth_attempt("app", other, "Victim@Example.test")
-                    .is_ok()
-            );
+            assert!(guards.auth_attempt("app", other, "Victim@Example.test").is_ok());
         }
-        assert!(
-            guards
-                .auth_attempt("app", other, " victim@example.test")
-                .is_err(),
-            "one email from one client shares a bucket"
-        );
+        assert!(guards.auth_attempt("app", other, " victim@example.test").is_err(), "one email from one client shares a bucket");
         let fresh: IpAddr = "203.0.113.1".parse().unwrap();
-        assert!(
-            guards
-                .auth_attempt("app", fresh, "victim@example.test")
-                .is_ok(),
-            "another client keeps its own bucket"
-        );
+        assert!(guards.auth_attempt("app", fresh, "victim@example.test").is_ok(), "another client keeps its own bucket");
     }
 
     #[test]
@@ -538,12 +487,7 @@ mod tests {
         assert!(refused > 0, "the attacker is throttled");
         let later = start + Duration::from_secs(2 * 60 * 60);
         for _ in 0..AUTH_EMAIL_ATTEMPTS {
-            assert!(
-                guards
-                    .auth_attempt_at("owner", victim, email, later)
-                    .is_ok(),
-                "the victim signs in from its own address"
-            );
+            assert!(guards.auth_attempt_at("owner", victim, email, later).is_ok(), "the victim signs in from its own address");
         }
     }
 
@@ -563,25 +507,12 @@ mod tests {
             }
         }
         let fresh: IpAddr = "203.0.113.9".parse().unwrap();
-        let wait = guards
-            .auth_attempt_at("app", fresh, email, now)
-            .unwrap_err();
+        let wait = guards.auth_attempt_at("app", fresh, email, now).unwrap_err();
         assert!(wait > Duration::ZERO && wait <= AUTH_FAILURES_PERIOD);
-        assert!(
-            guards
-                .auth_attempt_at("app", fresh, "someone@example.test", now)
-                .is_ok(),
-            "other emails are unaffected"
-        );
-        assert!(
-            guards.auth_attempt_at("owner", fresh, email, now).is_ok(),
-            "each scope counts separately"
-        );
+        assert!(guards.auth_attempt_at("app", fresh, "someone@example.test", now).is_ok(), "other emails are unaffected");
+        assert!(guards.auth_attempt_at("owner", fresh, email, now).is_ok(), "each scope counts separately");
         let later = now + AUTH_FAILURES_PERIOD / AUTH_EMAIL_FAILURES + Duration::from_millis(10);
-        assert!(
-            guards.auth_attempt_at("app", fresh, email, later).is_ok(),
-            "the count refills over time"
-        );
+        assert!(guards.auth_attempt_at("app", fresh, email, later).is_ok(), "the count refills over time");
     }
 
     #[test]
@@ -590,9 +521,7 @@ mod tests {
         let start = Instant::now();
         for i in 0..1000 {
             let address: IpAddr = format!("10.0.{}.{}", i / 250, i % 250 + 1).parse().unwrap();
-            guards
-                .auth_attempt_at("app", address, "busy@example.test", start)
-                .unwrap();
+            guards.auth_attempt_at("app", address, "busy@example.test", start).unwrap();
         }
     }
 
@@ -606,22 +535,11 @@ mod tests {
         }
         let wait = guards.key_attempt("app", client).unwrap_err();
         assert!(wait > Duration::ZERO && wait <= API_KEY_FAILURES_PERIOD);
-        assert!(
-            guards
-                .key_attempt("app", "198.51.100.8".parse().unwrap())
-                .is_ok(),
-            "another client keeps its own bucket"
-        );
-        assert!(
-            guards.key_attempt("other-app", client).is_ok(),
-            "each Deployment counts separately"
-        );
+        assert!(guards.key_attempt("app", "198.51.100.8".parse().unwrap()).is_ok(), "another client keeps its own bucket");
+        assert!(guards.key_attempt("other-app", client).is_ok(), "each Deployment counts separately");
         let busy: IpAddr = "198.51.100.9".parse().unwrap();
         for _ in 0..1000 {
-            assert!(
-                guards.key_attempt("app", busy).is_ok(),
-                "presenting a valid key takes nothing"
-            );
+            assert!(guards.key_attempt("app", busy).is_ok(), "presenting a valid key takes nothing");
         }
     }
 
@@ -634,15 +552,9 @@ mod tests {
         }
         let started = Instant::now();
         let wait = guards.statement_permit("app").await.unwrap_err();
-        assert!(
-            started.elapsed() >= Duration::from_millis(60),
-            "the call waits before it is refused"
-        );
+        assert!(started.elapsed() >= Duration::from_millis(60), "the call waits before it is refused");
         assert!(wait > Duration::ZERO);
-        assert!(
-            guards.statement_permit("other-app").await.is_ok(),
-            "each Deployment has its own slots"
-        );
+        assert!(guards.statement_permit("other-app").await.is_ok(), "each Deployment has its own slots");
     }
 
     #[tokio::test]
@@ -650,12 +562,7 @@ mod tests {
         let guards = Guards::new(Vec::new()).with_statement_wait(Duration::from_millis(10));
         let mut held = Vec::new();
         for index in 0..STATEMENTS_PER_INSTALLATION {
-            held.push(
-                guards
-                    .statement_permit(&format!("app-{index}"))
-                    .await
-                    .unwrap(),
-            );
+            held.push(guards.statement_permit(&format!("app-{index}")).await.unwrap());
         }
         assert!(guards.statement_permit("another-app").await.is_err());
         drop(held.pop());
@@ -689,11 +596,7 @@ mod tests {
         assert!(
             guards
                 .with_statement_wait(Duration::from_millis(10))
-                .statement_permit("busy")
-                .await
-                .is_err(),
-            "a Deployment with statements running keeps its slots"
-        );
+.statement_permit("busy").await.is_err(), "a Deployment with statements running keeps its slots");
     }
 
     #[test]
@@ -711,29 +614,13 @@ mod tests {
     async fn function_write_worker_permits_bound_concurrent_mutations_per_deployment() {
         let guards = Guards::new(Vec::new());
         let deadline = tokio::time::Instant::now() + Duration::from_millis(40);
-        let first = guards
-            .function_write_worker_permit("app", 4, deadline)
-            .await
-            .unwrap();
-        let second = guards
-            .function_write_worker_permit("app", 4, deadline)
-            .await
-            .unwrap();
-        let blocked = guards
-            .function_write_worker_permit(
-                "app",
-                4,
-                tokio::time::Instant::now() + Duration::from_millis(25),
-            )
-            .await;
+        let first = guards.function_write_worker_permit("app", 4, deadline).await.unwrap();
+        let second = guards.function_write_worker_permit("app", 4, deadline).await.unwrap();
+        let blocked = guards.function_write_worker_permit("app", 4, tokio::time::Instant::now() + Duration::from_millis(25)).await;
         assert_eq!(blocked.unwrap_err(), "deadline_exceeded");
         assert!(
             guards
-                .function_write_worker_permit("other-app", 4, deadline)
-                .await
-                .is_ok(),
-            "another Deployment has its own write-worker gate"
-        );
+.function_write_worker_permit("other-app", 4, deadline).await.is_ok(), "another Deployment has its own write-worker gate");
         drop(first);
         assert!(
             guards
@@ -741,11 +628,7 @@ mod tests {
                     "app",
                     4,
                     tokio::time::Instant::now() + Duration::from_millis(40),
-                )
-                .await
-                .is_ok(),
-            "releasing a write permit wakes the next mutating Function"
-        );
+).await.is_ok(), "releasing a write permit wakes the next mutating Function");
         drop(second);
     }
 }

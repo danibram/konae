@@ -154,16 +154,13 @@ mod tests {
     fn a_bad_encoding_is_refused_with_the_path() {
         assert_eq!(
             decode(&artifact(json!({"index.html": "x"}), json!({"logo.png": "base64"}))).unwrap_err(),
-            "The artifact names an encoding for logo.png, which it does not hold."
-        );
+            "The artifact names an encoding for logo.png, which it does not hold.");
         assert_eq!(
             decode(&artifact(json!({"index.html": "x", "logo.png": "AAAA"}), json!({"logo.png": "hex"}))).unwrap_err(),
-            "The artifact encodes logo.png as hex. The only encoding is base64."
-        );
+            "The artifact encodes logo.png as hex. The only encoding is base64.");
         assert_eq!(
             decode(&artifact(json!({"index.html": "x", "logo.png": "not base64!"}), json!({"logo.png": "base64"}))).unwrap_err(),
-            "Artifact file logo.png is marked base64 but is not valid base64."
-        );
+            "Artifact file logo.png is marked base64 but is not valid base64.");
     }
 
     #[test]

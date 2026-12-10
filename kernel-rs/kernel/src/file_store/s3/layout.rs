@@ -301,23 +301,12 @@ mod tests {
     async fn moves_without_changing_file_id_and_rejects_an_occupied_key() -> Result<()> {
         let original = crate::file_store::tests::test_s3_store().await;
         let named = S3Store::with_prefix(original.settings.clone(), original.key_prefix.clone());
-        let bytes = document(vec![
-            entry(FIRST, "patient/42/log/7", "informe.pdf"),
-            entry(SECOND, "patient/42", "ocupado.pdf"),
-        ]);
+        let bytes = document(vec![ entry(FIRST, "patient/42/log/7", "informe.pdf"), entry(SECOND, "patient/42", "ocupado.pdf"), ]);
         let hash = format!("{:x}", Sha256::digest(&bytes));
         let client = &original.client;
         let bucket = &original.settings.bucket;
         client
-            .put_object()
-            .bucket(bucket)
-            .key(format!(
-                "{}.konae/files/layouts/{hash}.json",
-                original.key_prefix
-            ))
-            .body(bytes.into())
-            .send()
-            .await?;
+.put_object().bucket(bucket).key(format!("{}.konae/files/layouts/{hash}.json", original.key_prefix)).body(bytes.into()).send().await?;
         let layout = Layout::load(&named, &hash).await?;
         named.layout.get_or_init(|| async { layout }).await;
         let seed = std::env::temp_dir().join(format!("file-layout-{}", uuid::Uuid::new_v4()));
@@ -326,26 +315,12 @@ mod tests {
         named.stage_path("app", FIRST).await?;
         named.stage_path("app", FIRST).await?;
         assert_eq!(read_all(&named, "app", FIRST).await?.unwrap(), b"example");
-        assert_eq!(
-            named.get("app", FIRST, Some(1..4)).await?.unwrap().length,
-            3
-        );
-        assert_eq!(
-            blob_digest(named.get_for_copy("app", FIRST).await?.unwrap().0)
-                .await?
-                .0,
-            7
-        );
+        assert_eq!(named.get("app", FIRST, Some(1..4)).await?.unwrap().length, 3);
+        assert_eq!(blob_digest(named.get_for_copy("app", FIRST).await?.unwrap().0).await?.0, 7);
         assert_eq!(named.objects("app").await?[0].size, 7);
         named.activate(&hash, None).await?;
         assert_eq!(named.active_layout().await?.unwrap().0, hash);
-        client
-            .put_object()
-            .bucket(bucket)
-            .key(named.key("app", SECOND))
-            .body(b"belongs elsewhere".to_vec().into())
-            .send()
-            .await?;
+        client.put_object().bucket(bucket).key(named.key("app", SECOND)).body(b"belongs elsewhere".to_vec().into()).send().await?;
         assert!(named.stage_path("app", SECOND).await.is_err());
         assert!(named.get("app", SECOND, None).await.is_err());
         assert!(named.put("app", SECOND, &seed).await.is_err());

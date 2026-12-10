@@ -230,8 +230,7 @@ mod tests {
         let creator = creator_verify(
             State(Konae::for_test(fixture.state.clone())),
             request("POST", "localhost", "/_konae/owner/verify", json!({"token": token, "password": PASSWORD})),
-        )
-        .await;
+).await;
         assert_eq!(creator.status(), StatusCode::GONE);
         assert_eq!(fixture.app_state_of(APP_HOST, "person@example.test").await, "pending");
     }
@@ -303,8 +302,7 @@ mod tests {
         assert!(mcp::authenticate_owner(&Konae::for_test(fixture.state.clone()), &owner_headers(Some(&cookie), None)).unwrap().is_none());
         assert!(mcp::authenticate_owner(&Konae::for_test(fixture.state.clone()), &owner_headers(None, Some(bearer))).unwrap().is_none());
         let credentials: i64 = crate::database::store(&Konae::for_test(fixture.state.clone())).unwrap()
-            .query_row("SELECT COUNT(*) FROM credentials WHERE owner = ?1", [&session.id], |row| row.get(0))
-            .unwrap();
+.query_row("SELECT COUNT(*) FROM credentials WHERE owner = ?1", [&session.id], |row| row.get(0)).unwrap();
         assert_eq!(credentials, 0);
         assert_eq!(owner(&fixture, "/_konae/owner/login", login.clone()).await.status(), StatusCode::FORBIDDEN);
         let sent = fixture.sent();

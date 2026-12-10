@@ -6,9 +6,7 @@ import { fileURLToPath } from "node:url";
 import { initLocal, localKernel, resetData } from "./konae";
 
 const roots: string[] = [];
-afterEach(async () => {
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
-});
+afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 async function exists(file: string) {
   return stat(file).then(() => true, () => false);
@@ -63,12 +61,9 @@ if (args.includes("reply") || args.includes("schedule")) {
     await writeFile(path.join(root, "data/old-state"), "keep until reset starts");
     const resetCalls: string[] = [];
     const resetKernel = {
-      data: kernel.data,
-      async run(args: string[]) {
-        resetCalls.push(args.join(" "));
+      data: kernel.data, async run(args: string[]) { resetCalls.push(args.join(" "));
         return JSON.stringify({ callsRetired: 0, mailRetired: 0 });
-      },
-    };
+      } };
 
     for (const [action, call] of [["reply", "call-1"], ["schedule", "daily.run"]]) {
       await rm(started, { force: true });
@@ -93,26 +88,21 @@ if (args.includes("reply") || args.includes("schedule")) {
     const resetGate = new Promise<void>((resolve) => { releaseReset = resolve; });
     const heldResetCalls: string[] = [];
     const heldResetKernel = {
-      data: kernel.data,
-      async run(args: string[]) {
-        heldResetCalls.push(args.join(" "));
+      data: kernel.data, async run(args: string[]) { heldResetCalls.push(args.join(" "));
         if (args[0] === "test" && args[1] === "reset-effects") {
           enteredReset();
           await resetGate;
         }
         return JSON.stringify({ callsRetired: 0, mailRetired: 0 });
-      },
-    };
+      } };
     const resetting = resetData(root, heldResetKernel, undefined);
     try {
       await Promise.race([resetEntered, resetting.then(() => { throw Error("Reset finished before its test barrier."); })]);
       await rm(started, { force: true });
       expect(await exists(path.join(root, ".konae/control.lock"))).toBe(true);
       await expect(kernel.run(["test", "calls"])).resolves.toBe("");
-      await expect(kernel.run(["test", "reply", "call-during-reset"], "{}"))
-        .rejects.toThrow("local test control or reset");
-      await expect(kernel.run(["test", "schedule", "daily.during-reset"]))
-        .rejects.toThrow("local test control or reset");
+      await expect(kernel.run(["test", "reply", "call-during-reset"], "{}")).rejects.toThrow("local test control or reset");
+      await expect(kernel.run(["test", "schedule", "daily.during-reset"])).rejects.toThrow("local test control or reset");
       expect(await exists(started)).toBe(false);
     } finally {
       releaseReset();
@@ -137,8 +127,7 @@ if (args.includes("reply") || args.includes("schedule")) {
     await writeFile(replyFile, JSON.stringify({ responseNumber: 1, error: "controlled" }));
     const cli = fileURLToPath(new URL("./konae.ts", import.meta.url));
     const signalChild = Bun.spawn([process.execPath, "run", cli, "test", "reply", "call-signal", "--file", replyFile, "--dir", root], {
-      env: { ...process.env, KONAE_KERNEL_BIN: binary }, stdout: "pipe", stderr: "pipe",
-    });
+      env: {...process.env, KONAE_KERNEL_BIN: binary }, stdout: "pipe", stderr: "pipe" });
     try {
       await waitFor(started, signalChild);
       expect(await exists(path.join(root, ".konae/control.lock"))).toBe(true);
@@ -150,8 +139,4 @@ if (args.includes("reply") || args.includes("schedule")) {
       await writeFile(gate, "go");
       if (signalChild.exitCode === null) { signalChild.kill("SIGTERM"); await signalChild.exited; }
     }
-  } finally {
-    if (previousBinary === undefined) delete process.env.KONAE_KERNEL_BIN;
-    else process.env.KONAE_KERNEL_BIN = previousBinary;
-  }
-});
+  } finally { if (previousBinary === undefined) delete process.env.KONAE_KERNEL_BIN; else process.env.KONAE_KERNEL_BIN = previousBinary; } });

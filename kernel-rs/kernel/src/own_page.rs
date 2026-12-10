@@ -87,10 +87,7 @@ mod tests {
 
     #[test]
     fn the_public_renderer_replaces_at_most_the_first_marker() {
-        assert_eq!(
-            style("<main>Open the app</main>"),
-            "<main>Open the app</main>"
-        );
+        assert_eq!(style("<main>Open the app</main>"), "<main>Open the app</main>");
         let repeated = format!("{MARKER}<style>{MARKER}</style>");
         assert_eq!(style(&repeated), format!("{CSS}<style>{MARKER}</style>"));
     }
@@ -98,14 +95,8 @@ mod tests {
     #[test]
     fn the_stylesheet_names_every_font_it_serves() {
         for (file, _) in FONTS {
-            assert!(
-                CSS.contains(&format!("/_konae/fonts/{file}")),
-                "{file} is served but unused"
-            );
+            assert!(CSS.contains(&format!("/_konae/fonts/{file}")), "{file} is served but unused");
         }
-        assert!(
-            !CSS.to_ascii_lowercase().contains("</style"),
-            "the stylesheet would close its own tag"
-        );
+        assert!(!CSS.to_ascii_lowercase().contains("</style"), "the stylesheet would close its own tag");
     }
 }

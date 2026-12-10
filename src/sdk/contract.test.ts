@@ -28,8 +28,7 @@ function drift(named: string[], contract: SdkContract = sdkContract) {
   const listed = contractCallNames(contract);
   return {
     notInContract: [...new Set(named)].filter((call) => !listed.includes(call)).sort(),
-    missing: listed.filter((call) => !named.includes(call)).sort(),
-  };
+    missing: listed.filter((call) => !named.includes(call)).sort() };
 }
 
 function namedCalls(text: string): string[] {
@@ -54,9 +53,7 @@ describe("the SDK contract", () => {
       requires: [],
       options: [
         { key: "canonical", type: "enum", values: ["domain", "hostname", "path"], default: null },
-        { key: "image", type: "path", default: null },
-      ],
-    });
+        { key: "image", type: "path", default: null }] });
     expect(seo?.uses).toBeDefined();
     expect(sdkContract.modules.map((module) => module.title)).toEqual(["App accounts", "Data and actions", "Page address values", "File storage", "Outgoing calls", "Incoming routes", "Search listing", "Server functions", "App MCP", "Documents", "OCR", "Search app data", "File intake"]);
     expect(seo?.options[0].valueLabels).toEqual({ domain: "Custom domain", hostname: "Generated hostname", path: "Path address" });
@@ -157,8 +154,7 @@ describe("every documented message is one the code returns", () => {
         if (part === "<key>" || part === "<name>" || part === "<names>" || part === "<field>" || part === "<kind>") return String.raw`(?:\{\w+\}|\$\{[^}]+\}|${part})`;
         if (/^\d+$/.test(part)) return String.raw`(?:${part}|\$\{[^}]+\})`;
         return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\([{}])/g, "\\$1\\$1?");
-      })
-      .join("");
+      }).join("");
     return new RegExp(pattern).test(source);
   }
 
@@ -185,11 +181,7 @@ describe("the rendered readers", () => {
   test("all four checked-in files match the current rendering", () => {
     const rendered = renderAll();
     expect(Object.keys(rendered).sort()).toEqual([
-      "docs/sdk.md",
-      "kernel-rs/kernel/src/modules.json",
-      "kernel-rs/konae/src/sdk-guide.json",
-      "src/agent/sdk-section.generated.ts",
-    ]);
+      "docs/sdk.md", "kernel-rs/kernel/src/modules.json", "kernel-rs/konae/src/sdk-guide.json", "src/agent/sdk-section.generated.ts"]);
     for (const [file, contents] of Object.entries(rendered)) {
       expect({ file, contents: read(file) }).toEqual({ file, contents });
     }
@@ -225,11 +217,7 @@ describe("the rendered readers", () => {
         calls: module.calls.map((call) => ({
           ...call,
           preview: callNote,
-          errors: call.errors.map(withPreview),
-          examples: call.examples.map((example) => ({ ...example, comment: exampleNote })),
-        })),
-      })),
-    };
+          errors: call.errors.map(withPreview), examples: call.examples.map((example) => ({...example, comment: exampleNote })) })) })) };
     const before = renderAll();
     const after = renderAll(changed);
     expect(after[renderedPaths.guide]).toBe(before[renderedPaths.guide]);
@@ -380,9 +368,7 @@ describe("files.upload sends the file's bytes in one request", () => {
     const { stored, requests, tools } = await uploadOn("/p/notes/", 200, undefined, true, true);
     expect(stored).toEqual({ id: "file-1", name: "a.txt", url: "/p/notes/_konae/files/file-1" });
     expect(requests.filter((request) => request.startsWith("PUT "))).toEqual([
-      "PUT /p/notes/_konae/transfers/t-1",
-      "PUT /p/notes/_konae/transfers/t-1",
-    ]);
+      "PUT /p/notes/_konae/transfers/t-1", "PUT /p/notes/_konae/transfers/t-1"]);
     expect(tools).toEqual(["transfer_begin"]);
   });
 
@@ -424,8 +410,5 @@ describe("files.list returns metadata without opening file transfers", () => {
       new Function("window", "location", "addEventListener", publishedSdk)(window, { pathname: "/p/gallery" }, () => {});
       await expect(window.miniapp!.files.list()).resolves.toEqual([{ id: "file-1", name: "photo.png", size: 10, url: "/p/gallery/_konae/files/file-1" }]);
       expect(calls).toEqual(["files_list"]);
-    } finally {
-      globalThis.fetch = original;
-    }
-  });
+    } finally { globalThis.fetch = original; } });
 });

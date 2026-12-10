@@ -14,8 +14,7 @@ function summary(extra: Partial<UsageSummary> & { scheduled?: unknown[] } = {}):
     metrics: [], actions: [],
     calls: { states: [], retainedOnly: false }, mail: { states: [], retainedOnly: false },
     coverage: { startedAt: null, earliestMetricDay: null, prunedThrough: null, retentionDays: 400, approximate: true, previewIncluded: false, queueFlushed: true, installationDroppedSinceRestart: 0, installationWriteErrorsSinceRestart: 0 },
-    ...rest,
-  };
+...rest };
 }
 
 const notice = (over: Partial<Notice>): Notice => ({ noticeId: "n1", action: "tasks.create", state: "accepted", attempts: 1, errorKind: null, createdAt: at("09:00"), updatedAt: at("09:00"), nextAttemptAt: null, ...over });
@@ -32,11 +31,7 @@ describe("what happened", () => {
         scheduled: [{ action: "days.close", at: at("11:00"), outcome: "ok", changes: 2 }],
         actions: [{ name: "hooks.receive", kind: "mutation", http: { method: "POST", path: "/hooks" }, signal: null, schedule: null, notify: null }],
         metrics: [{ day, feature: "execution", name: "hooks.receive", origin: "route", outcome: "ok", count: 3, lastAt: at("08:00") }],
-      }),
-      calls: [call({})],
-      notices: [notice({})],
-      signals: [{ name: "task.created", at: at("12:00"), properties: { title: "Milk" } }],
-    };
+      }), calls: [call({})], notices: [notice({})], signals: [{ name: "task.created", at: at("12:00"), properties: { title: "Milk" } }] };
     const entries = whatHappened(sources, at("23:00"));
     expect(entries.map((entry) => entry.title)).toEqual(["Signal task.created", "Scheduled run of days.close", "Call from hooks.send", "Email from tasks.create", "Route POST /hooks"]);
     expect(entries.map((entry) => entry.outcome.words)).toEqual(["Recorded.", "Ran and changed 2 rows.", "Answered 200.", "Handed to the mail provider.", "3 requests answered."]);
@@ -45,9 +40,7 @@ describe("what happened", () => {
 
   test("a notice the Kernel did not queue is a day row that says who acts", () => {
     const days = [
-      { day, kind: "notify", name: "tasks.create: queued", count: 4 },
-      { day, kind: "notify", name: "tasks.create: no-transport", count: 2 },
-    ];
+      { day, kind: "notify", name: "tasks.create: queued", count: 4 }, { day, kind: "notify", name: "tasks.create: no-transport", count: 2 }];
     const [entry, ...rest] = whatHappened({ summary: summary({ usage: { from: day, to: day, days, totals: [] } }), calls: [], notices: [], signals: [] }, at("23:00"));
     expect(rest).toEqual([]);
     expect(entry).toMatchObject({ daily: true, day, title: "Email from tasks.create", detail: "2 notices that day", outcome: { tone: "danger", fix: { who: "operator" } } });

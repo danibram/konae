@@ -23,10 +23,7 @@ beforeAll(async () => {
     env: {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
       KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-      KONAE_DATA_DIR: root, KONAE_SETUP_KEY: setupKey, KONAE_HOST_SUFFIX: "localhost",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
+      KONAE_DATA_DIR: root, KONAE_SETUP_KEY: setupKey, KONAE_HOST_SUFFIX: "localhost" }, stdout: "ignore", stderr: "inherit" });
   let ready = false;
   for (let attempt = 0; attempt < 100; attempt++) {
     if (kernel.exitCode !== null) throw Error("Security test Kernel stopped before startup.");
@@ -37,8 +34,7 @@ beforeAll(async () => {
   expect(ready).toBe(true);
   const response = await fetch(`${url}/_konae/owner/signup`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@security.test", password: crypto.randomUUID(), setupKey }),
-  });
+    body: JSON.stringify({ email: "owner@security.test", password: crypto.randomUUID(), setupKey }) });
   expect(response.status).toBe(200);
   cookie = response.headers.get("set-cookie")!.split(";")[0];
   client = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
@@ -58,11 +54,7 @@ beforeAll(async () => {
   } finally { await client.cancel(transfer.transferId); }
 }, 120_000);
 
-afterAll(async () => {
-  kernel?.kill();
-  if (kernel) await kernel.exited;
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
 
 describe("HTTP security contract", () => {
   test("legacy data, deployment, file and session routes remain closed for every method and host", async () => {
@@ -71,22 +63,17 @@ describe("HTTP security contract", () => {
       "/_konae/admin/deployments/unknown/database/export",
       "/_konae/admin/deployments/unknown/portable-state",
       "/_konae/admin/deployments/unknown/database", "/_konae/session",
-      "/_konae/auth/logout", "/_konae/files", "/_konae/files/",
-      "/_konae/actions/notes.list", "/_konae/unknown",
-    ];
+      "/_konae/auth/logout", "/_konae/files", "/_konae/files/", "/_konae/actions/notes.list", "/_konae/unknown"];
     for (const host of [new URL(url).host, appHost]) {
       for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
         for (const route of paths) {
-          const response = await fetch(url + route, {
-            method, headers: { host, cookie, "x-konae-admin-key": setupKey }, redirect: "manual",
-          });
+          const response = await fetch(url + route, { method, headers: { host, cookie, "x-konae-admin-key": setupKey }, redirect: "manual" });
           expect(response.status).toBe(410);
           expect(response.headers.has("access-control-allow-origin")).toBe(false);
           await response.arrayBuffer();
         }
         const file = await fetch(`${url}/_konae/files/${crypto.randomUUID()}`, {
-          method, headers: { host, cookie, "x-konae-admin-key": setupKey }, redirect: "manual",
-        });
+          method, headers: { host, cookie, "x-konae-admin-key": setupKey }, redirect: "manual" });
         expect(file.status).toBe(method === "GET" || method === "HEAD" ? 404 : 405);
         expect(file.headers.has("access-control-allow-origin")).toBe(false);
         await file.arrayBuffer();
@@ -111,8 +98,7 @@ describe("HTTP security contract", () => {
     for (const method of ["initialize", "tools/list"]) {
       const response = await fetch(`${url}/mcp`, {
         method: "POST", headers: { host: appHost, cookie, "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
-      });
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }) });
       expect(response.status).toBe(403);
     }
     expect(await (await fetch(url, { headers: { host: appHost } })).text()).toContain("Public shell");
@@ -142,8 +128,7 @@ async function publish(id: string, visibility: "public" | "private", files: Reco
   await client.call("project_create", { projectId: id, name: id });
   const transfer = await client.upload(new TextEncoder().encode(JSON.stringify({
     project: { ...project, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);", "actions.json": '{"version":1,"actions":{}}' } },
-    visibility, initialModules: { auth: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files },
-  })), id);
+    visibility, initialModules: { auth: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files } })), id);
   try {
     const observed = await client.call<{ sourcesRevision: number }>("project_inspect", { projectId: id });
     const plan = await client.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });
@@ -281,8 +266,7 @@ describe("isolation of hosted code", () => {
     const other = await publish("csp_other", "public", { "index.html": "<!doctype html><main>Other app</main>" });
     const signup = await fetch(`${url}/_konae/auth/signup`, {
       method: "POST", headers: { host: appHost, origin: `http://${appHost}`, "content-type": "application/json" },
-      body: JSON.stringify({ email: "member@cross-app.test", password: "cross-app-password-2026" }),
-    });
+      body: JSON.stringify({ email: "member@cross-app.test", password: "cross-app-password-2026" }) });
     expect(signup.status).toBe(200);
     const member = signup.headers.get("set-cookie")!.split(";")[0];
     const own = await fetch(`${url}/_konae/mcp`, { method: "POST", headers: { host: appHost, cookie: member, "content-type": "application/json" }, body: runtimeCall("auth_session") });
@@ -296,8 +280,7 @@ describe("isolation of hosted code", () => {
     expect((await reused.json()).result.structuredContent.result.role).toBe("anonymous");
     const login = await fetch(`${url}/_konae/auth/login`, {
       method: "POST", headers: { host: other, origin: `http://${appHost}`, "content-type": "application/json" },
-      body: JSON.stringify({ email: "member@cross-app.test", password: "cross-app-password-2026" }),
-    });
+      body: JSON.stringify({ email: "member@cross-app.test", password: "cross-app-password-2026" }) });
     expect(login.status).toBe(403);
   });
 });

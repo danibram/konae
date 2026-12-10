@@ -102,32 +102,18 @@ mod tests {
 
     #[test]
     fn shared_build_identity() {
-        let case: Value =
-            serde_json::from_str(include_str!("../../../kernel/src/build-identity-case.json"))
-                .unwrap();
+        let case: Value = serde_json::from_str(include_str!("../../../kernel/src/build-identity-case.json")).unwrap();
         let project = &case["project"];
         let scope = &case["scope"];
-        let candidate = candidate_digest(
-            scope["ownerId"].as_str().unwrap(),
-            project,
-            &scope["modules"],
-        )
-        .unwrap();
+        let candidate = candidate_digest(scope["ownerId"].as_str().unwrap(), project, &scope["modules"]).unwrap();
         assert_eq!(candidate, case["candidateDigest"]);
-        assert_eq!(
-            input_digest(&candidate, project, &case["profile"]).unwrap(),
-            case["inputDigest"]
-        );
+        assert_eq!(input_digest(&candidate, project, &case["profile"]).unwrap(), case["inputDigest"]);
     }
 
     #[test]
     fn canonical_json_uses_utf8_key_order_and_json_number_spelling() {
         let mut bytes = vec![];
-        write_json(
-            &json!({"2":1e-7,"10":0.00001,"😀":1.0,"～":-0.0}),
-            &mut bytes,
-        )
-        .unwrap();
+        write_json(&json!({"2":1e-7,"10":0.00001,"😀":1.0,"～":-0.0}), &mut bytes).unwrap();
         assert_eq!(
             std::str::from_utf8(&bytes).unwrap(),
             r#"{"10":0.00001,"2":1e-7,"～":0,"😀":1}"#

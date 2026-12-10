@@ -31,11 +31,7 @@ describe("a provider's signature", () => {
       const parse = (value: unknown) => () => parseRouteSignature("hooks.receive", item.method, value);
       if (item.error !== undefined) {
         expect(outcomeOf(parse(item.signature)), item.case).toEqual(expectedOutcome({ error: item.error, code: item.code }));
-      } else {
-        expect(parse(item.signature)(), item.case).toEqual(parse(item.expands)());
-      }
-    }
-  });
+      } else { expect(parse(item.signature)(), item.case).toEqual(parse(item.expands)()); } } });
 
   test("a svix delivery gets a fresh id, and Konae's own scheme is not signed here", async () => {
     const svix = parseRouteSignature("hooks.receive", "POST", { scheme: "svix", secret: "resend_webhook" });

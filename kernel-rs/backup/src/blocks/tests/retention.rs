@@ -21,11 +21,7 @@ fn source(root: &Path) -> Result<Source> {
     ensure!(
         endpoint
             .strip_prefix("http://127.0.0.1:")
-            .and_then(|p| p.parse::<u16>().ok())
-            .is_some()
-            && bucket == "konae-test",
-        "Expected the disposable loopback bucket."
-    );
+.and_then(|p| p.parse::<u16>().ok()).is_some() && bucket == "konae-test", "Expected the disposable loopback bucket.");
     let mut config = aws_sdk_s3::Config::builder()
         .behavior_version(BehaviorVersion::latest())
         .region(Region::new("us-east-1"))
@@ -40,10 +36,7 @@ fn source(root: &Path) -> Result<Source> {
         ));
     if env::var_os("KONAE_LAB_STALL_PUT").is_some() {
         config = config.timeout_config(
-            aws_sdk_s3::config::timeout::TimeoutConfig::builder()
-                .operation_timeout(std::time::Duration::from_secs(3))
-                .build(),
-        );
+            aws_sdk_s3::config::timeout::TimeoutConfig::builder().operation_timeout(std::time::Duration::from_secs(3)).build());
     }
     Ok(Source::S3 {
         client: aws_sdk_s3::Client::from_conf(config.build()),
@@ -59,9 +52,7 @@ async fn dropping_a_reader_releases_only_the_read_reservation() -> Result<()> {
     ensure!(matches!(source, Source::S3 { .. }), "Expected a remote repository.");
     let publish = Reservation::acquire(&source, Access::Publish).await?;
     let reservations = store::list(&source, "users").await?;
-    let [publisher] = reservations.as_slice() else {
-        bail!("Expected the publisher's reservation to be the only user reservation.");
-    };
+    let [publisher] = reservations.as_slice() else { bail!("Expected the publisher's reservation to be the only user reservation."); };
     let read = Reservation::acquire(&source, Access::Read).await?;
     assert_eq!(store::list(&source, "users").await?.len(), 2);
     drop(read);
@@ -102,15 +93,8 @@ async fn worker() -> Result<()> {
     let at = |i: usize| {
         // The last 31 days stay hourly to exercise both sides of the retention boundary.
         let early = POINTS - 31 * 24;
-        let hour = if !year {
-            i
-        } else if i < early {
-            i * 334 * 24 / early
-        } else {
-            334 * 24 + i - early
-        };
-        start + hour as u64 * HOUR
-    };
+        let hour = if !year { i } else if i < early { i * 334 * 24 / early } else { 334 * 24 + i - early };
+        start + hour as u64 * HOUR };
     let now = at(POINTS - 1);
     let last = copy_id(now);
     let scope = |p: &str| p == "asset" || p == "hour";
@@ -123,35 +107,16 @@ async fn worker() -> Result<()> {
                 asset.write_all(&vec![i; ASSET_BLOCK])?;
             }
             drop(asset);
-            repo.publish(
-                &stage,
-                &Manifest::capture(&stage, at(POINTS + 1))?,
-                &scope,
-                16,
-                &HashMap::new(),
-            )
-            .await?;
+            repo.publish(&stage, &Manifest::capture(&stage, at(POINTS + 1))?, &scope, 16, &HashMap::new()).await?;
         }
         "grace" => {
             let orphan = "b".repeat(64);
             assert!(store::put(&source, "objects", &orphan, b"interrupted upload").await?);
-            let modified = store::list(&source, "objects")
-                .await?
-                .into_iter()
-                .find(|o| o.name == orphan)
-                .unwrap()
-                .modified_ms;
-            repo.prune(&scope, modified + crate::DAY_MS - 1, &last)
-                .await?;
-            assert_eq!(
-                store::read(&source, "objects", &orphan, 32).await?,
-                b"interrupted upload"
-            );
+            let modified = store::list(&source, "objects").await?.into_iter().find(|o| o.name == orphan).unwrap().modified_ms;
+            repo.prune(&scope, modified + crate::DAY_MS - 1, &last).await?;
+            assert_eq!(store::read(&source, "objects", &orphan, 32).await?, b"interrupted upload");
             repo.prune(&scope, modified + crate::DAY_MS, &last).await?;
-            assert!(!store::list(&source, "objects")
-                .await?
-                .iter()
-                .any(|o| o.name == orphan));
+            assert!(!store::list(&source, "objects").await?.iter().any(|o| o.name == orphan));
         }
         "seed" | "retry" | "next" => {
             let (begin, end) = match phase.as_str() {
@@ -160,37 +125,18 @@ async fn worker() -> Result<()> {
                 _ => (POINTS, POINTS + 1),
             };
             for i in begin..end {
-                fs::write(
-                    stage.join("asset"),
-                    b"shared bytes first stored in this epoch's oldest copy",
-                )?;
+                fs::write(stage.join("asset"), b"shared bytes first stored in this epoch's oldest copy")?;
                 fs::write(stage.join("hour"), (i.min(POINTS - 1) as u64).to_le_bytes())?;
                 let writer = if i < POINTS / 2 { &first } else { &repo };
-                let stats = writer
-                    .publish(
-                        &stage,
-                        &Manifest::capture(&stage, at(i))?,
-                        &scope,
-                        16,
-                        &HashMap::new(),
-                    )
-                    .await?;
+                let stats = writer.publish(&stage, &Manifest::capture(&stage, at(i))?, &scope, 16, &HashMap::new()).await?;
                 if phase == "next" {
                     assert_eq!((stats.new_objects, stats.reused_objects), (0, 2));
                 }
             }
         }
         "prune" | "next-prune" | "no-key" => {
-            let writer = if phase == "no-key" {
-                Repository::new(&source, REPO, &key)?
-            } else {
-                repo
-            };
-            let time = if phase == "next-prune" {
-                at(POINTS)
-            } else {
-                now
-            };
+            let writer = if phase == "no-key" { Repository::new(&source, REPO, &key)? } else { repo };
+            let time = if phase == "next-prune" { at(POINTS) } else { now };
             let count = writer.prune(&scope, time, &copy_id(time)).await?;
             println!("Expired roots {count}");
         }
@@ -209,32 +155,17 @@ async fn worker() -> Result<()> {
                 expected.extend(point.objects().map(str::to_owned));
                 point.close().await?;
             }
-            let actual = store::list(&source, "objects")
-                .await?
-                .into_iter()
-                .map(|e| e.name)
-                .collect::<HashSet<_>>();
+            let actual = store::list(&source, "objects").await?.into_iter().map(|e| e.name).collect::<HashSet<_>>();
             assert_eq!(actual, expected);
             println!("Reachable objects {}", expected.len());
         }
         "oldest" | "latest" | "original" | "newest" => {
-            let i = match phase.as_str() {
-                "oldest" => POINTS - 1 - 30 * 24,
-                "latest" => POINTS - 1,
-                "original" => 0,
-                _ => POINTS,
-            };
+            let i = match phase.as_str() { "oldest" => POINTS - 1 - 30 * 24, "latest" => POINTS - 1, "original" => 0, _ => POINTS, };
             let point = repo.open(&copy_id(at(i)), &scope).await?;
             let output = stage.join("restored");
             repo.restore(&point, &output).await?;
-            assert_eq!(
-                fs::read(output.join("hour"))?,
-                (i.min(POINTS - 1) as u64).to_le_bytes()
-            );
-            assert_eq!(
-                fs::read(output.join("asset"))?,
-                b"shared bytes first stored in this epoch's oldest copy"
-            );
+            assert_eq!(fs::read(output.join("hour"))?, (i.min(POINTS - 1) as u64).to_le_bytes());
+            assert_eq!(fs::read(output.join("asset"))?, b"shared bytes first stored in this epoch's oldest copy");
             point.close().await?;
         }
         "legacy" => match &source {
@@ -250,32 +181,12 @@ async fn worker() -> Result<()> {
             Source::S3 { client, bucket, .. } => {
                 // The legacy collector scans a shared ancestor. It needs an authentic legacy root.
                 let m = Manifest::capture(&stage, now)?;
-                let target = crate::S3CopyTarget {
-                    client,
-                    bucket,
-                    prefix: "",
-                    key: Some(&key),
-                };
+                let target = crate::S3CopyTarget { client, bucket, prefix: "", key: Some(&key), };
                 let mut cache = crate::ManifestCache::new();
-                crate::send_to_s3(
-                    target,
-                    &stage,
-                    &m,
-                    &last,
-                    &mut cache,
-                    &HashMap::new(),
-                    &scope,
-                )
-                .await?;
+                crate::send_to_s3(target, &stage, &m, &last, &mut cache, &HashMap::new(), &scope).await?;
                 // An interrupted v2 upload and an expired v1 root share the ancestor.
                 let abandoned = format!("{}/payload", copy_id(0));
-                client
-                    .put_object()
-                    .bucket(bucket)
-                    .key(&abandoned)
-                    .body(vec![0].into())
-                    .send()
-                    .await?;
+                client.put_object().bucket(bucket).key(&abandoned).body(vec![0].into()).send().await?;
                 for i in 0..24 {
                     let mut legacy = m.clone();
                     legacy.created_at = at(i);
@@ -284,20 +195,10 @@ async fn worker() -> Result<()> {
                     let sealed = crate::sealed_manifest(&legacy, &key);
                     let bytes = crate::encode_manifest(&scope, &legacy.copy_id, &sealed)?;
                     client
-                        .put_object()
-                        .bucket(bucket)
-                        .key(format!("{}/{}", legacy.copy_id, crate::MANIFEST))
-                        .body(bytes.into())
-                        .send()
-                        .await?;
+.put_object().bucket(bucket).key(format!("{}/{}", legacy.copy_id, crate::MANIFEST)).body(bytes.into()).send().await?;
                 }
-                assert_eq!(
-                    crate::prune_s3_cached(client, bucket, "", &last, now, &mut cache).await?,
-                    1
-                );
-                assert!(crate::list_s3_keys(client, bucket, &abandoned)
-                    .await?
-                    .is_empty());
+                assert_eq!(crate::prune_s3_cached(client, bucket, "", &last, now, &mut cache).await?, 1);
+                assert!(crate::list_s3_keys(client, bucket, &abandoned).await?.is_empty());
             }
         },
         _ => bail!("Unknown retention test operation"),

@@ -1,21 +1,4 @@
 [
-  {
-    "name": "a custom build cannot use the standard recipe",
-    "files": {
-      "build.json": "{\"version\":1,\"files\":[\"package.json\",\"package-lock.json\"]}",
-      "build/package.json": "{\"scripts\":{\"build\":\"echo custom\"}}",
-      "build/package-lock.json": "{}",
-      "app.js": ""
-    },
-    "code": "build.custom-recipe",
-    "message": "app/build.json declares a custom build. Export the draft if needed, then run `npm ci` and `konae build` in the app folder."
-  },
-  {
-    "name": "a page refers to a missing asset",
-    "files": {
-      "index.html": "<main><img src=\"./public/missing.png\"></main>",
-      "app.js": ""
-    },
-    "message": "index.html references ./public/missing.png, but the Capsule holds no public/missing.png."
-  }
+  {"name":"a custom build cannot use the standard recipe","files":{"build.json":"{\"version\":1,\"files\":[\"package.json\",\"package-lock.json\"]}","build/package.json":"{\"scripts\":{\"build\":\"echo custom\"}}","build/package-lock.json":"{}","app.js":""},"code":"build.custom-recipe","message":"app/build.json declares a custom build. Export the draft if needed, then run `npm ci` and `konae build` in the app folder."},
+  {"name":"a page refers to a missing asset","files":{"index.html":"<main><img src=\"./public/missing.png\"></main>","app.js":""},"message":"index.html references ./public/missing.png, but the Capsule holds no public/missing.png."}
 ]

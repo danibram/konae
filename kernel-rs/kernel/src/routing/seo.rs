@@ -604,8 +604,7 @@ mod tests {
             "A \"small\" <app> & more",
             "A & B",
             Some("https://app.example/card.png"),
-        ))
-        .unwrap();
+)).unwrap();
         for expected in [
             r#"<link rel="canonical" href="https://app.example/about">"#,
             r#"<meta property="og:url" content="https://app.example/about">"#,

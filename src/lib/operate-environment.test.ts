@@ -20,8 +20,7 @@ test("docs/operate.md names every KONAE_ variable the Kernel reads", () => {
           const fields = bucketFields.map((field) => `${name}_${field}`);
           return name === "KONAE_COPY_S3" ? [name, ...fields] : fields;
         });
-      })),
-  );
+      })));
   expect(read.size).toBeGreaterThan(30);
   const page = readFileSync(path.join(root, "docs/operate.md"), "utf8");
   expect([...read].filter((name) => !page.includes(`\`${name}\``)).sort()).toEqual([]);

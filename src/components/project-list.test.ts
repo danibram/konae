@@ -8,8 +8,7 @@ const entries: ProjectEntry[] = [
   { id: "a", name: "Reading club", purpose: "Books we read", editedAt: 300, deployment: deployment("http://reading.localhost", 200) },
   { id: "b", name: "Photo wall", purpose: "A public gallery", editedAt: 500 },
   { id: "c", name: "Team journal", purpose: "", deployment: deployment("http://team.localhost", 400) },
-  { id: "d", name: "Old app", purpose: "", sourceError: true },
-];
+  { id: "d", name: "Old app", purpose: "", sourceError: true }];
 
 describe("groupProjects", () => {
   test("a damaged app remains on the project list while usable apps group by release", () => {

@@ -16,17 +16,11 @@ describe("project file tree", () => {
   test("removing a directory removes its descendants without touching sibling paths", () => {
     const tree = {
       directories: ["src", "src/features", "src/shared"],
-      files: {
-        "src/features/tasks.ts": "tasks",
-        "src/shared/dom.ts": "dom",
-        "index.html": "home",
-      },
+      files: { "src/features/tasks.ts": "tasks", "src/shared/dom.ts": "dom", "index.html": "home" },
     };
 
     expect(removePath(tree, "src/features")).toEqual({
-      directories: ["src", "src/shared"],
-      files: { "src/shared/dom.ts": "dom", "index.html": "home" },
-    });
+      directories: ["src", "src/shared"], files: { "src/shared/dom.ts": "dom", "index.html": "home" } });
   });
 
   test("a delete takes the encoding of a file that is not text with it", () => {

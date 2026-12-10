@@ -246,13 +246,11 @@ mod tests {
 
     #[test]
     fn file_destination_declarations_match_shared_cases() {
-        let fixtures: Value =
-            serde_json::from_str(include_str!("../file-destinations-cases.json")).unwrap();
+        let fixtures: Value = serde_json::from_str(include_str!("../file-destinations-cases.json")).unwrap();
         let program = crate::action_shape::read(&fixtures["program"].to_string()).unwrap();
         for case in fixtures["cases"].as_array().unwrap() {
             let mut manifest = json!({});
-            let result =
-                pin_destinations(&mut manifest, Some(&case["value"].to_string()), &program);
+            let result = pin_destinations(&mut manifest, Some(&case["value"].to_string()), &program);
             crate::refusal::assert_case(case, result);
         }
     }

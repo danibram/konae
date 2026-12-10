@@ -515,10 +515,7 @@ mod tests {
             },
         });
         materialize(&snapshot, &json!({}), &root).unwrap();
-        assert_eq!(
-            fs::read(root.join("app/public/asset.png")).unwrap(),
-            [0, 255]
-        );
+        assert_eq!(fs::read(root.join("app/public/asset.png")).unwrap(), [0, 255]);
         assert!(fs::read(root.join("app/keep.txt")).unwrap().is_empty());
         assert!(root.join("app/empty").is_dir());
         assert!(!root.join("app/gone.txt").exists());
@@ -529,22 +526,17 @@ mod tests {
             configuration["manifest"],
             json!({
                 "version":1,"visibility":"public","routing":"pages","connects":["https://fixture.test"]
-            })
-        );
+            }));
         assert_eq!(configuration["visibility"], "public");
         assert_eq!(configuration["directories"], json!(["empty"]));
-        assert_eq!(
-            configuration["sourceEncodings"],
-            json!({"public/asset.png":"base64"})
-        );
+        assert_eq!(configuration["sourceEncodings"], json!({"public/asset.png":"base64"}));
         assert_eq!(
             configuration["modules"],
             json!({
                 "functions":{"on":true},
                 "files":{"on":true,"fileAccess":"app-users"},
                 "seo":{"on":true,"image":"share.png","canonical":"path"}
-            })
-        );
+            }));
         assert!(!serialized.contains("private@fixture.test"));
         assert!(!serialized.contains("secret-fixture"));
 
@@ -552,13 +544,9 @@ mod tests {
         fs::create_dir(&text_root).unwrap();
         let mut text_snapshot = snapshot.clone();
         text_snapshot.as_object_mut().unwrap().remove("encodings");
-        text_snapshot["files"]
-            .as_object_mut()
-            .unwrap()
-            .remove("public/asset.png");
+        text_snapshot["files"].as_object_mut().unwrap().remove("public/asset.png");
         materialize(&text_snapshot, &json!({}), &text_root).unwrap();
-        let plain: Value =
-            serde_json::from_slice(&fs::read(text_root.join("konae.json")).unwrap()).unwrap();
+        let plain: Value = serde_json::from_slice(&fs::read(text_root.join("konae.json")).unwrap()).unwrap();
         assert!(plain.get("sourceEncodings").is_none());
 
         fs::remove_dir_all(root).unwrap();
@@ -567,10 +555,7 @@ mod tests {
     #[test]
     fn both_operations_use_only_ci_cli_commands() {
         let build = json!({"kind":"build","mode":"production"});
-        assert_eq!(
-            cli_args(&build).unwrap(),
-            ["build", "--dir", "/work", "--jsonl"]
-        );
+        assert_eq!(cli_args(&build).unwrap(), ["build", "--dir", "/work", "--jsonl"]);
         let edit = json!({"kind":"dependencies","root":"app/build","package":"@scope/example","version":"1.0.0"});
         assert_eq!(
             cli_args(&edit).unwrap(),
@@ -585,7 +570,6 @@ mod tests {
                 "--version",
                 "1.0.0",
                 "--jsonl",
-            ]
-        );
+            ]);
     }
 }

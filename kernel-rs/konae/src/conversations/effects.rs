@@ -516,10 +516,7 @@ mod agent_sql_classification_tests {
         for tool in ["transfer_read", "transfer_status"] {
             assert!(super::agent_tool_writes(tool, &transfer), "{tool}");
         }
-        assert!(super::agent_tool_writes(
-            "mail_status",
-            &super::json!({"refresh":true})
-        ));
+        assert!(super::agent_tool_writes("mail_status", &super::json!({"refresh":true})));
     }
 
     #[test]
@@ -529,44 +526,22 @@ mod agent_sql_classification_tests {
 
     #[test]
     fn refuses_multiple_statements_and_non_select_sql() {
-        assert!(!agent_sql_is_read_only(
-            "SELECT id FROM notes LIMIT 10; DELETE FROM notes"
-        ));
-        assert!(!agent_sql_is_read_only(
-            "WITH rows AS (SELECT 1) SELECT * FROM rows LIMIT 1"
-        ));
+        assert!(!agent_sql_is_read_only("SELECT id FROM notes LIMIT 10; DELETE FROM notes"));
+        assert!(!agent_sql_is_read_only("WITH rows AS (SELECT 1) SELECT * FROM rows LIMIT 1"));
         assert!(!agent_sql_is_read_only("DELETE FROM notes"));
     }
 
     #[test]
     fn effect_read_back_requires_a_numeric_bounded_limit() {
-        assert!(super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 50;"
-        ));
-        assert!(super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 10 OFFSET 40"
-        ));
+        assert!(super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 50;"));
+        assert!(super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 10 OFFSET 40"));
         assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes"));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 1001"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes -- LIMIT 10"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes /* LIMIT 10 */"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes WHERE title = 'a LIMIT 10 string'"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM (SELECT id FROM notes LIMIT 10)"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 1+1000"
-        ));
-        assert!(!super::agent_sql_is_bounded_read(
-            "SELECT id FROM notes LIMIT 1, 1001"
-        ));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1001"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes -- LIMIT 10"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes /* LIMIT 10 */"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes WHERE title = 'a LIMIT 10 string'"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM (SELECT id FROM notes LIMIT 10)"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1+1000"));
+        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1, 1001"));
     }
 }

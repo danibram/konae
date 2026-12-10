@@ -50,10 +50,7 @@ const prose = [
   "docs/pieces.md",
   "docs/limits.md",
   "docs/divergences.md",
-  "docs/examples.md",
-  ...files("docs/guides", (file) => file.endsWith(".md")),
-  ...files("docs/adr", (file) => file.endsWith(".md")),
-];
+  "docs/examples.md",...files("docs/guides", (file) => file.endsWith(".md")),...files("docs/adr", (file) => file.endsWith(".md"))];
 
 const code = [
   "src/sdk/contract.ts",

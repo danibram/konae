@@ -24,12 +24,7 @@ pub(crate) struct File {
 impl File {
     pub(crate) fn wrap(inner: fs::File, group: &str) -> Self {
         let fault = NEXT.with(|next| match next.get() {
-            Some((target, fault)) if target == group => {
-                next.set(None);
-                Some(fault)
-            }
-            _ => None,
-        });
+            Some((target, fault)) if target == group => { next.set(None); Some(fault) } _ => None, });
         Self {
             inner,
             fault,
@@ -82,17 +77,10 @@ async fn publication_after_a_short_write_or_failed_sync() -> Result<()> {
                 if at == 1 {
                     NEXT.with(|next| next.set(Some((group, fault))));
                 }
-                let publish = repo
-                    .publish(&stage, &manifest, &scope, 16, &HashMap::new())
-                    .await;
-                assert!(
-                    NEXT.with(|next| next.get().is_none()),
-                    "unused {group} {fault:?}"
-                );
+                let publish = repo.publish(&stage, &manifest, &scope, 16, &HashMap::new()).await;
+                assert!(NEXT.with(|next| next.get().is_none()), "unused {group} {fault:?}");
                 if at == 1 && fault != Fault::Short {
-                    let error = publish
-                        .err()
-                        .expect("publication survived the injected error");
+                    let error = publish.err().expect("publication survived the injected error");
                     let kind = error.downcast_ref::<io::Error>().map(io::Error::kind);
                     let expected = match fault {
                         Fault::WriteZero => io::ErrorKind::WriteZero,
@@ -107,8 +95,7 @@ async fn publication_after_a_short_write_or_failed_sync() -> Result<()> {
                     repo.restore(&point, &dest).await?;
                     assert_eq!(fs::read(dest.join("asset"))?, old);
                     point.close().await?;
-                    repo.publish(&stage, &manifest, &scope, 16, &HashMap::new())
-                        .await?;
+                    repo.publish(&stage, &manifest, &scope, 16, &HashMap::new()).await?;
                 } else {
                     publish?;
                 }

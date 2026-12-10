@@ -774,20 +774,11 @@ mod tests {
         fs::write(root.join("index.html"), b"home")?;
         symlink("index.html", root.join(".ignored"))?;
 
-        assert_eq!(
-            source_digest_sync(root)?,
-            crate::sources::digest([("index.html", b"home".as_slice())])
-        );
-        assert_eq!(
-            app_files(root).unwrap_err().to_string(),
-            "Restored app folder contains a symbolic link."
-        );
+        assert_eq!(source_digest_sync(root)?, crate::sources::digest([("index.html", b"home".as_slice())]));
+        assert_eq!(app_files(root).unwrap_err().to_string(), "Restored app folder contains a symbolic link.");
 
         symlink("index.html", root.join("visible-link"))?;
-        assert_eq!(
-            source_digest_sync(root).unwrap_err().to_string(),
-            "Restored app sources contain a symbolic link."
-        );
+        assert_eq!(source_digest_sync(root).unwrap_err().to_string(), "Restored app sources contain a symbolic link.");
         Ok(())
     }
 
@@ -813,16 +804,8 @@ mod tests {
         let dist_files = crate::folder::read_dist(&dist_dir)?;
         let artifact_digest = crate::folder::version_of(&dist_files);
         let artifact_version = format!("v{}", uuid::Uuid::new_v4().simple());
-        let mut settings = Settings::new(
-            app_id,
-            "Synthetic recovery",
-            "synthetic-recovery",
-            &json!({"visibility":"private"}),
-        );
-        settings
-            .modules
-            .get_mut("auth")
-            .context("Auth module is missing.")?["on"] = Value::Bool(false);
+        let mut settings = Settings::new(app_id, "Synthetic recovery", "synthetic-recovery", &json!({"visibility":"private"}));
+        settings.modules.get_mut("auth").context("Auth module is missing.")?["on"] = Value::Bool(false);
         let released = ReleasedSettings {
             name: settings.name.clone(),
             slug: settings.slug.clone(),
@@ -840,10 +823,7 @@ mod tests {
             released_at: Some(17),
         };
         settings.released = Some(released.clone());
-        fs::write(
-            layout::settings(root, app_id),
-            serde_json::to_vec_pretty(&settings)?,
-        )?;
+        fs::write(layout::settings(root, app_id), serde_json::to_vec_pretty(&settings)?)?;
         let installed = Installed {
             hostname: "synthetic-recovery.localhost".to_owned(),
             created_at: 10,
@@ -853,27 +833,20 @@ mod tests {
             artifact_version,
             released: Some(released.clone()),
         };
-        fs::write(
-            layout::record(root, app_id),
-            serde_json::to_vec(&installed)?,
-        )?;
+        fs::write(layout::record(root, app_id), serde_json::to_vec(&installed)?)?;
         let persisted_settings = Settings::read(root, app_id)?;
 
         let replayed_database = root.join("replayed.sqlite");
         Connection::open(&replayed_database)?.execute_batch(schema)?;
         let artifacts = artifact_digests(&app_folder, &released)?;
         let package_files = app_files(&app_folder)?
-            .into_iter()
-            .map(|relative| {
-                let (size, sha256) = copies::checksum_file(&app_folder.join(&relative))?;
+.into_iter().map(|relative| { let (size, sha256) = copies::checksum_file(&app_folder.join(&relative))?;
                 Ok(AppCutFile {
                     path: format!("apps/{app_id}/{relative}"),
                     size,
                     sha256,
                     blocks: Vec::new(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+                }) }).collect::<Result<Vec<_>>>()?;
         let package = AppCutPackage {
             version: 1,
             metadata: json!({
@@ -903,8 +876,7 @@ mod tests {
             fs::write(&settings_path, serde_json::to_vec(settings)?)?;
             let entry = cut.files.iter_mut().find(|f| f.path == format!("apps/{app_id}/konae.json")).unwrap();
             (entry.size, entry.sha256) = copies::checksum_file(&settings_path)?;
-            Ok(())
-        };
+            Ok(()) };
         persist_legacy(&legacy_settings, &mut legacy)?;
         validate_restored(root, app_id, &legacy, &replayed_database)?;
         legacy_settings.modules.insert("search".into(), json!({"on":false}));
@@ -923,21 +895,10 @@ mod tests {
         let mut without_build = package.clone();
         without_build.metadata["buildsOmitted"] = json!(true);
         without_build.files.retain(|file| {
-            !file.path.starts_with(&format!("apps/{app_id}/dist/"))
-                && !file.path.starts_with(&format!("apps/{app_id}/server/"))
-        });
+            !file.path.starts_with(&format!("apps/{app_id}/dist/")) && !file.path.starts_with(&format!("apps/{app_id}/server/")) });
         fs::remove_dir_all(installed_folder.join("dist"))?;
-        validate_restored(
-            &root.join("installed"),
-            app_id,
-            &without_build,
-            &replayed_database,
-        )?;
-        ensure!(
-            installed_folder
-                .join(".konae/rebuild-pending.json")
-                .is_file()
-        );
+        validate_restored(&root.join("installed"), app_id, &without_build, &replayed_database)?;
+        ensure!(installed_folder.join(".konae/rebuild-pending.json").is_file());
         Ok(())
     }
 
@@ -969,14 +930,12 @@ mod tests {
         let db = Connection::open(&identity)?;
         for table in ["app_users", "app_memberships", "access_rules", "api_keys"] {
             let count: u64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })?;
+                row.get(0) })?;
             assert_eq!(count, 1, "App authority table {table} was changed.");
         }
         for table in ["app_sessions", "account_challenges", "entry_links"] {
             let count: u64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })?;
+                row.get(0) })?;
             assert_eq!(count, 0, "Login state table {table} was retained.");
         }
         Ok(())

@@ -22,10 +22,7 @@ function assemble(files: Record<string, string | Uint8Array>, options: { routing
     read: async (file) => files[file],
     compile: async () => ({ styles: typeof files["styles.css"] === "string" ? files["styles.css"] : "", script: "console.log('app')" }),
     bundle: async (file) => options.bundle?.(file) ?? { script: `/* bundled ${file} */`, styles: "" },
-    runtime: options.runtime ?? runtime,
-    sdk: options.sdk,
-    routing: options.routing,
-  });
+    runtime: options.runtime ?? runtime, sdk: options.sdk, routing: options.routing });
 }
 
 describe("page path assets", () => {
@@ -42,9 +39,7 @@ describe("page path assets", () => {
       "actions.json": JSON.stringify({ actions: { "posts.head": { page: { path: "/posts/:slug", file: "post.html" } } } }),
       "app.js": "document.body.dataset.loaded = 'yes';",
       "styles/post.css": "body { background: url('../images/background.png'); }",
-      "images/post.png": "image",
-      "images/background.png": "background",
-    };
+      "images/post.png": "image", "images/background.png": "background" };
     const artifact = await assemble(files);
     expect(artifact.files["post.html"]).toContain('href="../styles/post.css"');
     expect(artifact.files["post.html"]).toContain('src="../images/post.png"');
@@ -62,8 +57,7 @@ describe("page path assets", () => {
       "cover.png": "image",
       "styles.css": "body { background-image: url('cover.png'); }",
       "app.js": "document.body.dataset.loaded = 'yes';",
-      "actions.json": JSON.stringify({ actions: { "posts.head": { page: { path: "/posts/:slug", file: "post.html" } } } }),
-    };
+      "actions.json": JSON.stringify({ actions: { "posts.head": { page: { path: "/posts/:slug", file: "post.html" } } } }) };
     const artifact = await assemble(files);
     expect(artifact.files["post.html"]).toContain('src="../cover.png"');
     expect(artifact.files["post.html"]).toContain('href="../about"');
@@ -76,8 +70,7 @@ describe("page path assets", () => {
       "pages/blog/post.html": page("Post", '<link rel="stylesheet" href="post.css"><img src="cover.png">'),
       "public/blog/post.css": "body { color: red }",
       "public/blog/cover.png": "image",
-      "actions.json": JSON.stringify({ actions: { "posts.head": { page: { path: "/blog/post", file: "pages/blog/post.html" } } } }),
-    });
+      "actions.json": JSON.stringify({ actions: { "posts.head": { page: { path: "/blog/post", file: "pages/blog/post.html" } } } }) });
     expect(artifact.files["blog/post.html"]).toContain('href="../blog/post.css"');
     expect(artifact.files["blog/post.html"]).toContain('src="../blog/cover.png"');
     expect(artifact.files["blog/post.css"]).toContain("color: red");
@@ -88,8 +81,7 @@ describe("page path assets", () => {
       "index.html": "<main></main>",
       "post.html": '<a href=plain.css data-action="click->gallery#next" title="href=docs.html">href="docs.html"</a><pre><code>href="docs.html"</code></pre><img srcset="one.png 1x,\n two.png 2x"><style>@import "more.css";</style>',
       "actions.json": JSON.stringify({ actions: { "posts.head": { page: { path: "/posts/:slug", file: "post.html" } } } }),
-      "plain.css": "", "docs.html": "", "one.png": "", "two.png": "", "more.css": "",
-    });
+      "plain.css": "", "docs.html": "", "one.png": "", "two.png": "", "more.css": "" });
     const html = artifact.files["post.html"];
     expect(html).toContain("href=../plain.css");
     expect(html).toContain('data-action="click->gallery#next" title="href=docs.html"');
@@ -168,15 +160,10 @@ describe("the artifact", () => {
       "app.js": "import './lib.js'",
       "lib.js": "export {}",
       "public/robots.txt": "User-agent: *",
-      "public/sitemap.xml": "<urlset/>",
-      "schema.sql": "CREATE TABLE secret(x)",
-      "actions.json": "{}",
-      "notes/draft.html": page("Draft"),
-    });
+      "public/sitemap.xml": "<urlset/>", "schema.sql": "CREATE TABLE secret(x)", "actions.json": "{}", "notes/draft.html": page("Draft") });
     expect(Object.keys(artifact.files).sort()).toEqual([
       "404.html", "about.html", "app.js", "guide/install.html", "img/paper.png", "img/wide.png", "index.html",
-      "logo.png", "robots.txt", runtimeFile, "sitemap.xml", "styles.css", "theme.css",
-    ]);
+      "logo.png", "robots.txt", runtimeFile, "sitemap.xml", "styles.css", "theme.css"]);
     expect(artifact.encodings).toEqual({ "logo.png": "base64" });
     expect(artifact.files["logo.png"]).toBe(btoa(String.fromCharCode(...logo)));
     expect(artifact.files["app.js"]).toBe("/* bundled app.js */");
@@ -226,15 +213,13 @@ describe("the artifact", () => {
   test("fragment head split leaves stylesheets and http-equiv metadata in the body", () => {
     expect(splitFragmentHead('<link rel="stylesheet" href="x.css"><meta http-equiv="Content-Security-Policy" content="default-src none"><meta name="description" content="Details"><main/>')).toEqual({
       head: '<meta name="description" content="Details">',
-      body: '<link rel="stylesheet" href="x.css"><meta http-equiv="Content-Security-Policy" content="default-src none"><main/>',
-    });
+      body: '<link rel="stylesheet" href="x.css"><meta http-equiv="Content-Security-Policy" content="default-src none"><main/>' });
   });
 
   test("a fragment moves description metadata and JSON-LD into the document head", () => {
     expect(splitFragmentHead('<meta name="description" content="Details"><link rel="canonical" href="/about"><script type="application/ld+json">{"@type":"Thing"}</script><main>Body</main>')).toEqual({
       head: '<meta name="description" content="Details"><link rel="canonical" href="/about"><script type="application/ld+json">{"@type":"Thing"}</script>',
-      body: '<main>Body</main>',
-    });
+      body: '<main>Body</main>' });
   });
 
   test("a Capsule without index.html gets the default fragment home page", async () => {
@@ -331,10 +316,7 @@ describe("the CLI and the editor build the same artifact", () => {
     "pages/guide/install.html": page("Install", '<link rel="stylesheet" href="../styles.css">'),
     "styles.css": "body { color: #222 }",
     "app.js": "miniapp.actions.call('notes.list');\nconst greeting = 'hi';\ndocument.title = greeting;\n",
-    "public/robots.txt": "User-agent: *\n",
-    "schema.sql": "",
-    "actions.json": "{\"version\":1,\"actions\":{}}",
-  };
+    "public/robots.txt": "User-agent: *\n", "schema.sql": "", "actions.json": "{\"version\":1,\"actions\":{}}" };
 
   async function onDisk(files: Record<string, string>) {
     const root = await mkdtemp(path.join(tmpdir(), "konae-static-"));
@@ -371,8 +353,7 @@ describe("the CLI and the editor build the same artifact", () => {
       "styles.css": "body { color: #222 }",
       "app.js": 'import { greet } from "./lib/greet.js";\nimport "./lib/card.css";\n//! Kept: a legal comment.\ndocument.title = greet("Ana");\n',
       "lib/greet.js": "export const greet = (name) => `Hello, ${name}`;\n",
-      "lib/card.css": ".card { padding: 4px }\n",
-    };
+      "lib/card.css": ".card { padding: 4px }\n" };
     const first = await onDisk(modular);
     const second = await onDisk(modular);
     try {
@@ -386,11 +367,7 @@ describe("the CLI and the editor build the same artifact", () => {
       expect(one).toContain(".card{");
       const editor = await buildProjectInBrowser(project(modular));
       expect(editor.files["index.html"]).toBe(JSON.parse(one).files["index.html"]);
-    } finally {
-      await rm(first, { recursive: true, force: true });
-      await rm(second, { recursive: true, force: true });
-    }
-  });
+    } finally { await rm(first, { recursive: true, force: true }); await rm(second, { recursive: true, force: true }); } });
 
   test("both refuse a missing reference with the same words", async () => {
     const broken = { ...capsule, "about.html": page("About", '<img src="/team.jpg"><script type="module" src="/app.js"></script>') };

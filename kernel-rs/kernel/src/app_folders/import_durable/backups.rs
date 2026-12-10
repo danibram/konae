@@ -153,10 +153,7 @@ mod tests {
         let captured = catalogue(&root)?;
         assert!(references_match(&state, &captured)?);
 
-        db.execute(
-            "DELETE FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2",
-            rusqlite::params![app, id],
-        )?;
+        db.execute("DELETE FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2", rusqlite::params![app, id])?;
         assert!(!references_match(&state, &captured)?);
         Ok(())
     }

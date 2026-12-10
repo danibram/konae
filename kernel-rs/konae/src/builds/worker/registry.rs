@@ -176,33 +176,24 @@ mod tests {
     #[tokio::test]
     async fn lookup_failure_is_distinct_from_an_unsafe_or_unusable_answer() {
         let error = resolve_with(async {
-            Err::<[SocketAddr; 0], _>(std::io::Error::other("temporary DNS failure"))
-        })
-        .await
-        .unwrap_err();
+            Err::<[SocketAddr; 0], _>(std::io::Error::other("temporary DNS failure")) }).await.unwrap_err();
         assert!(error.is::<LookupUnavailable>());
         for answer in [
             vec!["104.16.0.30:443", "127.0.0.1:443"],
             vec!["[2001:4860::1]:443"],
             vec![],
         ] {
-            let addresses: Vec<SocketAddr> =
-                answer.iter().map(|addr| addr.parse().unwrap()).collect();
+            let addresses: Vec<SocketAddr> = answer.iter().map(|addr| addr.parse().unwrap()).collect();
             let error = resolve_with(async { Ok(addresses) }).await.unwrap_err();
             assert!(!error.is::<LookupUnavailable>());
         }
         let address: SocketAddr = "104.16.0.30:443".parse().unwrap();
-        assert_eq!(
-            SocketAddr::V4(resolve_with(async { Ok([address]) }).await.unwrap()),
-            address
-        );
+        assert_eq!(SocketAddr::V4(resolve_with(async { Ok([address]) }).await.unwrap()), address);
     }
 
     #[tokio::test]
     async fn lookup_deadline_is_an_availability_failure() {
-        let error = resolve_with(std::future::pending::<std::io::Result<[SocketAddr; 0]>>())
-            .await
-            .unwrap_err();
+        let error = resolve_with(std::future::pending::<std::io::Result<[SocketAddr; 0]>>()).await.unwrap_err();
         assert!(error.is::<LookupUnavailable>());
         assert!(error.to_string().contains("timed out"));
     }
@@ -212,14 +203,7 @@ mod tests {
         let (mut client, mut relay) = UnixStream::pair().unwrap();
         let limit = tokio_util::sync::CancellationToken::new();
         client.write_all(b"hello").await.unwrap();
-        transfer(
-            &mut relay,
-            &mut tokio::io::sink(),
-            &AtomicU64::new(4),
-            &limit,
-        )
-        .await
-        .unwrap();
+        transfer(&mut relay, &mut tokio::io::sink(), &AtomicU64::new(4), &limit).await.unwrap();
         assert!(limit.is_cancelled());
     }
 }

@@ -116,10 +116,7 @@ mod tests {
         let mut output = record(1, "output");
         output["text"] = json!("café");
         output["stream"] = json!("stderr");
-        writer
-            .write_all(format!("{output}\n{{").as_bytes())
-            .await
-            .unwrap();
+        writer.write_all(format!("{output}\n{{").as_bytes()).await.unwrap();
         writer.shutdown().await.unwrap();
         let observed = console.next(&mut reader).await.unwrap().unwrap();
         let event = console.receive(observed).unwrap().unwrap();
@@ -135,19 +132,10 @@ mod tests {
         let mut console = Console::default();
         console.receive(result.clone()).unwrap();
         assert!(console.receive(record(2, "phase")).is_err());
-        assert!(
-            console
-                .finish(std::process::ExitStatus::from_raw(1 << 8))
-                .is_err()
-        );
+        assert!(console.finish(std::process::ExitStatus::from_raw(1 << 8)).is_err());
 
         let mut console = Console::default();
         console.receive(result.clone()).unwrap();
-        assert_eq!(
-            console
-                .finish(std::process::ExitStatus::from_raw(0))
-                .unwrap(),
-            result
-        );
+        assert_eq!(console.finish(std::process::ExitStatus::from_raw(0)).unwrap(), result);
     }
 }

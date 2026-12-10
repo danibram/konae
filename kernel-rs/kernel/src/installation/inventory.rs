@@ -247,17 +247,8 @@ mod tests {
             file: "new.sqlite",
             revocation: crate::installation::RevocationStore::PASSWORD,
         });
-        assert!(check_registry(&rows, &next_release)
-            .unwrap_err()
-            .to_string()
-            .contains("account store new.sqlite"));
-        next_release.databases.push(crate::installation::RootDatabase {
-            file: "new.sqlite",
-            sign_out: &[],
-        });
-        assert!(check_registry(&rows, &next_release)
-            .unwrap_err()
-            .to_string()
-            .contains("new.sqlite"));
+        assert!(check_registry(&rows, &next_release).unwrap_err().to_string().contains("account store new.sqlite"));
+        next_release.databases.push(crate::installation::RootDatabase { file: "new.sqlite", sign_out: &[], });
+        assert!(check_registry(&rows, &next_release).unwrap_err().to_string().contains("new.sqlite"));
     }
 }

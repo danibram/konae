@@ -17,10 +17,7 @@ function sdkSurfaceOf(html: string): string[] {
     location: { pathname: "/" },
     parent: { postMessage: () => {} },
     fetch: async () => ({ ok: true, json: async () => ({}) }),
-    document: { createElement: () => ({ style: {}, dataset: {} }), body: { appendChild: () => {} } },
-    FormData: class {},
-    FileReader: class {},
-  };
+    document: { createElement: () => ({ style: {}, dataset: {} }), body: { appendChild: () => {} } }, FormData: class {}, FileReader: class {} };
   new Function(...Object.keys(scope), source)(...Object.values(scope));
 
   return Object.entries(host.miniapp as Record<string, Record<string, unknown>>)
@@ -57,10 +54,7 @@ describe("preview document", () => {
   });
 
   test("keeps a closing script tag inside app.js from ending the script element", () => {
-    const hostile = {
-      ...project,
-      files: { ...project.files, "app.js": "const html = '</script><img onerror=alert(1)>';" },
-    };
+    const hostile = { ...project, files: { ...project.files, "app.js": "const html = '</script><img onerror=alert(1)>';" } };
     expect(createPreviewDocument(hostile)).not.toContain("</script><img");
   });
 
@@ -73,10 +67,7 @@ describe("preview document", () => {
         ...project.files,
         "index.html": '<img src="/images/a%20mark.png?v=1#logo"><img srcset="images/a%20mark.png 1x, https://cdn.example/a.png 2x"><img srcset="data:image/png;base64,AAAA 1x, /images/a%20mark.png 2x"><link rel="icon" href="/images/a%20mark.png"><p>/images/a%20mark.png</p><script>const text="/images/a%20mark.png"</script>',
         "styles.css": '.hero{background-image:url("images/a%20mark.png?theme=dark#x")}.external{background:url(https://cdn.example/bg.png)}',
-        "public/images/a mark.png": encodeBase64(png),
-      },
-      encodings: { "public/images/a mark.png": "base64" },
-    };
+        "public/images/a mark.png": encodeBase64(png) }, encodings: { "public/images/a mark.png": "base64" } };
     const document = createPreviewDocument(source);
     expect(document.split(data).length - 1).toBe(5);
     expect(document).toContain(`srcset="data:image/png;base64,AAAA 1x, ${data} 2x"`);
@@ -91,8 +82,7 @@ describe("preview document", () => {
     const source = {
       ...project,
       files: { ...project.files, "index.html": '<img src="./public/../images/a.png?x#y">', "public/images/a.png": encodeBase64(png) },
-      encodings: { "public/images/a.png": "base64" },
-    };
+      encodings: { "public/images/a.png": "base64" } };
     expect(createPreviewDocument(source)).toContain(`src="${data}#y"`);
   });
 
@@ -105,10 +95,7 @@ describe("preview document", () => {
         ...project.files,
         "index.html": '<link rel="stylesheet" href="/theme.css"><div class="hero"></div>',
         "public/theme.css": '.hero { color: rgb(16, 32, 48); background: url("./logo.png?q=1#hero"); }',
-        "public/logo.png": encodeBase64(png),
-      },
-      encodings: { "public/logo.png": "base64" },
-    };
+        "public/logo.png": encodeBase64(png) }, encodings: { "public/logo.png": "base64" } };
     const document = createPreviewDocument(source);
     expect(document).toContain("<style>.hero { color: rgb(16, 32, 48); background: url(");
     expect(document).toContain(`url("${data}#hero")`);
@@ -119,8 +106,7 @@ describe("preview document", () => {
     const source = {
       ...project,
       files: { ...project.files, "index.html": '<link rel="stylesheet" href="/binary.css"><img src="/binary.css">', "public/binary.css": "/w==" },
-      encodings: { "public/binary.css": "base64" },
-    };
+      encodings: { "public/binary.css": "base64" } };
     const document = createPreviewDocument(source);
     expect(document).toContain('<link rel="stylesheet" href="/binary.css">');
     expect(document).toContain('<img src="data:application/octet-stream;base64,/w==">');
@@ -132,10 +118,7 @@ describe("preview document", () => {
       files: {
         ...project.files,
         "index.html": '<link rel="stylesheet" href="/print.css" media="print"><link rel="stylesheet" href="/disabled.css" media="screen" disabled><p class="print-only">Print</p>',
-        "public/print.css": ".print-only{color:rgb(16,32,48)}",
-        "public/disabled.css": ".print-only{background-color:rgb(16,32,48)}",
-      },
-    };
+        "public/print.css": ".print-only{color:rgb(16,32,48)}", "public/disabled.css": ".print-only{background-color:rgb(16,32,48)}" } };
     const document = createPreviewDocument(source);
     expect(document).toContain('<style media="print">.print-only{color:rgb(16,32,48)}</style>');
     expect(document).toContain('<style media="not all" data-konae-media="screen">.print-only{background-color:rgb(16,32,48)}</style><script>var style=document.currentScript.previousElementSibling;style.media=style.dataset.konaeMedia;style.disabled=true</script>');
@@ -149,10 +132,7 @@ describe("preview document", () => {
       files: {
         ...project.files,
         "index.html": '<img src="/views.svg?version=1#focus"><div class="svg-background"></div>',
-        "styles.css": '.svg-background{background-image:url("/views.svg?version=1#focus")}',
-        "public/views.svg": svg,
-      },
-    };
+        "styles.css": '.svg-background{background-image:url("/views.svg?version=1#focus")}', "public/views.svg": svg } };
     const document = createPreviewDocument(source);
     expect(document).toContain(`src="${data}#focus"`);
     expect(document).toContain(`url("${data}#focus")`);
@@ -163,8 +143,7 @@ describe("preview document", () => {
     const source = {
       ...project,
       files: { ...project.files, "index.html": '<img data-src="/logo.png" data-style="background:url(/logo.png)" src="https://example.test/logo.png">', "public/logo.png": encodeBase64(png) },
-      encodings: { "public/logo.png": "base64" },
-    };
+      encodings: { "public/logo.png": "base64" } };
     const document = createPreviewDocument(source);
     expect(document).toContain('data-src="/logo.png"');
     expect(document).toContain('data-style="background:url(/logo.png)"');

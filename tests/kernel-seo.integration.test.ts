@@ -35,10 +35,7 @@ beforeAll(async () => {
       "guide/index.html": "<!doctype html><html><head><title>Guide home</title></head><body>Guide</body></html>",
       "untitled.html": "<!doctype html><html><body>No title</body></html>",
       "svg-title.html": "<!doctype html><html><head></head><body><svg><title>Vector label</title></svg></body></html>",
-      "robots.txt": "User-agent: special\nDisallow: /private\n",
-      "card.png": "image",
-    } },
-  };
+      "robots.txt": "User-agent: special\nDisallow: /private\n", "card.png": "image" } } };
   deployment = (await release(kernel.owner, payload, id)).receipt;
 }, 300_000);
 

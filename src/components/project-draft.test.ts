@@ -5,9 +5,7 @@ test("a new Project becomes available only after the source save confirms", asyn
   const values = new Map<string, string>();
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-  };
+    setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
   const save = Promise.withResolvers<number>();
   let complete = false;
   const creating = createSavedProject(storage, { save: () => save.promise }, [], "First app", "scratch", "Keep a list")

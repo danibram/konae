@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildTree, filesUnder, renamePath } from "./project-tree";
 
-const tree = {
-  files: { "app.js": "a", "src/features/tasks.ts": "t", "src/label.js": "l" },
-  directories: ["src", "src/features", "src/empty"],
-};
+const tree = { files: { "app.js": "a", "src/features/tasks.ts": "t", "src/label.js": "l" }, directories: ["src", "src/features", "src/empty"] };
 
 describe("project tree", () => {
   test("nests paths under their folders, folders first", () => {

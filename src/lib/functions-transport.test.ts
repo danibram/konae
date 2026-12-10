@@ -70,11 +70,7 @@ test("release upload checks cron declarations and preserves them beside the port
     project,
     prepare: () => ({
       sources: { ...project, files },
-      visibility: "public",
-      artifact: { files: { "index.html": "<html>Public</html>" }, serverArtifact: built },
-    }),
-    confirm: async () => true,
-  });
+      visibility: "public", artifact: { files: { "index.html": "<html>Public</html>" }, serverArtifact: built } }), confirm: async () => true });
   expect(uploaded[0]).toMatchObject({ files });
   expect(uploaded[1]).toMatchObject({ serverArtifact: built, artifact: { files: { "index.html": "<html>Public</html>" } } });
   expect(JSON.stringify(uploaded[1]).match(/"serverArtifact"/g)?.length).toBe(1);

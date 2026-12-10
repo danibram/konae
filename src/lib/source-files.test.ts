@@ -22,9 +22,7 @@ describe("source files", () => {
       ["utf8.bin", encoder.encode("é")], ["empty.bin", new Uint8Array()], ["empty.txt", new Uint8Array()],
     ], { "utf8.bin": "base64", "empty.bin": "base64", "deleted.bin": "base64" });
     expect(source).toEqual({
-      files: { "utf8.bin": "w6k=", "empty.bin": "", "empty.txt": "" },
-      encodings: { "utf8.bin": "base64", "empty.bin": "base64" },
-    });
+      files: { "utf8.bin": "w6k=", "empty.bin": "", "empty.txt": "" }, encodings: { "utf8.bin": "base64", "empty.bin": "base64" } });
   });
 
   test("sources that are all text have no encodings", () => {

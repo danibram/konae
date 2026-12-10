@@ -519,10 +519,7 @@ mod tests {
         };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(
-            limit.unwrap(),
-            Some("Wizer exceeded the configured memory limit")
-        );
+        assert_eq!(limit.unwrap(), Some("Wizer exceeded the configured memory limit"));
     }
 
     #[cfg(target_os = "linux")]
@@ -535,11 +532,7 @@ mod tests {
         }
         let output = command.output().unwrap();
         assert!(output.status.success());
-        let kibibytes: u64 = String::from_utf8(output.stdout)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let kibibytes: u64 = String::from_utf8(output.stdout).unwrap().trim().parse().unwrap();
         assert_eq!(kibibytes, WIZER_ADDRESS_SPACE_LIMIT / 1024);
     }
 }

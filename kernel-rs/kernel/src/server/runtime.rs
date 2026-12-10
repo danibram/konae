@@ -795,41 +795,22 @@ mod tests {
         use sha2::Digest;
         use std::time::Instant;
 
-        let root =
-            std::env::temp_dir().join(format!("konae-direct-upload-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-direct-upload-{}", uuid::Uuid::new_v4()));
         let (state, mut headers) = crate::tests::login_test_state(&root, "public").await;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
         let session = crate::accounts::app_store(&state, &deployment)
-            .unwrap()
-            .signup("upload@example.test", "laboratory-password")
-            .unwrap();
-        let cookie = format!(
-            "{}={}",
-            crate::app_cookie_name(&state, &deployment.id, &headers),
-            session.token
-        );
+.unwrap().signup("upload@example.test", "laboratory-password").unwrap();
+        let cookie = format!("{}={}", crate::app_cookie_name(&state, &deployment.id, &headers), session.token);
         headers.insert(header::COOKIE, cookie.parse().unwrap());
         headers.insert(
             header::ORIGIN,
             "http://login-test.localhost".parse().unwrap(),
         );
 
-        let app = Router::new()
-            .merge(super::routes())
-            .merge(crate::http::routes())
-            .with_state(state.clone());
+        let app = Router::new().merge(super::routes()).merge(crate::http::routes()).with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let serving = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
         let client = Client::new();
         let endpoint = format!("http://{address}/_konae/mcp");
         let base_headers = || {
@@ -837,8 +818,7 @@ mod tests {
             request_headers.insert("host", "login-test.localhost".parse().unwrap());
             request_headers.insert("origin", "http://login-test.localhost".parse().unwrap());
             request_headers.insert("cookie", cookie.parse().unwrap());
-            request_headers
-        };
+            request_headers };
         let tool_call = |id: u64, name: &'static str, arguments: serde_json::Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
         let call = |id: u64, name: &'static str, arguments: serde_json::Value| {
             let client = client.clone();
@@ -846,17 +826,10 @@ mod tests {
             let request_headers = base_headers();
             async move {
                 let response = client
-                    .post(endpoint)
-                    .headers(request_headers)
-                    .json(&tool_call(id, name, arguments))
-                    .send()
-                    .await
-                    .unwrap();
+.post(endpoint).headers(request_headers).json(&tool_call(id, name, arguments)).send().await.unwrap();
                 let body: serde_json::Value = response.json().await.unwrap();
                 assert!(body["result"]["isError"] != true, "{body}");
-                body["result"]["structuredContent"]["result"].clone()
-            }
-        };
+                body["result"]["structuredContent"]["result"].clone() } };
 
         for size in [512 * 1024usize, 1024 * 1024] {
             let mut jpeg = vec![0u8; size];
@@ -868,16 +841,9 @@ mod tests {
                 1,
                 "transfer_begin",
                 json!({"size":size,"sha256":sha256,"name":"lab.jpg","type":"image/jpeg","folder":"patients/p-42"}),
-            )
-            .await;
+).await;
             let upload_url = format!("http://{address}{}", upload["uploadUrl"].as_str().unwrap());
-            let put = client
-                .put(upload_url)
-                .headers(base_headers())
-                .body(jpeg.clone())
-                .send()
-                .await
-                .unwrap();
+            let put = client.put(upload_url).headers(base_headers()).body(jpeg.clone()).send().await.unwrap();
             assert!(put.status().is_success());
             let result: serde_json::Value = put.json().await.unwrap();
             let file_id = result["result"]["id"].as_str().unwrap();
@@ -885,16 +851,10 @@ mod tests {
             let folder = call(2, "files_list", json!({"folder":"patients/p-42"})).await;
             assert!(folder.as_array().unwrap().iter().any(|file| file["id"] == file_id));
             assert_eq!(call(3, "files_list", json!({"folder":"patients"})).await, json!([]));
-            println!(
-                "direct upload {size} bytes: 2 HTTP requests, {:?}",
-                started.elapsed()
-            );
+            println!("direct upload {size} bytes: 2 HTTP requests, {:?}", started.elapsed());
             let read = client
                 .get(format!("http://{address}/_konae/files/{file_id}"))
-                .headers(base_headers())
-                .send()
-                .await
-                .unwrap();
+.headers(base_headers()).send().await.unwrap();
             assert!(read.status().is_success());
             assert_eq!(read.bytes().await.unwrap().as_ref(), jpeg);
 
@@ -904,55 +864,32 @@ mod tests {
             let legacy_put = client
                 .put(format!(
                     "http://{address}/_konae/transfers/{}",
-                    transfer["transferId"].as_str().unwrap()
-                ))
-                .headers(base_headers())
-                .body(jpeg.clone())
-                .send()
-                .await
-                .unwrap();
+                    transfer["transferId"].as_str().unwrap())).headers(base_headers()).body(jpeg.clone()).send().await.unwrap();
             assert!(legacy_put.status().is_success());
             let saved = call(
                 11,
                 "files_upload",
                 json!({"transferId":transfer["transferId"],"name":"lab.jpg","type":"image/jpeg","folder":"archive"}),
-            )
-            .await;
+).await;
             assert_eq!(saved["folder"], "archive");
-            call(
-                12,
-                "transfer_cancel",
-                json!({"transferId":transfer["transferId"]}),
-            )
-            .await;
-            println!(
-                "legacy upload {size} bytes: 4 HTTP requests, {:?}",
-                started.elapsed()
-            );
+            call(12, "transfer_cancel", json!({"transferId":transfer["transferId"]})).await;
+            println!("legacy upload {size} bytes: 4 HTTP requests, {:?}", started.elapsed());
             let read = client
                 .get(format!(
                     "http://{address}/_konae/files/{}",
-                    saved["id"].as_str().unwrap()
-                ))
-                .headers(base_headers())
-                .send()
-                .await
-                .unwrap();
+                    saved["id"].as_str().unwrap())).headers(base_headers()).send().await.unwrap();
             assert!(read.status().is_success());
             assert_eq!(read.bytes().await.unwrap().as_ref(), jpeg);
         }
 
         let other_session = crate::accounts::app_store(&state, &deployment)
-            .unwrap()
-            .signup("other@example.test", "laboratory-password")
-            .unwrap();
+.unwrap().signup("other@example.test", "laboratory-password").unwrap();
         let bytes = b"actor scoped";
         let upload = call(20, "transfer_begin", json!({
             "size": bytes.len(),
             "sha256": hex::encode(sha2::Sha256::digest(bytes)),
             "name": "actor.jpg",
-            "type": "image/jpeg"
-        })).await;
+            "type": "image/jpeg" })).await;
         let upload_url = format!("http://{address}{}", upload["uploadUrl"].as_str().unwrap());
         let mut other_headers = base_headers();
         other_headers.insert(
@@ -966,8 +903,7 @@ mod tests {
         let invalid = client.post(&endpoint).headers(base_headers())
             .json(&tool_call(18, "transfer_begin", json!({
                 "size": bytes.len(), "sha256": crate::digest(bytes), "name": "invalid.jpg", "folder": "patients/../archive"
-            })))
-            .send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+            }))).send().await.unwrap().json::<serde_json::Value>().await.unwrap();
         assert_eq!(invalid["result"]["isError"], true, "{invalid}");
         assert!(invalid.to_string().contains(crate::files::INVALID_FOLDER), "{invalid}");
         let refused = client.put(&upload_url).headers(other_headers).body(bytes.to_vec()).send().await.unwrap();
@@ -985,30 +921,12 @@ mod tests {
             [transfer_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).unwrap();
-        let bad = client
-            .put(&retry_url)
-            .headers(base_headers())
-            .body("bad")
-            .send()
-            .await
-            .unwrap();
+        let bad = client.put(&retry_url).headers(base_headers()).body("bad").send().await.unwrap();
         assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
-        let first = client
-            .put(&retry_url)
-            .headers(base_headers())
-            .body(retry_bytes.to_vec())
-            .send()
-            .await
-            .unwrap();
+        let first = client.put(&retry_url).headers(base_headers()).body(retry_bytes.to_vec()).send().await.unwrap();
         assert!(first.status().is_success());
         let first: serde_json::Value = first.json().await.unwrap();
-        let replay = client
-            .put(&retry_url)
-            .headers(base_headers())
-            .body(retry_bytes.to_vec())
-            .send()
-            .await
-            .unwrap();
+        let replay = client.put(&retry_url).headers(base_headers()).body(retry_bytes.to_vec()).send().await.unwrap();
         assert!(replay.status().is_success());
         let replay: serde_json::Value = replay.json().await.unwrap();
         assert_eq!(first["result"]["id"], replay["result"]["id"]);
@@ -1024,8 +942,7 @@ mod tests {
             ).unwrap();
             transaction.commit().unwrap();
         }
-        let recovered = client.put(&retry_url).headers(base_headers())
-            .body(retry_bytes.to_vec()).send().await.unwrap();
+        let recovered = client.put(&retry_url).headers(base_headers()).body(retry_bytes.to_vec()).send().await.unwrap();
         assert_eq!(recovered.status(), reqwest::StatusCode::OK);
         let recovered: serde_json::Value = recovered.json().await.unwrap();
         assert_eq!(first["result"], recovered["result"]);
@@ -1034,8 +951,7 @@ mod tests {
 
         let missing: serde_json::Value = client.post(&endpoint)
             .headers(base_headers())
-            .json(&tool_call(22, "files_read", json!({"fileId": uuid::Uuid::new_v4().to_string()})))
-            .send().await.unwrap().json().await.unwrap();
+.json(&tool_call(22, "files_read", json!({"fileId": uuid::Uuid::new_v4().to_string()}))).send().await.unwrap().json().await.unwrap();
         assert_eq!(missing["result"]["content"][0]["text"], "File not found.");
         assert!(missing["result"].get("structuredContent").is_none());
 
@@ -1046,9 +962,7 @@ mod tests {
         assert_eq!(http.status(), reqwest::StatusCode::BAD_REQUEST);
         let http: serde_json::Value = http.json().await.unwrap();
         let mcp: serde_json::Value = client.post(&endpoint)
-            .headers(base_headers())
-            .json(&tool_call(23, "files_read", json!({"fileId":file_id})))
-            .send().await.unwrap().json().await.unwrap();
+.headers(base_headers()).json(&tool_call(23, "files_read", json!({"fileId":file_id}))).send().await.unwrap().json().await.unwrap();
         let refused = &mcp["result"]["structuredContent"]["error"];
         assert_eq!(refused["code"], "module.off");
         assert_eq!(refused["code"], http["code"]);
@@ -1064,9 +978,7 @@ mod tests {
     fn the_instructions_name_only_runtime_tools() {
         let served: Vec<String> = super::runtime_tools().iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
         let named: Vec<&str> = super::INSTRUCTIONS
-            .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
-            .filter(|word| word.contains('_'))
-            .collect();
+.split(|c: char| !(c.is_ascii_lowercase() || c == '_')).filter(|word| word.contains('_')).collect();
         assert!(!named.is_empty());
         for word in named {
             assert!(served.iter().any(|name| name == word), "{word} is not a runtime tool");

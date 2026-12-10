@@ -402,10 +402,7 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/owner/signup")
-                .header(header::HOST, "localhost")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap();
+.header(header::HOST, "localhost").header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
             let mut state = self.state.clone();
             state.kernel.guards = Arc::new(Guards::new(Vec::new()));
             mcp::owner_signup(State(state), request).await
@@ -486,9 +483,7 @@ mod tests {
     fn the_operator_creates_lists_and_revokes_codes() {
         let fixture = fixture(Verification::Local, KEY);
         assert_eq!(fixture.cli(&["owner-code-list"]).unwrap(), "No invitation codes have been issued.");
-        let created = fixture
-            .cli(&["owner-code-create", "--expires-in", "2d", "--note", "For Ada"])
-            .unwrap();
+        let created = fixture.cli(&["owner-code-create", "--expires-in", "2d", "--note", "For Ada"]).unwrap();
         assert!(created.starts_with("Invitation code, shown once: "));
         assert!(created.ends_with("The setup key no longer creates accounts on this installation."), "{created}");
         let id = created.lines().nth(1).unwrap().trim_start_matches("ID: ").to_owned();
@@ -518,9 +513,7 @@ mod tests {
         fixture.cli(&["owner-code-create"]).unwrap();
         fixture.cli(&["owner-code-list"]).unwrap();
         let recorded: String = Connection::open(owners_path(&fixture.root))
-            .unwrap()
-            .query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0))
-            .unwrap();
+.unwrap().query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0)).unwrap();
         assert_eq!(recorded, "required");
     }
 

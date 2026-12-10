@@ -56,8 +56,7 @@ pub fn fixture(verification: Verification, with_mail: bool) -> Fixture {
             queue: None,
             google: Arc::new(google::Google::real()),
         },
-        ..AppState::for_test(&root)
-    };
+..AppState::for_test(&root) };
     Fixture { state, mailbox, root }
 }
 
@@ -331,9 +330,7 @@ async fn recovery_answers_the_same_for_everyone_and_ends_earlier_sessions() {
             let response = app_recover(State(state), request("POST", APP_HOST, "/_konae/auth/recover", json!({"email": email}))).await;
             let status = response.status();
             let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-            (status, body)
-        }
-    };
+            (status, body) } };
     let unknown = recover("nobody@example.test").await;
     assert_eq!(fixture.sent(), 1, "an unknown email gets no message");
     let known = recover("person@example.test").await;
@@ -384,10 +381,7 @@ async fn without_mail_signup_and_recovery_explain_why_and_existing_accounts_stil
 
 async fn rpc(fixture: &Fixture, host: &str, cookie: Option<&str>, method: &str, params: Value) -> Response {
     let mut builder = Request::builder()
-        .method("POST")
-        .uri("/_konae/mcp")
-        .header(header::HOST, host)
-        .header(header::CONTENT_TYPE, "application/json");
+.method("POST").uri("/_konae/mcp").header(header::HOST, host).header(header::CONTENT_TYPE, "application/json");
     if let Some(cookie) = cookie {
         builder = builder.header(header::COOKIE, cookie);
     }

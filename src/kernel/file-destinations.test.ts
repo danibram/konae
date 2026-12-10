@@ -14,8 +14,5 @@ for (const fixture of fixtures.cases) {
     }, { state: "absent" }, { modules: { files: { on: true }, actions: { on: true }, auth: { on: true } } });
     if (fixture.error) {
       expect(result.errors).toContainEqual(expect.objectContaining({ code: fixture.code, message: fixture.error }));
-    } else {
-      expect(result.errors).toEqual([]);
-    }
-  });
+    } else { expect(result.errors).toEqual([]); } });
 }

@@ -18,25 +18,18 @@ test("Durable passes the native build call and the recovered scratch snapshot", 
   const project = {
     ...starterProject,
     files: { ...starterProject.files, "removed.bin": "/w==", "retained.bin": "/g==" },
-    encodings: { "removed.bin": "base64" as const, "retained.bin": "base64" as const },
-  };
+    encodings: { "removed.bin": "base64" as const, "retained.bin": "base64" as const } };
   const callId = "toolu_start_build";
   const identity = { projectId: project.id, buildId: "durable-build", candidateDigest: "a".repeat(64), inputDigest: "b".repeat(64) };
   const storage = new MemoryStorage();
-  const keyStore = {
-    ...emptyAgentKeyStore(),
-    getKey: (provider: string) => provider === "anthropic" ? "synthetic-durable-test-key" : null,
-  };
+  const keyStore = { ...emptyAgentKeyStore(), getKey: (provider: string) => provider === "anthropic" ? "synthetic-durable-test-key" : null };
   const modelCalls: { tools?: { name: string }[]; messages?: unknown[] }[] = [];
   const providerErrors: unknown[] = [];
   function providerResponse(tool: boolean) {
     const message = {
       id: "msg_fixture", type: "message", role: "assistant", model: "claude-3-5-sonnet-latest",
-      content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
-    };
-    const content = tool
-      ? { type: "tool_use", id: callId, name: "build_candidate", input: {} }
-      : { type: "text", text: "" };
+      content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
+    const content = tool ? { type: "tool_use", id: callId, name: "build_candidate", input: {} } : { type: "text", text: "" };
     const delta = tool
       ? { type: "input_json_delta", partial_json: JSON.stringify({ kind: "start" }) }
       : { type: "text_delta", text: "Build started." };
@@ -46,8 +39,7 @@ test("Durable passes the native build call and the recovered scratch snapshot", 
       { type: "content_block_delta", index: 0, delta },
       { type: "content_block_stop", index: 0 },
       { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
-      { type: "message_stop" },
-    ];
+      { type: "message_stop" }];
     return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
       { headers: { "Content-Type": "text/event-stream" } });
   }
@@ -67,25 +59,19 @@ test("Durable passes the native build call and the recovered scratch snapshot", 
       expect(nativeCallId).toBe(callId);
       expect(request).toMatchObject({
         kind: "start", files: { ...starterProject.files, "retained.bin": "/g==" },
-        encodings: { "retained.bin": "base64" }, changedFiles: ["removed.bin"],
-      });
+        encodings: { "retained.bin": "base64" }, changedFiles: ["removed.bin"] });
       if (request.kind !== "start") throw new Error("Missing managed start.");
       expect(request.files).not.toHaveProperty("removed.bin");
       observed++;
       return resumeProjectBuild(identity);
-    },
-  }).catch((error) => { provider.mockRestore(); throw error; });
+    } }).catch((error) => { provider.mockRestore(); throw error; });
   try {
     const settled = await engine.send("Compile the recovered proposal.", "durable-build-request");
     if (settled.status !== "done") throw new Error(JSON.stringify({ reason: settled.reason, providerErrors }));
     expect(observed).toBe(1);
     expect(modelCalls[0]?.tools?.map(({ name }) => name)).toContain("build_candidate");
     expect(JSON.stringify(modelCalls[1]?.messages)).toContain(identity.buildId);
-  } finally {
-    await engine.close();
-    provider.mockRestore();
-  }
-});
+  } finally { await engine.close(); provider.mockRestore(); } });
 
 test("stopping while Durable reads the preceding turn returns an unadmitted prompt", async () => {
   const storage = new MemoryStorage();
@@ -96,11 +82,7 @@ test("stopping while Durable reads the preceding turn returns an unadmitted prom
   const started = new Promise<void>((resolve) => { reading = resolve; });
   let unblock!: () => void;
   const barrier = new Promise<void>((resolve) => { unblock = resolve; });
-  spyOn(storage, "scanEntries").mockImplementationOnce(async (...args) => {
-    reading();
-    await barrier;
-    return read(...args);
-  });
+  spyOn(storage, "scanEntries").mockImplementationOnce(async (...args) => { reading(); await barrier; return read(...args); });
   const sent = agent.send("Prompt kept in the composer");
   try {
     await started;
@@ -108,11 +90,7 @@ test("stopping while Durable reads the preceding turn returns an unadmitted prom
     unblock();
     await expect(sent).rejects.toBeInstanceOf(AgentSubmissionNotAdmitted);
     expect((await storage.scanSubmissions({}, 10, undefined, BACKGROUND_CONTEXT)).items).toHaveLength(0);
-  } finally {
-    unblock();
-    agent.dispose();
-  }
-});
+  } finally { unblock(); agent.dispose(); } });
 
 describe("durable Apply gate", () => {
   test("closes storage when recovered proposal initialization fails", async () => {
@@ -122,36 +100,29 @@ describe("durable Apply gate", () => {
     await expect(openLocalDurableEngine({
       project, storage, sessionConfig: defaultSessionConfig(), keyStore: emptyAgentKeyStore(),
       recoveredFiles: project.files, loadSql,
-      onValidation: () => { throw new Error("Recovered proposal failed to open."); },
-    })).rejects.toThrow("Recovered proposal failed to open.");
+      onValidation: () => { throw new Error("Recovered proposal failed to open."); } })).rejects.toThrow("Recovered proposal failed to open.");
     expect(close).toHaveBeenCalledTimes(1);
   });
 
   test("reseed after Apply drops deleted files from the Durable baseline", async () => {
     const project = { ...starterProject, files: { ...starterProject.files, "obsolete.txt": "old" } };
     const agent = createDurableKonaeAgent(project, defaultSessionConfig(), emptyAgentKeyStore(), {
-      recoveredFiles: starterProject.files, loadSql,
-    });
+      recoveredFiles: starterProject.files, loadSql });
     try {
       await agent.initialize();
       expect(agent.proposal()?.changedFiles).toContain("obsolete.txt");
       agent.reseed(starterProject.files);
       expect(agent.proposal()).toBeNull();
-    } finally {
-      agent.dispose();
-    }
-  });
+    } finally { agent.dispose(); } });
 
   test("recovery keeps deletions and a binary replaced by identical base64 text through Apply", async () => {
     const project = {
       ...starterProject,
       files: { ...starterProject.files, "gone.txt": "old", "gone.bin": "/g==", "logo.bin": "/w==" },
-      encodings: { "gone.bin": "base64" as const, "logo.bin": "base64" as const },
-    };
+      encodings: { "gone.bin": "base64" as const, "logo.bin": "base64" as const } };
     const texts = { ...starterProject.files, "logo.bin": "/w==" };
     const agent = createDurableKonaeAgent(project, defaultSessionConfig(), emptyAgentKeyStore(), {
-      recoveredFiles: texts, recoveredEncodings: {}, loadSql,
-    });
+      recoveredFiles: texts, recoveredEncodings: {}, loadSql });
     try {
       await agent.initialize();
       const proposal = agent.proposal()!;
@@ -164,21 +135,16 @@ describe("durable Apply gate", () => {
       const attachment = await agent.exportLocalHistory();
       expect(attachment.files.candidateEncodings).toEqual({});
       expect([...attachment.files.changedFiles].sort()).toEqual(["gone.bin", "gone.txt", "logo.bin"]);
-    } finally {
-      agent.dispose();
-    }
-  });
+    } finally { agent.dispose(); } });
 
   test("prepares and checkpoints recovered binary bytes after the saved baseline is read back", async () => {
     const project = {
       ...starterProject, files: { ...starterProject.files, "replace.bin": "old text", "gone.bin": "/w==" },
-      encodings: { "gone.bin": "base64" as const },
-    };
+      encodings: { "gone.bin": "base64" as const } };
     const texts = {
       ...starterProject.files, "empty.txt": "",
       "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
-      "functions/main.ts": "export const handle = () => new Response('ok');",
-    };
+      "functions/main.ts": "export const handle = () => new Response('ok');" };
     const encodings = { "replace.bin": "base64" as const };
     const binaries = { "replace.bin": "/g==" };
     const expected = { files: { ...texts, ...binaries }, encodings };
@@ -190,9 +156,7 @@ describe("durable Apply gate", () => {
       functionPreparation: async (files, encodings) => {
         preparations.push({ files, encodings });
         return { status: "accepted", scratchRevision: "checked", buildFingerprint: "built" };
-      },
-      onCheckpointStatus: (_status, files, _saved, encodings) => checkpoints.push({ files, encodings }),
-    });
+      }, onCheckpointStatus: (_status, files, _saved, encodings) => checkpoints.push({ files, encodings }) });
     try {
       await agent.initialize();
       expect(preparations).toEqual([expected]);
@@ -205,29 +169,21 @@ describe("durable Apply gate", () => {
       await agent.recordDisposition!("proposal", proposal.files);
       expect(checkpoints).toEqual([expected]);
       expect(agent.proposal()?.files).toEqual(expected.files);
-    } finally {
-      agent.dispose();
-    }
-  });
+    } finally { agent.dispose(); } });
 
   test("keeps a recovered function candidate blocked when preparation is pending", async () => {
     const candidate = {
       ...starterProject.files,
       "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
-      "functions/main.ts": "export const handle = () => new Response('ok');",
-    };
+      "functions/main.ts": "export const handle = () => new Response('ok');" };
     const agent = createDurableKonaeAgent(starterProject, defaultSessionConfig(), emptyAgentKeyStore(), {
       recoveredFiles: candidate,
       loadSql,
       releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true }, files: { on: true } } }),
-      functionPreparation: async () => { throw new Error("owner MCP disconnected"); },
-    });
+      functionPreparation: async () => { throw new Error("owner MCP disconnected"); } });
     try {
       await agent.initialize();
       expect(agent.proposal()?.validation).toMatchObject({ ok: true, functionPreparation: { status: "pending" } });
       expect(agent.applyGateStatus()).toMatchObject({ state: "blocked" });
-    } finally {
-      agent.dispose();
-    }
-  });
+    } finally { agent.dispose(); } });
 });

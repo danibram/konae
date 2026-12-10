@@ -481,8 +481,7 @@ mod tests {
         let server = fake_resolver(zone(&[("_konae.notes.example.org", &["konae-verify-abc", "v=spf1 -all"])])).await;
         assert_eq!(
             lookup_txt(server, "_konae.notes.example.org").await.unwrap(),
-            Some(vec!["konae-verify-abc".to_owned(), "v=spf1 -all".to_owned()])
-        );
+            Some(vec!["konae-verify-abc".to_owned(), "v=spf1 -all".to_owned()]));
         assert_eq!(lookup_txt(server, "_konae.other.example.org").await.unwrap(), None);
     }
 
@@ -526,9 +525,7 @@ mod tests {
             let (state, id, hostname) = (state.clone(), id.to_owned(), hostname.to_owned());
             async move {
                 let deployment = deployment_by_id(&state, &id).await.unwrap();
-                set(&state, &deployment, &hostname, Ok(server)).await
-            }
-        };
+                set(&state, &deployment, &hostname, Ok(server)).await } };
 
         assert_eq!(
             set(&notes.id, "notes.apps.example.com").await.unwrap_err().to_string(),
@@ -629,8 +626,7 @@ mod tests {
         assert_eq!(replacement.token, claim.token);
         assert_eq!(
             proof.activate(&state).await.unwrap_err().to_string(),
-            "The custom domain of this Deployment changed during the check. Call domain_set again."
-        );
+            "The custom domain of this Deployment changed during the check. Call domain_set again.");
         assert_eq!(read_record(&state, &deployment.id), Some(replacement));
         assert_eq!(serving(&state, original), None);
         assert_eq!(serving(&state, changed), None);

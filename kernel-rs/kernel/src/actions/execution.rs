@@ -243,11 +243,7 @@ mod tests {
 
     #[test]
     fn cancelled_request_keeps_the_database_locked_until_sql_finishes() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()
-            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
         runtime.block_on(async {
             let root = std::env::temp_dir().join(format!("konae-action-cancel-{}", uuid::Uuid::new_v4()));
             let state = crate::AppState::for_test(&root);
@@ -258,14 +254,10 @@ mod tests {
             Connection::open(&path).unwrap().execute_batch("CREATE TABLE notes(body TEXT)").unwrap();
             let action: ActionDefinition = serde_json::from_value(json!({
                 "kind": "mutation", "access": "anonymous", "bindings": [],
-                "statement": "INSERT INTO notes VALUES ('wrote')"
-            })).unwrap();
+                "statement": "INSERT INTO notes VALUES ('wrote')" })).unwrap();
             let (started, running) = oneshot::channel();
             let (release, queued) = oneshot::channel();
-            let blocker = tokio::task::spawn_blocking(move || {
-                started.send(()).unwrap();
-                queued.blocking_recv().unwrap();
-            });
+            let blocker = tokio::task::spawn_blocking(move || { started.send(()).unwrap(); queued.blocking_recv().unwrap(); });
             running.await.unwrap();
             {
                 let lock = crate::action_lock(&state, app, &action.kind).await;
@@ -274,19 +266,14 @@ mod tests {
                 tokio::pin!(run);
                 poll_fn(|cx| {
                     assert!(run.as_mut().poll(cx).is_pending());
-                    Poll::Ready(())
-                }).await;
+                    Poll::Ready(()) }).await;
             }
-            let waiting = tokio::time::timeout(
-                Duration::from_millis(30),
-                crate::database_lock(&state, app),
-            ).await;
+            let waiting = tokio::time::timeout(Duration::from_millis(30), crate::database_lock(&state, app)).await;
             release.send(()).unwrap();
             blocker.await.unwrap();
             assert!(waiting.is_err());
             let _database = crate::database_lock(&state, app).await;
-            let rows: i64 = Connection::open(&path).unwrap()
-                .query_row("SELECT count(*) FROM notes", [], |row| row.get(0)).unwrap();
+            let rows: i64 = Connection::open(&path).unwrap().query_row("SELECT count(*) FROM notes", [], |row| row.get(0)).unwrap();
             assert_eq!(rows, 1);
             std::fs::remove_dir_all(root).unwrap();
         });

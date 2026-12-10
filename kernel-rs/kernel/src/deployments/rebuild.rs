@@ -357,43 +357,23 @@ mod tests {
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
         assert!(status.is_success(), "{status}: {}", String::from_utf8_lossy(&body));
-        let version = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .artifact_version
-            .clone();
+        let version = state.deployments.read().await.values().next().unwrap().artifact_version.clone();
         let database = layout::database(&root, id);
         std::fs::create_dir_all(database.parent().unwrap())?;
         let db = rusqlite::Connection::open(&database)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS notes(body TEXT); INSERT INTO notes VALUES('keep me');",
-        )?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS notes(body TEXT); INSERT INTO notes VALUES('keep me');")?;
         drop(db);
-        std::fs::write(
-            layout::sources(&root, id).join("index.html"),
-            "<p>draft</p>",
-        )?;
-        std::fs::write(
-            layout::sources(&root, id).join("schema.sql"),
-            "DROP TABLE notes;",
-        )?;
+        std::fs::write(layout::sources(&root, id).join("index.html"), "<p>draft</p>")?;
+        std::fs::write(layout::sources(&root, id).join("schema.sql"), "DROP TABLE notes;")?;
         let settings_before = std::fs::read(layout::settings(&root, id))?;
         let record_before = std::fs::read(layout::record(&root, id))?;
         state.deployments.write().await.clear();
         std::fs::remove_dir_all(layout::dist(&root, id))?;
-        let marker =
-            layout::private(&root, id).join(crate::installation::source_objects::REBUILD_PENDING);
+        let marker = layout::private(&root, id).join(crate::installation::source_objects::REBUILD_PENDING);
         std::fs::write(&marker, "{}")?;
 
         let mut wrong = input.clone();
-        wrong
-            .project
-            .files
-            .insert("index.html".into(), "<p>draft</p>".into());
+        wrong.project.files.insert("index.html".into(), "<p>draft</p>".into());
         assert!(rebuild_deployment(&state, id, wrong).await.is_err());
         assert!(marker.is_file());
         let mut wrong = input.clone();
@@ -402,15 +382,9 @@ mod tests {
         assert!(marker.is_file());
         assert!(!layout::dist(&root, id).exists());
 
-        crate::FAILING_RELEASE_STEPS
-            .lock()
-            .unwrap()
-            .push((id.into(), "switch_server"));
+        crate::FAILING_RELEASE_STEPS.lock().unwrap().push((id.into(), "switch_server"));
         let interrupted = rebuild_deployment(&state, id, input.clone()).await;
-        crate::FAILING_RELEASE_STEPS
-            .lock()
-            .unwrap()
-            .retain(|(app, _)| app != id);
+        crate::FAILING_RELEASE_STEPS.lock().unwrap().retain(|(app, _)| app != id);
         assert!(interrupted.is_err());
         assert!(marker.is_file());
         assert!(!layout::dist(&root, id).exists());
@@ -423,49 +397,18 @@ mod tests {
         for (path, text) in &input.project.files {
             std::fs::write(build_folder.join("app").join(path), text)?;
         }
-        std::fs::write(
-            build_folder.join("dist/index.html"),
-            "<p>published</p><!-- rebuilt -->",
-        )?;
+        std::fs::write(build_folder.join("dist/index.html"), "<p>published</p><!-- rebuilt -->")?;
         rebuild_from_folder(&state, id, &build_folder).await?;
         assert!(!marker.exists());
-        assert_eq!(
-            std::fs::read_to_string(layout::dist(&root, id).join("index.html"))?,
-            "<p>published</p><!-- rebuilt -->"
-        );
-        assert_eq!(
-            std::fs::read_to_string(layout::sources(&root, id).join("index.html"))?,
-            "<p>draft</p>"
-        );
-        assert_eq!(
-            std::fs::read_to_string(layout::sources(&root, id).join("schema.sql"))?,
-            "DROP TABLE notes;"
-        );
-        assert_eq!(
-            without_build_metadata(&std::fs::read(layout::settings(&root, id))?)?,
-            without_build_metadata(&settings_before)?
-        );
-        assert_eq!(
-            without_build_metadata(&std::fs::read(layout::record(&root, id))?)?,
-            without_build_metadata(&record_before)?
-        );
-        let row: String = rusqlite::Connection::open(database)?.query_row(
-            "SELECT body FROM notes",
-            [],
-            |row| row.get(0),
-        )?;
+        assert_eq!(std::fs::read_to_string(layout::dist(&root, id).join("index.html"))?, "<p>published</p><!-- rebuilt -->");
+        assert_eq!(std::fs::read_to_string(layout::sources(&root, id).join("index.html"))?, "<p>draft</p>");
+        assert_eq!(std::fs::read_to_string(layout::sources(&root, id).join("schema.sql"))?, "DROP TABLE notes;");
+        assert_eq!(without_build_metadata(&std::fs::read(layout::settings(&root, id))?)?, without_build_metadata(&settings_before)?);
+        assert_eq!(without_build_metadata(&std::fs::read(layout::record(&root, id))?)?, without_build_metadata(&record_before)?);
+        let row: String = rusqlite::Connection::open(database)?.query_row("SELECT body FROM notes", [], |row| row.get(0))?;
         assert_eq!(row, "keep me");
         assert_ne!(
-            state
-                .deployments
-                .read()
-                .await
-                .values()
-                .next()
-                .unwrap()
-                .artifact_version,
-            version
-        );
+            state.deployments.read().await.values().next().unwrap().artifact_version, version);
         let recovered = root.join("recovered-cut");
         std::fs::create_dir_all(recovered.join(".konae"))?;
         std::fs::create_dir_all(recovered.join("app"))?;

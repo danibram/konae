@@ -132,41 +132,25 @@ mod tests {
         let cases: Vec<Value> = serde_json::from_str(include_str!("ftps-cases.json")).unwrap();
         for case in cases {
             let result = validate_declaration(&case["value"].to_string());
-            assert_eq!(
-                result.is_ok(),
-                case["valid"].as_bool().unwrap(),
-                "{}: {result:?}",
-                case["case"]
-            );
+            assert_eq!(result.is_ok(), case["valid"].as_bool().unwrap(), "{}: {result:?}", case["case"]);
             if let Some(expected) = case["error"].as_str() {
                 let error = result.unwrap_err();
                 assert_eq!(error.to_string(), expected, "{}", case["case"]);
-                assert_eq!(
-                    error
-                        .downcast_ref::<crate::refusal::Refusal>()
-                        .unwrap()
-                        .code,
-                    case["code"].as_str().unwrap()
-                );
+                assert_eq!(error.downcast_ref::<crate::refusal::Refusal>().unwrap().code, case["code"].as_str().unwrap());
             }
         }
     }
 
     #[test]
     fn pinning_keeps_only_the_published_declaration() {
-        let mut manifest =
-            json!({"visibility":"public", "ftps":{"destinations":{"old":{"kind":"device"}}}});
+        let mut manifest = json!({"visibility":"public", "ftps":{"destinations":{"old":{"kind":"device"}}}});
         pin_declaration(
             &mut manifest,
             Some(
                 r#"{"version":1,"destinations":{"meters":{"kind":"device","folder":"readings"}}}"#,
             ),
-        )
-        .unwrap();
-        assert_eq!(
-            manifest["ftps"]["destinations"]["meters"]["folder"],
-            "readings"
-        );
+).unwrap();
+        assert_eq!(manifest["ftps"]["destinations"]["meters"]["folder"], "readings");
         assert!(manifest["ftps"]["destinations"]["old"].is_null());
         pin_declaration(&mut manifest, None).unwrap();
         assert!(manifest.get("ftps").is_none());
@@ -174,12 +158,8 @@ mod tests {
 
     #[test]
     fn only_a_pinned_member_destination_uses_member_modules() {
-        assert!(manifest_uses_member(
-            &json!({"ftps":{"version":1,"destinations":{"photos":{"kind":"member"}}}})
-        ));
-        assert!(!manifest_uses_member(
-            &json!({"ftps":{"version":1,"destinations":{"meters":{"kind":"device"}}}})
-        ));
+        assert!(manifest_uses_member(&json!({"ftps":{"version":1,"destinations":{"photos":{"kind":"member"}}}})));
+        assert!(!manifest_uses_member(&json!({"ftps":{"version":1,"destinations":{"meters":{"kind":"device"}}}})));
         assert!(!manifest_uses_member(
             &json!({"ftps":{"version":1,"destinations":{"meters":{"kind":"device"}}},"draft":{"destinations":{"photos":{"kind":"member"}}}})
         ));

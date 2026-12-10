@@ -351,10 +351,7 @@ mod tests {
         let declaration = r#"{"version":0,"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["title"]}}}"#;
         assert!(Search::parse(Some(declaration), true).unwrap().active());
         assert!(references("UPDATE notes SET title='__konae_fts_notes'").is_empty());
-        assert_eq!(
-            references("SELECT id FROM notes, '__konae_fts_notes' LIMIT 20"),
-            BTreeSet::from(["__konae_fts_notes".into()])
-        );
+        assert_eq!(references("SELECT id FROM notes, '__konae_fts_notes' LIMIT 20"), BTreeSet::from(["__konae_fts_notes".into()]));
     }
 
     #[test]
@@ -365,10 +362,7 @@ mod tests {
             db.execute_batch(case["schema"].as_str().unwrap())?;
             let search = Search::parse(Some(&case["search"].to_string()), true)?;
             let error = search.check_schema(&db).unwrap_err();
-            crate::refusal::assert_case::<()>(
-                &case,
-                Err(crate::refusal::of(&error).unwrap().clone()),
-            );
+            crate::refusal::assert_case::<()>(&case, Err(crate::refusal::of(&error).unwrap().clone()));
         }
         Ok(())
     }

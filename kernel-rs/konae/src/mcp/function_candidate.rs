@@ -104,9 +104,7 @@ mod tests {
                 assert_eq!(project, "app_one");
                 assert_eq!(artifact.manifest.functions.len(), 1);
                 prepared_in_callback.store(true, Ordering::SeqCst);
-                Ok(true)
-            },
-        ).await.unwrap();
+                Ok(true) }).await.unwrap();
         assert!(prepared.load(Ordering::SeqCst));
         assert_eq!(result["status"], "accepted");
         assert_eq!(result["scratchRevision"], "revision-a");

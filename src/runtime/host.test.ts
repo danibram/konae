@@ -20,10 +20,7 @@ beforeEach(() => {
         const used = [...localValues].reduce((total, [storedKey, storedValue]) => total + (storedKey === key ? 0 : storedValue.length), 0);
         if (used + value.length > quotaBytes) throw new Error("QuotaExceededError");
         localValues.set(key, value);
-      },
-      removeItem: (key: string) => { localValues.delete(key); },
-    },
-  });
+      }, removeItem: (key: string) => { localValues.delete(key); } } });
 });
 
 afterEach(() => {
@@ -109,10 +106,7 @@ describe("runtime host", () => {
     try {
       expect((await reopened.inspectDatabase()).map((table) => table.name)).toContain("later");
       expect(await reopened.handle("actions.invoke", { name: "tasks.list" })).toMatchObject([{ title: "Saved row" }]);
-    } finally {
-      await reopened.dispose();
-    }
-  });
+    } finally { await reopened.dispose(); } });
 
   test("a signed-out preview session has the Kernel's anonymous shape", async () => {
     const host = new MiniAppRuntimeHost("session", schema, actions);
@@ -133,8 +127,7 @@ describe("runtime host", () => {
       actions: {
         "notes.count": { kind: "query", access: "anonymous", statement: "SELECT COUNT(*) AS total FROM notes", bindings: [] },
         "notes.create": { kind: "mutation", access: "authenticated", statement: "INSERT INTO notes (owner) VALUES (?)", bindings: [{ source: "actor", field: "id" }] },
-      },
-    });
+      } });
     const host = new MiniAppRuntimeHost("access", "CREATE TABLE IF NOT EXISTS notes (owner TEXT NOT NULL);", accessActions);
     expect(await host.handle("actions.invoke", { name: "notes.count" })).toEqual([{ total: 0 }]);
     await expect(host.handle("actions.invoke", { name: "notes.create" })).rejects.toThrow("authentication-required");
@@ -156,10 +149,7 @@ describe("runtime host", () => {
         "slots.hook": {
           kind: "mutation", access: "anonymous", statement: "INSERT INTO slots (slot) VALUES (?1)",
           bindings: [{ source: "input", key: "slot", type: "number" }],
-          http: { method: "POST", path: "/hooks/slots", signature: { header: "X-Signature", secret: "slots_hook" } },
-        },
-      },
-    });
+          http: { method: "POST", path: "/hooks/slots", signature: { header: "X-Signature", secret: "slots_hook" } } } } });
     const host = new MiniAppRuntimeHost("guard", "CREATE TABLE IF NOT EXISTS slots (slot INTEGER NOT NULL);", guarded);
     expect(await host.handle("actions.invoke", { name: "slots.take", input: { slot: 9 } })).toEqual({ changes: 1, lastInsertId: 1 });
     await expect(host.handle("actions.invoke", { name: "slots.take", input: { slot: 9 } })).rejects.toThrow("That slot is taken.");
@@ -188,16 +178,12 @@ describe("runtime host", () => {
           kind: "query",
           access: "anonymous",
           statement: "SELECT typeof(n_int) AS a, typeof(n_text) AS b, n_text AS text, typeof(n_any) AS c, typeof(ts) AS d, label FROM probe LIMIT 5",
-          bindings: [],
-        },
-      },
-    });
+          bindings: [] } } });
     const host = new MiniAppRuntimeHost("binding", bindingSchema, bindingActions);
     await host.handle("actions.invoke", { name: "probe.create", input: { n: 5, label: "\u{1F600}" } });
     await expect(host.handle("actions.invoke", { name: "probe.create", input: { n: 5, label: "\u{1F600}a" } })).rejects.toThrow("too long");
     expect(await host.handle("actions.invoke", { name: "probe.list" })).toEqual([
-      { a: "integer", b: "text", text: "5", c: "integer", d: "integer", label: "\u{1F600}" },
-    ]);
+      { a: "integer", b: "text", text: "5", c: "integer", d: "integer", label: "\u{1F600}" }]);
   });
 
   test("preview files stay with the uploader unless the upload is public", async () => {
@@ -207,8 +193,7 @@ describe("runtime host", () => {
     host.setPreviewActor("alice");
     const privateFile = await host.handle("files.upload", { ...payload, folder: "patients/p-42" }) as { id: string; visibility: string; ownerId: string };
     await expect(host.handle("files.list", { folder: "patients/p-42" })).resolves.toEqual([
-      expect.objectContaining({ id: privateFile.id, folder: "patients/p-42" }),
-    ]);
+      expect.objectContaining({ id: privateFile.id, folder: "patients/p-42" })]);
     await expect(host.handle("files.list", { folder: "patients" })).resolves.toEqual([]);
     await expect(host.handle("files.upload", { ...payload, folder: "patients/../archive" })).rejects.toThrow("A file folder must be a relative path");
     expect(privateFile.visibility).toBe("private");
@@ -299,8 +284,7 @@ describe("proposal preview host lifecycle", () => {
     await applied.handle("actions.invoke", { name: "tasks.create", input: { title: "Saved row" } });
     applied.setPreviewActor("alice");
     const originalFile = await applied.handle("files.upload", {
-      name: "saved.txt", type: "text/plain", size: 3, dataUrl: "data:text/plain,old",
-    }) as { id: string; ownerId: string };
+      name: "saved.txt", type: "text/plain", size: 3, dataUrl: "data:text/plain,old" }) as { id: string; ownerId: string };
 
     const first = await lifecycle.prepareProposal("proposal:first", { schema, actions });
     expect(first).not.toBeNull();
@@ -409,10 +393,7 @@ describe("proposal preview host lifecycle", () => {
       await lifecycle.discardProposal("proposal:discard");
       expect(await preparing).toBeNull();
       expect(lifecycle.proposalHost).toBeNull();
-    } finally {
-      await lifecycle.dispose();
-    }
-  });
+    } finally { await lifecycle.dispose(); } });
 
   test("discard closes a recovered host that finishes after the next proposal starts", async () => {
     const lifecycle = new ProposalHostLifecycle("discard-opening", { schema, actions });
@@ -436,12 +417,7 @@ describe("proposal preview host lifecycle", () => {
       expect(await preparing).toBeNull();
       expect(close).toHaveBeenCalledTimes(1);
       expect(lifecycle.proposalHost).toBe(current);
-    } finally {
-      finish.resolve();
-      delay.mockRestore();
-      await lifecycle.dispose();
-    }
-  });
+    } finally { finish.resolve(); delay.mockRestore(); await lifecycle.dispose(); } });
 });
 
 describe("the preview refuses miniapp.actions.call with the Kernel's words", () => {
@@ -484,8 +460,7 @@ describe("the preview refuses miniapp.actions.call with the Kernel's words", () 
     host.setPreviewActor("guest");
     const answer = await handlePreviewMcp(host, {
       jsonrpc: "2.0", id: 1, method: "tools/call",
-      params: { name: "actions_invoke", arguments: args, _meta: { "konae/capability": "cap" } },
-    }, "cap");
+      params: { name: "actions_invoke", arguments: args, _meta: { "konae/capability": "cap" } } }, "cap");
     expect(answer).toMatchObject({ result: { isError: true, content: [{ text: kernelMessage(template, fill as Record<string, string> | undefined) }] } });
   });
 });
@@ -495,9 +470,7 @@ describe("the preview refuses miniapp.files.upload with the Kernel's words", () 
 
   test.each([
     ["an empty file", 0],
-    ["a file over 2 MiB", 2 * 1024 * 1024 + 1],
-  ])("%s", async (_, size) => {
-    const message = "Files must be between 1 byte and 2 MiB.";
+    ["a file over 2 MiB", 2 * 1024 * 1024 + 1]])("%s", async (_, size) => { const message = "Files must be between 1 byte and 2 MiB.";
     expect(uploadErrors.find((error) => error.message === "Files must be between 1 byte and <limit>.")?.preview).toBeUndefined();
     const host = new MiniAppRuntimeHost("upload", schema, actions);
     host.setPreviewActor("alice");

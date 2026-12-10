@@ -505,8 +505,7 @@ mod tests {
         let message = format!(
             "{}.{}",
             encode(json!({"alg": "RS256", "kid": kid}).to_string().as_bytes()),
-            encode(claims.to_string().as_bytes())
-        );
+            encode(claims.to_string().as_bytes()));
         let mut signature = vec![0; key.public().modulus_len()];
         key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), message.as_bytes(), &mut signature).unwrap();
         format!("{message}.{}", encode(&signature))
@@ -517,27 +516,17 @@ mod tests {
         let fake = Fake::default();
         let jwks_fake = fake.clone();
         let token_fake = fake.clone();
-        let router = Router::new()
-            .route(
-                "/jwks",
-                get(move || {
-                    let fake = jwks_fake.clone();
+        let router = Router::new().route("/jwks", get(move || { let fake = jwks_fake.clone();
                     async move {
                         fake.key_fetches.fetch_add(1, Ordering::SeqCst);
                         ([(header::CACHE_CONTROL, "public, max-age=300")], include_str!("../../../test-fixtures/clerk/jwks.json"))
                     }
                 }),
-            )
-            .route(
-                "/token",
-                post(move |body: String| {
-                    let fake = token_fake.clone();
+).route("/token", post(move |body: String| { let fake = token_fake.clone();
                     async move {
                         let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
                         let grant = fake.grants.lock().unwrap().remove(form.get("code").map(String::as_str).unwrap_or(""));
-                        let Some(grant) = grant else {
-                            return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"})));
-                        };
+                        let Some(grant) = grant else { return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"}))); };
                         let verifier = form.get("code_verifier").cloned().unwrap_or_default();
                         if form.get("client_secret").map(String::as_str) != Some(CLIENT_SECRET_VALUE)
                             || form.get("redirect_uri") != Some(&grant.redirect_uri)
@@ -545,10 +534,7 @@ mod tests {
                         {
                             return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_request"})));
                         }
-                        (StatusCode::OK, Json(json!({"id_token": signed(grant.kid, &grant.claims)})))
-                    }
-                }),
-            );
+                        (StatusCode::OK, Json(json!({"id_token": signed(grant.kid, &grant.claims)}))) } }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -614,8 +600,7 @@ mod tests {
             },
             public_origin: KERNEL.into(),
             path_origin: Some(PATH_ORIGIN.into()),
-            ..AppState::for_test(&root)
-        };
+..AppState::for_test(&root) };
         let fixture = Fixture { state, fake, base, root };
         set_client(&fixture.state, &fixture.deployment(APP).await.project_id, APP_CLIENT);
         set_client(&fixture.state, &fixture.deployment(OTHER).await.project_id, OTHER_CLIENT);
@@ -717,8 +702,7 @@ mod tests {
                 crate::layout::identity(&self.root, &deployment.id),
                 &auth::deployment_scope(&deployment.id),
                 auth::Verification::Local,
-            )
-            .unwrap();
+).unwrap();
             let session = store.create_account(auth::NewAccount::prepare(email, "correct horse battery").unwrap()).unwrap();
             self.identity(&deployment.id).execute("UPDATE app_users SET verified_at = 1 WHERE email = ?1", [email]).unwrap();
             session.user.user_id
@@ -746,9 +730,7 @@ mod tests {
         assert_eq!(fixture.session_user(APP, &again).await["userId"], user["userId"]);
         let app = fixture.deployment(APP).await;
         let (verified, hash): (Option<i64>, String) = fixture
-            .identity(&app.id)
-            .query_row("SELECT verified_at, password_hash FROM app_users", [], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap();
+.identity(&app.id).query_row("SELECT verified_at, password_hash FROM app_users", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert!(verified.is_some());
         assert!(hash.starts_with("pbkdf2-sha256$600000$") && hash != auth::NO_PASSWORD);
         assert_eq!(fixture.users(&fixture.deployment(OTHER).await.id), 0);
@@ -788,8 +770,7 @@ mod tests {
             if let Some(cookie) = cookie {
                 request = request.header(header::COOKIE, cookie);
             }
-            request.body(Body::empty()).unwrap()
-        };
+            request.body(Body::empty()).unwrap() };
         let started = router(fixture.state.clone()).oneshot(get("/p/spring-practice/_konae/auth/google/start".into(), None)).await.unwrap();
         assert_eq!(started.status(), StatusCode::SEE_OTHER);
         let query: HashMap<String, String> = url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
@@ -982,11 +963,7 @@ mod tests {
 
     async fn accept_with_google(fixture: &Fixture, token: &str, person: &Person) -> Response {
         let request = Request::builder()
-            .method("POST")
-            .uri(START_PATH)
-            .header(header::HOST, APP)
-            .body(Body::from(json!({"invitation": token}).to_string()))
-            .unwrap();
+.method("POST").uri(START_PATH).header(header::HOST, APP).body(Body::from(json!({"invitation": token}).to_string())).unwrap();
         let started = start(State(fixture.state.clone()), request).await;
         assert_eq!(started.status(), StatusCode::OK);
         let cookie = set_cookies(&started).into_iter().next().unwrap();
@@ -1003,13 +980,7 @@ mod tests {
         let fixture = fixture(SignupMode::Invitation).await;
         let get_invitation = || {
             invitations::routes().with_state(fixture.state.clone()).oneshot(
-                Request::builder()
-                    .uri("/_konae/invitation")
-                    .header(header::HOST, APP)
-                    .body(Body::empty())
-                    .unwrap()
-            )
-        };
+                Request::builder().uri("/_konae/invitation").header(header::HOST, APP).body(Body::empty()).unwrap()) };
 
         let enabled = get_invitation().await.unwrap();
         assert_eq!(enabled.status(), StatusCode::OK);
@@ -1020,8 +991,7 @@ mod tests {
         assert!(!page.contains(crate::own_page::MARKER));
 
         let hostname = fixture.deployment(APP).await.hostname;
-        fixture.state.deployments.write().await.get_mut(&hostname).unwrap().sign_in_methods =
-            vec![SignInMethod::Password];
+        fixture.state.deployments.write().await.get_mut(&hostname).unwrap().sign_in_methods = vec![SignInMethod::Password];
         let disabled = get_invitation().await.unwrap();
         assert_eq!(disabled.status(), StatusCode::OK);
         assert!(!text(disabled).await.contains(button));
@@ -1045,8 +1015,7 @@ mod tests {
                 "SELECT u.state, i.state FROM app_users u JOIN app_invitations i ON i.user_id = u.id WHERE u.email = ?1",
                 [BEA.email],
                 |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+).unwrap();
         assert_eq!((state.as_str(), invitation.as_str()), ("active", "accepted"));
         assert_eq!(accept_with_google(&fixture, &token, &BEA).await.status(), StatusCode::GONE);
         assert_eq!(fixture.sign_in(APP, &BEA).await.status(), StatusCode::SEE_OTHER);
@@ -1067,8 +1036,7 @@ mod tests {
         fixture.state.accounts.mail = Some(mailbox.clone());
         let inviter = invitations::Inviter { id: "owner".into(), email: None };
         invitations::run(&fixture.state, &app, &inviter, "app_invitations_create", &json!({
-            "emails":[BEA.email], "idempotencyKey":"google-invitation"
-        })).await.unwrap();
+            "emails":[BEA.email], "idempotencyKey":"google-invitation" })).await.unwrap();
         let token = mailbox.0.lock().unwrap()[0].link.split_once('=').unwrap().1.to_owned();
         let accepted = accept_with_google(&fixture, &token, &BEA).await;
         let status = accepted.status();
@@ -1076,8 +1044,7 @@ mod tests {
         let auth = accounts::app_store(&fixture.state, &app).unwrap();
         let stored: (String, String, i64) = auth.read(|db| {
             Ok(db.query_row("SELECT id, state, verified_at FROM app_users WHERE email=?1", [BEA.email],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?)
-        }).unwrap();
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?) }).unwrap();
         assert_eq!(stored.0, original.user.user_id);
         assert_eq!(stored.1, "active");
         assert!(stored.2 > 0);
@@ -1090,8 +1057,7 @@ mod tests {
         let fixture = fixture(SignupMode::Open).await;
         let start = |state: AppState| async move {
             let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-            start(State(state), request).await
-        };
+            start(State(state), request).await };
         for item in fixture.state.deployments.write().await.values_mut() {
             item.sign_in_methods = vec![SignInMethod::Password];
         }

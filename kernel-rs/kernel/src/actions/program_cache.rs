@@ -164,24 +164,15 @@ mod tests {
         let root_b = Path::new("/cache-test/installation-b");
         let first = deployment("app", "r1", r#"{"version":1,"actions":{}}"#.into());
         let cached = get(root_a, &first).unwrap();
-        assert!(std::sync::Arc::ptr_eq(
-            &cached,
-            &get(root_a, &first).unwrap()
-        ));
+        assert!(std::sync::Arc::ptr_eq(&cached, &get(root_a, &first).unwrap()));
 
         let next_revision = deployment("app", "r2", first.actions.clone());
         let next_program = get(root_a, &next_revision).unwrap();
         assert!(!std::sync::Arc::ptr_eq(&cached, &next_program));
-        assert!(std::sync::Arc::ptr_eq(
-            &cached,
-            &get(root_a, &first).unwrap()
-        ));
+        assert!(std::sync::Arc::ptr_eq(&cached, &get(root_a, &first).unwrap()));
 
         let another_app = deployment("another-app", "r1", first.actions.clone());
-        assert!(!std::sync::Arc::ptr_eq(
-            &cached,
-            &get(root_a, &another_app).unwrap()
-        ));
+        assert!(!std::sync::Arc::ptr_eq(&cached, &get(root_a, &another_app).unwrap()));
 
         let changed_declaration = deployment(
             "app",
@@ -189,14 +180,8 @@ mod tests {
             r#"{"version":1,"actions":{"x":{"kind":"query","access":"anonymous","bindings":[]}}}"#
                 .into(),
         );
-        assert!(!std::sync::Arc::ptr_eq(
-            &cached,
-            &get(root_a, &changed_declaration).unwrap()
-        ));
-        assert!(!std::sync::Arc::ptr_eq(
-            &cached,
-            &get(root_b, &first).unwrap()
-        ));
+        assert!(!std::sync::Arc::ptr_eq(&cached, &get(root_a, &changed_declaration).unwrap()));
+        assert!(!std::sync::Arc::ptr_eq(&cached, &get(root_b, &first).unwrap()));
 
         let invalid = deployment("app", "r1", "{".into());
         assert!(get(root_a, &invalid).is_err());
@@ -212,10 +197,7 @@ mod tests {
     fn checked_programs_reuse_validation_for_actions_files_over_64_kib() {
         let root = Path::new("/cache-test/checked");
         let mut actions = serde_json::Map::new();
-        let ids = (0..1000)
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
+        let ids = (0..1000).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
         for index in 0..20 {
             actions.insert(
                 format!("report.row{index}"),
@@ -231,21 +213,12 @@ mod tests {
         assert!(source.len() > 64 * 1024);
         let mut deployment = deployment("reports", "r1", source);
         let first = checked(root, &deployment).unwrap();
-        assert!(std::sync::Arc::ptr_eq(
-            &first,
-            &checked(root, &deployment).unwrap()
-        ));
+        assert!(std::sync::Arc::ptr_eq(&first, &checked(root, &deployment).unwrap()));
 
         deployment.actions = deployment.actions.replacen(" LIMIT 1", "", 1);
         assert!(get(root, &deployment).is_ok());
         let error = checked(root, &deployment).err().unwrap();
-        assert_eq!(
-            error
-                .downcast_ref::<crate::refusal::Refusal>()
-                .unwrap()
-                .code,
-            "query.limit-missing"
-        );
+        assert_eq!(error.downcast_ref::<crate::refusal::Refusal>().unwrap().code, "query.limit-missing");
     }
 
     const STARTER_ACTIONS: &str =
@@ -256,20 +229,13 @@ mod tests {
         let deployment = deployment("starter", "starter-fixture", STARTER_ACTIONS.into());
         let root = Path::new("/cache-test/installation");
         let parsed = get(root, &deployment).unwrap();
-        assert_eq!(
-            parsed.continuation_owner("status.escalated"),
-            Some("status.escalate")
-        );
+        assert_eq!(parsed.continuation_owner("status.escalated"), Some("status.escalate"));
     }
 
     #[test]
     #[ignore = "manual benchmark, run with --release and --nocapture"]
     fn bench_starter_parse_and_cache_hit() {
-        let deployment = deployment(
-            "starter-benchmark",
-            "starter-fixture",
-            STARTER_ACTIONS.into(),
-        );
+        let deployment = deployment("starter-benchmark", "starter-fixture", STARTER_ACTIONS.into());
         let root = Path::new("/cache-benchmark/installation");
         let parse_iterations = 400;
         let hit_iterations = 40_000;

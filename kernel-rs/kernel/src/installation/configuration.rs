@@ -187,23 +187,9 @@ mod tests {
     fn legacy_ftp_is_detected_without_discarding_local_or_saved_bytes() -> Result<()> {
         let root = root();
         fs::write(root.0.join("ftps.json"), b"legacy bytes")?;
-        assert!(
-            capture(&root.0)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("ftps.json")
-        );
-        let legacy = Snapshot {
-            version: 1,
-            files: BTreeMap::from([("ftps.json".into(), b"legacy saved bytes".to_vec())]),
-        };
-        assert!(
-            materialize(&root.0, &legacy)
-                .unwrap_err()
-                .to_string()
-                .contains("Convert it explicitly")
-        );
+        assert!(capture(&root.0).err().unwrap().to_string().contains("ftps.json"));
+        let legacy = Snapshot { version: 1, files: BTreeMap::from([("ftps.json".into(), b"legacy saved bytes".to_vec())]), };
+        assert!(materialize(&root.0, &legacy).unwrap_err().to_string().contains("Convert it explicitly"));
         assert_eq!(fs::read(root.0.join("ftps.json"))?, b"legacy bytes");
         assert!(!root.0.join("ftp.json").exists());
         Ok(())
@@ -226,15 +212,9 @@ mod tests {
         let root = root();
         fs::write(root.0.join("ftp.json"), b"{}")?;
         fs::write(root.0.join("mcp-app-clients.json"), b"{}")?;
-        let snapshot = Snapshot {
-            version: 1,
-            files: BTreeMap::from([("ftp.json".into(), b"{\"bind\":\"saved\"}".to_vec())]),
-        };
+        let snapshot = Snapshot { version: 1, files: BTreeMap::from([("ftp.json".into(), b"{\"bind\":\"saved\"}".to_vec())]), };
         materialize(&root.0, &snapshot)?;
-        assert_eq!(
-            fs::read(root.0.join("ftp.json"))?,
-            snapshot.files["ftp.json"]
-        );
+        assert_eq!(fs::read(root.0.join("ftp.json"))?, snapshot.files["ftp.json"]);
         assert!(!root.0.join("mcp-app-clients.json").exists());
         materialize(&root.0, &snapshot)?;
         Ok(())
@@ -254,13 +234,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(recovered.0.join("mail-key"))?
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
+            assert_eq!(fs::metadata(recovered.0.join("mail-key"))?.permissions().mode() & 0o777, 0o600);
         }
         Ok(())
     }
@@ -269,10 +243,7 @@ mod tests {
     fn invalid_snapshot_does_not_replace_local_files() -> Result<()> {
         let root = root();
         fs::write(root.0.join("ftp.json"), b"{}")?;
-        let snapshot = Snapshot {
-            version: 1,
-            files: BTreeMap::from([("../escape".into(), b"{}".to_vec())]),
-        };
+        let snapshot = Snapshot { version: 1, files: BTreeMap::from([("../escape".into(), b"{}".to_vec())]), };
         assert!(materialize(&root.0, &snapshot).is_err());
         assert_eq!(fs::read(root.0.join("ftp.json"))?, b"{}");
         Ok(())
@@ -285,8 +256,7 @@ mod tests {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Test requires loopback S3."
-        );
+            "Test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: true,
             s3: crate::file_store::S3Settings {
@@ -305,10 +275,7 @@ mod tests {
         let recovered = root();
         let saved = b"{\"bind\":\"original\"}";
         fs::write(original.0.join("ftp.json"), saved)?;
-        fs::write(
-            original.0.join("mcp-app-clients.json"),
-            b"{\"version\":1,\"clients\":[]}",
-        )?;
+        fs::write(original.0.join("mcp-app-clients.json"), b"{\"version\":1,\"clients\":[]}")?;
         let mail_key = b"original-internal-mail-key-fixture";
         fs::write(original.0.join("mail-key"), mail_key)?;
         preserve(&original.0, &config).await?;
@@ -321,28 +288,16 @@ mod tests {
         assert!(preserve(&original.0, &config).await.is_err());
         assert_eq!(saved_reference(&original.0)?, reference);
         fs::copy(database::path(&original.0), database::path(&recovered.0))?;
-        fs::write(
-            recovered.0.join("mail-key"),
-            b"replacement-key-generated-before-restore",
-        )?;
+        fs::write(recovered.0.join("mail-key"), b"replacement-key-generated-before-restore")?;
         restore(&recovered.0, &config).await?;
         assert_eq!(fs::read(recovered.0.join("mail-key"))?, mail_key);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(recovered.0.join("mail-key"))?
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
+            assert_eq!(fs::metadata(recovered.0.join("mail-key"))?.permissions().mode() & 0o777, 0o600);
         }
         assert_eq!(fs::read(recovered.0.join("ftp.json"))?, saved);
-        assert_eq!(
-            fs::read(recovered.0.join("mcp-app-clients.json"))?,
-            b"{\"version\":1,\"clients\":[]}"
-        );
+        assert_eq!(fs::read(recovered.0.join("mcp-app-clients.json"))?, b"{\"version\":1,\"clients\":[]}");
         Ok(())
     }
 }

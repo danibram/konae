@@ -126,9 +126,7 @@ mod tests {
                 "INSERT INTO entry_links (token_hash, user_id, entered_by, expires_at) VALUES (?1, ?2, 'owner:olga', ?3)",
                 params![auth::hash_token(&token), user_id, expires_at],
             )?;
-            Ok(())
-        })
-        .unwrap();
+            Ok(()) }).unwrap();
         token
     }
 
@@ -167,13 +165,11 @@ mod tests {
         auth.transaction(|tx| {
             tx.execute_batch("CREATE TRIGGER refuse_session BEFORE INSERT ON app_sessions
                 BEGIN SELECT RAISE(ABORT, 'fixture refuses session'); END")?;
-            Ok(())
-        }).unwrap();
+            Ok(()) }).unwrap();
         assert!(matches!(auth.redeem_entry(&token), Err(AuthError::Storage(_))));
         auth.transaction(|tx| {
             tx.execute_batch("DROP TRIGGER refuse_session")?;
-            Ok(())
-        }).unwrap();
+            Ok(()) }).unwrap();
         assert!(auth.redeem_entry(&token).is_ok());
         assert!(matches!(auth.redeem_entry(&token), Err(AuthError::InvalidChallenge)));
         std::fs::remove_dir_all(root).unwrap();

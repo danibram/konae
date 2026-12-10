@@ -26,10 +26,7 @@ describe("konae contract", () => {
       const { source } = await buildLocal(root);
       expect(Object.keys(source.files).filter((file) => file.startsWith("action-contract") || file === "konae.json")).toEqual([]);
       expect(source.files["actions.json"]).toBeDefined();
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+    } finally { await rm(root, { recursive: true, force: true }); } });
 
   test("refuses a directory without actions.json", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "konae-contract-"));
@@ -38,8 +35,5 @@ describe("konae contract", () => {
       const [code, error] = await Promise.all([run.exited, new Response(run.stderr).text()]);
       expect(code).toBe(1);
       expect(error).toContain(`No actions.json in ${path.join(root, "app")}.`);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+    } finally { await rm(root, { recursive: true, force: true }); } });
 });

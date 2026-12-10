@@ -9,9 +9,7 @@ let kernel: Kernel;
 
 const payload = (id: string) => ({
   project: { id, name: id, slug: id, manifest: { version: 1, visibility: "public" }, files: { "schema.sql": "", "actions.json": JSON.stringify({ version: 1, actions: {} }) } },
-  visibility: "public",
-  artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Settings</main>" } },
-});
+  visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Settings</main>" } } });
 
 beforeAll(async () => {
   await buildKernel();

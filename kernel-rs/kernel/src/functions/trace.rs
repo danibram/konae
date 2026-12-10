@@ -609,10 +609,7 @@ mod function_trace_tests {
     #[test]
     fn traceparent_accepts_one_valid_version_zero_header() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
+        headers.insert(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
         let context = TraceContext::from_headers(&headers, true);
         assert_eq!(hex(&context.trace_id), "4bf92f3577b34da6a3ce929d0e0e4736");
         assert_eq!(hex(&context.parent_id), "00f067aa0ba902b7");
@@ -622,10 +619,7 @@ mod function_trace_tests {
     #[test]
     fn incoming_sampling_is_cleared_without_local_capture() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
+        headers.insert(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
         assert!(!TraceContext::from_headers(&headers, false).sampled);
     }
 
@@ -640,22 +634,12 @@ mod function_trace_tests {
             headers.insert(TRACEPARENT, HeaderValue::from_str(value).unwrap());
             assert_ne!(
                 TraceContext::from_headers(&headers, false).trace_id,
-                decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap()
-            );
+                decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap());
         }
         let mut headers = HeaderMap::new();
-        headers.append(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
-        headers.append(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
-        assert_ne!(
-            TraceContext::from_headers(&headers, false).trace_id,
-            decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap()
-        );
+        headers.append(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
+        headers.append(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
+        assert_ne!(TraceContext::from_headers(&headers, false).trace_id, decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap());
     }
 
     #[test]
@@ -731,13 +715,7 @@ mod function_trace_tests {
         trace.native_finished();
         let completed = receiver.recv().unwrap();
         assert_eq!(completed.status, 409);
-        assert!(
-            completed.local_json(0)["spans"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|record| record["name"] == "konae.transaction")
-        );
+        assert!(completed.local_json(0)["spans"].as_array().unwrap().iter().any(|record| record["name"] == "konae.transaction"));
     }
 
     #[test]
@@ -835,11 +813,7 @@ mod function_trace_tests {
         assert_eq!(spans[0]["parentSpanId"], hex(&context.parent_id));
         assert_eq!(spans[1]["parentSpanId"], spans[0]["spanId"]);
         assert_eq!(spans[2]["parentSpanId"], spans[1]["spanId"]);
-        assert!(
-            spans
-                .iter()
-                .all(|span| span["traceId"] == hex(&context.trace_id))
-        );
+        assert!(spans.iter().all(|span| span["traceId"] == hex(&context.trace_id)));
         let json = serde_json::to_string(&spans).unwrap();
         for field in [
             "probe.read",
@@ -870,9 +844,6 @@ mod function_trace_tests {
         assert!(first.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-"));
         assert_ne!(&first[36..52], &retry[36..52]);
         assert!(first.ends_with("-01"));
-        assert_eq!(
-            unsampled,
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
-        );
+        assert_eq!(unsampled, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00");
     }
 }

@@ -17,13 +17,8 @@ test("same-tab verification keeps signup state but validates the new password", 
   const hintMessages: string[] = [];
   const requests: Array<{ path: string; body: Record<string, string> }> = [];
   let currentView = "#auth";
-  const answerForm = {
-    id: "answer",
-    querySelector(selector: string) {
-      return selector.includes("email") ? null : password;
-    },
-    onsubmit: undefined as ((event: { preventDefault(): void; currentTarget: unknown }) => Promise<void>) | undefined,
-  };
+  const answerForm = { id: "answer", querySelector(selector: string) { return selector.includes("email") ? null : password; },
+    onsubmit: undefined as ((event: { preventDefault(): void; currentTarget: unknown }) => Promise<void>) | undefined };
   const context = {
     signup: true,
     emailVerificationRequired: true,
@@ -39,32 +34,22 @@ test("same-tab verification keeps signup state but validates the new password", 
       ? answerForm
       : { closest: () => ({ firstChild: { textContent: "" } }) },
     invalid(_input: unknown, message: string) { hintMessages.push(message); },
-    busy() {},
-    async post(path: string, body: Record<string, string>) {
-      requests.push({ path, body });
+    busy() {}, async post(path: string, body: Record<string, string>) { requests.push({ path, body });
       return { status: 200, body: {} };
     },
     async session() { return { signedIn: true }; },
     async signedIn() {},
-    FormData: class {
-      constructor(_form: unknown) {}
-      get(name: string) { return name === "password" ? password.value : null; }
-    },
+    FormData: class { constructor(_form: unknown) {} get(name: string) { return name === "password" ? password.value : null; } },
   };
 
   runInNewContext([
     section("function openAccountLinkFromFragment(){", "window.addEventListener('hashchange',openAccountLinkFromFragment);"),
-    section("function validate(", "$('#mode').onclick="),
-    section("$('#answer').onsubmit=", "$('#new-link').onclick="),
-  ].join("\n"), context);
+    section("function validate(", "$('#mode').onclick="), section("$('#answer').onsubmit=", "$('#new-link').onclick=")].join("\n"), context);
 
   expect(runInNewContext("openAccountLinkFromFragment()", context)).toBe(true);
   expect(context.signup).toBe(true);
   expect(currentView).toBe("#answer");
-  const signupAuthForm = {
-    id: "auth",
-    querySelector(selector: string) { return selector.includes("email") ? null : password; },
-  };
+  const signupAuthForm = { id: "auth", querySelector(selector: string) { return selector.includes("email") ? null : password; } };
   expect(runInNewContext("validate(signupAuthForm, false, false)", { ...context, signupAuthForm })).toBe(true);
 
   await answerForm.onsubmit!({ preventDefault() {}, currentTarget: answerForm });
@@ -79,10 +64,7 @@ test("same-tab verification keeps signup state but validates the new password", 
 
 test("optional-verification signup still requires a password", () => {
   const messages: string[] = [];
-  const signupForm = {
-    id: "auth",
-    querySelector(selector: string) { return selector.includes("email") ? null : { value: "x" }; },
-  };
+  const signupForm = { id: "auth", querySelector(selector: string) { return selector.includes("email") ? null : { value: "x" }; } };
   const context = { signup: true, emailVerificationRequired: false, invalid(_input: unknown, message: string) { messages.push(message); } };
   runInNewContext(section("function validate(", "$('#mode').onclick="), context);
 
@@ -95,9 +77,7 @@ test("owner sign-in uses the validated editor URL and new owners start at the pr
   const context = { URL, location, consent: false, returnTo: "/app/notes?tab=files#file", editor: true };
   runInNewContext([
     section("function editorReturnUrl(", "let shownWhat="),
-    "const editorReturn=editorReturnUrl(returnTo);",
-    section("function signInDestination(", "async function signedIn("),
-  ].join("\n"), context);
+    "const editorReturn=editorReturnUrl(returnTo);", section("function signInDestination(", "async function signedIn(")].join("\n"), context);
   expect(runInNewContext("signInDestination('login')", context)).toBe("https://editor.example.test/app/notes?tab=files#file");
   expect(runInNewContext("signInDestination('signup')", context)).toBe("/");
   expect(runInNewContext("signInDestination('verified')", context)).toBe("/");
@@ -109,10 +89,7 @@ test("the token summary keeps the submitted permissions and shows the server's e
   const duration = { value: "604800" };
   const serverExpiry = 3_600_000;
   const fields = new Map<string, { textContent: string }>();
-  const field = (selector: string) => {
-    if (!fields.has(selector)) fields.set(selector, { textContent: "" });
-    return fields.get(selector);
-  };
+  const field = (selector: string) => { if (!fields.has(selector)) fields.set(selector, { textContent: "" }); return fields.get(selector); };
   const context = {
     $: (selector: string) => {
       switch (selector) {
@@ -131,9 +108,7 @@ test("the token summary keeps the submitted permissions and shows the server's e
     copied: true,
     shownWhat: "",
     busy() {},
-    fail(_selector: string, error: unknown) { throw error; },
-    async tool(name: string, request: unknown) {
-      expect(name).toBe("token_create");
+    fail(_selector: string, error: unknown) { throw error; }, async tool(name: string, request: unknown) { expect(name).toBe("token_create");
       expect(request).toEqual({ scopes: ["read"], projectIds: [], ttlSeconds: 604800 });
       scopeChoice.value = "read,write,publish";
       duration.value = "2592000";
@@ -141,10 +116,7 @@ test("the token summary keeps the submitted permissions and shows the server's e
     },
     describe(scopes: string[], projects: string[], expiresAt: number) {
       return [scopes.join(","), projects.length, expiresAt].join(" ");
-    },
-    claudeLine() { return "fixture command"; },
-    async refreshTokens() {},
-  };
+    }, claudeLine() { return "fixture command"; }, async refreshTokens() {} };
   runInNewContext(section("async function create(){", "$('#token').onclick="), context);
   await runInNewContext("create()", context);
   expect(fields.get("#token-summary")?.textContent).toBe(`read 0 ${serverExpiry}`);
