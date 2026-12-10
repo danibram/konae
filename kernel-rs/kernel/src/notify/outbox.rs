@@ -281,9 +281,11 @@ async fn deliver_turn(
     let Some(deployment) = crate::deployment_by_id(state, app).await else {
         return Ok(Turn::Idle);
     };
+    let operation = state.copies.operations.clone().read_owned().await;
     let guard = crate::database_lock(state, app).await;
     let state = state.clone();
     tokio::task::spawn_blocking(move || {
+        let _operation = operation;
         let _publication = publication;
         let _guard = guard;
         state.app_recovery.allow_store_change(&deployment.id, "deliver app notices")?;
