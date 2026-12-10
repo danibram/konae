@@ -39,8 +39,7 @@ pub fn starling() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
     config
         .epoch_interruption(true)
-        .memory_init_cow(true)
-        .force_memory_init_memfd(false)
+        .memory_init_cow(false)
         .with_custom_code_memory(Some(std::sync::Arc::new(MprotectCodeMemory)))
         .allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
     #[cfg(target_os = "macos")]
