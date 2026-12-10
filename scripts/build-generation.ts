@@ -58,8 +58,7 @@ async function withWriter<T>(store: string, run: () => Promise<T>, signal?: Abor
   const lockStat = await statIfPresent(lock);
   if (lockStat && !lockStat.isFile()) throw Error(`Expected a regular lock file at ${lock}`);
   const db: Pick<import("node:sqlite").DatabaseSync, "exec" | "close"> = process.versions.bun
-    ? new driver.Database(lock, { create: true })
-    : new driver.DatabaseSync(lock);
+    ? new driver.Database(lock, { create: true }) : new driver.DatabaseSync(lock);
   const deadline = Date.now() + 30_000;
   try {
     db.exec("PRAGMA busy_timeout = 0");
@@ -273,9 +272,7 @@ async function install(
   pointers: BuildPointers,
   entries: FolderEntry[],
   provenance?: BuildProvenance,
-  signal?: AbortSignal,
-) {
-  const generation = await prepareGeneration(store, pending, entries);
+  signal?: AbortSignal) { const generation = await prepareGeneration(store, pending, entries);
   const mode = provenance?.mode ?? "production";
   const receipt = { artifactDigest: generation.artifactDigest, ...(provenance ? { provenance } : {}) };
   const next = { ...pointers, active: mode, [mode]: receipt };
@@ -289,9 +286,7 @@ async function install(
 async function writeGeneration<T>(
   root: string,
   run: (store: string, pending: string, pointers: BuildPointers) => Promise<T>,
-  signal?: AbortSignal,
-) {
-  const store = await storeDirectory(root, true);
+  signal?: AbortSignal) { const store = await storeDirectory(root, true);
   return withWriter(store, async () => {
     const pending = path.join(store, "pending");
     await settlePending(root, pending);

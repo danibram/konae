@@ -94,10 +94,7 @@ pub(crate) fn verify_component(
     let types = if let Ok(types) = validator.validate_all(component) {
         types
     } else {
-        return Err(refuse_error(
-            "function.wasm-invalid",
-            "The function component is not valid WebAssembly.",
-        ));
+        return Err(refuse_error("function.wasm-invalid", "The function component is not valid WebAssembly."));
     };
     if Parser::new(0)
         .parse_all(component)
@@ -109,13 +106,7 @@ pub(crate) fn verify_component(
                     encoding: Encoding::Component,
                     ..
                 })
-            )
-        })
-    {
-        return Err(refuse_error(
-            "function.wasm-invalid",
-            "The function component is not valid WebAssembly.",
-        ));
+) }) { return Err(refuse_error("function.wasm-invalid", "The function component is not valid WebAssembly."));
     }
 
     let mut imports = Vec::new();
@@ -133,8 +124,7 @@ pub(crate) fn verify_component(
                         refuse_error(
                             "function.wasm-invalid",
                             "The function component is not valid WebAssembly.",
-                        )
-                    })?;
+) })?;
                     imports.push((import.name.0.to_owned(), import.ty.kind()));
                 }
             }
@@ -144,8 +134,7 @@ pub(crate) fn verify_component(
                         refuse_error(
                             "function.wasm-invalid",
                             "The function component is not valid WebAssembly.",
-                        )
-                    })?;
+) })?;
                     exports.push((export.name.0.to_owned(), export.kind));
                 }
             }
@@ -155,13 +144,8 @@ pub(crate) fn verify_component(
     let types = types.as_ref();
     let supported_imports = imports.iter().all(|(name, kind)| {
         ALLOWED_COMPONENT_IMPORTS.contains(&name.as_str())
-            && *kind == wasmparser::ComponentExternalKind::Instance
-    });
-    let has_host = imports
-        .iter()
-        .filter(|(name, _)| name == "konae:worker/host")
-        .count()
-        == 1;
+            && *kind == wasmparser::ComponentExternalKind::Instance });
+    let has_host = imports.iter().filter(|(name, _)| name == "konae:worker/host").count() == 1;
     let has_request_web_imports = [
         "wasi:clocks/monotonic-clock@0.2.10",
         "wasi:clocks/monotonic-clock@0.2.12",
@@ -172,8 +156,7 @@ pub(crate) fn verify_component(
             .iter()
             .any(|name| imports.iter().any(|(actual, _)| actual == name))
         && ["wasi:random/random@0.2.10", "wasi:random/random@0.2.12"]
-            .iter()
-            .any(|name| imports.iter().any(|(actual, _)| actual == name));
+.iter().any(|name| imports.iter().any(|(actual, _)| actual == name));
     if !supported_imports
         || !has_host
         || !has_request_web_imports
@@ -243,9 +226,7 @@ const RESOURCE_WRITE_SIGNATURES: &[Signature<'_>] = &[(
 
 fn host_interface_matches(types: TypesRef<'_>) -> bool {
     let Some(ComponentEntityType::Instance(instance)) =
-        types.component_entity_type_of_import("konae:worker/host")
-    else {
-        return false;
+        types.component_entity_type_of_import("konae:worker/host") else { return false;
     };
     let exports = &types[instance].exports;
     let lookup = |name: &str| exports.get(name).copied();
@@ -298,13 +279,7 @@ fn crypto_interface_matches(types: TypesRef<'_>) -> bool {
 
 fn runner_exports_match(types: TypesRef<'_>) -> bool {
     let expected: &[Signature<'_>] = &[
-        (
-            "handle",
-            &[("input", "string"), ("limit", "u32")],
-            Some("string"),
-        ),
-        ("spin", &[], None),
-    ];
+        ("handle", &[("input", "string"), ("limit", "u32")], Some("string")), ("spin", &[], None), ];
     functions_match(types, expected, |name| {
         types.component_entity_type_of_export(name)
     })
@@ -331,10 +306,7 @@ fn function_matches(
     };
     let function = &types[id];
     if function.async_
-        || function.params.len() != params.len()
-        || function.result.is_some() != result.is_some()
-    {
-        return false;
+        || function.params.len() != params.len() || function.result.is_some() != result.is_some() { return false;
     }
     function
         .params
@@ -378,9 +350,7 @@ fn value_matches(types: TypesRef<'_>, actual: ComponentValType, expected: &str) 
             let ComponentDefinedType::Result {
                 ok: Some(ok),
                 err: Some(err),
-            } = types[id]
-            else {
-                return false;
+            } = types[id] else { return false;
             };
             value_matches(types, ok, &expected["result-".len()..])
                 && value_matches(types, err, "string")
@@ -388,7 +358,6 @@ fn value_matches(types: TypesRef<'_>, actual: ComponentValType, expected: &str) 
         _ => false,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};

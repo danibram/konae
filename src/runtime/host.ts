@@ -7,11 +7,7 @@ import { installSearch, parseSearch, removeSearch } from "../kernel/search-index
 import {
   assertRuntimeDatabaseWithinLimits,
   assertRuntimeResultWithinLimits,
-  assertRuntimeSql,
-  queryResultTooLarge,
-  runtimeLimits,
-  validateRuntimeParams,
-} from "./security";
+  assertRuntimeSql, queryResultTooLarge, runtimeLimits, validateRuntimeParams } from "./security";
 import { emptyActionSource, parseServerActionSource, resolveServerAction, routeCallers, type ServerActionProgram } from "../kernel/actions";
 import { thenOf } from "../kernel/calls";
 import { previewSearchUnavailable } from "../kernel/search";
@@ -122,9 +118,7 @@ let sqlPromise: Promise<SqlJsStatic> | undefined;
 export function loadSqlJs(): Promise<SqlJsStatic> {
   sqlPromise ??= (typeof window === "undefined"
     ? fetch(new URL("./sqlite/sql-wasm.wasm", import.meta.url)).then(async (response) => initSqlJs({ wasmBinary: await response.arrayBuffer() }))
-    : initSqlJs({ locateFile: () => wasmUrl })
-  ).catch((error) => {
-    sqlPromise = undefined;
+    : initSqlJs({ locateFile: () => wasmUrl })).catch((error) => { sqlPromise = undefined;
     throw error;
   });
   return sqlPromise;
@@ -188,11 +182,7 @@ export class MiniAppRuntimeHost {
 
   constructor(
     private readonly appId: string,
-    schema: string,
-    actions?: string,
-    options: RuntimeHostOptions = {},
-  ) {
-    this.fileAccess = options.fileAccess;
+    schema: string, actions?: string, options: RuntimeHostOptions = {}) { this.fileAccess = options.fileAccess;
     this.actorAppId = options.actorAppId ?? appId;
     this.storage = options.storage ?? localStorage;
     this.requestedSchema = schema;
@@ -210,9 +200,7 @@ export class MiniAppRuntimeHost {
     this.requestedSchema = schema;
     this.requestedSearch = search;
     return this.dbPromise.then(
-      (db) => this.applySchema(db, schema, search),
-      (error) => this.recordSchemaFailure(schema, error),
-    );
+      (db) => this.applySchema(db, schema, search), (error) => this.recordSchemaFailure(schema, error));
   }
 
   setActions(actions?: string) {
@@ -353,11 +341,7 @@ export class MiniAppRuntimeHost {
     const bytes = await this.exportDatabase();
     const backup: StoredDatabaseBackup = {
       id: crypto.randomUUID(),
-      label,
-      createdAt: Date.now(),
-      sizeBytes: bytes.byteLength,
-      database: encodeBase64(bytes),
-    };
+      label, createdAt: Date.now(), sizeBytes: bytes.byteLength, database: encodeBase64(bytes) };
     const backups = [backup, ...this.readDatabaseBackups()].slice(0, localBackupLimit);
     this.storage.setItem(this.databaseBackupsKey, JSON.stringify(backups));
     const { database: _database, ...summary } = backup;
@@ -433,10 +417,7 @@ export class MiniAppRuntimeHost {
     return names.map((name) => {
       const count = db.exec(`SELECT COUNT(*) FROM ${quoteIdentifier(name)}`)[0]?.values[0]?.[0];
       return {
-        name,
-        columns: tableColumnNames(db, name),
-        totalRows: Number(count ?? 0),
-      };
+        name, columns: tableColumnNames(db, name), totalRows: Number(count ?? 0) };
     });
   }
 
@@ -450,8 +431,7 @@ export class MiniAppRuntimeHost {
     const result = results.at(-1);
     const columns = result?.columns ?? [];
     const rows = (result?.values ?? []).map((values) =>
-      Object.fromEntries(columns.map((column, index) => [column, values[index]])),
-    );
+      Object.fromEntries(columns.map((column, index) => [column, values[index]])));
     const changes = db.getRowsModified();
     await this.persistOrRevert(db);
 
@@ -459,9 +439,7 @@ export class MiniAppRuntimeHost {
       columns,
       rows,
       changes,
-      elapsedMs: performance.now() - started,
-      statement: sql.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "SQL",
-    };
+      elapsedMs: performance.now() - started, statement: sql.trim().split(/\s+/, 1)[0]?.toUpperCase() ?? "SQL" };
   }
 
   async browseTable(
@@ -474,8 +452,7 @@ export class MiniAppRuntimeHost {
     const page = Math.max(options.page ?? 0, 0);
     const quotedTable = quoteIdentifier(tableName);
     const sortColumn = options.sortColumn && columns.some((column) => column.name === options.sortColumn)
-      ? quoteIdentifier(options.sortColumn)
-      : null;
+      ? quoteIdentifier(options.sortColumn) : null;
     const order = sortColumn ? ` ORDER BY ${sortColumn} ${options.sortDirection === "DESC" ? "DESC" : "ASC"}` : "";
     const rows: DatabasePage["rows"] = [];
     for (const record of queryRows(db, `SELECT rowid AS __konae_rowid, * FROM ${quotedTable}${order} LIMIT ? OFFSET ?`, [pageSize, page * pageSize])) {
@@ -501,8 +478,7 @@ export class MiniAppRuntimeHost {
       if (!names.length) db.run(`INSERT INTO ${table} DEFAULT VALUES`);
       else db.run(
         `INSERT INTO ${table} (${names.map(quoteIdentifier).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
-        names.map((name) => values[name] ?? null),
-      );
+        names.map((name) => values[name] ?? null));
     });
   }
 
@@ -601,9 +577,7 @@ export class MiniAppRuntimeHost {
     if (this.previewActor === "guest") return { userId: "anonymous", name: "Anonymous", role: "anonymous" };
     return {
       userId: `${this.previewActor}_${this.actorAppId}`,
-      name: this.previewActor === "alice" ? "Alice" : "Bob",
-      role: "member",
-    };
+      name: this.previewActor === "alice" ? "Alice" : "Bob", role: "member" };
   }
 
   private async query(payload: unknown) {
@@ -723,10 +697,7 @@ export class MiniAppRuntimeHost {
     return tableInfo(db, tableName).map((row) => ({
       name: String(row[1]),
       type: String(row[2] || "ANY"),
-      notNull: Boolean(row[3]),
-      defaultValue: row[4] ?? null,
-      primaryKey: Boolean(row[5]),
-    }));
+      notNull: Boolean(row[3]), defaultValue: row[4] ?? null, primaryKey: Boolean(row[5]) }));
   }
 
   private upload(payload: unknown): StoredFile {
@@ -831,9 +802,7 @@ export class MiniAppRuntimeHost {
         && typeof backup.id === "string"
         && typeof backup.label === "string"
         && typeof backup.createdAt === "number"
-        && typeof backup.sizeBytes === "number"
-        && typeof backup.database === "string"
-      ));
+        && typeof backup.sizeBytes === "number" && typeof backup.database === "string"));
     } catch {
       return [];
     }

@@ -28,11 +28,7 @@ pub(super) fn stage_database(
 ) -> Result<schema_change::Change> {
     remove_database_files(staged);
     copies::vacuum_into(live, staged)?;
-    let change = schema_change::apply_target(
-        staged,
-        target,
-        schema_change::Mode::Apply(confirmation),
-    )?;
+    let change = schema_change::apply_target(staged, target, schema_change::Mode::Apply(confirmation))?;
 
     Connection::open(staged)?.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     Ok(change)

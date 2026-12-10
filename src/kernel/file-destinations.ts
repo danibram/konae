@@ -5,8 +5,7 @@ import { refusal } from "./refusal";
 type Destination = { upload: string; read: string };
 const invalidDeclaration = () => refusal(
   "files.destination-invalid",
-  "files.json must declare version 1 and between 1 and 32 named destinations with an upload and a read query.",
-);
+  "files.json must declare version 1 and between 1 and 32 named destinations with an upload and a read query.");
 
 export function parseFileDestinations(source: string): Map<string, Destination> {
   if (new TextEncoder().encode(source).length > 64 * 1024) throw invalidDeclaration();

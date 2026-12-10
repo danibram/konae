@@ -40,15 +40,13 @@ pub async fn send_to_s3(
     });
     if let Some(previous) = &previous { check_legacy_blobs(previous, legacy)?; }
     let previous_files: HashMap<&str, &ManifestFile> = previous.as_ref().map(|manifest| {
-        manifest.files.iter().map(|file| (file.path.as_str(), file)).collect()
-    }).unwrap_or_default();
+        manifest.files.iter().map(|file| (file.path.as_str(), file)).collect() }).unwrap_or_default();
     let mut next = manifest.clone();
     next.version = 2;
     for file in &mut next.files {
         let home = previous_files.get(file.path.as_str())
             .filter(|old| old.size == file.size && old.sha256 == file.sha256)
-            .and_then(|old| old.home_copy.as_deref().or(previous_id.as_deref()))
-            .unwrap_or(id);
+.and_then(|old| old.home_copy.as_deref().or(previous_id.as_deref())).unwrap_or(id);
         file.home_copy = Some(home.to_owned());
     }
     let stored = match key {
@@ -66,10 +64,7 @@ pub async fn send_to_s3(
             bytes = key.seal(id, &file.path, bytes)?;
         }
         let request = s3
-            .put_object()
-            .bucket(bucket)
-            .key(format!("{prefix}{id}/{}", file.path))
-            .body(ByteStream::from(bytes));
+.put_object().bucket(bucket).key(format!("{prefix}{id}/{}", file.path)).body(ByteStream::from(bytes));
         uploads.spawn(async move { request.send().await.map(|_| ()).map_err(anyhow::Error::from) });
     }
     while let Some(result) = uploads.join_next().await {
@@ -81,11 +76,7 @@ pub async fn send_to_s3(
             .with_context(|| format!("Could not verify {} in S3 copy {home}", file.path))?;
     }
     s3.put_object()
-        .bucket(bucket)
-        .key(format!("{prefix}{id}/{MANIFEST}"))
-        .body(ByteStream::from(manifest_bytes))
-        .send()
-        .await?;
+.bucket(bucket).key(format!("{prefix}{id}/{MANIFEST}")).body(ByteStream::from(manifest_bytes)).send().await?;
     cache.insert(manifest_cache_key(&source, id), Ok(stored));
     Ok(())
 }
@@ -127,8 +118,7 @@ pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current:
     let complete = groups
         .iter()
         .filter(|(_, keys)| keys.iter().any(|key| key.ends_with(&manifest_suffix)))
-        .map(|(id, _)| id.clone())
-        .collect::<Vec<_>>();
+.map(|(id, _)| id.clone()).collect::<Vec<_>>();
     let expired = expired_copies(&complete, now);
     let mut keep = complete.iter().filter(|id| !expired.contains(id)).cloned().collect::<HashSet<_>>();
     keep.insert(current.to_owned());
@@ -162,8 +152,7 @@ pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current:
     let cache_prefix = format!("{bucket}/{}", normalize_prefix(prefix));
     cache.retain(|key, _| {
         let Some(id) = key.strip_prefix(&cache_prefix) else { return true };
-        parse_copy_id(id).is_none() || keep.contains(id)
-    });
+        parse_copy_id(id).is_none() || keep.contains(id) });
     Ok(expired.len())
 }
 

@@ -55,11 +55,7 @@ export const platformToolPolicy: Readonly<Record<string, Policy>> = {
   app_invitations_create: "confirm",
   hostname_set: "confirm",
   domain_set: "confirm",
-  domain_clear: "confirm",
-  path_set: "confirm",
-  path_clear: "confirm",
-  module_set: "confirm",
-};
+  domain_clear: "confirm", path_set: "confirm", path_clear: "confirm", module_set: "confirm" };
 
 const readOnlyDatabaseOperations = new Set(["inspect", "browse", "list-backups"]);
 
@@ -143,8 +139,7 @@ const publishedProjectTools = new Set([
   "app_user_resume", "app_invitations_create", "app_invitations_list", "app_invitation_resend",
   "app_invitation_revoke", "api_keys_create", "api_keys_revoke", "project_import", "contact_email_set",
   "maintenance_set", "hostname_set", "domain_set", "domain_clear", "path_set", "path_clear",
-  "modules_read", "module_set",
-]);
+  "modules_read", "module_set"]);
 
 function modelSchema(schema: McpToolDefinition["inputSchema"]) {
   const properties = { ...(schema?.properties ?? {}) };
@@ -179,9 +174,7 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
   }
   const listed = await binding.listTools(signal);
   const tools = listed
-    .filter((tool) => tool.name in platformToolPolicy)
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map(platformTool);
+.filter((tool) => tool.name in platformToolPolicy).sort((a, b) => a.name.localeCompare(b.name)).map(platformTool);
   if (binding.publish) tools.push(publishTool(binding.publish));
   return tools;
 
@@ -270,8 +263,7 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
         check(signal);
         if (confirm) binding.onChanged?.(tool.name);
         return { content: [{ type: "text" as const, text: text(result) }], details: result };
-      },
-    };
+      } };
   }
 
   function needsConfirmationAtAll(name: string) {
@@ -294,7 +286,6 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
         if (outcome.status === "failed") throw new Error(`Publishing was refused: ${outcome.error}`);
         binding.onChanged?.("publish");
         return { content: [{ type: "text" as const, text: `Published as a ${outcome.visibility} app at ${outcome.url}. Open it and call one Server Action to see that it works.` }], details: outcome };
-      },
-    };
+      } };
   }
 }

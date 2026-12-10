@@ -18,10 +18,7 @@ macro_rules! paths_under {
     ($directory:ident { $($name:ident: $entry:expr),+ $(,)? }) => {
         $(
             pub fn $name(root: &Path, id: &str) -> PathBuf {
-                $directory(root, id).join($entry)
-            }
-        )+
-    };
+                $directory(root, id).join($entry) })+ };
 }
 
 paths_under!(folder {

@@ -50,9 +50,7 @@ pub const MAIL_KEY_FILE: &str = "mail-key";
 pub fn mail_key(data_root: &std::path::Path) -> Result<String> {
     use std::io::Write;
     let path = data_root.join(MAIL_KEY_FILE);
-    if let Some(key) = read_mail_key(&path)? {
-        return Ok(key);
-    }
+    if let Some(key) = read_mail_key(&path)? { return Ok(key); }
     std::fs::create_dir_all(data_root)?;
     let key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let staging = data_root.join(format!(".{MAIL_KEY_FILE}-{}", Uuid::new_v4()));
@@ -86,8 +84,7 @@ fn read_mail_key(path: &std::path::Path) -> Result<Option<String>> {
     ensure!(
         kept.len() >= 32,
         "{} holds no key. Remove it, and the next start writes a new one; queued links sealed with the old key stop working.",
-        path.display()
-    );
+        path.display());
     Ok(Some(kept))
 }
 
@@ -95,24 +92,15 @@ pub async fn command(installation: &Installation) -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|name| name == "capabilities") {
         ensure!(args.len() == 1, "kernel capabilities takes no arguments.");
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&{
-                let mut capabilities = crate::execution::capabilities();
+        println!("{}", serde_json::to_string_pretty(&{ let mut capabilities = crate::execution::capabilities();
                 capabilities["kernel"] = json!(env!("CARGO_PKG_VERSION"));
                 capabilities["functionsIpc"] = json!(konae_functions_executor::protocol::ABI);
-                capabilities
-            })?
-        );
+                capabilities })?);
         return Ok(true);
     }
     if args.first().is_some_and(|name| name == "schema") {
         let mut words = Arguments::new(&args[1..]);
-        ensure!(
-            words.next().as_deref() == Some("fingerprint"),
-            "{}",
-            usage()
-        );
+        ensure!(words.next().as_deref() == Some("fingerprint"), "{}", usage());
         let schema = words.option("schema")?;
         let database = words.option("database")?;
         ensure!(words.rest().is_empty(), "{}", usage());
@@ -124,11 +112,7 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         println!("{}", usage());
         return Ok(true);
     }
-    let Some(name) = args
-        .first()
-        .filter(|name| COMMANDS.contains(&name.as_str()))
-    else {
-        return Ok(false);
+    let Some(name) = args.first().filter(|name| COMMANDS.contains(&name.as_str())) else { return Ok(false);
     };
     if name == "ftps" {
         let mut words = Arguments::new(&args[1..]);
@@ -141,8 +125,7 @@ pub async fn command(installation: &Installation) -> Result<bool> {
     let app = words.option("app")?;
     let startup = Startup::from_env()?;
     let _stopped = if name == "queues" {
-        Some(crate::file_store::hold_while_stopped(&startup.data_root, "queue migration")?)
-    } else { None };
+        Some(crate::file_store::hold_while_stopped(&startup.data_root, "queue migration")?) } else { None };
     if name == "queues" {
         crate::app_recovery::storage::validate_admission(&startup.data_root, None)
             .context("Queue migration is needed only before enabling installation storage.")?;
@@ -158,19 +141,14 @@ pub async fn command(installation: &Installation) -> Result<bool> {
     let _generation = if name == "import" {
         Some(crate::file_store::external_operation(&layout::apps(
             &startup.data_root,
-        ))?)
-    } else {
-        None
-    };
+))?) } else { None };
     let state = crate::state_from_env(
         &startup,
         installation.clone(),
         &mail_key(&startup.data_root)?,
         Vec::new(),
         None,
-    )
-    .await?
-    .0;
+).await?.0;
     if name == "rebuild" {
         let id = app.context("rebuild requires --app <id>.")?;
         let file = words.option("input")?;
@@ -199,14 +177,8 @@ pub async fn command(installation: &Installation) -> Result<bool> {
     }
     let id = app_id(&state, app).await?;
     let answer = if name == "test" {
-        test_command(&state, &id, &mut words).await
-    } else {
-        run(&state, &id, name, &mut words).await
-    };
-    ensure!(
-        crate::usage::flush_status(),
-        "Could not drain operator Usage writes."
-    );
+        test_command(&state, &id, &mut words).await } else { run(&state, &id, name, &mut words).await };
+    ensure!(crate::usage::flush_status(), "Could not drain operator Usage writes.");
     state.app_recovery.verify_available("installation").await?;
     state.app_recovery.verify_available(&id).await?;
     println!("{}", serde_json::to_string_pretty(&answer?)?);
@@ -216,16 +188,14 @@ pub async fn command(installation: &Installation) -> Result<bool> {
 fn schema_fingerprint(schema: Option<&str>, database: Option<&str>) -> Result<String> {
     match (schema, database) {
         (Some(path), None) => {
-            let sql =
-                std::fs::read_to_string(path).with_context(|| format!("Cannot read {path}"))?;
+            let sql = std::fs::read_to_string(path).with_context(|| format!("Cannot read {path}"))?;
             Ok(crate::schema_transform::fingerprint_schema(&sql)?)
         }
         (None, Some(path)) => {
             let connection = rusqlite::Connection::open_with_flags(
                 path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .with_context(|| format!("Cannot read {path}"))?;
+).with_context(|| format!("Cannot read {path}"))?;
             Ok(crate::schema_transform::fingerprint(&connection)?)
         }
         _ => bail!("Choose exactly one of --schema <schema.sql> or --database <database.sqlite>."),
@@ -233,20 +203,14 @@ fn schema_fingerprint(schema: Option<&str>, database: Option<&str>) -> Result<St
 }
 
 async fn test_command(state: &AppState, id: &str, words: &mut Arguments) -> Result<Value> {
-    ensure!(
-        state.execution_mode.is_test(),
-        "Kernel test controls require KONAE_EXECUTION_MODE=test."
-    );
+    ensure!(state.execution_mode.is_test(), "Kernel test controls require KONAE_EXECUTION_MODE=test.");
     match words.next().as_deref() {
         Some("status") => {
             ensure!(words.rest().is_empty(), "{}", usage());
             let deployment = served(state, id).await?;
             Ok(
                 json!({"mode": "test", "pausedSchedules": crate::schedule::paused_schedules(&deployment)}),
-            )
-        }
-        Some("schedule") => {
-            let action = words.required("a scheduled action name or cron:id")?;
+) } Some("schedule") => { let action = words.required("a scheduled action name or cron:id")?;
             ensure!(words.rest().is_empty(), "{}", usage());
             let deployment = served(state, id).await?;
             crate::schedule::run_manually(state, &deployment, &action).await
@@ -269,23 +233,16 @@ async fn test_command(state: &AppState, id: &str, words: &mut Arguments) -> Resu
             let call = words.required("the captured call's ID")?;
             ensure!(words.rest().is_empty(), "{}", usage());
             let (number, outcome) = read_test_reply(std::io::stdin().lock())?;
-            let result =
-                crate::calls::submit_synthetic_response(state, id, &call, number, outcome).await?;
+            let result = crate::calls::submit_synthetic_response(state, id, &call, number, outcome).await?;
             Ok(
                 json!({"accepted": result == crate::calls::SyntheticSubmission::Accepted, "callId": call, "responseNumber": number}),
-            )
-        }
-        Some("reset-effects") => {
-            ensure!(words.rest().is_empty(), "{}", usage());
+) } Some("reset-effects") => { ensure!(words.rest().is_empty(), "{}", usage());
             let calls = crate::calls::retire_after_local_reset(state, id).await?;
             let root = state.data_root.clone();
             let app = id.to_owned();
             let mail = tokio::task::spawn_blocking(move || -> Result<usize> {
                 [crate::mail::TEST_MAIL_DATABASE, crate::mail::MAIL_DATABASE].into_iter().try_fold(0, |total, name| {
-                    Ok(total + crate::mail::end_pending_for_local_reset(&root.join(name), &app)?)
-                })
-            })
-            .await??;
+                    Ok(total + crate::mail::end_pending_for_local_reset(&root.join(name), &app)?) }) }).await??;
             Ok(json!({"callsRetired": calls, "mailRetired": mail}))
         }
         _ => bail!("{}", usage()),
@@ -300,8 +257,7 @@ fn queues_command(data_root: &std::path::Path, deployments: &[Deployment], words
             let report = if operation == "migrate" {
                 crate::installation::queue_migration::migrate(data_root, deployments)?
             } else {
-                crate::installation::queue_migration::preflight(data_root, deployments)?
-            };
+                crate::installation::queue_migration::preflight(data_root, deployments)? };
             Ok(serde_json::to_value(report)?)
         }
         "rollback" => {
@@ -336,18 +292,12 @@ fn read_test_reply(reader: impl Read) -> Result<(i64, crate::calls::SyntheticOut
     }
 
     let mut bytes = Vec::new();
-    reader
-        .take(65_537)
-        .read_to_end(&mut bytes)
-        .context("Could not read response JSON from standard input")?;
+    reader.take(65_537).read_to_end(&mut bytes).context("Could not read response JSON from standard input")?;
     ensure!(bytes.len() <= 65_536, "Synthetic response exceeds 64 KiB.");
     let reply: Reply = serde_json::from_slice(&bytes).context("Reply JSON needs a positive responseNumber and either status (100 to 599) with body, or error.")?;
     let (number, outcome) = match reply {
         Reply::Http(reply) => {
-            ensure!(
-                (100..=599).contains(&reply.status),
-                "HTTP status must be between 100 and 599."
-            );
+            ensure!((100..=599).contains(&reply.status), "HTTP status must be between 100 and 599.");
             let body = match reply.body {
                 Value::String(text) => text.into_bytes(),
                 value => serde_json::to_vec(&value)?,
@@ -358,16 +308,8 @@ fn read_test_reply(reader: impl Read) -> Result<(i64, crate::calls::SyntheticOut
                     status: reply.status,
                     body,
                 },
-            )
-        }
-        Reply::Network(reply) => {
-            ensure!(!reply.error.is_empty(), "Reply error must not be empty.");
-            (
-                reply.response_number,
-                crate::calls::SyntheticOutcome::Network { error: reply.error },
-            )
-        }
-    };
+) } Reply::Network(reply) => { ensure!(!reply.error.is_empty(), "Reply error must not be empty.");
+            (reply.response_number, crate::calls::SyntheticOutcome::Network { error: reply.error }) } };
     ensure!(number > 0, "Reply JSON needs a positive responseNumber.");
     Ok((number, outcome))
 }
@@ -393,10 +335,8 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 let secret = words.required("the secret's name")?;
                 let mut value = String::new();
                 std::io::stdin()
-                    .read_to_string(&mut value)
-                    .context("Could not read the value from standard input")?;
-                let mut arguments =
-                    json!({"name": secret, "value": value.trim_end_matches(['\r', '\n'])});
+.read_to_string(&mut value).context("Could not read the value from standard input")?;
+                let mut arguments = json!({"name": secret, "value": value.trim_end_matches(['\r', '\n'])});
                 if let Some(usage) = usage {
                     arguments["use"] = json!(usage);
                 }
@@ -406,10 +346,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                     deployment.as_ref(),
                     "secret_set",
                     &arguments,
-                )
-            }
-            _ => bail!("{}", usage()),
-        };
+) } _ => bail!("{}", usage()), };
     }
     if name == "import" {
         return import(state, id, words).await;
@@ -431,10 +368,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                             arguments[key] = json!(value);
                         }
                     }
-                    ("app_users_list", arguments)
-                }
-                "invite" => {
-                    let emails = words.rest();
+                    ("app_users_list", arguments) } "invite" => { let emails = words.rest();
                     ensure!(!emails.is_empty(), "Name at least one email to invite.");
                     if let Some(queue) = state.accounts.queue.as_ref() {
                         queue.run_preflight().await;
@@ -444,29 +378,20 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 "suspend" | "resume" => {
                     let user = words.required("the user's ID, as kernel users lists it")?;
                     let tool = if name == "suspend" { "app_user_suspend" } else { "app_user_resume" };
-                    (tool, json!({"userId": user}))
-                }
-                _ => unreachable!(),
-            };
+                    (tool, json!({"userId": user})) } _ => unreachable!(), };
             invitations::run(state, &deployment, &operator(state, id), tool, &arguments).await
         }
         "signup-policy" => signup_policy(state, deployment, words).await,
         "modules" => {
-            ensure!(
-                words.rest().is_empty(),
-                "kernel modules takes no arguments."
-            );
+            ensure!(words.rest().is_empty(), "kernel modules takes no arguments.");
             Ok(crate::modules::read(state, &deployment))
         }
         "module" => {
-            let name = words
-                .next()
-                .context("kernel module needs a module name and on or off.")?;
+            let name = words.next().context("kernel module needs a module name and on or off.")?;
             let value = words.next().context("kernel module needs on or off.")?;
             ensure!(
                 words.rest().is_empty() && ["on", "off"].contains(&value.as_str()),
-                "kernel module <name> on|off"
-            );
+                "kernel module <name> on|off");
             crate::modules::set_for_app(state, &deployment.id, &name, Some(value == "on"), None, None).await
         }
         "maintenance" => {
@@ -480,15 +405,11 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
             if !on {
                 crate::modules::wake_durable_work(state, id);
             }
-            Ok(result)
-        }
-        "enter" => {
-            let email = words.required("the account's email")?;
+            Ok(result) } "enter" => { let email = words.required("the account's email")?;
             let user = account_with_email(state, id, &email)?;
             let who = std::env::var("USER")
                 .ok()
-                .filter(|name| !name.trim().is_empty())
-                .map_or_else(|| "operator".to_owned(), |name| format!("operator:{name}"));
+.filter(|name| !name.trim().is_empty()).map_or_else(|| "operator".to_owned(), |name| format!("operator:{name}"));
             let link = crate::enter::issue(state, &deployment, &user, &who).await?;
             let account = link["email"].as_str().unwrap_or(&email);
             eprintln!(
@@ -520,10 +441,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
             ensure!(!sql.trim().is_empty(), "Give the statement in quotes.");
             let body = json!({"operation": "sql", "sql": sql});
             runtime::response_value(admin_database(state, id, body.to_string().as_bytes()).await)
-                .await
-        }
-        "events" => {
-            let (from, to) = (words.required_option("from")?, words.required_option("to")?);
+.await } "events" => { let (from, to) = (words.required_option("from")?, words.required_option("to")?);
             let range = json!({"from": from, "to": to});
             Ok(json!({
                 "summary": crate::usage::admin_call(&state.data_root, &deployment, "usage_summary", &range).await?,
@@ -544,8 +462,7 @@ async fn signup_policy(
 ) -> Result<Value> {
     let mode: SignupMode = serde_json::from_value(json!(
         words.required("open, invitation, closed or allowlist")?
-    ))
-    .map_err(|_| anyhow!("The Signup Policy is open, invitation, closed or allowlist."))?;
+)).map_err(|_| anyhow!("The Signup Policy is open, invitation, closed or allowlist."))?;
     let given = words.rest();
     crate::set_signup_policy(
         state,
@@ -559,8 +476,7 @@ async fn signup_policy(
 async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Value> {
     use crate::import::{Outcome, Target, import_folder};
     let confirmation = words.option("confirm-schema")?;
-    let folder =
-        std::path::PathBuf::from(words.required("the exported folder whose data/ to import")?);
+    let folder = std::path::PathBuf::from(words.required("the exported folder whose data/ to import")?);
     ensure!(words.rest().is_empty(), "{}", usage());
     let served = find_project_deployment(&*state.deployments.read().await, id);
     let deployment = match served {
@@ -579,16 +495,11 @@ async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Val
     .await?
     {
         Outcome::NeedsConfirmation(change) => {
-            let mut details = change
-                .losses
-                .iter()
-                .map(|loss| loss.sentence.clone())
-                .collect::<Vec<_>>();
+            let mut details = change.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
             for transition in change.transformations.iter().flatten() {
                 details.push(format!(
                     "Transition {} changes {} rows, with a limit of {}.",
-                    transition.id, transition.affected_rows, transition.max_rows
-                ));
+                    transition.id, transition.affected_rows, transition.max_rows));
             }
             bail!(
                 "The imported data requires schema change confirmation. {} To import it, run again with --confirm-schema {}.",
@@ -605,11 +516,9 @@ async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Val
 fn account_with_email(state: &AppState, id: &str, email: &str) -> Result<String> {
     let path = layout::data(&state.data_root, id).join("identity.sqlite");
     let db =
-        crate::app_recovery::open_read_only(&path)
-            .with_context(|| format!("{} cannot be read.", path.display()))?;
+        crate::app_recovery::open_read_only(&path).with_context(|| format!("{} cannot be read.", path.display()))?;
     use rusqlite::OptionalExtension;
-    let normalized = crate::auth::normalize_email(email)
-        .map_err(|error_value| anyhow!(error_value.to_string()))?;
+    let normalized = crate::auth::normalize_email(email).map_err(|error_value| anyhow!(error_value.to_string()))?;
     db.query_row(
         "SELECT id FROM app_users WHERE email = ?1",
         [normalized],
@@ -620,9 +529,7 @@ fn account_with_email(state: &AppState, id: &str, email: &str) -> Result<String>
 }
 
 fn operator(state: &AppState, id: &str) -> invitations::Inviter {
-    let email = Settings::read(&state.data_root, id)
-        .ok()
-        .and_then(|settings| settings.contact_email);
+    let email = Settings::read(&state.data_root, id).ok().and_then(|settings| settings.contact_email);
     invitations::Inviter {
         id: "operator".into(),
         email,
@@ -639,8 +546,7 @@ async fn app_id(state: &AppState, app: Option<String>) -> Result<String> {
         ensure!(
             layout::settings(&state.data_root, &id).exists(),
             "{} holds no app {id}.",
-            layout::apps(&state.data_root).display()
-        );
+            layout::apps(&state.data_root).display());
         return Ok(id);
     }
     let mut ids = Vec::new();
@@ -652,12 +558,7 @@ async fn app_id(state: &AppState, app: Option<String>) -> Result<String> {
     }
     match ids.as_slice() {
         [id] => Ok(id.clone()),
-        [] => bail!(
-            "{} holds no app folder.",
-            layout::apps(&state.data_root).display()
-        ),
-        _ => {
-            ids.sort();
+        [] => bail!("{} holds no app folder.", layout::apps(&state.data_root).display()), _ => { ids.sort();
             bail!("Name the app with --app <id>: {}.", ids.join(", "))
         }
     }
@@ -680,8 +581,7 @@ impl Arguments {
         while let Some(index) = self.words.iter().position(|word| *word == flag) {
             ensure!(
                 index + 1 < self.words.len() && !self.words[index + 1].starts_with("--"),
-                "{flag} needs a value."
-            );
+                "{flag} needs a value.");
             values.push(self.words.remove(index + 1));
             self.words.remove(index);
         }
@@ -712,7 +612,6 @@ impl Arguments {
         std::mem::take(&mut self.words)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

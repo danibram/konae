@@ -141,19 +141,14 @@ pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
         let protected = crate::app_recovery::open_read_write(path)?;
         let (connection, durability) = protected.into_parts();
         let token = configure_connection(&connection)?;
-        (connection, token, durability, None)
-    } else {
-        let before = file_id(path);
+        (connection, token, durability, None) } else { let before = file_id(path);
         match before.and_then(|file| take(path, file, Profile::App)) {
             Some(kept) => (kept.connection, kept.kernel_effects, None, Some(kept.file)),
             None => {
                 let connection = Connection::open(path)?;
                 let token = configure_connection(&connection)?;
                 let file = before.filter(|expected| file_id(path) == Some(*expected));
-                (connection, token, None, file)
-            }
-        }
-    };
+                (connection, token, None, file) } } };
     crate::app_data::arm_deadline(&connection)?;
     unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(connection.handle(), 0) };
     Ok(AppConnection {
@@ -195,8 +190,7 @@ pub(crate) fn read_current_identity<T>(
     let kept = {
         let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
         readers.iter().rposition(|entry| entry.path == path && entry.file == file)
-            .and_then(|index| readers.remove(index))
-    };
+.and_then(|index| readers.remove(index)) };
     let db = match kept {
         Some(kept) => kept.db,
         None => identity_reader(path)?,
@@ -206,8 +200,7 @@ pub(crate) fn read_current_identity<T>(
         let evicted = {
             let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
             readers.push_back(IdleIdentityReader { path: path.to_owned(), file, db });
-            (readers.len() > MAX_KEPT).then(|| readers.pop_front()).flatten()
-        };
+            (readers.len() > MAX_KEPT).then(|| readers.pop_front()).flatten() };
         drop(evicted);
     }
     result
@@ -306,8 +299,7 @@ pub fn forget(path: &Path) {
         pool.order.retain(|other| other != path);
         let dropped = pool.by_path.remove(path);
         pool.total -= dropped.as_ref().map_or(0, Vec::len);
-        dropped
-    };
+        dropped };
     drop(dropped);
     let expired = {
         let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
@@ -320,11 +312,9 @@ pub fn forget(path: &Path) {
                 index += 1;
             }
         }
-        expired
-    };
+        expired };
     drop(expired);
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

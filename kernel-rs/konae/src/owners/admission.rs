@@ -78,9 +78,7 @@ fn normalize_code(raw: &str) -> Option<String> {
 
 fn new_code() -> Result<String> {
     let mut bytes = [0_u8; CODE_SYMBOLS];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("The system random source failed."))?;
+    SystemRandom::new().fill(&mut bytes).map_err(|_| anyhow::anyhow!("The system random source failed."))?;
     let symbols: Vec<char> = bytes.iter().map(|byte| ALPHABET[(byte % 32) as usize] as char).collect();
     Ok(symbols.chunks(5).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join("-"))
 }
@@ -97,8 +95,7 @@ pub(crate) fn read(state: &Konae, body: &Value) -> std::result::Result<Admission
     let code = body["code"].as_str().unwrap_or("");
     if !code.trim().is_empty() {
         return normalize_code(code)
-            .map(|code| Admission::Code(hash_code(&code)))
-            .ok_or(AuthError::AdmissionRefused(CODE_REFUSED));
+.map(|code| Admission::Code(hash_code(&code))).ok_or(AuthError::AdmissionRefused(CODE_REFUSED));
     }
     let key = body["setupKey"].as_str().unwrap_or("");
     if !key.is_empty() && crate::digest(key.as_bytes()) == crate::digest(state.setup_key.as_bytes()) {
@@ -173,8 +170,7 @@ fn store_counts(root: &Path) -> Result<(i64, i64)> {
         if !exists {
             return Ok(0);
         }
-        snapshot.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
-    };
+        snapshot.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)) };
     Ok((count("creator_codes")?, count("app_users")?))
 }
 
@@ -233,16 +229,11 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
             }
             anyhow::ensure!(
                 note.chars().count() <= MAX_NOTE_CHARS && !note.chars().any(char::is_control),
-                "A note holds up to {MAX_NOTE_CHARS} characters on one line."
-            );
+                "A note holds up to {MAX_NOTE_CHARS} characters on one line.");
             let (id, code, expires_at) = create(root, &note, ttl, now)?;
             Ok(format!(
                 "Invitation code, shown once: {code}\nID: {id}\nExpires: {}\nIt creates one owner account. The setup key no longer creates accounts on this installation.",
-                timestamp(expires_at)
-            ))
-        }
-        Some("owner-code-list") => {
-            anyhow::ensure!(args.len() == 1, "{USAGE}");
+                timestamp(expires_at))) } Some("owner-code-list") => { anyhow::ensure!(args.len() == 1, "{USAGE}");
             let rows = list(root, now)?;
             if rows.is_empty() {
                 return Ok("No invitation codes have been issued.".into());
@@ -250,9 +241,7 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
             let mut out = String::from("ID\tSTATE\tCREATED\tEXPIRES\tOWNER\tNOTE");
             for row in rows {
                 let creator = row
-                    .creator
-                    .map(|(email, state)| format!("{email} ({state})"))
-                    .unwrap_or_else(|| "-".into());
+.creator.map(|(email, state)| format!("{email} ({state})")).unwrap_or_else(|| "-".into());
                 out.push_str(&format!(
                     "\n{}\t{}\t{}\t{}\t{}\t{}",
                     row.id,
@@ -260,13 +249,9 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
                     timestamp(row.created_at),
                     timestamp(row.expires_at),
                     creator,
-                    row.note
-                ));
+                    row.note));
             }
-            Ok(out)
-        }
-        Some("owner-code-revoke") => {
-            anyhow::ensure!(args.len() == 2, "{USAGE}");
+            Ok(out) } Some("owner-code-revoke") => { anyhow::ensure!(args.len() == 2, "{USAGE}");
             revoke(root, &args[1], now)
         }
         _ => anyhow::bail!("{USAGE}"),
@@ -332,8 +317,7 @@ fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
              LEFT JOIN app_users u ON u.id = c.creator_id WHERE c.id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
+).optional()?;
     match record {
         None => anyhow::bail!("No invitation code has the ID {id}."),
         Some((_, Some(_), Some(email))) => anyhow::bail!(
@@ -354,8 +338,7 @@ fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
 fn parse_duration(value: &str) -> Result<i64> {
     let invalid = || anyhow::anyhow!("--expires-in takes hours or days, such as 36h or 14d, from 1h to 90d.");
     let (number, unit_seconds) = value.strip_suffix('h').map(|number| (number, 3600))
-        .or_else(|| value.strip_suffix('d').map(|number| (number, 86400)))
-        .ok_or_else(invalid)?;
+.or_else(|| value.strip_suffix('d').map(|number| (number, 86400))).ok_or_else(invalid)?;
     let amount: i64 = number.parse().map_err(|_| invalid())?;
     let seconds = amount.checked_mul(unit_seconds).ok_or_else(invalid)?;
     anyhow::ensure!((MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&seconds), invalid());
@@ -368,7 +351,6 @@ fn timestamp(seconds: i64) -> String {
     let (year, month, day) = kernel::copies::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}Z", in_day / 3600, in_day / 60 % 60)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

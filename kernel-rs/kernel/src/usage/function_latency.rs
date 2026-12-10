@@ -81,15 +81,11 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             total_us INTEGER NOT NULL, queue_us INTEGER NOT NULL,
             initialization_us INTEGER NOT NULL, execution_us INTEGER NOT NULL,
             cold INTEGER NOT NULL, timed_out INTEGER NOT NULL, outcome TEXT NOT NULL,
-            error_code TEXT, error_detail TEXT
-        );
+            error_code TEXT, error_detail TEXT);
         CREATE INDEX IF NOT EXISTS function_latency_by_time ON function_latency(at);",
     )?;
     crate::ensure_table_columns(db, "function_latency", &[("error_code", "TEXT"), ("error_detail", "TEXT")])?;
-    db.execute(
-        "UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL",
-        [],
-    )?;
+    db.execute("UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL", [])?;
     Ok(())
 }
 
@@ -196,12 +192,7 @@ pub(super) fn write(db: &Connection, at: u64, sample: &FunctionTiming) -> Result
         sample.cold,
         sample.timed_out,
         sample.outcome.name(),
-        sample
-            .error_code
-            .as_deref()
-            .map(|value| super::truncate(value, 64)),
-        None::<&str>
-    ])?;
+        sample.error_code.as_deref().map(|value| super::truncate(value, 64)), None::<&str> ])?;
     Ok(())
 }
 
@@ -303,10 +294,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
     let (pruned, retained_from) = Samples::Function.retention_bounds(db)?;
     let columns = crate::table_column_names(db, "function_latency")?;
     let error_fields = if columns.contains("error_code") {
-        "substr(error_code,1,64),NULL"
-    } else {
-        "NULL,NULL"
-    };
+        "substr(error_code,1,64),NULL" } else { "NULL,NULL" };
     let mut groups: BTreeMap<(String, String, i64), Group> = BTreeMap::new();
     let mut query = db.prepare(&format!(
         "SELECT substr(name,1,64),substr(version,1,128),budget_us,total_us,
@@ -317,9 +305,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
     while let Some(row) = rows.next()? {
         let budget: i64 = row.get(2)?;
         anyhow::ensure!(budget > 0, "Invalid function timing budget.");
-        let group = groups
-            .entry((row.get(0)?, row.get(1)?, budget))
-            .or_default();
+        let group = groups.entry((row.get(0)?, row.get(1)?, budget)).or_default();
         group.total.push(row.get(3)?);
         group.queue.push(row.get(4)?);
         group.initialization.push(row.get(5)?);
@@ -336,9 +322,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
         }
     }
     let mut series: Vec<Value> = groups
-        .into_iter()
-        .map(|((name, version, budget), mut group)| {
-            let total = percentiles(&mut group.total);
+.into_iter().map(|((name, version, budget), mut group)| { let total = percentiles(&mut group.total);
             json!({"name": name, "version": version, "limitMs": budget as f64 / 1000.0,
             "samples": group.total.len(), "coldStarts": group.cold, "timeouts": group.timeouts,
             "failures": group.failures, "uncertain": group.unknown, "replays": group.replays,
@@ -346,9 +330,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
             "total": total, "queue": percentiles(&mut group.queue),
             "initialization": percentiles(&mut group.initialization),
             "execution": percentiles(&mut group.execution), "lastAt": group.last_at,
-            "errorCounts": group.errors})
-        })
-        .collect();
+            "errorCounts": group.errors}) }).collect();
     series.sort_by_key(|row| std::cmp::Reverse(row["lastAt"].as_i64().unwrap_or(0)));
     let truncated = series.len() > MAX_SERIES;
     series.truncate(MAX_SERIES);
@@ -358,7 +340,6 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
         "prunedThrough": pruned, "retainedFrom": retained_from}),
     )
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

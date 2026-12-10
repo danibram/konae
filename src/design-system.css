@@ -284,10 +284,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; }
   border-top: 1px solid var(--ds-line);
   background: var(--ds-canvas);
 }
-.new-project-button.ui-button:active:not(:disabled) { translate: var(--ds-press) var(--ds-press); }
 .deploy-button.ui-button { height: 31px; font-size: 13px; font-weight: 750; }
-.confirm-publish.ui-button:active:not(:disabled) { translate: var(--ds-press) var(--ds-press); }
-.project-card footer .ui-button { height: 36px; font-size: 11px; font-weight: 700; }
 
 .ds-workspace.account-content { position: relative; display: flex; flex-direction: column; min-height: 0; padding-bottom: 48px; overflow: auto; }
 .ds-hero.account-hero { margin-bottom: 8px; }
@@ -385,13 +382,6 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; }
 .preview-problems li small { color: var(--ds-muted); font-size: 11px; }
 .preview-problems p { margin: 6px 0 0; color: var(--ds-muted); }
 .editor-status .is-failing { color: #f2a7ae; }
-
-.topbar .platform-access-link.ui-button,
-.topbar .icon-button.ui-button {
-  border-radius: 0;
-  font-weight: 700;
-  box-shadow: var(--ds-shadow-sm);
-}
 .topbar .account-chip {
   position: relative;
   display: inline-flex;
@@ -415,8 +405,6 @@ a.account-person:hover { background: var(--ds-subtle); }
 .account-person.is-signed-in > span { background: var(--ds-accent); color: var(--ds-on-accent); }
 .account-person strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-dialog-heading p { overflow-wrap: anywhere; }
-
-.visibility-options > label:has(input:focus-visible) { outline: 2px solid var(--ds-blue); outline-offset: 2px; }
 
 .live-database-banner {
   display: flex;
@@ -560,7 +548,7 @@ a.account-person:hover { background: var(--ds-subtle); }
   .account-sidebar nav button { flex-shrink: 0; }
 }
 @media (max-width: 560px) {
-  .account-sidebar > nav > a, .account-sidebar > nav > button:not(.nav-more-trigger) { display: none; }
+  .account-sidebar > nav > a { display: none; }
   .account-sidebar nav { margin-left: auto; }
   .topbar .account-chip { display: none; }
   .platform-main { align-content: start; justify-items: stretch; padding: 12px 16px 24px; }
@@ -576,9 +564,6 @@ a.account-person:hover { background: var(--ds-subtle); }
   .ds-page { padding: 24px 20px; }
   .ds-swatches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ds-fields { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 360px) {
-  .account-sidebar nav button:last-of-type:not(.nav-more-trigger) { justify-content: center; width: 34px; padding: 0; gap: 0; font-size: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

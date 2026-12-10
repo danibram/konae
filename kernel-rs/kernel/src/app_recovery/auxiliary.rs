@@ -28,10 +28,7 @@ impl Kind {
 }
 
 pub fn identity(app_id: &str, kind: Kind) -> Result<String> {
-    ensure!(
-        crate::runtime::valid_app_id(app_id),
-        "Invalid app ID for auxiliary storage."
-    );
+    ensure!(crate::runtime::valid_app_id(app_id), "Invalid app ID for auxiliary storage.");
     Ok(format!(
         "aux-{}-{}",
         crate::digest(app_id.as_bytes()),
@@ -40,10 +37,7 @@ pub fn identity(app_id: &str, kind: Kind) -> Result<String> {
 }
 
 pub fn path(root: &Path, app_id: &str, kind: Kind) -> Result<PathBuf> {
-    ensure!(
-        crate::runtime::valid_app_id(app_id),
-        "Invalid app ID for auxiliary storage."
-    );
+    ensure!(crate::runtime::valid_app_id(app_id), "Invalid app ID for auxiliary storage.");
     Ok(match kind {
         Kind::Identity => crate::layout::identity(root, app_id),
         Kind::Usage => crate::layout::usage(root, app_id),
@@ -64,8 +58,7 @@ pub fn open_auxiliary(
     let path = path(root, app_id, kind)?;
     ensure!(
         super::protects_path(&path),
-        "Auxiliary database must be enrolled before it can be opened through its durable fence."
-    );
+        "Auxiliary database must be enrolled before it can be opened through its durable fence.");
     super::open_database(&path, flags)
 }
 
@@ -90,8 +83,7 @@ fn catalog_state(root: &Path, app_id: &str, kind: Kind) -> Result<Option<String>
             "SELECT state FROM installation_storage_auxiliary WHERE app_id=?1 AND kind=?2",
             params![app_id, kind.name()],
             |row| row.get(0),
-        )
-        .optional()?;
+).optional()?;
     connection.verified_read(state)
 }
 
@@ -131,10 +123,7 @@ fn begin_enrollment(root: &Path, app_id: &str) -> Result<()> {
 }
 
 fn group(stores: &AppRecovery, app_id: &str) -> Result<()> {
-    let identities = KINDS
-        .into_iter()
-        .map(|kind| identity(app_id, kind))
-        .collect::<Result<Vec<_>>>()?;
+    let identities = KINDS.into_iter().map(|kind| identity(app_id, kind)).collect::<Result<Vec<_>>>()?;
     stores.registry().auxiliaries.insert(app_id.into(), identities);
     Ok(())
 }
@@ -175,20 +164,14 @@ async fn start_app(
 ) -> Result<()> {
     group(stores, app_id)?;
     let result = async {
-        ensure!(
-            stores.database(app_id).is_some(),
-            "App {app_id} has no registered main database."
-        );
+        ensure!(stores.database(app_id).is_some(), "App {app_id} has no registered main database.");
         if start == Start::Enroll {
             for kind in KINDS {
                 if catalog_state(root, app_id, kind)?.is_none() {
                     ensure!(
                         !config
                             .repository(&identity(app_id, kind)?)?
-                            .has_head()
-                            .await?,
-                        "Auxiliary S3 head exists without an installation catalog entry."
-                    );
+.has_head().await?, "Auxiliary S3 head exists without an installation catalog entry.");
                 }
             }
             begin_enrollment(root, app_id)?;
@@ -200,9 +183,7 @@ async fn start_app(
             super::repository::verify_file_owners_against_identity(root, app_id)?;
         }
         stores.verify_available(app_id).await?;
-        stores.link_auxiliary_group(app_id)
-    }
-    .await;
+        stores.link_auxiliary_group(app_id) }.await;
     if result.is_err() {
         stores.mark_unavailable(app_id);
     }
@@ -222,25 +203,19 @@ async fn start_one(
     let destination = path(root, app_id, kind)?;
     ensure!(
         !super::protects_path(&destination),
-        "Auxiliary database is already registered; do not replay an app cut over an active store."
-    );
+        "Auxiliary database is already registered; do not replay an app cut over an active store.");
     let state = catalog_state(root, app_id, kind)?;
     ensure!(
         start == Start::Enroll || state.is_some(),
         "App {app_id} has no auxiliary enrollment for {}. Enroll it explicitly before serving it.",
-        kind.name()
-    );
+        kind.name());
     let repository = config.repository(&id)?;
     let exists = repository.has_head().await?;
     ensure!(
         state.as_deref() != Some("confirmed") || exists,
         "Confirmed auxiliary database {} has no S3 head. Refusing to seed from an older app cut.",
-        kind.name()
-    );
-    ensure!(
-        state.is_some() || !exists,
-        "Auxiliary S3 head exists without an installation catalog entry."
-    );
+        kind.name());
+    ensure!(state.is_some() || !exists, "Auxiliary S3 head exists without an installation catalog entry.");
     if state.is_none() {
         record(root, app_id, kind, "pending")?;
     }
@@ -253,13 +228,8 @@ async fn start_one(
         if !destination.is_file() {
             ensure!(
                 start == Start::Enroll,
-                "Pending auxiliary database has no head or local seed. Recovery cannot invent its data."
-            );
-            fs::create_dir_all(
-                destination
-                    .parent()
-                    .context("Auxiliary path has no parent.")?,
-            )?;
+                "Pending auxiliary database has no head or local seed. Recovery cannot invent its data.");
+            fs::create_dir_all(destination.parent().context("Auxiliary path has no parent.")?)?;
             match kind {
                 Kind::Identity => {
                     crate::auth::AuthService::open(destination.clone())?;
@@ -271,8 +241,7 @@ async fn start_one(
         }
         let seed = staging.join("seed.sqlite");
         SqliteSnapshot::pin(&destination)?.materialize(&seed, || Ok(()))?;
-        repository.seed_database_recovery(&seed, &restored).await?
-    };
+        repository.seed_database_recovery(&seed, &restored).await? };
     recovery.verify_lease().await?;
     super::storage::quarantine_database(root, ".s3-auxiliary-quarantine", &destination)?;
     recovery.relocate_database(&destination)?;
@@ -292,10 +261,7 @@ fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind) -> Re
     let mut connection = acquire_write(root, app_id, kind)?;
     let transaction = connection.transaction()?;
     let tables: &[&str] = if kind == Kind::Identity {
-        &crate::app_accounts::SESSION_AND_LINK_TABLES
-    } else {
-        &["__konae_ftps_credentials"]
-    };
+        &crate::app_accounts::SESSION_AND_LINK_TABLES } else { &["__konae_ftps_credentials"] };
     for table in tables {
         if !crate::exact_table_exists(&transaction, table)? {
             continue;
@@ -309,7 +275,6 @@ fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind) -> Re
     transaction.commit()?;
     connection.verify_read()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

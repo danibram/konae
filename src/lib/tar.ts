@@ -46,10 +46,7 @@ export function tarHeader(path: string, size: number, mode: number): Uint8Array 
   const record = encoder.encode(String(length) + field);
   return concatenateBytes([
     header({ name: "PaxHeaders/path" }, record.length, 0o644, paxHeader),
-    record,
-    new Uint8Array(tarPadding(record.length)),
-    header({ name: "PaxFile" }, size, mode),
-  ]);
+    record, new Uint8Array(tarPadding(record.length)), header({ name: "PaxFile" }, size, mode)]);
 }
 
 function header(split: { name: string; prefix?: string }, size: number, mode: number, type = regularFile): Uint8Array {

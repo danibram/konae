@@ -46,10 +46,7 @@ impl StorageConfig {
         );
         let secret = get(SECRET).filter(|value| !value.trim().is_empty())
             .context("KONAE_STORAGE_SECRET is required for installation storage.")?;
-        ensure!(
-            secret.len() >= 32,
-            "KONAE_STORAGE_SECRET must be at least 32 bytes."
-        );
+        ensure!(secret.len() >= 32, "KONAE_STORAGE_SECRET must be at least 32 bytes.");
         Ok(Some(Self {
             bootstrap: parse_flag(get, BOOTSTRAP, false)?,
             s3: S3Settings::durability(get, S3_PREFIX, "installation storage")?,
@@ -58,10 +55,7 @@ impl StorageConfig {
     }
 
     pub(crate) fn app_config(&self, app_id: String) -> Result<super::config::Config> {
-        ensure!(
-            valid_app_identity(&app_id),
-            "Invalid app ID for installation storage."
-        );
+        ensure!(valid_app_identity(&app_id), "Invalid app ID for installation storage.");
         Ok(super::config::Config {
             app_id,
             bootstrap: self.bootstrap,
@@ -92,29 +86,20 @@ pub fn validate_admission(root: &Path, config: Option<&StorageConfig>) -> Result
         );
         if root.join(MARKER).exists() {
             let expected = enrollment(config);
-            let mut actual: serde_json::Value =
-                serde_json::from_slice(&fs::read(root.join(MARKER))?)?;
+            let mut actual: serde_json::Value = serde_json::from_slice(&fs::read(root.join(MARKER))?)?;
             let pending = actual
                 .as_object_mut()
                 .context("Invalid storage enrollment.")?
-                .remove("pending")
-                .map(|value| value.as_bool().context("Invalid enrollment phase."))
-                .transpose()?
-                .unwrap_or(false);
-            ensure!(
-                actual == expected,
-                "Installation storage configuration does not match its enrollment."
-            );
+.remove("pending").map(|value| value.as_bool().context("Invalid enrollment phase.")).transpose()?.unwrap_or(false);
+            ensure!(actual == expected, "Installation storage configuration does not match its enrollment.");
             ensure!(
                 !config.bootstrap || pending,
-                "Unset KONAE_STORAGE_BOOTSTRAP after enrollment and recover the S3 head."
-            );
+                "Unset KONAE_STORAGE_BOOTSTRAP after enrollment and recover the S3 head.");
         }
     } else {
         ensure!(
             !root.join(MARKER).exists() && !root.join(CONVERSION).exists(),
-            "This installation requires its KONAE_STORAGE configuration before opening local databases."
-        );
+            "This installation requires its KONAE_STORAGE configuration before opening local databases.");
     }
     Ok(())
 }
@@ -227,10 +212,7 @@ async fn start_configured_installation(
     let restored = staging.join("restored.sqlite");
     let mut recovery = if config.bootstrap {
         seed_with_pending_enrollment(root, config, &repository, staging, &destination, &restored)
-            .await?
-    } else {
-        repository.begin_recovery(&restored, claim).await?
-    };
+.await? } else { repository.begin_recovery(&restored, claim).await? };
     recovery.verify_lease().await?;
     enroll(root, &config)?;
     quarantine_database(root, ".s3-installation-quarantine", &destination)?;
@@ -249,10 +231,7 @@ async fn seed_with_pending_enrollment(
     destination: &Path,
     restored: &Path,
 ) -> Result<Recovery> {
-    ensure!(
-        destination.is_file(),
-        "Migrate or initialize konae.sqlite before storage bootstrap."
-    );
+    ensure!(destination.is_file(), "Migrate or initialize konae.sqlite before storage bootstrap.");
     let seed = staging.join("seed.sqlite");
     SqliteSnapshot::pin(destination)?.materialize(&seed, || Ok(()))?;
     write_enrollment(root, config, true)?;
@@ -274,16 +253,10 @@ pub(super) fn quarantine_database(root: &Path, folder: &str, database: &Path) ->
 }
 
 pub fn begin_app_enrollment(root: &Path, app_id: &str) -> Result<()> {
-    ensure!(
-        valid_app_identity(app_id),
-        "Invalid storage app ID."
-    );
+    ensure!(valid_app_identity(app_id), "Invalid storage app ID.");
     let connection = super::open_read_write(&root.join("konae.sqlite"))?;
     connection.execute_batch("CREATE TABLE IF NOT EXISTS installation_storage_pending_apps (app_id TEXT PRIMARY KEY NOT NULL)")?;
-    connection.execute(
-        "INSERT OR IGNORE INTO installation_storage_pending_apps(app_id) VALUES (?1)",
-        [app_id],
-    )?;
+    connection.execute("INSERT OR IGNORE INTO installation_storage_pending_apps(app_id) VALUES (?1)", [app_id])?;
     connection.verify_read()
 }
 
@@ -294,21 +267,12 @@ pub fn pending_app_enrollments(root: &Path) -> Result<Vec<String>> {
 }
 
 pub fn register_app(root: &Path, app_id: &str) -> Result<()> {
-    ensure!(
-        valid_app_identity(app_id),
-        "Invalid storage app ID."
-    );
+    ensure!(valid_app_identity(app_id), "Invalid storage app ID.");
     let mut connection = super::open_read_write(&root.join("konae.sqlite"))?;
     let transaction = connection.transaction()?;
     transaction.execute_batch("CREATE TABLE IF NOT EXISTS installation_storage_apps (app_id TEXT PRIMARY KEY NOT NULL); CREATE TABLE IF NOT EXISTS installation_storage_pending_apps (app_id TEXT PRIMARY KEY NOT NULL);")?;
-    transaction.execute(
-        "INSERT OR IGNORE INTO installation_storage_apps(app_id) VALUES (?1)",
-        [app_id],
-    )?;
-    transaction.execute(
-        "DELETE FROM installation_storage_pending_apps WHERE app_id=?1",
-        [app_id],
-    )?;
+    transaction.execute("INSERT OR IGNORE INTO installation_storage_apps(app_id) VALUES (?1)", [app_id])?;
+    transaction.execute("DELETE FROM installation_storage_pending_apps WHERE app_id=?1", [app_id])?;
     transaction.commit()?;
     connection.verify_read()
 }
@@ -357,14 +321,10 @@ fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Resul
     let sql = format!("SELECT app_id FROM {table} ORDER BY app_id");
     let apps = crate::query_rows(connection, &sql, [], |row| row.get::<_, String>(0))?;
     for id in &apps {
-        ensure!(
-            crate::runtime::valid_app_id(id),
-            "Invalid app ID in installation storage catalog."
-        );
+        ensure!(crate::runtime::valid_app_id(id), "Invalid app ID in installation storage catalog.");
     }
     Ok(apps)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

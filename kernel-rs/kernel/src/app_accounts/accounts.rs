@@ -216,9 +216,7 @@ pub async fn issue_and_send(
                     client: delivery.client,
                     scope: &scope,
                     creator: creator.as_deref(),
-                })
-            })
-            .await?;
+                }) }).await?;
             let worker = queue.clone();
             let issued = blocking(move || {
                 let outbox = queue.outbox(
@@ -228,9 +226,7 @@ pub async fn issue_and_send(
                     delivery.inviter.as_deref(),
                     &delivery.page,
                 );
-                issue(Some(&outbox))
-            })
-            .await?;
+                issue(Some(&outbox)) }).await?;
             worker.wake();
             Ok(issued.map(|challenge| challenge.user_id))
         }
@@ -364,10 +360,7 @@ pub async fn complete_app(
     let token = token.to_owned();
     let session = blocking(move || {
         auth.complete_challenge(purpose, &token, chosen, |email| {
-            current_deployment_admits(&deployments, &id, email)
-        })
-    })
-    .await?;
+            current_deployment_admits(&deployments, &id, email) }) }).await?;
     let operation = if purpose == Purpose::Recovery { crate::usage::Operation::Login } else { crate::usage::Operation::Signup };
     crate::usage::count(&state.data_root, &deployment.id, operation);
     Ok(session)
@@ -406,10 +399,7 @@ pub async fn read_body<T: serde::de::DeserializeOwned>(
     let peer = crate::request_peer(&request);
     let body = read_account_json(request, "Account request is too large.", "Account request is missing a field.").await?;
     let client = state.guards.client_ip(peer, &headers);
-    state
-        .guards
-        .auth_attempt(scope, client, &key(&body))
-        .map_err(too_many_attempts)?;
+    state.guards.auth_attempt(scope, client, &key(&body)).map_err(too_many_attempts)?;
     Ok((body, client))
 }
 
@@ -446,9 +436,7 @@ pub async fn runtime_tool(
     name: &str,
     arguments: &Value,
 ) -> Result<(Value, Option<HeaderValue>)> {
-    let deployment = deployment_for(state, headers)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+    let deployment = deployment_for(state, headers).await.ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
     state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges")?;
     let text = |key: &str| arguments[key].as_str().unwrap_or("").to_owned();
     let limit_key = if name == "auth_signup" || name == "auth_recover" { text("email") } else { "account-link".into() };
@@ -457,8 +445,7 @@ pub async fn runtime_tool(
     }
     let signed_in = |session: AuthSession| {
         let cookie = app_session_cookie(&app_cookie_name(state, &deployment.id, headers), &session);
-        (session_result(session), Some(cookie))
-    };
+        (session_result(session), Some(cookie)) };
     let sent = || (json!({"status": "link-sent", "message": LINK_SENT}), None);
     let outcome = match name {
         "auth_signup" if state.accounts.verification == Verification::Required => {
@@ -475,10 +462,7 @@ pub async fn runtime_tool(
             .await
             .map(signed_in),
         "auth_reset" => complete_app(state, &deployment, Purpose::Recovery, &text("token"), &text("password"))
-            .await
-            .map(signed_in),
-        _ => anyhow::bail!("Unknown account tool."),
-    };
+.await.map(signed_in), _ => anyhow::bail!("Unknown account tool."), };
     outcome.map_err(|error_value| anyhow::anyhow!(error_value.to_string()))
 }
 

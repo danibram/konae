@@ -64,9 +64,7 @@ const MAX_DELAY: Duration = Duration::from_millis(250);
 /// None: write the batch now. Some(d): wait up to d for another message.
 fn next_wait(now: Instant, opened: Instant) -> Option<Duration> {
     let left = (opened + MAX_DELAY).checked_duration_since(now)?;
-    (!left.is_zero()).then(|| left.min(QUIET))
-}
-const DAY_MS: u64 = 86_400_000;
+    (!left.is_zero()).then(|| left.min(QUIET)) } const DAY_MS: u64 = 86_400_000;
 const MAX_FUNCTION_TRACE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FUNCTION_TRACE_READS: usize = 100;
 
@@ -134,15 +132,12 @@ tokio::task_local! {
 }
 
 pub(crate) async fn confirmed_signals<T>(work: impl Future<Output = T>) -> Result<T> {
-    SIGNAL_COMMITS
-        .scope(Default::default(), async {
-            let result = work.await;
+    SIGNAL_COMMITS.scope(Default::default(), async { let result = work.await;
             let receipts = SIGNAL_COMMITS.with(|receipts| receipts.take());
             for receipt in receipts {
                 anyhow::ensure!(
                     tokio::time::timeout(Duration::from_secs(5), receipt).await??,
-                    "The action row committed but its Signal could not be written."
-                );
+                    "The action row committed but its Signal could not be written.");
             }
             Ok(result)
         })
@@ -153,9 +148,7 @@ fn sender() -> &'static SyncSender<Message> {
     QUEUE_SENDER.get_or_init(|| {
         let (sender, receiver) = sync_channel(QUEUE);
         std::thread::Builder::new()
-            .name("konae-usage".into())
-            .spawn(move || writer(receiver))
-            .expect("start the usage writer");
+.name("konae-usage".into()).spawn(move || writer(receiver)).expect("start the usage writer");
         sender
     })
 }
@@ -190,10 +183,7 @@ pub fn signal(
     let mut properties = Map::new();
     for key in &declared.properties {
         if key == SIGNAL_ACTOR {
-            properties.insert(
-                key.clone(),
-                actor.map_or(Value::Null, |id| Value::String(id.to_owned())),
-            );
+            properties.insert(key.clone(), actor.map_or(Value::Null, |id| Value::String(id.to_owned())));
             continue;
         }
         let value = match input.get(key) {
@@ -205,13 +195,9 @@ pub fn signal(
         };
         properties.insert(key.clone(), value);
     }
-    let committed = SIGNAL_COMMITS
-        .try_with(|receipts| {
-            let (sent, received) = tokio::sync::oneshot::channel();
+    let committed = SIGNAL_COMMITS.try_with(|receipts| { let (sent, received) = tokio::sync::oneshot::channel();
             receipts.borrow_mut().push(received);
-            sent
-        })
-        .ok();
+            sent }).ok();
     enqueue(data_root, deployment_id, super::now_ms(), Event::Signal {
         committed,
         name: declared.name,
@@ -270,8 +256,7 @@ pub fn read_function_traces(
     to: &str,
 ) -> Result<Vec<Value>> {
     let from = parse_day(from).ok_or_else(|| anyhow::anyhow!("Invalid event range."))? * 86_400_000;
-    let to =
-        (parse_day(to).ok_or_else(|| anyhow::anyhow!("Invalid event range."))? + 1) * 86_400_000;
+    let to = (parse_day(to).ok_or_else(|| anyhow::anyhow!("Invalid event range."))? + 1) * 86_400_000;
     let path = crate::layout::function_traces(data_root, deployment_id);
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -284,10 +269,7 @@ pub fn read_function_traces(
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|trace| {
             trace["at"]
-                .as_i64()
-                .is_some_and(|at| at >= from && at < to && at >= retained_after)
-        })
-        .collect::<Vec<_>>();
+.as_i64().is_some_and(|at| at >= from && at < to && at >= retained_after) }).collect::<Vec<_>>();
     traces.sort_by_key(|trace| trace["at"].as_i64().unwrap_or_default());
     if traces.len() > MAX_FUNCTION_TRACE_READS {
         traces.drain(..traces.len() - MAX_FUNCTION_TRACE_READS);
@@ -446,8 +428,7 @@ fn writer(receiver: Receiver<Message>) {
             } else if receipt_waiting {
                 receiver.try_recv().ok()
             } else {
-                next_wait(Instant::now(), opened).and_then(|wait| receiver.recv_timeout(wait).ok())
-            };
+                next_wait(Instant::now(), opened).and_then(|wait| receiver.recv_timeout(wait).ok()) };
         }
         let mut still_pending = Vec::with_capacity(pending_traces.len());
         for pending in pending_traces.drain(..) {
@@ -503,30 +484,20 @@ fn record_completed_trace(
     trace: crate::functions::trace::CompletedTrace,
     local: bool,
 ) {
-    batch.function_action_timings.extend(
-        trace
-            .action_timings(version)
-            .into_iter()
-            .map(|sample| (at, sample)),
-    );
+    batch.function_action_timings.extend(trace.action_timings(version).into_iter().map(|sample| (at, sample)));
     if local {
         batch.function_traces.push((at, trace.local_json(at)));
     }
 }
 
 fn write_function_traces(data_folder: &Path, traces: &[(u64, Value)], now: u64) -> Result<()> {
-    let app = data_folder
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("Usage folder has no app parent"))?;
+    let app = data_folder.parent().ok_or_else(|| anyhow::anyhow!("Usage folder has no app parent"))?;
     let directory = app.join(".konae");
     std::fs::create_dir_all(&directory)?;
     let path = directory.join("function-traces.jsonl");
     {
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
         for (_, trace) in traces {
             serde_json::to_writer(&mut file, trace)?;
             file.write_all(b"\n")?;
@@ -538,11 +509,7 @@ fn write_function_traces(data_folder: &Path, traces: &[(u64, Value)], now: u64) 
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|entry| {
-                entry["at"]
-                    .as_u64()
-                    .is_some_and(|at| at >= now.saturating_sub(86_400_000))
-            })
-            .collect::<Vec<_>>();
+                entry["at"].as_u64().is_some_and(|at| at >= now.saturating_sub(86_400_000)) }).collect::<Vec<_>>();
         kept.sort_by_key(|entry| entry["at"].as_u64().unwrap_or_default());
         if kept.len() > MAX_FUNCTION_TRACE_READS {
             kept.drain(..kept.len() - MAX_FUNCTION_TRACE_READS);
@@ -573,7 +540,6 @@ fn signal_count(path: &Path) -> i64 {
         })
         .unwrap_or(0)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

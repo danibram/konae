@@ -53,8 +53,7 @@ node /tmp/tools/recipe.mjs ${request.standard ? "--standard" : ""}
   } catch (error) {
     await writeFile(path.join(scratch, "error.json"), JSON.stringify({
       message: error instanceof Error ? error.message : String(error),
-      ...(error instanceof GuestExit ? { exitCode: error.exitCode, signal: error.signal } : {}),
-    }));
+...(error instanceof GuestExit ? { exitCode: error.exitCode, signal: error.signal } : {}) }));
     process.exitCode = 1;
   } finally {
     process.removeListener("disconnect", stop);

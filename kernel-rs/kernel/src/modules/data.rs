@@ -42,9 +42,7 @@ impl BlobInventoryProvider {
 }
 
 fn parse_data_registry(registry: &Value) -> Result<BTreeMap<String, ModuleData>> {
-    let modules = registry["modules"]
-        .as_object()
-        .context("Module registry has no modules object.")?;
+    let modules = registry["modules"].as_object().context("Module registry has no modules object.")?;
     modules
         .iter()
         .filter_map(|(name, description)| {
@@ -133,8 +131,7 @@ fn collect_blob_references<'a, P>(
                 ensure!(
                     existing.size == size,
                     "Modules {} and {module} disagree about blob {id}'s size.",
-                    existing.module
-                );
+                    existing.module);
             } else {
                 references.insert(
                     id.clone(),
@@ -184,9 +181,7 @@ pub(crate) fn blob_references_for_copy(
 ) -> Result<Vec<BlobReference>> {
     let directory = crate::layout::data(root, app);
     let database = directory.join("database.sqlite");
-    let connection = crate::app_db::database_entry_present(&database)?
-        .then(|| open(&database))
-        .transpose()?;
+    let connection = crate::app_db::database_entry_present(&database)?.then(|| open(&database)).transpose()?;
     let connection = connection.as_deref();
     read_data_inventories(|provider| match (provider, connection) {
         (BlobInventoryProvider::FileIndex, _) => {
@@ -245,12 +240,10 @@ pub fn check_data_versions(versions: &BTreeMap<String, u64>) -> Result<()> {
         let legacy_files = module == "files" && *version == 1 && expected == 2;
         ensure!(
             *version == expected || legacy_files,
-            "Module {module} data version {version} is not supported. This Kernel reads version {expected}."
-        );
+            "Module {module} data version {version} is not supported. This Kernel reads version {expected}.");
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

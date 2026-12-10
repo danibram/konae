@@ -17,13 +17,8 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
             sys_icache_invalidate(ptr.cast_mut().cast(), len);
         }
         let rc = unsafe {
-            libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ | libc::PROT_EXEC)
-        };
-        anyhow::ensure!(
-            rc == 0,
-            "mprotect(PROT_READ|PROT_EXEC) failed: {}",
-            std::io::Error::last_os_error()
-        );
+            libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ | libc::PROT_EXEC) };
+        anyhow::ensure!(rc == 0, "mprotect(PROT_READ|PROT_EXEC) failed: {}", std::io::Error::last_os_error());
         Ok(())
     }
 
@@ -32,11 +27,7 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
             return Ok(());
         }
         let rc = unsafe { libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ) };
-        anyhow::ensure!(
-            rc == 0,
-            "mprotect(PROT_READ) failed: {}",
-            std::io::Error::last_os_error()
-        );
+        anyhow::ensure!(rc == 0, "mprotect(PROT_READ) failed: {}", std::io::Error::last_os_error());
         Ok(())
     }
 }
@@ -44,10 +35,7 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
 pub fn starling() -> wasmtime::Config {
     let mut pool = wasmtime::PoolingAllocationConfig::new();
     pool.total_component_instances(1)
-        .total_core_instances(8)
-        .total_memories(4)
-        .total_tables(8)
-        .max_memory_size(256 << 20);
+.total_core_instances(8).total_memories(4).total_tables(8).max_memory_size(256 << 20);
     let mut config = wasmtime::Config::new();
     config
         .epoch_interruption(true)

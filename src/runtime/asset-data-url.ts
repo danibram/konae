@@ -9,12 +9,7 @@ const mediaTypes: Readonly<Record<string, string>> = {
   svg: "image/svg+xml",
   ico: "image/x-icon",
   avif: "image/avif",
-  woff: "font/woff",
-  woff2: "font/woff2",
-  ttf: "font/ttf",
-  otf: "font/otf",
-  eot: "application/vnd.ms-fontobject",
-};
+  woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", eot: "application/vnd.ms-fontobject" };
 
 export function assetDataUrl(path: string, bytes: Uint8Array): string {
   const extension = path.split(".").pop()?.toLowerCase() ?? "";

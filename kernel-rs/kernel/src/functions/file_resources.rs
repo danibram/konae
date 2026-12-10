@@ -103,8 +103,7 @@ impl<'a> FileResources<'a> {
         let options: FileSaveOptions = serde_json::from_value(args).map_err(|_| INVALID_INPUT)?;
         let handle = resources.reserve_handle()?;
         let writer = self
-            .wait_for_storage(FileSave::begin(self.state, self.deployment, actor, options))?
-            .map_err(save_error)?;
+.wait_for_storage(FileSave::begin(self.state, self.deployment, actor, options))?.map_err(save_error)?;
         resources.writers.insert(handle, writer);
         Ok(json!({"handle": handle}))
     }
@@ -120,10 +119,7 @@ impl<'a> FileResources<'a> {
         resources.check_storage()?;
         let actor = self.post_actor()?;
         let args: FinishArgs = serde_json::from_value(args).map_err(|_| INVALID_INPUT)?;
-        let writer = resources
-            .writers
-            .remove(&args.handle)
-            .ok_or("worker_protocol_error")?;
+        let writer = resources.writers.remove(&args.handle).ok_or("worker_protocol_error")?;
         tokio::runtime::Handle::current()
             .block_on(writer.finish(
                 self.state,
@@ -166,9 +162,7 @@ impl<'a> FileResources<'a> {
         id: &str,
         maximum: u64,
     ) -> Result<Option<OpenFile>, String> {
-        if let Some(email) = event.email_index() {
-            return email.open(id, maximum);
-        }
+        if let Some(email) = event.email_index() { return email.open(id, maximum); }
         if id != event.version_id {
             return Ok(None);
         }
@@ -193,8 +187,7 @@ impl<'a> FileResources<'a> {
             let Some(file) = self.intake_file(event, &args.id, u64::MAX).await? else {
                 return Ok(None);
             };
-            crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await
-        })??;
+            crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await })??;
         Ok(json!(text))
     }
 
@@ -203,11 +196,7 @@ impl<'a> FileResources<'a> {
         resources.check_storage()?;
         self.post_actor()?;
         let handle = resources.reserve_handle()?;
-        let file = self.wait_for_storage(crate::documents::render_for_function(
-            self.state,
-            args,
-            self.budget,
-        ))??;
+        let file = self.wait_for_storage(crate::documents::render_for_function(self.state, args, self.budget))??;
         resources.open_reader(handle, file)
     }
 
@@ -284,9 +273,7 @@ impl Resources {
 
     fn reserve_handle(&mut self) -> Result<u32, String> {
         if self.attempts >= MAX_FILE_OPEN_ATTEMPTS
-            || self.readers.len() + self.writers.len() >= RESOURCE_HANDLE_LIMIT
-        {
-            return Err(LIMIT.into());
+            || self.readers.len() + self.writers.len() >= RESOURCE_HANDLE_LIMIT { return Err(LIMIT.into());
         }
         self.attempts += 1;
         Ok(self.attempts)
@@ -307,13 +294,8 @@ impl InvocationResources for FileResources<'_> {
         if maximum == 0 || maximum > BODY_CHUNK_BYTES {
             return Err("worker_protocol_error".into());
         }
-        let file = resources
-            .readers
-            .get_mut(&handle)
-            .ok_or("worker_protocol_error")?;
-        let (bytes, done) = self
-            .wait_for_storage(file.read_chunk(maximum))?
-            .map_err(|_| UNAVAILABLE)?;
+        let file = resources.readers.get_mut(&handle).ok_or("worker_protocol_error")?;
+        let (bytes, done) = self.wait_for_storage(file.read_chunk(maximum))?.map_err(|_| UNAVAILABLE)?;
         if done {
             resources.readers.remove(&handle);
         }
@@ -331,20 +313,11 @@ impl InvocationResources for FileResources<'_> {
         if written > RESOURCE_BYTE_LIMIT {
             return Err(LIMIT.into());
         }
-        let writer = resources
-            .writers
-            .get_mut(&handle)
-            .ok_or("worker_protocol_error")?;
+        let writer = resources.writers.get_mut(&handle).ok_or("worker_protocol_error")?;
         match self
             .wait_for_storage(writer.append(bytes))
-            .and_then(|result| result.map_err(save_error))
-        {
-            Ok(()) => {
-                resources.written_bytes = written;
-                Ok(())
-            }
-            Err(error) => {
-                resources.writers.remove(&handle);
+.and_then(|result| result.map_err(save_error)) { Ok(()) => { resources.written_bytes = written;
+                Ok(()) } Err(error) => { resources.writers.remove(&handle);
                 Err(error)
             }
         }
@@ -356,7 +329,6 @@ impl InvocationResources for FileResources<'_> {
         resources.writers.remove(&handle);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

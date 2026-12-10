@@ -87,8 +87,7 @@ pub async fn start_locked(
         let prepared = async {
             let artifact = functions::read_artifact(&crate::layout::server(&state.data_root, id))?
                 .context("Published Server Artifact is missing")?;
-            functions::prepare_artifact_for(&state.functions, Some(&artifact)).await
-        }.await;
+            functions::prepare_artifact_for(&state.functions, Some(&artifact)).await }.await;
         match prepared {
             Ok(pin) => state.functions.retain_prepared(id, pin),
             Err(error) if error.is::<functions::ConfigurationError>() => return Err(error),
@@ -120,8 +119,7 @@ pub async fn start_locked(
             eprintln!(
                 "WARNING: {} serves over https with KONAE_MAIL_TRANSPORT=development. No email leaves this server. Invitations, confirmation and recovery links and notices all go to {} instead. Set KONAE_MAIL_TRANSPORT to resend or smtp.",
                 state.public_origin,
-                mailbox.display()
-            );
+                mailbox.display());
         }
         mail::spawn_worker(queue, state.copies.clone(), state.clone());
     }
@@ -194,8 +192,7 @@ async fn state_from_configuration(
         crate::copies::operation::retire_recovered_mail(&data_root)?;
     }
     let recovered_mail_key = if storage.is_some() && crate::program() == "kernel" {
-        Some(crate::operator::mail_key(&data_root)?)
-    } else { None };
+        Some(crate::operator::mail_key(&data_root)?) } else { None };
     let account_settings = accounts::AccountSettings::from_env(&data_root, recovered_mail_key.as_deref().unwrap_or(mail_key), &public_origin, &installation, startup.execution_mode)?;
     let (copy_settings, copy_config) = if startup.execution_mode.is_test() {
         (None, None)
@@ -205,8 +202,7 @@ async fn state_from_configuration(
             None => file_store::S3Settings::copies(&file_store::env_var)?,
         };
         let config = copies::CopyConfig::from_env(&data_root, settings.is_some())?;
-        (settings, config)
-    };
+        (settings, config) };
     let files = if startup.execution_mode.is_test() {
         file_store::Files::new(Arc::new(file_store::LocalFolder::new(&data_root)), file_store::FileLimits::from_env()?)
     } else {
@@ -309,8 +305,7 @@ async fn state_from_configuration(
             let deployment = crate::deployment_by_id(&state, &config.app_id).await
                 .with_context(|| format!("Bootstrap app {} is not installed on this volume.", config.app_id))?;
             if conversion.is_none() && crate::modules::is_on(&deployment.modules, "auth") {
-                crate::open_auth(&state, &deployment)
-                    .map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
+                crate::open_auth(&state, &deployment).map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
             }
             bootstrap_app(&state, config).await?;
         }
@@ -322,8 +317,7 @@ async fn state_from_configuration(
             let deployment = crate::deployment_by_id(&state, &config.app_id).await
                 .with_context(|| format!("Recovered app {} has no Installed deployment record.", config.app_id))?;
             if crate::modules::is_on(&deployment.modules, "auth") {
-                crate::open_auth(&state, &deployment)
-                    .map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
+                crate::open_auth(&state, &deployment).map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
                 state.app_recovery.publish_app_cut(&data_root, &config.app_id, state.files.store.as_ref()).await
                     .context("Could not publish the recovered app identity schema.")?;
             }
@@ -446,9 +440,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
         state.files.store.as_ref(),
         None,
     ).await?;
-    let staging = crate::temporary::TemporaryDirectory::create(
-        &state.data_root, ".s3-app-bootstrap-",
-    )?;
+    let staging = crate::temporary::TemporaryDirectory::create(&state.data_root, ".s3-app-bootstrap-")?;
     let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
     let seed_image = staging.join("seed.sqlite");
@@ -464,9 +456,7 @@ async fn recover_app(
     repository: konae_backup::database_log::Repository,
     claim: HeadClaim,
 ) -> Result<()> {
-    let staging = crate::temporary::TemporaryDirectory::create(
-        &state.data_root, ".s3-app-recovery-",
-    )?;
+    let staging = crate::temporary::TemporaryDirectory::create(&state.data_root, ".s3-app-recovery-")?;
     let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
     let recovery = repository.begin_recovery(&replayed_database, claim).await?;
@@ -520,10 +510,7 @@ async fn finish_recovery(
     let moved_previous = if app_folder.exists() {
         ensure!(app_folder.is_dir(), "Installed app path is not a directory.");
         std::fs::rename(&app_folder, &previous_app)?;
-        true
-    } else {
-        false
-    };
+        true } else { false };
     let install = async {
         crate::app_recovery::repository::install(
             &crate::layout::folder(&materialized, &config.app_id),
@@ -536,14 +523,8 @@ async fn finish_recovery(
         recovery.relocate_database(&database_path)?;
         recovery.mark_app_cut_ready().await?;
         let database = konae_backup::database_log::Database::open_recovered(recovery).await?;
-        state.app_recovery.install(
-            &state.data_root,
-            config.app_id.clone(),
-            repository,
-            database,
-        )?;
-        Ok::<_, anyhow::Error>(())
-    }.await;
+        state.app_recovery.install(&state.data_root, config.app_id.clone(), repository, database)?;
+        Ok::<_, anyhow::Error>(()) }.await;
     if let Err(failure) = install {
         let _ = std::fs::remove_dir_all(&app_folder);
         if moved_previous {
@@ -572,7 +553,6 @@ pub async fn bind(startup: &Startup) -> Result<tokio::net::TcpListener> {
         }
     })
 }
-
 #[cfg(test)]
 mod bind_tests {
     use super::*;

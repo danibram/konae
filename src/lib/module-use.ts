@@ -43,8 +43,7 @@ const inspectSourceUse = function sdkRequired(
   const actionsUsed = () => entries.some(([name, source]) =>
     source.includes("miniapp.actions")
     || (name === "schema.sql" && /\bCREATE\s+(?:(?:TEMP(?:ORARY)?|UNIQUE)\s+)*(?:TABLE|INDEX)\b/i.test(source))
-    || ((name === "actions.json" || name === "" && module === undefined) && actionsFrom(source).length > 0),
-  );
+    || ((name === "actions.json" || name === "" && module === undefined) && actionsFrom(source).length > 0));
   if (module === "actions") return actionsUsed();
 
   const sdkMentions = entries.some(([name, source]) => name !== "actions.json" && name !== "schema.sql" && /\bminiapp\b/.test(source));
@@ -52,10 +51,8 @@ const inspectSourceUse = function sdkRequired(
   const on = (name: string, inferred: boolean) => modules?.[name] ? modules[name].on === true : inferred;
   const inferred = { actions: actionsUsed(), auth: authUsed(), files: filesUsed() };
   const moduleUsesSdk = on("actions", inferred.actions)
-    || on("auth", visibility === "private" || inferred.auth)
-    || on("files", inferred.files);
-  return browserCall("page") || browserCall("functions")
-    || (moduleUsesSdk && sdkMentions);
+    || on("auth", visibility === "private" || inferred.auth) || on("files", inferred.files);
+  return browserCall("page") || browserCall("functions") || (moduleUsesSdk && sdkMentions);
 };
 
 export const sdkRequired: (modules: ModuleSwitches, sources: Sources, visibility?: string) => boolean = inspectSourceUse;

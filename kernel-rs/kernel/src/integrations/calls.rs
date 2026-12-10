@@ -303,9 +303,7 @@ fn valid_body_segment(segment: &str) -> bool {
 }
 
 fn mapped_value(value: &Value, allow_null: bool) -> Option<BodyValue> {
-    if let Some(input) = value.as_str() {
-        return Some(BodyValue::Input(input.to_owned()));
-    }
+    if let Some(input) = value.as_str() { return Some(BodyValue::Input(input.to_owned())); }
     let record = value.as_object().filter(|record| record.len() == 1)?;
     let constant = record.get("value")?;
     let valid = match constant {
@@ -335,20 +333,17 @@ fn body_map(name: &str, method: &str, value: Option<&Value>, inputs: &[&str]) ->
     }
     let mut body: Vec<_> = record.iter().map(|(key, value)| {
         let sent = mapped_value(value, true).filter(|_| valid_body_key(key)).ok_or_else(invalid)?;
-        Ok((key.to_owned(), sent))
-    }).collect::<Result<_, Refusal>>()?;
+        Ok((key.to_owned(), sent)) }).collect::<Result<_, Refusal>>()?;
     body.sort_by(|(left, _), (right, _)| left.cmp(right));
     for (index, (key, _)) in body.iter().enumerate() {
         if method == "GET" && key.contains('.') {
             return Err(refuse("call.body-path-on-get", format!(
-                "Action {name} sends body key {key} with a path. Nested body keys belong on POST."
-            )));
+                "Action {name} sends body key {key} with a path. Nested body keys belong on POST.")));
         }
         for (other, _) in &body[index + 1..] {
             if other.starts_with(&format!("{key}.")) {
                 return Err(refuse("call.body-overlap", format!(
-                    "Action {name} has body keys {key} and {other}, which overlap. Use one path or the other."
-                )));
+                    "Action {name} has body keys {key} and {other}, which overlap. Use one path or the other.")));
             }
         }
     }
@@ -378,8 +373,7 @@ fn headers_map(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Vec
     for key in keys {
         if key.as_str() != ALLOWED_CALL_HEADER {
             return Err(refuse("call.header-refused", format!(
-                "Action {name} sets header {key}, which is not allowed. Only Idempotency-Key is allowed."
-            )));
+                "Action {name} sets header {key}, which is not allowed. Only Idempotency-Key is allowed.")));
         }
         let sent = mapped_value(&record[key], false).ok_or_else(invalid)?;
         if let Some(input) = unbound_input(&sent, inputs) {
@@ -418,9 +412,7 @@ fn auth(name: &str, value: Option<&Value>) -> Result<Option<Auth>, Refusal> {
             if !super::valid_signature_header(header) {
                 return Err(refuse("call.signature-header-invalid", format!("Action {name} has an invalid signature header.")));
             }
-            header.to_owned()
-        }
-    };
+            header.to_owned() } };
     Ok(Some(Auth::Sign { secret: secret.to_owned(), header }))
 }
 
@@ -534,9 +526,7 @@ pub fn secrets(program: &ActionProgram) -> Vec<(String, String)> {
     let mut names = program.actions.keys().collect::<Vec<_>>();
     names.sort();
     names
-        .into_iter()
-        .filter_map(|name| {
-            let auth = check_kind(name, &program.actions[name]).ok().flatten()?.auth?;
+.into_iter().filter_map(|name| { let auth = check_kind(name, &program.actions[name]).ok().flatten()?.auth?;
             Some((name.clone(), auth.secret().to_owned()))
         })
         .collect()
@@ -620,8 +610,7 @@ fn check_calls(rules: &crate::domain::Rules, db: &Connection, program: &ActionPr
                 refuse(
                     "call.secret-unset",
                     format!("Action {name} calls with the secret {secret}, which is not set for this project. Set it with secret_set before publishing.")
-                )
-            );
+));
         }
     }
     Ok(())
@@ -651,9 +640,7 @@ fn public_v4(address: Ipv4Addr) -> bool {
 }
 
 fn public_v6(address: Ipv6Addr) -> bool {
-    if let Some(v4) = address.to_ipv4_mapped() {
-        return public_v4(v4);
-    }
+    if let Some(v4) = address.to_ipv4_mapped() { return public_v4(v4); }
     let segments = address.segments();
     if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return public_v4(Ipv4Addr::new((segments[6] >> 8) as u8, segments[6] as u8, (segments[7] >> 8) as u8, segments[7] as u8));
@@ -685,9 +672,7 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
         return Ok(Target::App(deployment));
     }
     if let Some(id) = crate::hostname::held_by(state, &host) {
-        if let Some(deployment) = crate::deployment_by_id(state, &id).await {
-            return Ok(Target::App(deployment));
-        }
+        if let Some(deployment) = crate::deployment_by_id(state, &id).await { return Ok(Target::App(deployment)); }
     }
     if installation_host(&rules, &host) {
         return Err(("app-not-found", false));
@@ -907,8 +892,7 @@ pub async fn list_captured_requests(state: &AppState) -> Result<Vec<Value>> {
                 "method": row.get::<_, Option<String>>(4)?, "url": row.get::<_, Option<String>>(5)?,
                 "body": row.get::<_, Option<String>>(6)?.and_then(|text| serde_json::from_str::<Value>(&text).ok()), "headers": row.get::<_, Option<String>>(7)?.and_then(|text| serde_json::from_str::<Value>(&text).ok()),
                 "attempts": row.get::<_, i64>(8)?, "responseNumber": row.get::<_, i64>(8)? + 1, "createdAt": row.get::<_, i64>(9)?, "awaitingAt": row.get::<_, i64>(10)?,
-            }))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            })) })?.collect::<rusqlite::Result<Vec<_>>>()?;
         results.extend(rows);
         }
         Ok(results)
@@ -955,8 +939,7 @@ pub async fn list_test_calls_for_app(state: &AppState, app_id: &str) -> Result<V
                     "action": action, "state": row.get::<_, Option<String>>(13).ok().flatten(),
                     "message": row.get::<_, Option<String>>(14).ok().flatten(),
                 })),
-            }))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            })) })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }).await?
 }
@@ -997,9 +980,7 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
                     "secret-unset" | "secret-unavailable" | "answer-too-large"))
                 .context("Unsupported network outcome.")?;
             let retryable = matches!(kind, "network" | "timeout" | "dns-failed" | "secret-unavailable");
-            (None, Some(kind), Vec::new(), retryable)
-        }
-    };
+            (None, Some(kind), Vec::new(), retryable) } };
     let data_root = state.data_root.clone();
     let app_id = app_id.to_owned();
     let id = id.to_owned();
@@ -1046,8 +1027,7 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
             attempt,
             number: next_attempt,
             leased_until,
-        }))
-    }).await??;
+        })) }).await??;
     let Some(response) = response else { return Ok(SyntheticSubmission::Unchanged) };
     let RecordedSyntheticResponse::Completed {
         deployment: deployment_id, input, continuation, revision, attempt, number, leased_until,
@@ -1068,8 +1048,7 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
                     &input,
                     &attempt,
                     ThenAttempt { call_id: &id, release: &revision, number, leased_until },
-                )
-                .await?;
+).await?;
             }
         }
     }
@@ -1090,14 +1069,8 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
         return Err(ActionFailure::Conflict(failure.to_string()));
     }
     if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") { return Err(ActionFailure::Refused(refused)); }
-    let source: Value = match serde_json::from_str(&deployment.actions) {
-        Ok(source) => source,
-        Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())),
-    };
-    let program: ActionProgram = match serde_json::from_value(source.clone()) {
-        Ok(program) => program,
-        Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())),
-    };
+    let source: Value = match serde_json::from_str(&deployment.actions) { Ok(v) => v, Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())) };
+    let program: ActionProgram = match serde_json::from_value(source.clone()) { Ok(v) => v, Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())) };
     let Some(definition) = program.actions.get(name) else { return Err(ActionFailure::Invalid("Call action is not declared.".into())) };
     let Some(call) = check_kind(name, definition).ok().flatten() else { return Err(ActionFailure::Invalid("Call action declaration is invalid.".into())) };
     let declaration = source["actions"][name].clone();
@@ -1116,9 +1089,7 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
                 || crate::functions::trace::traceparent_sampled(value).unwrap_or(false),
                 |exporter| exporter.should_sample(&trace_id),
             );
-            crate::functions::trace::normalize_traceparent(value, sampled)
-        })
-    } else { None };
+            crate::functions::trace::normalize_traceparent(value, sampled) }) } else { None };
     let queued = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
         let mut db = app_connection(&data_root, &deployment_id)?;
         let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1148,9 +1119,7 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
             rusqlite::params![deployment_id, KEEP_PER_DEPLOYMENT],
         )?;
         transaction.commit()?;
-        Ok(Some(id))
-    })
-    .await;
+        Ok(Some(id)) }).await;
     match queued {
         Ok(Ok(Some(id))) => {
             crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Call(name.to_owned()));
@@ -1291,8 +1260,7 @@ async fn mark_interrupted_test_continuations(state: &AppState) -> Result<()> {
             [now()],
         )?;
         }
-        Ok(())
-    }).await??;
+        Ok(()) }).await??;
     Ok(())
 }
 
@@ -1311,8 +1279,7 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
-        ))
-    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+)) })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut captured = 0;
     for (id, action, input, declaration) in rows {
         let input: Value = serde_json::from_str(&input).unwrap_or(json!({}));
@@ -1324,8 +1291,7 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
         headers.extend(request_headers(&call, &input));
         let redacted_headers: Vec<(String, String)> = headers.into_iter().map(|(name, value)| {
             let value = if sensitive_name(&name) { "[redacted]".to_owned() } else { value };
-            (name, value)
-        }).collect();
+            (name, value) }).collect();
         let body_text = String::from_utf8_lossy(&body).into_owned();
         let changed = db.execute(
             "UPDATE __konae_calls SET method = ?1, url = ?2, request_body = ?3, request_headers = ?4, then_action = ?5,
@@ -1349,9 +1315,7 @@ pub fn spawn_worker(state: AppState) {
         }
         serve_serial_work(&state, resource, TimerOnWake::Cancel, async |state, app| {
             if state.app_recovery.allow_store_change(app, "deliver app calls").is_err()
-                || !crate::deployments::deployment_exists(state, app).await
-            {
-                return NextTurn::Disabled;
+                || !crate::deployments::deployment_exists(state, app).await { return NextTurn::Disabled;
             }
             if let Err(error_value) = run_app_once(state, app).await {
                 eprintln!("Call worker pass failed for {app}: {error_value}");
@@ -1362,10 +1326,7 @@ pub fn spawn_worker(state: AppState) {
                 Ok(None) => NextTurn::Idle,
                 Err(error_value) => {
                     eprintln!("Call retry schedule failed for {app}: {error_value}");
-                    NextTurn::Retry
-                }
-            }
-        }).await;
+                    NextTurn::Retry } } }).await;
     });
 }
 
@@ -1389,8 +1350,7 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
                    AND state IN ('delivered','failed') AND then_state='processing'
              )",
             rusqlite::params![now(), query_app, mode], |row| row.get::<_, Option<i64>>(0),
-        ).map_err(Into::into)
-    }).await??;
+).map_err(Into::into) }).await??;
     let Some(at) = due else { return Ok(None) };
     let now = now();
     if at <= now {
@@ -1467,10 +1427,7 @@ fn nest_body(flat: Vec<(String, Value)>) -> Value {
                 if array[at].is_null() {
                     let next = segments[index + 1];
                     array[at] = if next.bytes().all(|byte| byte.is_ascii_digit()) {
-                        Value::Array(Vec::new())
-                    } else {
-                        Value::Object(serde_json::Map::new())
-                    };
+                        Value::Array(Vec::new()) } else { Value::Object(serde_json::Map::new()) };
                 }
                 cursor = &mut array[at];
             } else {
@@ -1487,11 +1444,7 @@ fn nest_body(flat: Vec<(String, Value)>) -> Value {
                     object.insert(
                         segment.to_string(),
                         if next.bytes().all(|byte| byte.is_ascii_digit()) {
-                            Value::Array(Vec::new())
-                        } else {
-                            Value::Object(serde_json::Map::new())
-                        },
-                    );
+                            Value::Array(Vec::new()) } else { Value::Object(serde_json::Map::new()) });
                 }
                 cursor = object.get_mut(*segment).expect("just inserted");
             }
@@ -1589,8 +1542,7 @@ async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
             };
             job.leased_until = leased_until;
         }
-        attempt
-    };
+        attempt };
     let Some(then) = &call.then else {
         return finish(&data_root, &job, &attempt, None);
     };
@@ -1687,10 +1639,7 @@ async fn send_in_process(
     #[cfg(test)]
     if let Some(value) = map.get("traceparent").and_then(|value| value.to_str().ok()) {
         TEST_IN_PROCESS_TRACEPARENTS
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(value.to_owned());
+.get_or_init(Default::default).lock().unwrap_or_else(|error| error.into_inner()).push(value.to_owned());
     }
     let response = crate::http::call_route(state, app, method, path, query, body, &map, caller_address(&caller.id)).await;
     let status = response.status().as_u16();
@@ -1711,11 +1660,7 @@ pub async fn send_outside(
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(TIMEOUT)
-        .user_agent("Konae-Kernel")
-        .resolve(host, address)
-        .build()
-        .map_err(|_| ("network", true))?;
+.timeout(TIMEOUT).user_agent("Konae-Kernel").resolve(host, address).build().map_err(|_| ("network", true))?;
     let mut request = if method == "GET" { client.get(url.clone()) } else { client.post(url.clone()).body(body.to_vec()) };
     for (name, value) in headers {
         if method == "GET" && name == "content-type" {
@@ -1782,8 +1727,7 @@ async fn run_then(
         let declared = mutation
             .bindings
             .iter()
-            .find(|binding| binding.key.as_deref() == Some(key.as_str()))
-            .and_then(|binding| binding.value_type.as_deref());
+.find(|binding| binding.key.as_deref() == Some(key.as_str())).and_then(|binding| binding.value_type.as_deref());
         let value = match (declared, value) {
             (Some("string"), Value::String(_)) => value.clone(),
             (Some("string"), other) => Value::String(other.to_string()),
@@ -1831,8 +1775,7 @@ async fn run_then(
                     }
                     let identity = ThenAttempt { call_id: &receipt_call_id, release: &receipt_release, number, leased_until };
                     crate::app_data::with_kernel_effect_access(&internal_access, || {
-                        identity.complete(&transaction, &receipt_app_id, &call_name, &ThenOutcome::Done)
-                    })?;
+                        identity.complete(&transaction, &receipt_app_id, &call_name, &ThenOutcome::Done) })?;
                     transaction.commit()?;
                     Ok(ran)
                 }).await
@@ -1852,10 +1795,7 @@ async fn run_then(
                 crate::usage::signal(&state.data_root, &deployment.id, &then.action, mutation, &values, None);
                 if ran.notify_intent.is_some() { crate::notify::wake_for_commit(state, &deployment.id); }
             }
-            Ok(())
-        }
-        Ok(Err(error_value)) => {
-            let outcome = continuation_error(&error_value);
+            Ok(()) } Ok(Err(error_value)) => { let outcome = continuation_error(&error_value);
             let refused = matches!(outcome, ThenOutcome::Refused(_));
             persist_then_outcome(state, deployment, identity, &then.action, outcome).await?;
             if refused {
@@ -1904,7 +1844,6 @@ pub async fn admin_call(state: &AppState, deployment: &Deployment, a: &Value) ->
     let id = deployment.id.clone();
     tokio::task::spawn_blocking(move || read_outbox(&data_root, &id, before)).await?
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -89,8 +89,7 @@ export function createFile(tree: ProjectTree, input: string, content = ""): Proj
   return {
     files: { ...tree.files, [path]: content },
     directories: parent ? mergeDirectories(tree.directories, parent) : [...tree.directories].sort(),
-    encodings: tree.encodings,
-  };
+    encodings: tree.encodings };
 }
 
 export function pathContains(root: string, path: string): boolean {
@@ -107,8 +106,7 @@ export function removePath(tree: ProjectTree, input: string): ProjectTree {
   return {
     files,
     directories: tree.directories.filter((name) => !pathContains(path, name)).sort(),
-    encodings: keptEncodings(tree.encodings, files),
-  };
+    encodings: keptEncodings(tree.encodings, files) };
 }
 
 export function directoriesForFiles(files: Record<string, string>): string[] {

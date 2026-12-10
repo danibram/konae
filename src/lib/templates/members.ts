@@ -63,10 +63,7 @@ const actions = {
       access: "authenticated",
       guard: "Only the owner can return an admin to member.",
       statement: "UPDATE profiles SET role = 'member' WHERE user_id = ?1 AND role = 'admin' AND (SELECT role FROM profiles WHERE user_id = ?2) = 'owner'",
-      bindings: [userId, actorId],
-    },
-  },
-};
+      bindings: [userId, actorId] } } };
 
 const html = templatePage({
   title: "The clubhouse",
@@ -150,6 +147,4 @@ document.addEventListener('click', async (event) => {
 });`, { signOut: true });
 
 export const membersTemplate: TemplateSource = {
-  ...templateCatalog.members,
-  files: templateFiles(html, script, schema, actions),
-};
+...templateCatalog.members, files: templateFiles(html, script, schema, actions) };

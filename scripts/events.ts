@@ -64,8 +64,7 @@ export async function kernelEvents(read: ReadRecord, days = 7, mailboxShowsDeliv
   const notices = mailboxShowsDelivered ? record.notices.filter((notice) => notice.state !== "delivered") : record.notices;
   const events = whatHappened({ ...record, notices }).map((entry) => ({
     id: entry.id, at: entry.at, kind: entry.kind, title: entry.title, detail: entry.detail, outcome: entry.outcome.words,
-    ...(entry.outcome.fix ? { fix: entry.outcome.fix.what } : {}),
-  }));
+...(entry.outcome.fix ? { fix: entry.outcome.fix.what } : {}) }));
   for (const trace of record.functionTraces ?? []) {
     const actions = trace.spans.filter((span) => span.name === "konae.action").length;
     events.push({ id: `function:${trace.traceId}:${trace.spanId}`, at: trace.at, kind: "function",
@@ -230,9 +229,7 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
   const token = crypto.randomUUID();
   let origin = "";
   const server = Bun.serve({
-    port, hostname: "127.0.0.1",
-    async fetch(request) {
-      const url = new URL(request.url);
+    port, hostname: "127.0.0.1", async fetch(request) { const url = new URL(request.url);
       const headers = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" };
       const host = request.headers.get("host");
       const expectedHost = `localhost:${server.port}`;
@@ -268,8 +265,7 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
       }
       if (url.pathname.startsWith("/test/")) return Response.json({ error: controls ? "Method refused." : "Local test controls are unavailable." }, { status: controls ? 405 : 404, headers });
       return new Response("Not found", { status: 404, headers });
-    },
-  });
+    } });
   origin = `http://localhost:${server.port}`;
   return { url: `${origin}/#control=${token}`, origin, token, stop: () => { clearInterval(timer); server.stop(true); } };
 }

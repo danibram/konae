@@ -51,8 +51,7 @@ async fn main() -> Result<()> {
     }
     let _offline = if command.as_deref().is_some_and(|name| name.starts_with("owner-")) {
         let root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
-        Some(kernel::installation::database::offline(&root).await?)
-    } else { None };
+        Some(kernel::installation::database::offline(&root).await?) } else { None };
     if owners::clerk::operator_command()? { return Ok(()); }
     let installation = mcp::installation();
     if kernel::inventory::command("konae", &installation)? { return Ok(()); }
@@ -101,8 +100,7 @@ async fn main() -> Result<()> {
     let service = with_editor(kernel::stack(running.state.clone(), owner_routes(konae.clone())), editor);
     let service = projects::build_review::route(konae, service);
     axum::serve(listener, axum::ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(service))
-        .with_graceful_shutdown(kernel::shutdown_signal())
-        .await?;
+.with_graceful_shutdown(kernel::shutdown_signal()).await?;
     running.state.shutdown_exporters().await;
     Ok(())
 }
@@ -168,9 +166,7 @@ fn setup_key_for(
     configured: Option<&str>,
     allow_default: bool,
 ) -> Result<String> {
-    let key = configured
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_SETUP_KEY);
+    let key = configured.filter(|value| !value.is_empty()).unwrap_or(DEFAULT_SETUP_KEY);
     if key != DEFAULT_SETUP_KEY || allow_default {
         return Ok(key.to_owned());
     }
@@ -179,18 +175,14 @@ fn setup_key_for(
             "KONAE_BIND={bind} is reachable from other machines. Set KONAE_SETUP_KEY to a secret value before starting the Kernel."
         );
     }
-    let origin_host = url::Url::parse(public_origin)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned));
+    let origin_host = url::Url::parse(public_origin).ok().and_then(|url| url.host_str().map(str::to_owned));
     if !origin_host.as_deref().is_some_and(is_local_host) {
         anyhow::bail!(
             "KONAE_PUBLIC_ORIGIN={public_origin} is not a local address. Set KONAE_SETUP_KEY to a secret value before starting the Kernel."
         );
     }
     if let Some(mcp_origin) = mcp_origin {
-        let mcp_host = url::Url::parse(mcp_origin)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned));
+        let mcp_host = url::Url::parse(mcp_origin).ok().and_then(|url| url.host_str().map(str::to_owned));
         if !mcp_host.as_deref().is_some_and(is_local_host) {
             anyhow::bail!(
                 "KONAE_MCP_ORIGIN={mcp_origin} is not a local address. Set KONAE_SETUP_KEY to a secret value before starting the Kernel."
@@ -199,7 +191,6 @@ fn setup_key_for(
     }
     Ok(key.to_owned())
 }
-
 
 #[cfg(test)]
 mod startup_tests {

@@ -54,10 +54,7 @@ pub struct ExternalCommitGuard {
 
 impl ExternalCommitGuard {
     pub async fn confirm_commits(&self, cumulative_wal_frames: Vec<u32>) -> Result<u64> {
-        let requests = self
-            .requests
-            .upgrade()
-            .context("Durable database is unavailable.")?;
+        let requests = self.requests.upgrade().context("Durable database is unavailable.")?;
         Database {
             requests,
             external: self.external.clone(),
@@ -67,9 +64,7 @@ impl ExternalCommitGuard {
     }
 
     pub fn finish(mut self) {
-        self.external
-            .active
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.external.active.store(false, std::sync::atomic::Ordering::SeqCst);
         self.resolved = true;
     }
 }
@@ -78,12 +73,8 @@ impl Drop for ExternalCommitGuard {
     fn drop(&mut self) {
         let external = &self.external;
         if !self.resolved && external.active.load(std::sync::atomic::Ordering::SeqCst) {
-            external
-                .uncertain
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            external
-                .active
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+            external.uncertain.store(true, std::sync::atomic::Ordering::SeqCst);
+            external.active.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -133,25 +124,14 @@ impl Database {
     async fn start(startup: Startup) -> Result<Self> {
         let interval = match &startup {
             Startup::Create { repository, .. } | Startup::Recover { repository, .. } => {
-                repository.heartbeat_interval()
-            }
-            Startup::Recovered(recovery) => recovery.heartbeat_interval(),
-        };
+                repository.heartbeat_interval() } Startup::Recovered(recovery) => recovery.heartbeat_interval(), };
         let external = Arc::new(ExternalState::default());
         let (requests, receiver) = mpsc::channel(WAITING_OPERATIONS);
         let (ready, waiting) = oneshot::channel();
-        std::thread::Builder::new()
-            .name("konae-durable-sqlite".into())
-            .spawn({
-                let external = external.clone();
+        std::thread::Builder::new().name("konae-durable-sqlite".into()).spawn({ let external = external.clone();
                 move || {
                     let runtime = match tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        Ok(runtime) => runtime,
-                        Err(failure) => {
-                            let _ = ready.send(Err(failure.into()));
+.enable_all().build() { Ok(runtime) => runtime, Err(failure) => { let _ = ready.send(Err(failure.into()));
                             return;
                         }
                     };
@@ -165,12 +145,7 @@ impl Database {
                                 destination,
                             } => {
                                 recover_after_takeover(repository, &destination, interval, external)
-                                    .await
-                            }
-                            Startup::Recovered(recovery) => {
-                                Writer::open_recovered(recovery, external).await
-                            }
-                        };
+.await } Startup::Recovered(recovery) => { Writer::open_recovered(recovery, external).await } };
                         match opened {
                             Ok(writer) => {
                                 if ready.send(Ok(())).is_ok() {
@@ -184,9 +159,7 @@ impl Database {
                     });
                 }
             })?;
-        waiting
-            .await
-            .context("Durable database stopped during recovery.")??;
+        waiting.await.context("Durable database stopped during recovery.")??;
         Ok(Self { requests, external })
     }
 
@@ -243,9 +216,7 @@ impl Database {
         if !self.is_ready_for_read() {
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
-        let result = self
-            .run(async move |writer| writer.read_confirmed(work).await)
-            .await?;
+        let result = self.run(async move |writer| writer.read_confirmed(work).await).await?;
         if !self.is_ready_for_read() {
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
@@ -360,8 +331,7 @@ impl Database {
         let job = Job::Run(Box::new(move |writer| {
             Box::pin(async move {
                 let _ = reply.send(work(writer).await);
-            })
-        }));
+            }) }));
         self.send(job).await?;
         waiting
             .await

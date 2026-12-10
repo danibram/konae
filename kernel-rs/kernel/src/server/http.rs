@@ -57,8 +57,7 @@ pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>,
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState, extra: Router<AppState>) -> std::io::Result<()> {
     let shutdown = state.clone();
     axum::serve(listener, ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(stack(state, extra)))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+.with_graceful_shutdown(shutdown_signal()).await?;
     shutdown.shutdown_exporters().await;
     Ok(())
 }
@@ -98,14 +97,12 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
         .route("/{*path}", get(http::get_route).post(http::post_route))
         .route("/", get(serve_root))
         .layer(axum::middleware::from_fn_with_state(state.clone(), logical_route))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), maintenance::guard))
-        .with_state(state.clone());
+.layer(axum::middleware::from_fn_with_state(state.clone(), maintenance::guard)).with_state(state.clone());
     let service = ServiceBuilder::new()
         .layer(axum::middleware::from_fn_with_state(state.clone(), logical_request))
         .layer(axum::middleware::from_fn_with_state(state.clone(), security::headers))
         .layer(axum::middleware::from_fn_with_state(state.clone(), hostname::redirect))
-        .layer(axum::middleware::from_fn_with_state(state, path::route))
-        .service(routes);
+.layer(axum::middleware::from_fn_with_state(state, path::route)).service(routes);
     tower::util::BoxCloneSyncService::new(service)
 }
 
@@ -131,8 +128,7 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
         request.extensions_mut().insert(operation);
         let response = next.run(request).await;
         state.app_recovery.verify_available(installation).await?;
-        Ok::<_, anyhow::Error>(response)
-    }.await;
+        Ok::<_, anyhow::Error>(response) }.await;
     match available {
         Ok(response) => response,
         Err(failure) => {
@@ -147,9 +143,7 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
 
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
     let deployment = crate::deployment_for(&state, request.headers()).await;
-    let app_id = deployment.as_ref()
-        .map(|app| app.id.as_str())
-        .filter(|id| state.app_recovery.protects(id));
+    let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
     if let Some(app_id) = app_id
         && let Err(failure) = state.app_recovery.ensure_available(app_id)
     {
@@ -163,8 +157,7 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
             Err(request) => request,
         }
     } else {
-        request
-    };
+        request };
     if let Some(app_id) = app_id {
         if runtime {
             request.extensions_mut().insert(RuntimeAppCheck(app_id.to_owned()));
@@ -192,10 +185,7 @@ async fn serve_non_function(
             }
             (operation, _) => {
                 let _operation = operation;
-                next.run(request).await
-            }
-        }
-    });
+                next.run(request).await } } });
     let response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     verify_response(state, app_id, response).await
 }
@@ -205,11 +195,8 @@ async fn verify_response(state: &AppState, app_id: Option<&str>, response: Respo
         let verified = if response.extensions().get::<DatabaseReadResponse>().is_some() {
             state.app_recovery.verify_read_response(app_id).await
         } else {
-            state.app_recovery.verify_available(app_id).await
-        };
-        if let Err(failure) = verified {
-            return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
-        }
+            state.app_recovery.verify_available(app_id).await };
+        if let Err(failure) = verified { return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()); }
     }
     response
 }
@@ -243,7 +230,6 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
         (None, _) => true,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

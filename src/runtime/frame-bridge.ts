@@ -27,10 +27,7 @@ export function connectPreviewFrame(iframe: HTMLIFrameElement, host: MiniAppRunt
     };
     port.start();
     iframe.contentWindow?.postMessage(
-      { channel: "konae-runtime", type: "connect", capability },
-      "*",
-      [channel.port2],
-    );
+      { channel: "konae-runtime", type: "connect", capability }, "*", [channel.port2]);
   };
 
   const greeting = (event: MessageEvent) => {

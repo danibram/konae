@@ -70,10 +70,7 @@ impl RateLimiter {
     }
 
     pub(crate) fn check_units(&self, key: &str, units: u32, now: Instant) -> Result<(), Duration> {
-        let mut buckets = self
-            .buckets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut buckets = self.buckets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !buckets.contains_key(key) && buckets.len() >= self.max_keys {
             self.evict(&mut buckets, now);
         }
@@ -117,10 +114,7 @@ impl RateLimiter {
         if buckets.len() < self.max_keys {
             return;
         }
-        let mut ages = buckets
-            .iter()
-            .map(|(key, bucket)| (bucket.updated, key.clone()))
-            .collect::<Vec<_>>();
+        let mut ages = buckets.iter().map(|(key, bucket)| (bucket.updated, key.clone())).collect::<Vec<_>>();
         ages.sort();
         for (_, key) in ages.into_iter().take(self.max_keys.div_ceil(4)) {
             buckets.remove(&key);
@@ -244,13 +238,8 @@ impl Guards {
     }
 
     fn function_write_slots(&self, deployment: &str, cap: usize) -> Arc<Semaphore> {
-        let mut slots = self
-            .function_write_slots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(existing) = slots.get(deployment) {
-            return existing.clone();
-        }
+        let mut slots = self.function_write_slots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = slots.get(deployment) { return existing.clone(); }
         if slots.len() >= MAX_TRACKED_DEPLOYMENTS {
             slots.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
         }
@@ -263,16 +252,11 @@ impl Guards {
         let slots = self.statement_slots(deployment);
         let deadline = tokio::time::Instant::now() + self.statement_wait;
         let deployment = tokio::time::timeout_at(deadline, slots.acquire_owned())
-            .await
-            .map_err(|_| self.statement_wait)?
-            .map_err(|_| self.statement_wait)?;
+.await.map_err(|_| self.statement_wait)?.map_err(|_| self.statement_wait)?;
         let installation = tokio::time::timeout_at(
             deadline,
             self.installation_statements.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| self.statement_wait)?
-        .map_err(|_| self.statement_wait)?;
+).await.map_err(|_| self.statement_wait)?.map_err(|_| self.statement_wait)?;
         Ok(StatementPermit {
             _deployment: deployment,
             _installation: installation,
@@ -280,13 +264,8 @@ impl Guards {
     }
 
     fn statement_slots(&self, deployment: &str) -> Arc<Semaphore> {
-        let mut slots = self
-            .statements
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(existing) = slots.get(deployment) {
-            return existing.clone();
-        }
+        let mut slots = self.statements.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = slots.get(deployment) { return existing.clone(); }
         if slots.len() >= MAX_TRACKED_DEPLOYMENTS {
             slots.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
         }
@@ -314,10 +293,8 @@ impl Guards {
     ) -> Result<(), Duration> {
         let client = client_key(client);
         let email = email_key(email);
-        self.auth_clients
-            .check_at(&format!("{scope}|{client}"), now)?;
-        self.auth_client_emails
-            .check_at(&format!("{scope}|{email}|{client}"), now)?;
+        self.auth_clients.check_at(&format!("{scope}|{client}"), now)?;
+        self.auth_client_emails.check_at(&format!("{scope}|{email}|{client}"), now)?;
         self.auth_email_failures
             .peek_at(&format!("{scope}|{email}"), now)
     }
@@ -331,12 +308,7 @@ impl Guards {
         let share = format!("{scope}|{email}|{}", client_key(client));
         if self
             .auth_client_email_failures
-            .check_at(&share, now)
-            .is_ok()
-        {
-            let _ = self
-                .auth_email_failures
-                .check_at(&format!("{scope}|{email}"), now);
+.check_at(&share, now).is_ok() { let _ = self.auth_email_failures.check_at(&format!("{scope}|{email}"), now);
         }
     }
 
@@ -346,32 +318,21 @@ impl Guards {
     }
 
     pub fn key_failed(&self, scope: &str, client: IpAddr) {
-        let _ = self
-            .api_key_failures
-            .check(&format!("{scope}|{}", client_key(client)));
+        let _ = self.api_key_failures.check(&format!("{scope}|{}", client_key(client)));
     }
 
     pub fn client_ip(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
-        let peer = peer
-            .map(|address| address.ip().to_canonical())
-            .unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+        let peer = peer.map(|address| address.ip().to_canonical()).unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
         if !self.trusted_proxies.contains(&peer) {
             return peer;
         }
         let forwarded = headers
             .get_all("x-forwarded-for")
             .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .map(str::trim)
-            .collect::<Vec<_>>();
+.filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(',')).map(str::trim).collect::<Vec<_>>();
         let mut client = peer;
         for entry in forwarded.into_iter().rev() {
-            let Ok(address) = entry
-                .parse::<IpAddr>()
-                .map(|address| address.to_canonical())
-            else {
-                break;
+            let Ok(address) = entry.parse::<IpAddr>().map(|address| address.to_canonical()) else { break;
             };
             client = address;
             if !self.trusted_proxies.contains(&address) {
@@ -426,7 +387,6 @@ pub fn trusted_proxies(value: &str) -> anyhow::Result<Vec<IpAddr>> {
         })
         .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

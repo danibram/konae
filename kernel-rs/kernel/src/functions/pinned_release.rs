@@ -79,14 +79,8 @@ pub(super) fn pinned_bundle(
     deployment: &Deployment,
     name: &str,
 ) -> anyhow::Result<Arc<BTreeMap<String, String>>> {
-    let published = deployment
-        .server
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Missing published metadata"))?;
-    anyhow::ensure!(
-        published.hashes.contains_key(name),
-        "Missing published bundle hash"
-    );
+    let published = deployment.server.as_ref().ok_or_else(|| anyhow::anyhow!("Missing published metadata"))?;
+    anyhow::ensure!(published.hashes.contains_key(name), "Missing published bundle hash");
     let manifest = crate::layout::server(&state.data_root, &deployment.id).join("manifest.json");
     let before = stamp(&manifest)?;
     if let Some(bundles) = cached_bundles(deployment, published, before) {
@@ -108,19 +102,14 @@ pub(super) fn pinned_bundle(
             let (artifact, checked) = super::read_artifact_with_metadata(&server, Some(published))?
                 .ok_or_else(|| anyhow::anyhow!("Missing server artifact"))?;
             anyhow::ensure!(&checked == published, "Published server artifact changed");
-            Arc::new(artifact.bundles)
-        }
-    };
+            Arc::new(artifact.bundles) } };
     anyhow::ensure!(bundles.contains_key(name), "Missing function bundle");
     let after = stamp(&manifest)?;
     let stored = match (before, after) {
         (Some(before), Some(after))
             if before == after && settled(before, started) && settled(after, started) =>
         {
-            Some(after)
-        }
-        _ => None,
-    };
+            Some(after) } _ => None, };
     pinned().insert(
         deployment.id.clone(),
         PinnedRelease {

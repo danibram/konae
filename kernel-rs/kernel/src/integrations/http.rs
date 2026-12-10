@@ -50,22 +50,13 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
         ));
     }
     let invalid = || {
-        refuse(
-            "route.invalid",
-            format!("Action {name} has an invalid http binding."),
-        )
-    };
+        refuse("route.invalid", format!("Action {name} has an invalid http binding.")) };
     let record = value.as_object().ok_or_else(invalid)?;
     if record
         .keys()
-        .any(|key| !["method", "path", "signature", "callers", "fields"].contains(&key.as_str()))
-    {
-        return Err(invalid());
+.any(|key| !["method", "path", "signature", "callers", "fields"].contains(&key.as_str())) { return Err(invalid());
     }
-    let path = record
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(invalid)?;
+    let path = record.get("path").and_then(Value::as_str).ok_or_else(invalid)?;
     let method = record.get("method").and_then(Value::as_str);
     let method = match (method, action.kind.as_str()) {
         (Some("GET"), "query") => "GET",
@@ -102,8 +93,7 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
         ));
     }
     let signature = record.get("signature")
-        .map(|value| crate::provider::signature(name, method, value))
-        .transpose()?;
+.map(|value| crate::provider::signature(name, method, value)).transpose()?;
     let callers = match record.get("callers") {
         None => None,
         Some(value) => {
@@ -113,18 +103,12 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
                     format!(
                         r#"Action {name} has an invalid callers list. List one or more of "signature", "key" and "session", each once."#
                     ),
-                )
-            };
-            let items = value
-                .as_array()
-                .filter(|items| !items.is_empty())
-                .ok_or_else(invalid_callers)?;
+) };
+            let items = value.as_array().filter(|items| !items.is_empty()).ok_or_else(invalid_callers)?;
             let mut callers: Vec<String> = Vec::new();
             for item in items {
                 let caller = item
-                    .as_str()
-                    .filter(|caller| ROUTE_CALLERS.contains(caller))
-                    .ok_or_else(invalid_callers)?;
+.as_str().filter(|caller| ROUTE_CALLERS.contains(caller)).ok_or_else(invalid_callers)?;
                 if callers.iter().any(|seen| seen == caller) {
                     return Err(invalid_callers());
                 }
@@ -147,9 +131,7 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
                     ),
                 ));
             }
-            Some(callers)
-        }
-    };
+            Some(callers) } };
     let fields = match record.get("fields") {
         None => None,
         Some(value) => Some(crate::provider::fields(name, method, action, value)?),
@@ -164,9 +146,7 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
 }
 
 pub fn route_callers(http: &HttpBinding, private: bool) -> Option<Vec<String>> {
-    if let Some(callers) = &http.callers {
-        return Some(callers.clone());
-    }
+    if let Some(callers) = &http.callers { return Some(callers.clone()); }
     if http.signature.is_some() {
         return Some(vec!["signature".into(), "key".into()]);
     }
@@ -188,10 +168,7 @@ pub fn validate_routes(program: &ActionProgram) -> Result<(), Refusal> {
         };
         let route = format!("{} {}", http.method, http.path);
         if let Some(earlier) = seen.get(&route) {
-            return Err(refuse(
-                "route.duplicate",
-                format!("Actions {earlier} and {name} both bind {route}."),
-            ));
+            return Err(refuse("route.duplicate", format!("Actions {earlier} and {name} both bind {route}.")));
         }
         seen.insert(route, name);
     }
@@ -217,26 +194,16 @@ async fn resolve_caller(
     client: std::net::IpAddr,
 ) -> Result<Caller, Response> {
     if let Some(token) = crate::runtime::bearer(headers).filter(|token| token.starts_with(KEY_PREFIX)) {
-        if let Err(wait) = state.guards.key_attempt(&deployment.id, client) {
-            return Err(rate_limited(wait));
-        }
+        if let Err(wait) = state.guards.key_attempt(&deployment.id, client) { return Err(rate_limited(wait)); }
         let path = crate::layout::identity(&state.data_root, &deployment.id);
         let token = token.to_owned();
         return match crate::app_accounts::runtime_identity(state, &deployment.id, move || {
             find_key(&path, &token)
         })
-        .await?
-        {
-            Ok(Some(key)) => Ok(Caller::Key(key)),
-            Ok(None) => {
-                state.guards.key_failed(&deployment.id, client);
+.await? { Ok(Some(key)) => Ok(Caller::Key(key)), Ok(None) => { state.guards.key_failed(&deployment.id, client);
                 Err(refusal(StatusCode::UNAUTHORIZED, "invalid-api-key"))
             }
-            Err(error_value) => Err(error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &error_value.to_string(),
-            )),
-        };
+            Err(error_value) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string())), };
     }
     if !own_origin(headers) {
         return Ok(Caller::Visitor);
@@ -250,19 +217,14 @@ async fn resolve_caller(
 
 pub(crate) fn rate_limited(wait: std::time::Duration) -> Response {
     let mut response = refusal(StatusCode::TOO_MANY_REQUESTS, "rate-limited");
-    response.headers_mut().insert(
-        header::RETRY_AFTER,
-        HeaderValue::from(wait.as_secs().max(1)),
-    );
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
     response
 }
 
 fn refusal(status: StatusCode, message: &str) -> Response {
     let mut response = crate::security::no_store(error(status, message));
     if status == StatusCode::UNAUTHORIZED {
-        response
-            .headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     }
     response
 }
@@ -283,9 +245,7 @@ pub struct SignedRequest<'a> {
 }
 
 pub fn canonical_query(query: &str) -> String {
-    let mut pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
-        .into_owned()
-        .collect();
+    let mut pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
     pairs.sort();
     url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs)
@@ -297,8 +257,7 @@ fn signed_message(timestamp: u64, nonce: &str, request: &SignedRequest<'_>) -> V
         "{timestamp}\n{nonce}\n{}\n{}\n{}\n",
         request.method,
         request.path,
-        canonical_query(request.query)
-    );
+        canonical_query(request.query));
     [head.as_bytes(), request.body].concat()
 }
 
@@ -334,9 +293,7 @@ pub fn verify_signature(
             Some(("t", digits))
                 if !digits.is_empty()
                     && digits.len() <= 12
-                    && digits.bytes().all(|b| b.is_ascii_digit()) =>
-            {
-                timestamp = digits.parse::<u64>().ok();
+                    && digits.bytes().all(|b| b.is_ascii_digit()) => { timestamp = digits.parse::<u64>().ok();
             }
             Some(("n", text)) if crate::valid_component_id(text) => nonce = Some(text.to_owned()),
             Some(("v1", tag)) => match hex::decode(tag) {
@@ -358,10 +315,7 @@ pub fn verify_signature(
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
     let message = signed_message(timestamp, &nonce, request);
     let Some(tag) = tags
-        .iter()
-        .find(|tag| ring::hmac::verify(&key, &message, tag).is_ok())
-    else {
-        return Ok(SignatureCheck::Invalid);
+.iter().find(|tag| ring::hmac::verify(&key, &message, tag).is_ok()) else { return Ok(SignatureCheck::Invalid);
     };
     signatures_table(db)?;
     let cutoff = now.saturating_sub(2 * SIGNATURE_WINDOW_SECONDS) as i64;
@@ -399,30 +353,17 @@ impl RouteTable {
                     (name.clone(), http),
                 )),
                 _ => None,
-            })
-            .collect();
+            }).collect();
         let mut pages = program
             .actions
             .iter()
             .filter_map(|(name, action)| {
                 action
-                    .page
-                    .as_ref()?
-                    .get("path")?
-                    .as_str()
-                    .map(|path| (name.clone(), path.to_owned()))
-            })
-            .collect::<Vec<_>>();
+.page.as_ref()?.get("path")?.as_str().map(|path| (name.clone(), path.to_owned())) }).collect::<Vec<_>>();
         pages.sort_by(|(left_name, left), (right_name, right)| {
             let literals = |path: &str| {
-                path.split('/')
-                    .filter(|segment| !segment.starts_with(':'))
-                    .count()
-            };
-            literals(right)
-                .cmp(&literals(left))
-                .then_with(|| left_name.cmp(right_name))
-        });
+                path.split('/').filter(|segment| !segment.starts_with(':')).count() };
+            literals(right).cmp(&literals(left)).then_with(|| left_name.cmp(right_name)) });
         Self {
             program,
             routes,
@@ -472,16 +413,9 @@ fn route_cache() -> &'static std::sync::Mutex<HashMap<String, CachedRoutes>> {
 
 fn cache_table(deployment: &Deployment) -> Arc<RouteTable> {
     let table = Arc::new(RouteTable::parse(&deployment.actions));
-    let mut cache = route_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cache = route_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let entry = cache
-        .entry(deployment.id.clone())
-        .or_insert_with(|| CachedRoutes {
-            revision: None,
-            table: table.clone(),
-            parses: 0,
-        });
+.entry(deployment.id.clone()).or_insert_with(|| CachedRoutes { revision: None, table: table.clone(), parses: 0, });
     entry.revision = Some(deployment.artifact_version.clone());
     entry.table = table.clone();
     entry.parses += 1;
@@ -490,9 +424,7 @@ fn cache_table(deployment: &Deployment) -> Arc<RouteTable> {
 
 pub(crate) fn route_table(deployment: &Deployment) -> Arc<RouteTable> {
     {
-        let cache = route_cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = route_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(cached) = cache.get(&deployment.id).filter(|cached| {
             cached.revision.as_deref() == Some(deployment.artifact_version.as_str())
         }) {
@@ -545,15 +477,9 @@ pub(crate) async fn serve_page_path(
         return Some(response);
     }
     let input = Value::Object(page_query_input(definition, &params));
-    let bindings = match resolve_bindings(definition, &input, None) {
-        Ok(bindings) => bindings,
-        Err(_) => return Some(page_not_found(state, deployment).await),
-    };
+    let Ok(bindings) = resolve_bindings(definition, &input, None) else { return Some(page_not_found(state, deployment).await); };
     let database = crate::action_lock(state, &deployment.id, &definition.kind).await;
-    let permit = match state.guards.statement_permit(&deployment.id).await {
-        Ok(permit) => permit,
-        Err(wait) => return Some(rate_limited(wait)),
-    };
+    let permit = match state.guards.statement_permit(&deployment.id).await { Ok(v) => v, Err(wait) => return Some(rate_limited(wait)) };
     let result = match database.run_sql(
         definition,
         bindings,
@@ -568,16 +494,10 @@ pub(crate) async fn serve_page_path(
         }
     };
     let Some(rows) = result.answer.as_array() else {
-        return Some(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The page query did not return rows.",
-        ));
+        return Some(error(StatusCode::INTERNAL_SERVER_ERROR, "The page query did not return rows."));
     };
     if rows.len() > 1 {
-        return Some(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The page query returned more than one row.",
-        ));
+        return Some(error(StatusCode::INTERNAL_SERVER_ERROR, "The page query returned more than one row."));
     }
     let Some(row) = rows.first().and_then(Value::as_object) else {
         return Some(page_not_found(state, deployment).await);
@@ -585,17 +505,12 @@ pub(crate) async fn serve_page_path(
     let Some(file) = page.get("file").and_then(Value::as_str) else {
         return Some(page_not_found(state, deployment).await);
     };
-    let bytes = match read_artifact(state, deployment, file).await {
-        Ok(bytes) => bytes,
-        Err(_) => return Some(page_not_found(state, deployment).await),
-    };
+    let Ok(bytes) = read_artifact(state, deployment, file).await else { return Some(page_not_found(state, deployment).await); };
     let seo_on = modules::is_on(&deployment.modules, "seo");
     let address = seo_on.then(|| seo::address(state, deployment));
     let canonical = address.as_ref().and_then(|address| {
         page.get("path")
-            .and_then(Value::as_str)
-            .map(|pattern| seo::page_path_canonical(&address.url, pattern, &params))
-    });
+.and_then(Value::as_str).map(|pattern| seo::page_path_canonical(&address.url, pattern, &params)) });
     let description = row.get("description").and_then(Value::as_str).unwrap_or("");
     let image = row.get("image").and_then(Value::as_str).map(|image| {
         if image.starts_with("http://") || image.starts_with("https://") {
@@ -607,14 +522,8 @@ pub(crate) async fn serve_page_path(
                     .as_ref()
                     .map_or(deployment.url.as_str(), |address| address.url.as_str())
                     .trim_end_matches('/'),
-                image.trim_start_matches('/')
-            )
-        }
-    });
-    let title = row
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|title| !title.is_empty());
+                image.trim_start_matches('/')) } });
+    let title = row.get("title").and_then(Value::as_str).filter(|title| !title.is_empty());
     let html = if let Some(title) = title {
         seo::page_html(
             &bytes,
@@ -623,10 +532,7 @@ pub(crate) async fn serve_page_path(
             description,
             image.as_deref(),
             canonical.as_deref(),
-        )
-    } else {
-        seo::page_params_html(&bytes, &Value::Object(params))
-    };
+) } else { seo::page_params_html(&bytes, &Value::Object(params)) };
     let row_bytes = serde_json::to_vec(row).unwrap_or_default();
     let seo_state = serde_json::to_vec(&deployment.modules["seo"]).unwrap_or_default();
     let digest = sha2::Sha256::digest(
@@ -635,35 +541,18 @@ pub(crate) async fn serve_page_path(
             row_bytes.as_slice(),
             canonical.as_deref().unwrap_or("").as_bytes(),
             seo_state.as_slice(),
-        ]
-        .concat(),
-    );
-    let etag = format!(
-        "\"{}-{}\"",
-        deployment.artifact_version,
-        hex::encode(digest)
-    );
+        ].concat());
+    let etag = format!("\"{}-{}\"", deployment.artifact_version, hex::encode(digest));
     count_page_view(state, deployment, headers, file).await;
     let mut response = if crate::etag_matches(headers, &etag) {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        artifact_response(html, file)
-    };
-    response
-        .headers_mut()
-        .insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+        StatusCode::NOT_MODIFIED.into_response() } else { artifact_response(html, file) };
+    response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(if is_private(deployment) {
-            "private, no-cache"
-        } else {
-            "no-cache"
-        }),
-    );
+            "private, no-cache" } else { "no-cache" }));
     if !seo_on || title.is_none() {
-        response
-            .headers_mut()
-            .insert("x-robots-tag", HeaderValue::from_static("noindex"));
+        response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
     Some(response)
 }
@@ -715,7 +604,6 @@ fn page_query_input(
     }
     input
 }
-
 #[cfg(test)]
 mod page_path_tests {
     use super::*;

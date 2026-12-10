@@ -9,8 +9,7 @@ import {
 import type { DeploymentVisibility } from "../deployments/manifest";
 import {
   batchKey, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signupModeCopy,
-  userStateView, visibilityCopy, MAX_INVITATION_BATCH, type PendingBatch,
-} from "./app-access";
+  userStateView, visibilityCopy, MAX_INVITATION_BATCH, type PendingBatch } from "./app-access";
 import { CopyLine } from "./IntegrationsView";
 import { googleRefusal, redirectUriLabel, type GoogleField } from "./app-access";
 import { Badge, Button, Card, EmptyState, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
@@ -423,9 +422,7 @@ function InvitationList({ deploymentId, mailReady, mailReason, changed, onChange
 const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
   { value: "", label: "All app accounts" },
   { value: "active", label: "Active" },
-  { value: "pending", label: "Pending" },
-  { value: "suspended", label: "Suspended" },
-];
+  { value: "pending", label: "Pending" }, { value: "suspended", label: "Suspended" }];
 
 function AccountList({ deploymentId, changed, onSignedOut }: { deploymentId: string; changed: number; onSignedOut: () => void }) {
   const [filter, setFilter] = useState<"" | AppUserState>("");
@@ -433,9 +430,7 @@ function AccountList({ deploymentId, changed, onSignedOut }: { deploymentId: str
   const cursor = cursors[cursors.length - 1];
   const read = useCallback(() => listAppUsers(deploymentId, {
     limit: PAGE,
-    ...(cursor ? { cursor } : {}),
-    ...(filter ? { state: filter } : {}),
-  }), [deploymentId, cursor, filter]);
+...(cursor ? { cursor } : {}),...(filter ? { state: filter } : {}) }), [deploymentId, cursor, filter]);
   const { list, pending: accountsPending, error, setError, reload } = useAccessList(read, onSignedOut, changed);
   const rows = list?.users ?? null;
   const next = list?.nextCursor ?? null;

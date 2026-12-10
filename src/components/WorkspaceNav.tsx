@@ -14,8 +14,7 @@ export function useOwnerProjectCount(ownerSession: OwnerSession) {
     }
     let active = true;
     void readOwnerProjectCount(ownerSession.ownerId)
-      .then((count) => { if (active) setProjectCount(count); })
-      .catch(() => { if (active) setProjectCount(undefined); });
+.then((count) => { if (active) setProjectCount(count); }).catch(() => { if (active) setProjectCount(undefined); });
     return () => { active = false; };
   }, [ownerSession]);
   return projectCount;

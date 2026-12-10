@@ -77,9 +77,7 @@ export async function runConformance(contract: ActionContract, target: Conforman
     ...Object.fromEntries(action.inputs.map((input) => [
       input.key,
       input.type === "string" ? unique(input.maxLength ?? 10_000) : input.type === "number" ? 1 : true,
-    ])),
-    ...options.inputs?.[action.name],
-  });
+    ])),...options.inputs?.[action.name] });
 
   const expectRefusal = async (action: ContractAction | null, check: string, messages: string[], call: () => Promise<RuntimeAnswer>) => {
     const name = action?.name ?? UNDECLARED_ACTION;
@@ -237,8 +235,7 @@ export async function runConformance(contract: ActionContract, target: Conforman
     type Proof = "signature" | "key" | "session" | "none";
     const usable = (candidate: Proof) => candidate === "signature" ? Boolean(http.signature && secret !== undefined)
       : candidate === "key" ? takes("key") && Boolean(target.key)
-      : candidate === "session" ? takes("session") && target.hasSession
-      : !http.signature && !http.declaredCallers;
+      : candidate === "session" ? takes("session") && target.hasSession : !http.signature && !http.declaredCallers;
     const proofs: Proof[] = action.actorBound ? ["key", "session"] : ["signature", "none", "key", "session"];
     let proof = proofs.find(usable);
     const fallback = (["key", "session"] as Proof[]).find(usable);
@@ -324,9 +321,7 @@ export async function runConformance(contract: ActionContract, target: Conforman
     results,
     passed: results.filter((result) => result.outcome === "pass").length,
     failed: results.filter((result) => result.outcome === "fail").length,
-    skipped: results.filter((result) => result.outcome === "skip").length,
-    rateLimitWaits,
-  };
+    skipped: results.filter((result) => result.outcome === "skip").length, rateLimitWaits };
 }
 
 function deferredActionRefusal(action: ContractAction) {
@@ -374,8 +369,7 @@ function checkValue(column: ContractColumn, value: unknown): string | null {
   const ok = column.type === "integer" ? Number.isInteger(value)
     : column.type === "real" ? typeof value === "number"
     : column.type === "text" ? typeof value === "string"
-    : column.type === "numeric" ? typeof value === "number" || typeof value === "string"
-    : true;
+    : column.type === "numeric" ? typeof value === "number" || typeof value === "string" : true;
   return ok ? null : `${column.name} is ${preview(value)} where the contract says ${column.type}.`;
 }
 

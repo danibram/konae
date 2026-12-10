@@ -26,10 +26,7 @@ pub(crate) fn configured(root: &Path) -> anyhow::Result<OcrAdapter> {
         return Ok(local(root));
     };
     let socket = PathBuf::from(socket);
-    anyhow::ensure!(
-        socket.is_absolute(),
-        "KONAE_OCR_SOCKET must be an absolute path."
-    );
+    anyhow::ensure!(socket.is_absolute(), "KONAE_OCR_SOCKET must be an absolute path.");
     Ok(Arc::new(UnixOcr::new(socket, default_language())))
 }
 
@@ -48,9 +45,7 @@ pub(crate) async fn scan(
         .map_err(|failure| match failure {
             FileReadError::Limit => "function.ocr-limit",
             _ => "function.ocr-unavailable",
-        })?
-    else {
-        return Ok(None);
+        })? else { return Ok(None);
     };
     scan_input(state, file, language, budget).await
 }
@@ -69,11 +64,7 @@ pub(crate) async fn scan_input(
             return Ok::<_, std::io::Error>(None);
         };
         let (bytes, done) = file.read_chunk(BODY_CHUNK_BYTES).await?;
-        Ok(Some((
-            axum::body::Bytes::from(bytes),
-            (!done).then_some(file),
-        )))
-    });
+        Ok(Some((axum::body::Bytes::from(bytes), (!done).then_some(file)))) });
     let input = ScanInput {
         body: Box::pin(tokio_util::io::StreamReader::new(stream)),
         size,
@@ -96,7 +87,6 @@ pub(crate) async fn scan_input(
             .into()
         })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

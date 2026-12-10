@@ -127,12 +127,10 @@ pub(crate) fn initialize(db: &Connection) -> Result<()> {
             diagnostics TEXT NOT NULL DEFAULT '[]',
             dependency_diff BLOB,
             expires_at INTEGER,
-            UNIQUE(owner, project, request_id)
-        );
+            UNIQUE(owner, project, request_id));
         CREATE INDEX IF NOT EXISTS build_jobs_active ON build_jobs(state, owner, project)
             WHERE state IN ('queued','running');
-        CREATE INDEX IF NOT EXISTS build_jobs_expiry ON build_jobs(expires_at)
-            WHERE expires_at IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS build_jobs_expiry ON build_jobs(expires_at) WHERE expires_at IS NOT NULL;
         CREATE TABLE IF NOT EXISTS build_job_events (
             build_id TEXT NOT NULL REFERENCES build_jobs(id) ON DELETE CASCADE,
             seq INTEGER NOT NULL,
@@ -212,20 +210,14 @@ pub(crate) fn replay(
                     Job::from_row(row)?,
                     row.get::<_, String>("signature")?,
                     row.get::<_, Option<u64>>("expires_at")?,
-                ))
-            },
-        )
-        .optional()?;
+)) }).optional()?;
     let Some((job, saved_signature, expires_at)) = previous else {
         return Ok(None);
     };
     if expires_at.is_some_and(|expires_at| expires_at <= now_ms()) {
         return Ok(None);
     }
-    ensure!(
-        saved_signature == signature,
-        "Request ID already belongs to different build inputs."
-    );
+    ensure!(saved_signature == signature, "Request ID already belongs to different build inputs.");
     Ok(Some(job.admission()?))
 }
 
@@ -258,27 +250,15 @@ fn admit_with_budget(
         params![input.owner, input.project],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    ensure!(
-        total < QUEUED_INSTALLATION,
-        "Build queue is full for this installation. Retry in 10 seconds."
-    );
-    ensure!(
-        owner < QUEUED_OWNER,
-        "Build queue is full for this owner. Retry in 10 seconds."
-    );
-    ensure!(
-        project < QUEUED_PROJECT,
-        "Build queue is full for this project. Retry in 10 seconds."
-    );
+    ensure!(total < QUEUED_INSTALLATION, "Build queue is full for this installation. Retry in 10 seconds.");
+    ensure!(owner < QUEUED_OWNER, "Build queue is full for this owner. Retry in 10 seconds.");
+    ensure!(project < QUEUED_PROJECT, "Build queue is full for this project. Retry in 10 seconds.");
 
     let snapshot = input.snapshot.to_string();
     let modules = input.modules.to_string();
     let operation = input.operation.to_string();
     let mut retained_bytes = snapshot.len()
-        + modules.len()
-        + operation.len()
-        + events::LOG_BYTES
-        + 2 * events::RESULT_BYTES;
+        + modules.len() + operation.len() + events::LOG_BYTES + 2 * events::RESULT_BYTES;
     if input.operation["kind"] == "dependencies" {
         retained_bytes += MAX_DIFF_BYTES;
     }
@@ -308,15 +288,8 @@ fn admit_with_budget(
     let response = job.admission()?;
     ensure!(
         serde_json::to_vec(&response)?.len() <= events::SUMMARY_BYTES,
-        "Build metadata exceeds the size limit."
-    );
-    events::insert(
-        &tx,
-        &job.id,
-        &job.candidate_digest,
-        1,
-        json!({"kind":"phase", "phase":"queued"}),
-    )?;
+        "Build metadata exceeds the size limit.");
+    events::insert(&tx, &job.id, &job.candidate_digest, 1, json!({"kind":"phase", "phase":"queued"}))?;
     tx.commit()?;
     Ok(response)
 }
@@ -336,13 +309,7 @@ fn check_retained(
          FROM build_jobs",
         params![input.owner, input.project],
         |row| {
-            Ok([
-                (row.get(0)?, row.get(1)?),
-                (row.get(2)?, row.get(3)?),
-                (row.get(4)?, row.get(5)?),
-            ])
-        },
-    )?;
+            Ok([ (row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?), (row.get(4)?, row.get(5)?), ]) })?;
     for (((count, bytes), (max_count, max_bytes)), scope) in
         usage
             .into_iter()
@@ -351,8 +318,7 @@ fn check_retained(
     {
         ensure!(
             count < max_count && bytes + required <= max_bytes,
-            "Build retention is full for this {scope}. Retry after retained builds expire."
-        );
+            "Build retention is full for this {scope}. Retry after retained builds expire.");
     }
     Ok(())
 }
@@ -398,8 +364,7 @@ pub(crate) fn read(
     let tx = db.unchecked_transaction()?;
     let job = lookup(&tx, owner, project, id)?;
     let mut response = job.summary_with_result()?;
-    let budget =
-        events::PAGE_BYTES - events::PAGE_FIELDS_BYTES - serde_json::to_vec(&response)?.len();
+    let budget = events::PAGE_BYTES - events::PAGE_FIELDS_BYTES - serde_json::to_vec(&response)?.len();
     let page = events::page(&tx, id, after, job.last_seq, budget)?;
     response["firstSeq"] = json!(page.first_seq);
     response["nextCursor"] = json!(page.next_cursor);
@@ -445,19 +410,14 @@ fn terminal(
     events::identify(&mut result, &job.id, &job.candidate_digest, seq);
     if serde_json::to_vec(&result)?.len() > events::RESULT_BYTES {
         if let Some(diff) = &dependency_diff {
-            let fields = result
-                .as_object_mut()
-                .context("Expected a dependency result.")?;
+            let fields = result.as_object_mut().context("Expected a dependency result.")?;
             fields.remove("dependencyDiff");
             fields.insert("dependencyDiffDigest".into(), json!(digest(diff)));
         }
         events::trim_result_diagnostics(&mut result)?;
     }
     let result_json = serde_json::to_string(&result)?;
-    ensure!(
-        result_json.len() <= events::RESULT_BYTES,
-        "Build result exceeds the inline size limit."
-    );
+    ensure!(result_json.len() <= events::RESULT_BYTES, "Build result exceeds the inline size limit.");
     events::insert(tx, &job.id, &job.candidate_digest, seq, result)?;
     tx.execute(
         "UPDATE build_jobs SET state=?2, result=?3, dependency_diff=?4,
@@ -468,8 +428,6 @@ fn terminal(
             status,
             result_json,
             dependency_diff,
-            now_ms() + RETENTION_MS
-        ],
-    )?;
+            now_ms() + RETENTION_MS ])?;
     Ok(())
 }

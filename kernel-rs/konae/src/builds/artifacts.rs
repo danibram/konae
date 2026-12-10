@@ -74,10 +74,8 @@ pub(crate) fn initialize(db: &Connection) -> Result<()> {
             candidate_digest TEXT NOT NULL, input_digest TEXT NOT NULL,
             base_revision INTEGER NOT NULL,
             snapshot BLOB NOT NULL, modules BLOB NOT NULL, payload BLOB NOT NULL,
-            retained_bytes INTEGER NOT NULL CHECK(retained_bytes > 0)
-        );
-        CREATE INDEX IF NOT EXISTS build_artifacts_expiry
-            ON build_artifacts(expires_at);
+            retained_bytes INTEGER NOT NULL CHECK(retained_bytes > 0));
+        CREATE INDEX IF NOT EXISTS build_artifacts_expiry ON build_artifacts(expires_at);
         CREATE INDEX IF NOT EXISTS build_artifacts_scope ON build_artifacts(owner, project);",
     )?;
     Ok(())
@@ -87,15 +85,8 @@ pub(crate) fn initialize(db: &Connection) -> Result<()> {
 pub(crate) fn collect(lease: &Lease, root: &Path) -> Result<CollectedBuild> {
     ensure!(
         lease.operation["kind"] == "build" && lease.operation["mode"] == "production",
-        "Expected a production build."
-    );
-    check_candidate(
-        &lease.owner,
-        &lease.project,
-        &lease.snapshot,
-        &lease.modules,
-        &lease.candidate_digest,
-    )?;
+        "Expected a production build.");
+    check_candidate(&lease.owner, &lease.project, &lease.snapshot, &lease.modules, &lease.candidate_digest)?;
     let files = tree::collect(root)?;
     let paths = validation::static_paths(&lease.snapshot, &files)?;
     validation::server_artifact(&lease.snapshot, &lease.modules, &files, &paths)?;
@@ -106,14 +97,8 @@ pub(crate) fn collect(lease: &Lease, root: &Path) -> Result<CollectedBuild> {
         inventory: entries,
         files: files
             .into_iter()
-            .map(|(path, bytes)| (path, STANDARD.encode(bytes)))
-            .collect(),
-        artifact_digest: artifact_digest.clone(),
-    })?;
-    ensure!(
-        bytes.len() <= kernel::transfers::MAX_TRANSFER,
-        "Build artifacts exceed the review transfer limit."
-    );
+.map(|(path, bytes)| (path, STANDARD.encode(bytes))).collect(), artifact_digest: artifact_digest.clone(), })?;
+    ensure!(bytes.len() <= kernel::transfers::MAX_TRANSFER, "Build artifacts exceed the review transfer limit.");
     Ok(CollectedBuild {
         build_id: lease.build_id.clone(),
         generation: lease.generation,
@@ -131,8 +116,7 @@ pub(crate) fn register(
 ) -> Result<Value> {
     ensure!(
         collected.build_id == lease.build_id && collected.generation == lease.generation,
-        "Collected artifact belongs to another build lease."
-    );
+        "Collected artifact belongs to another build lease.");
     let snapshot = serde_json::to_vec(&lease.snapshot)?;
     let modules = serde_json::to_vec(&lease.modules)?;
     let bytes = (snapshot.len() + modules.len() + collected.bytes.len()) as u64;
@@ -185,8 +169,7 @@ fn check_quota(db: &Connection, owner: &str, project: &str, now: u64, bytes: u64
         ensure!(
             used.saturating_add(bytes) <= limit,
             "The {scope} has reached its retained build artifact limit of {} MiB.",
-            limit / MIB
-        );
+            limit / MIB);
     }
     Ok(())
 }
@@ -201,10 +184,7 @@ fn expire(db: &Connection, now: u64) -> Result<()> {
 }
 
 pub(crate) fn forget_project(tx: &Transaction<'_>, owner: &str, project: &str) -> Result<()> {
-    tx.execute(
-        "DELETE FROM build_artifacts WHERE owner=?1 AND project=?2",
-        params![owner, project],
-    )?;
+    tx.execute("DELETE FROM build_artifacts WHERE owner=?1 AND project=?2", params![owner, project])?;
     Ok(())
 }
 
@@ -220,18 +200,11 @@ pub(crate) async fn resolve(
         let stored = load(&open(&root)?, &owner, &project, &build_ref, now_ms())?;
         let source: Value = serde_json::from_slice(&stored.snapshot)?;
         let modules: Value = serde_json::from_slice(&stored.modules)?;
-        check_candidate(
-            &owner,
-            &project,
-            &source,
-            &modules,
-            &stored.candidate_digest,
-        )?;
+        check_candidate(&owner, &project, &source, &modules, &stored.candidate_digest)?;
         let files = decode_payload(&stored)?;
         let paths = validation::static_paths(&source, &files)?;
         let server_artifact = validation::server_artifact(&source, &modules, &files, &paths)?
-            .map(serde_json::to_value)
-            .transpose()?;
+.map(serde_json::to_value).transpose()?;
         let artifact = validation::static_artifact(&files, &paths);
         ensure!(stored.expires_at > now_ms(), "Build reference expired.");
         Ok(ReviewedBuild {
@@ -257,14 +230,11 @@ pub(crate) async fn download(
     build_ref: &str,
 ) -> Result<Value> {
     let root = state.data_root.clone();
-    let (owner, project_id, build_ref) =
-        (owner.to_owned(), project.to_owned(), build_ref.to_owned());
+    let (owner, project_id, build_ref) = (owner.to_owned(), project.to_owned(), build_ref.to_owned());
     let (payload, expires_at) = tokio::task::spawn_blocking(move || -> Result<_> {
         let stored = load(&open(&root)?, &owner, &project_id, &build_ref, now_ms())?;
         decode_payload(&stored)?;
-        Ok((stored.payload, stored.expires_at))
-    })
-    .await??;
+        Ok((stored.payload, stored.expires_at)) }).await??;
     ensure!(expires_at > now_ms(), "Build reference expired.");
     kernel::transfers::build_download(state, principal, &payload, project).await
 }
@@ -305,19 +275,12 @@ fn load(
                     row.get::<_, Option<Vec<u8>>>(5)?,
                     row.get::<_, Option<Vec<u8>>>(6)?,
                     row.get::<_, Option<Vec<u8>>>(7)?,
-                ))
-            },
-        )
-        .optional()?;
+)) }).optional()?;
     let Some(read) = read else {
         // The date only preserves the expiry response after GC deletes the scoped row.
         anyhow::bail!(
             if reference_expiry(build_ref).is_some_and(|expires| expires <= now) {
-                "Build reference expired."
-            } else {
-                "Build reference not found."
-            }
-        );
+                "Build reference expired." } else { "Build reference not found." });
     };
     let (
         expires_at,
@@ -355,14 +318,10 @@ fn check_candidate(
     modules: &Value,
     expected: &str,
 ) -> Result<()> {
-    ensure!(
-        snapshot["id"] == project,
-        "Build belongs to another project."
-    );
+    ensure!(snapshot["id"] == project, "Build belongs to another project.");
     ensure!(
         build_identity::candidate_digest(owner, snapshot, modules)? == expected,
-        "The candidate no longer matches the frozen build."
-    );
+        "The candidate no longer matches the frozen build.");
     Ok(())
 }
 
@@ -371,20 +330,10 @@ fn decode_payload(stored: &StoredBuild) -> Result<Files> {
     ensure!(
         transfer.artifact_digest == stored.artifact_digest
             && digest(&serde_json::to_vec(&transfer.inventory)?) == stored.artifact_digest,
-        "Reviewed artifact digest changed."
-    );
-    let files = transfer
-        .files
-        .into_iter()
-        .map(|(path, bytes)| {
-            tree::check_path(&path)?;
-            Ok((path, STANDARD.decode(bytes)?))
-        })
-        .collect::<Result<Files>>()?;
-    ensure!(
-        inventory(&files) == transfer.inventory,
-        "Reviewed artifact bytes changed."
-    );
+        "Reviewed artifact digest changed.");
+    let files = transfer.files.into_iter().map(|(path, bytes)| { tree::check_path(&path)?;
+            Ok((path, STANDARD.decode(bytes)?)) }).collect::<Result<Files>>()?;
+    ensure!(inventory(&files) == transfer.inventory, "Reviewed artifact bytes changed.");
     Ok(files)
 }
 

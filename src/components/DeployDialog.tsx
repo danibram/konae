@@ -259,8 +259,7 @@ function PublishedState({ deployment, ownerEmail, busy, onClose, onOpenUsers, on
   };
 
   const devMailbox = selfInviteFacts?.mail.transport === "development"
-    ? " This installation writes email to mailbox.jsonl in its data folder instead of sending it."
-    : "";
+    ? " This installation writes email to mailbox.jsonl in its data folder instead of sending it." : "";
 
   return <div className="ui-dialog-body deploy-receipt">
     <a className="published-url" href={deployment.url} target="_blank" rel="noreferrer"><span>{deployment.url}</span><ExternalLink size={14} aria-hidden="true" /></a>

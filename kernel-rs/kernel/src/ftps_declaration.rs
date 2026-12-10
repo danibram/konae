@@ -58,55 +58,36 @@ pub fn validate_declaration(raw: &str) -> Result<Declaration> {
 }
 
 fn parse_declaration(raw: &str) -> Result<Declaration> {
-    ensure!(
-        raw.len() <= MAX_DECLARATION_BYTES,
-        "app/ftp.json exceeds 65536 bytes."
-    );
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|_| anyhow::anyhow!("app/ftp.json is not valid JSON."))?;
+    ensure!(raw.len() <= MAX_DECLARATION_BYTES, "app/ftp.json exceeds 65536 bytes.");
+    let value: Value = serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("app/ftp.json is not valid JSON."))?;
     ensure!(value.is_object(), "app/ftp.json must be an object.");
     ensure!(
         value.as_object().is_some_and(|object| object
-            .keys()
-            .all(|key| key == "version" || key == "destinations")),
-        "app/ftp.json has an unknown field."
-    );
-    ensure!(
-        value["version"].as_f64() == Some(1.0),
-        "app/ftp.json version must be 1."
-    );
+.keys().all(|key| key == "version" || key == "destinations")), "app/ftp.json has an unknown field.");
+    ensure!(value["version"].as_f64() == Some(1.0), "app/ftp.json version must be 1.");
     let destinations = value["destinations"]
-        .as_object()
-        .context("app/ftp.json must declare between 1 and 32 destinations.")?;
+.as_object().context("app/ftp.json must declare between 1 and 32 destinations.")?;
     ensure!(
         !destinations.is_empty() && destinations.len() <= 32,
-        "app/ftp.json must declare between 1 and 32 destinations."
-    );
+        "app/ftp.json must declare between 1 and 32 destinations.");
     for (id, destination) in destinations {
         ensure!(
             crate::valid_component_id(id),
-            "FTPS destination ID must use 1 to 64 ASCII letters, digits, '_' or '-'."
-        );
-        ensure!(
-            destination.is_object(),
-            "FTPS destination {id} must be an object."
-        );
+            "FTPS destination ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
+        ensure!(destination.is_object(), "FTPS destination {id} must be an object.");
         ensure!(
             destination.as_object().is_some_and(|object| object
                 .keys()
                 .all(|key| key == "kind" || key == "folder" || key == "transport")),
-            "FTPS destination {id} has an unknown field."
-        );
+            "FTPS destination {id} has an unknown field.");
         ensure!(
             destination["kind"] == "member" || destination["kind"] == "device",
-            "FTPS destination {id} kind must be \"member\" or \"device\"."
-        );
+            "FTPS destination {id} kind must be \"member\" or \"device\".");
         ensure!(
             destination.get("transport").is_none()
                 || destination["transport"] == "tls-required"
                 || destination["transport"] == "plain-allowed",
-            "FTPS destination {id} transport must be \"tls-required\" or \"plain-allowed\"."
-        );
+            "FTPS destination {id} transport must be \"tls-required\" or \"plain-allowed\".");
         if let Some(folder) = destination.get("folder") {
             crate::check_intake_path(folder.as_str(), format_args!("FTPS destination {id} folder"))?;
         }
@@ -141,7 +122,6 @@ pub fn published_destination(
 pub(crate) fn manifest_uses_member(manifest: &Value) -> bool {
     pinned(manifest).as_ref().is_some_and(Declaration::has_member_destinations)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

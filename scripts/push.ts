@@ -188,8 +188,7 @@ export function pushManifest(deployment: { id: string; projectId: string }, visi
   return {
     format: packageFormat, version: packageVersion, packageId: crypto.randomUUID(), createdAt: Date.now(),
     deploymentId: deployment.id, projectId: deployment.projectId, visibility, publishedRevision: 0,
-    contents: components.map(({ name, size, sha256 }): PackageContent => ({ name, size, sha256 })), excluded: [],
-  };
+    contents: components.map(({ name, size, sha256 }): PackageContent => ({ name, size, sha256 })), excluded: [] };
 }
 
 type Inspected = { name: string; totalRows: number }[];
@@ -260,8 +259,7 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       const manifest = pushManifest({ id: deployment.id, projectId: project.id }, visibility, local.components);
       const answer = await client.call<{ imported: boolean; backup?: { id: string }; schema?: SchemaChange }>("project_import", {
         projectId: deployment.id, replace: "data", package: { manifest, components },
-        ...(options.confirmSchema ? { confirmSchema: options.confirmSchema } : {}),
-      });
+...(options.confirmSchema ? { confirmSchema: options.confirmSchema } : {}) });
       if (!answer.imported) {
         const change = answer.schema!;
         const [, ...plan] = describeSchemaChange(change);

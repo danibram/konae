@@ -26,10 +26,7 @@ const listActions = (access: "anonymous" | "authenticated") => ({
       kind: "mutation",
       access,
       statement: "UPDATE tasks SET done = CASE done WHEN 0 THEN 1 ELSE 0 END WHERE id = ?",
-      bindings: [{ source: "input", key: "id", type: "number" }],
-    },
-  },
-});
+      bindings: [{ source: "input", key: "id", type: "number" }] } } });
 
 const taskForm = ({ hidden = false } = {}) => `  <form id="task-form" class="ui-composer"${hidden ? " hidden" : ""}>
     <input id="task-input" placeholder="Add one small thing…" autocomplete="off" required>
@@ -164,17 +161,13 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 `,
     "actions.json": `${JSON.stringify(listActions("anonymous"), null, 2)}\n`,
-  },
-};
+  } };
 
 export function cloneStarter(): MiniAppProject {
   return {
     ...starterProject,
     directories: [...starterProject.directories],
-    files: { ...starterProject.files },
-    manifest: createDefaultManifest(),
-    updatedAt: Date.now(),
-  };
+    files: {...starterProject.files }, manifest: createDefaultManifest(), updatedAt: Date.now() };
 }
 
 export const plainListPurpose = "A private list. People with an app account add rows and tick them off.";
@@ -266,8 +259,5 @@ ${taskForm({ hidden: true })}
       "app.js": plainListScript,
       "schema.sql": starterProject.files["schema.sql"],
       "actions.json": `${JSON.stringify(listActions("authenticated"), null, 2)}\n`,
-    },
-    manifest: withVisibility(base.manifest, "private"),
-    updatedAt: Date.now(),
-  };
+    }, manifest: withVisibility(base.manifest, "private"), updatedAt: Date.now() };
 }

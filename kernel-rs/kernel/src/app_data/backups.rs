@@ -78,19 +78,14 @@ pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) 
         key: format!("{backup_id}.sqlite"),
         holds: Vec::new(),
     };
-    tokio::fs::write(
-        dir.join(format!("{backup_id}.json")),
-        serde_json::to_vec(&backup)?,
-    )
-    .await?;
+    tokio::fs::write(dir.join(format!("{backup_id}.json")), serde_json::to_vec(&backup)?).await?;
     Ok(backup.view())
 }
 
 async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result<DatabaseBackup> {
     if state.app_recovery.protects(id) {
         let record = import::backup_reference(&state.data_root, id, backup_id)?
-            .context("This backup has no confirmed S3 reference.")?
-            .record;
+.context("This backup has no confirmed S3 reference.")?.record;
         anyhow::ensure!(record.id == backup_id, "Backup reference belongs to another backup.");
         import::materialize_backup(state, id, &record).await?;
     }

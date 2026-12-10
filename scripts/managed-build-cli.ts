@@ -49,8 +49,7 @@ function buildOutput(jsonl: boolean) {
       } else {
         console.error(`Build ${run.buildId} ended with ${run.result?.cause}.`);
       }
-    },
-  };
+    } };
 }
 
 function transient(error: unknown) {
@@ -75,12 +74,9 @@ export async function buildRemote({ root, installation, client, jsonl }: { root:
     const { candidate } = await readManagedCandidate(root, client, undefined, session.ownerId, {
       allowCreate: session.can.write === true && session.projectIds.length === 0,
       signal: interruption.signal,
-      installation,
-      async checkSources(source) {
-        await resolveBuildRecipe(root, source, { allowLegacy: false });
+      installation, async checkSources(source) { await resolveBuildRecipe(root, source, { allowLegacy: false });
         await requirePortableTypeConfig(root, source);
-      },
-    });
+      } });
     interruption.signal.throwIfAborted();
     requestId = crypto.randomUUID();
     try {

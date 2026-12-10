@@ -137,8 +137,7 @@ function projectFilesPlugin(files: Record<string, string>, project: MiniAppProje
         if (contents === undefined) throw new Error(`Project file not found: ${args.path}`);
         return { contents, loader: loaderFor(args.path), resolveDir: args.path.includes("/") ? args.path.slice(0, args.path.lastIndexOf("/")) : "" };
       });
-    },
-  };
+    } };
 }
 
 function fragmentSuffix(raw: string): string {
@@ -206,8 +205,7 @@ function packagesPlugin(packages: Map<string, string>): esbuild.Plugin {
           if (args.path.startsWith("data:")) return { external: true };
           const relative = args.kind === "url-token" || args.kind === "import-rule";
           const url = relative || args.path.startsWith("/") || args.path.startsWith(".") || /^https?:/.test(args.path)
-            ? new URL(args.path, args.importer).href
-            : packageUrl(args.path, packages);
+            ? new URL(args.path, args.importer).href : packageUrl(args.path, packages);
           if (new URL(url).origin !== packageOrigin) throw new Error(`${args.importer} imports ${url}. The build reads packages only from ${packageOrigin}.`);
           return { path: url, namespace: "package" };
         }
@@ -216,8 +214,7 @@ function packagesPlugin(packages: Map<string, string>): esbuild.Plugin {
         return { path: packageUrl(args.path, packages), namespace: "package" };
       });
       build.onLoad({ filter: /.*/, namespace: "package" }, async (args) => ({ contents: await fetchModule(args.path), loader: packageLoader(args.path) }));
-    },
-  };
+    } };
 }
 
 function requireProjectFile(path: string) {

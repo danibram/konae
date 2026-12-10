@@ -13,11 +13,7 @@ pub fn default_bytes(memory_ceiling: Option<u64>) -> u64 {
 #[cfg(unix)]
 fn physical_memory() -> Option<u64> {
     let (pages, size) = unsafe {
-        (
-            libc::sysconf(libc::_SC_PHYS_PAGES),
-            libc::sysconf(libc::_SC_PAGESIZE),
-        )
-    };
+        (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
     (pages > 0 && size > 0)
         .then(|| (pages as u64).checked_mul(size as u64))
         .flatten()
@@ -37,12 +33,7 @@ fn cgroup_memory_limit(
     use std::path::{Path, PathBuf};
 
     let unescape = |value: &str| {
-        value
-            .replace("\\040", " ")
-            .replace("\\011", "\t")
-            .replace("\\012", "\n")
-            .replace("\\134", "\\")
-    };
+        value.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\") };
     let mut limit = None;
     for mount in mounts.lines() {
         let fields: Vec<_> = mount.split_whitespace().collect();
@@ -54,9 +45,7 @@ fn cgroup_memory_limit(
         }
         let unified = fields[separator + 1] == "cgroup2";
         let memory_v1 = fields[separator + 1] == "cgroup"
-            && fields[separator + 3]
-                .split(',')
-                .any(|value| value == "memory");
+            && fields[separator + 3].split(',').any(|value| value == "memory");
         if !unified && !memory_v1 {
             continue;
         }
@@ -68,32 +57,18 @@ fn cgroup_memory_limit(
             let controllers = parts.next()?;
             let path = parts.next()?;
             ((unified && controllers.is_empty())
-                || (memory_v1 && controllers.split(',').any(|value| value == "memory")))
-            .then_some(path)
-        });
+                || (memory_v1 && controllers.split(',').any(|value| value == "memory"))).then_some(path) });
         let Some(member) = member else { continue };
-        let relative = Path::new(member)
-            .strip_prefix(&root)
-            .unwrap_or(Path::new(""));
+        let relative = Path::new(member).strip_prefix(&root).unwrap_or(Path::new(""));
         let mut directory = if relative
             .components()
-            .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
-            mounted.clone()
-        } else {
-            mounted.join(relative)
-        };
+.any(|part| !matches!(part, std::path::Component::Normal(_))) { mounted.clone() } else { mounted.join(relative) };
         let filename = if unified {
-            "memory.max"
-        } else {
-            "memory.limit_in_bytes"
-        };
+            "memory.max" } else { "memory.limit_in_bytes" };
         loop {
             if let Some(bytes) = read(&directory.join(filename))
                 .and_then(|value| value.trim().parse::<u64>().ok())
-                .filter(|bytes| *bytes > 0)
-            {
-                limit = Some(limit.map_or(bytes, |current: u64| current.min(bytes)));
+.filter(|bytes| *bytes > 0) { limit = Some(limit.map_or(bytes, |current: u64| current.min(bytes)));
             }
             if directory == mounted || !directory.pop() {
                 break;
@@ -112,9 +87,7 @@ fn detected_memory_ceiling() -> Option<u64> {
             .zip(std::fs::read_to_string("/proc/self/mountinfo").ok())
             .and_then(|(membership, mounts)| {
                 cgroup_memory_limit(&membership, &mounts, |path| {
-                    std::fs::read_to_string(path).ok()
-                })
-            });
+                    std::fs::read_to_string(path).ok() }) });
         return match (physical, cgroup) {
             (Some(physical), Some(cgroup)) => Some(physical.min(cgroup)),
             (physical, cgroup) => physical.or(cgroup),
@@ -146,18 +119,12 @@ pub fn limit_from_env() -> Result<u64> {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(value)) => {
-            bail!("{HEAP_ENV} must be a whole number of bytes above 0, not {value:?}.")
-        }
-    };
+            bail!("{HEAP_ENV} must be a whole number of bytes above 0, not {value:?}.") } };
     let bytes = configured_bytes(setting.as_deref(), detected_memory_ceiling)?;
     let previous = unsafe { ffi::sqlite3_hard_heap_limit64(bytes as i64) };
-    ensure!(
-        previous >= 0,
-        "SQLite could not initialize its process heap limit."
-    );
+    ensure!(previous >= 0, "SQLite could not initialize its process heap limit.");
     Ok(bytes)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

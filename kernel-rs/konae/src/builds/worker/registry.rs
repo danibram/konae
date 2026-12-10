@@ -69,15 +69,11 @@ async fn resolve_with<I: IntoIterator<Item = SocketAddr>>(
     let addresses = timeout(Duration::from_secs(3), lookup)
         .await
         .context("DNS lookup timed out")
-        .and_then(|result| result.context("DNS lookup failed"))
-        .map_err(LookupUnavailable)?;
+.and_then(|result| result.context("DNS lookup failed")).map_err(LookupUnavailable)?;
     let mut address = None;
     for item in addresses {
         if let SocketAddr::V4(item) = item {
-            ensure!(
-                public(*item.ip()),
-                "The npm registry resolved to a non-public IPv4 address."
-            );
+            ensure!(public(*item.ip()), "The npm registry resolved to a non-public IPv4 address.");
             address.get_or_insert(item);
         }
     }
@@ -102,11 +98,7 @@ async fn transfer(
         }
         if remaining
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(n as u64)
-            })
-            .is_err()
-        {
-            over_limit.cancel();
+                left.checked_sub(n as u64) }).is_err() { over_limit.cancel();
             return Ok(());
         }
         destination.write_all(&chunk[..n]).await?;
@@ -129,13 +121,7 @@ async fn connection(
     let (remote_read, remote_write) = upstream.split();
     tokio::try_join!(
         transfer(guest_read, remote_write, &budget.upload, &budget.over_limit),
-        transfer(
-            remote_read,
-            guest_write,
-            &budget.download,
-            &budget.over_limit
-        ),
-    )?;
+        transfer(remote_read, guest_write, &budget.download, &budget.over_limit))?;
     Ok(())
 }
 
@@ -164,7 +150,6 @@ pub(super) async fn serve(listener: UnixListener, address: SocketAddrV4) -> Resu
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

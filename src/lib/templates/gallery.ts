@@ -39,12 +39,7 @@ const actions = {
       guard: "Only the person who added this image can remove it.",
       statement: "DELETE FROM photos WHERE file_id = ?2 AND user_id = ?1",
       bindings: [
-        actorId,
-        { source: "input", key: "fileId", type: "string", maxLength: 64 },
-      ],
-    },
-  },
-};
+        actorId, { source: "input", key: "fileId", type: "string", maxLength: 64 }] } } };
 
 const html = templatePage({
   title: "Pictures",
@@ -107,6 +102,4 @@ $('#photos').addEventListener('click', async (event) => {
 });`);
 
 export const galleryTemplate: TemplateSource = {
-  ...templateCatalog.gallery,
-  files: templateFiles(html, script, schema, actions),
-};
+...templateCatalog.gallery, files: templateFiles(html, script, schema, actions) };

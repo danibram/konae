@@ -85,8 +85,7 @@ function diagnostic(raw: unknown): ProjectBuildDiagnostic {
     code: text(value.code, "code"), message: text(value.message, "message"),
     ...(path == null ? {} : { path }),
     ...(value.line == null ? {} : { line: integer(value.line, 1, "line") }),
-    ...(value.column == null ? {} : { column: integer(value.column, 1, "column") }),
-  };
+...(value.column == null ? {} : { column: integer(value.column, 1, "column") }) };
 }
 
 function dependencyFiles(raw: unknown, root: DependencyRoot) {
@@ -140,8 +139,7 @@ function identity(raw: unknown): ProjectBuildIdentity {
   return {
     projectId: text(value.projectId, "projectId"), buildId: text(value.buildId, "buildId"),
     candidateDigest: digest(value.candidateDigest, "candidateDigest"), inputDigest: digest(value.inputDigest, "inputDigest"),
-    ...(dependencyRoot ? { dependencyRoot } : {}),
-  };
+...(dependencyRoot ? { dependencyRoot } : {}) };
 }
 
 type BuildOperation =
@@ -152,15 +150,13 @@ function checkAdmissionContext(value: Record<string, unknown>, baseRevision: num
   const operation = record(value.operation);
   requireProtocol(
     value.baseRevision === baseRevision && Object.entries(expected).every(([key, data]) => operation[key] === data),
-    "Admission returned a different base revision or operation.",
-  );
+    "Admission returned a different base revision or operation.");
 }
 
 export function resumeProjectBuild(id: ProjectBuildIdentity, after = 0): ProjectBuildRun {
   return {
     ...identity(id), cursor: integer(after, 0, "cursor"), state: "queued", cancelRequested: false,
-    phase: null, gaps: [], output: [], diagnostics: [], result: null,
-  };
+    phase: null, gaps: [], output: [], diagnostics: [], result: null };
 }
 
 function output(value: Record<string, unknown>, seq: number): ProjectBuildOutput {
@@ -223,8 +219,7 @@ function result(raw: unknown, run: ProjectBuildRun): ProjectBuildResult {
     buildId: run.buildId, inputDigest: run.inputDigest, candidateDigest: run.candidateDigest,
     lastSeq: integer(value.lastSeq, 1, "lastSeq"), cause: text(value.cause, "cause"),
     diagnostics: diagnostics.map(diagnostic),
-    ...(exitCode == null ? {} : { exitCode }), ...(signal == null ? {} : { signal }),
-  };
+...(exitCode == null ? {} : { exitCode }),...(signal == null ? {} : { signal }) };
   requireProtocol(value.v === 1 && value.kind === "result" && value.seq === base.lastSeq, "Invalid terminal version or sequence.");
   if (status === "failed" || status === "cancelled") {
     requireProtocol(value.buildRef == null && value.artifactDigest == null && value.dependencyDiff == null && value.dependencyDiffDigest == null, "Unsuccessful build contains an artifact or dependency diff.");
@@ -242,8 +237,7 @@ function result(raw: unknown, run: ProjectBuildRun): ProjectBuildResult {
   requireProtocol(value.dependencyDiff == null && value.dependencyDiffDigest == null, "Build contains a dependency edit.");
   return {
     ...base, status, buildRef: text(value.buildRef, "buildRef"), artifactDigest: digest(value.artifactDigest, "artifactDigest"),
-    ...(value.expiresAt == null ? {} : { expiresAt: integer(value.expiresAt, 1, "expiresAt") }),
-  };
+...(value.expiresAt == null ? {} : { expiresAt: integer(value.expiresAt, 1, "expiresAt") }) };
 }
 
 function sameResult(a: ProjectBuildResult, b: ProjectBuildResult) {
@@ -378,8 +372,7 @@ export async function readProjectBuild(client: BuildCall, run: ProjectBuildRun, 
   const waitMs = integer(options.waitMs ?? 0, 0, "waitMs");
   requireProtocol(waitMs <= 15000, "waitMs exceeds 15000.");
   const page = await client.call("project_build_read", {
-    projectId: run.projectId, buildId: run.buildId, after: run.cursor, waitMs,
-  }, options.signal);
+    projectId: run.projectId, buildId: run.buildId, after: run.cursor, waitMs }, options.signal);
   const observed = await recheckTerminal(client, applyProjectBuildPage(run, page), options.signal);
   emitBuildEvents(page, run.cursor, options.onEvents);
   return observed;
@@ -582,8 +575,7 @@ async function downloadBuildTransfer(
   client: BuildDownloadClient, run: ProjectBuildRun, kind: "artifacts" | "dependencyDiff" | "sources", signal?: AbortSignal,
 ) {
   const raw = record(await client.call("project_build_read", {
-    projectId: run.projectId, buildId: run.buildId, after: run.cursor, waitMs: 0, [kind]: true,
-  }, signal));
+    projectId: run.projectId, buildId: run.buildId, after: run.cursor, waitMs: 0, [kind]: true }, signal));
   const descriptor = record(kind === "artifacts" ? raw.transfer : kind === "sources" ? raw.sourcesTransfer : raw.dependencyDiffTransfer);
   const transferId = text(descriptor.transferId, "transferId");
   let transfer: Transfer;
@@ -626,8 +618,7 @@ export async function readProjectBuildSources(client: BuildDownloadClient, run: 
       return path;
     }),
     manifest: normalizeManifest(manifest), updatedAt: integer(value.updatedAt, 0, "updatedAt"),
-    ...(value.encodings == null ? {} : { encodings }),
-  };
+...(value.encodings == null ? {} : { encodings }) };
   checkSourceFiles({ files, encodings });
   return project;
 }

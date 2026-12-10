@@ -41,11 +41,7 @@ impl Drop for NamedLockGuard {
 pub async fn named_lock(state: &AppState, name: &str, alone: bool) -> NamedLockGuard {
     let entry = {
         let mut locks = state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        locks
-            .entry(name.to_owned())
-            .or_insert_with(|| Arc::new(RwLock::new(())))
-            .clone()
-    };
+        locks.entry(name.to_owned()).or_insert_with(|| Arc::new(RwLock::new(()))).clone() };
     let mut held = NamedLockGuard {
         guard: None,
         entry: Some(entry.clone()),
@@ -53,10 +49,7 @@ pub async fn named_lock(state: &AppState, name: &str, alone: bool) -> NamedLockG
         locks: state.db_locks.clone(),
     };
     held.guard = Some(if alone {
-        Held::Alone(entry.write_owned().await)
-    } else {
-        Held::Shared(entry.read_owned().await)
-    });
+        Held::Alone(entry.write_owned().await) } else { Held::Shared(entry.read_owned().await) });
     held
 }
 

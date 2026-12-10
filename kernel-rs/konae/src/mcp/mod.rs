@@ -104,8 +104,7 @@ async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
             (Some(project), _) => Some(project.to_owned()),
             (None, Some(plan)) if name == "release_apply" => {
                 let row: Option<(String, Option<String>)> = store(state)?
-                    .query_row("SELECT project,receipt FROM plans WHERE id=?1", [plan], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?;
+.query_row("SELECT project,receipt FROM plans WHERE id=?1", [plan], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
                 match row {
 
                     Some((_, Some(_))) => return Ok(()),
@@ -141,10 +140,7 @@ pub(super) struct Owner {
 
 impl Owner {
     fn require_scope(&self, scope: &str) -> Result<()> {
-        anyhow::ensure!(
-            self.scopes.iter().any(|s| s == scope),
-            "Permission denied for {scope}."
-        );
+        anyhow::ensure!(self.scopes.iter().any(|s| s == scope), "Permission denied for {scope}.");
         Ok(())
     }
 
@@ -153,8 +149,7 @@ impl Owner {
         if !self.projects.is_empty() {
             anyhow::ensure!(
                 project.is_some_and(|p| self.projects.iter().any(|id| id == p)),
-                "Project is outside this token's grants."
-            );
+                "Project is outside this token's grants.");
         }
         Ok(())
     }
@@ -169,8 +164,7 @@ pub(super) fn authenticate_owner(state: &Konae, headers: &HeaderMap) -> Result<O
                 "SELECT owner,scopes,projects,expires,audience FROM credentials WHERE hash=?1",
                 [digest(token.as_bytes())],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
+).optional()?;
         return record
             .filter(|r| {
                 r.3 > now_ms()
@@ -191,17 +185,14 @@ pub(super) fn authenticate_owner(state: &Konae, headers: &HeaderMap) -> Result<O
                     scopes: serde_json::from_str(&r.1)?,
                     projects: serde_json::from_str(&r.2)?,
                     session: false,
-                })
-            })
-            .transpose();
+                }) }).transpose();
     }
     let cookie = cookie_value(headers, owner_cookie_name(state));
     let user = if let Some(config) = &clerk {
         let db = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))?;
         super::owners::clerk::authenticate(&db, config, cookie.as_deref(), (now_ms() / 1000) as i64)?
     } else {
-        super::owners::creator_store(state)?.authenticate(cookie.as_deref())?
-    };
+        super::owners::creator_store(state)?.authenticate(cookie.as_deref())? };
     Ok(user
         .map(|user| Owner {
             id: user.user_id,
@@ -234,11 +225,7 @@ fn owner_unauthorized(state: &Konae, headers: &HeaderMap) -> Response {
                     "SELECT expires,audience,client FROM credentials WHERE hash=?1",
                     [digest(token.as_bytes())],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?)
-        })
-        .ok()
-        .flatten();
+).optional()?) }).ok().flatten();
     let resource = format!("{}/mcp", origin(state, headers));
     let Some((expires, _, client)) = record
         .filter(|(expires, audience, _)| *expires <= now_ms() && audience.as_ref().is_none_or(|audience| audience == &resource))
@@ -266,10 +253,8 @@ pub(super) fn owned_project(state: &Konae, owner: &Owner, id: &str, scope: &str)
             "SELECT body,revision FROM projects WHERE id=?1 AND owner=?2",
             params![id, owner.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let (body, revision) =
-        record.ok_or_else(|| anyhow::anyhow!("Project not found or access denied."))?;
+).optional()?;
+    let (body, revision) = record.ok_or_else(|| anyhow::anyhow!("Project not found or access denied."))?;
     Ok((serde_json::from_str(&body)?, revision))
 }
 
@@ -284,8 +269,7 @@ pub(super) const DELETE_NAME_MISMATCH: &str = "The name does not match this proj
 async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &Value) -> Result<Vec<String>> {
     owner.require("write", Some(id))?;
     let _project_effects = super::conversations::guard_project_deletion(state, &owner.id, id)
-        .await
-        .map_err(|message| anyhow::anyhow!(message))?;
+.await.map_err(|message| anyhow::anyhow!(message))?;
     let _guard = kernel::AppLock::Project.acquire(state, id, true).await;
     let (project, _) = owned_project(state, owner, id, "write")?;
     anyhow::ensure!(&project["name"] == expected_name, "{}", DELETE_NAME_MISMATCH);
@@ -296,8 +280,7 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
     let published = {
         let mut deployments = state.deployments.write().await;
         let hosts: Vec<String> = deployments.iter().filter(|(_, d)| d.id == id).map(|(host, _)| host.clone()).collect();
-        hosts.into_iter().filter_map(|host| deployments.remove(&host)).count() > 0
-    };
+        hosts.into_iter().filter_map(|host| deployments.remove(&host)).count() > 0 };
 
     let ids: Vec<String> = if published || tokio::fs::try_exists(crate::layout::record(&state.data_root, id)).await? { vec![id.to_owned()] } else { Vec::new() };
     let trash = state.data_root.join("deleted");
@@ -728,16 +711,10 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
         return Err(error(StatusCode::FORBIDDEN, "Administration refuses requests from app origins."));
     }
     if !same_origin(&headers) || !valid_host(&state, &headers) {
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            "Cross-origin or unrecognized-host MCP request rejected.",
-        ));
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin or unrecognized-host MCP request rejected."));
     }
     if !super::owners::oauth::valid_owner_host(&state, &headers).await {
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            "Administration is unavailable on app hosts.",
-        ));
+        return Err(error(StatusCode::FORBIDDEN, "Administration is unavailable on app hosts."));
     }
     let owner = match authenticate_owner(&state, &headers) {
         Ok(Some(owner)) => owner,
@@ -778,9 +755,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
         "x-konae-execution-generation",
         "x-konae-execution-call",
     ];
-    let any_execution = execution_headers
-        .iter()
-        .any(|name| headers.contains_key(*name));
+    let any_execution = execution_headers.iter().any(|name| headers.contains_key(*name));
     if any_execution && matches!(name, "ftps_device_create" | "ftps_device_rotate") {
         return Err(rpc_error(id, -32000, "Issue FTPS device passwords from Integrations or a direct owner MCP client."));
     }
@@ -800,24 +775,15 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
             project, conversation, executor, generation, call_id,
             observes: get("x-konae-execution-observes"),
         };
-        let admitted = match requested.admit(&state, &owner.id, name, &arguments).await {
-            Ok(admitted) => admitted,
-            Err(message) => return Err(rpc_error(id, -32000, &message)),
-        };
-        Some(admitted)
-    } else {
-        None
-    };
+        let admitted = match requested.admit(&state, &owner.id, name, &arguments).await { Ok(v) => v, Err(message) => return Err(rpc_error(id, -32000, &message)) };
+        Some(admitted) } else { None };
     let (mut result, transfer) = if name.starts_with("transfer_") {
         owner_transfer(&state, &owner, &principal, name, &arguments).await
     } else {
         let result = async {
             admin_guard(&state, name, &arguments).await?;
-            admin_call(&state, &owner, &principal, name, arguments.clone()).await
-        }
-        .await;
-        (result, None)
-    };
+            admin_call(&state, &owner, &principal, name, arguments.clone()).await }.await;
+        (result, None) };
     if let Some(admitted) = execution {
         let definitive_refusal = result.as_ref().err().is_some_and(|error| {
             if matches!(name, "project_build" | "project_dependencies_edit" | "project_build_cancel") {
@@ -826,8 +792,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
                 return !error.is::<rusqlite::Error>();
             }
             let message = format!("{error:#}");
-            message.contains("Permission denied") || message.contains("Sources changed since revision")
-        });
+            message.contains("Permission denied") || message.contains("Sources changed since revision") });
         let observed = result.as_ref().is_ok_and(|value| name != "release_read" || value["receipt"].is_object());
         if let Err(message) = admitted.finish(&state, observed, definitive_refusal) {
             result = Err(anyhow::anyhow!(message));
@@ -859,8 +824,7 @@ async fn owner_transfer(
         let project = if name == "transfer_begin" {
             arguments["projectId"].as_str()
         } else {
-            transfer.as_ref().and_then(|record| record["projectId"].as_str())
-        };
+            transfer.as_ref().and_then(|record| record["projectId"].as_str()) };
         let scope = if transfer.as_ref().is_some_and(|record| record["exportData"] == true) {
             "export_data"
         } else if transfer.as_ref().is_some_and(|record|
@@ -869,17 +833,13 @@ async fn owner_transfer(
         {
             first_granted_scope(owner, builds::READ)
         } else if matches!(name, "transfer_read" | "transfer_status") {
-            "read"
-        } else {
-            first_granted_scope(owner, &["publish", "write"])
-        };
+            "read" } else { first_granted_scope(owner, &["publish", "write"]) };
         if let Some(id) = project {
             owned_project(state, owner, id, scope)?;
         } else {
             owner.require(scope, None)?;
         }
-        transfer_call(state, principal, name, arguments, false).await
-    }.await;
+        transfer_call(state, principal, name, arguments, false).await }.await;
     (result, transfer)
 }
 
@@ -901,8 +861,7 @@ async fn cancel_owner_transfer(
             None => super::projects::release::retained_release_upload_project(state, owner, id)?,
         }
     } else {
-        None
-    };
+        None };
     let project = transfer.and_then(|record| record["projectId"].as_str()).or(retained_project.as_deref());
     let scope = first_granted_scope(owner, &["read", "publish", "write", "export_data"]);
     if transfer.is_some() || project.is_some() {
@@ -923,19 +882,15 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
     let rows = {
         let db = store(state)?;
         kernel::query_rows(&db, "SELECT id,body,revision FROM projects WHERE owner=?1 ORDER BY id",
-            [&owner.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?)))?
-    };
+            [&owner.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?)))? };
     let rows = rows
-        .into_iter()
-        .filter(|row| owner.projects.is_empty() || owner.projects.contains(&row.0))
-        .collect::<Vec<_>>();
+.into_iter().filter(|row| owner.projects.is_empty() || owner.projects.contains(&row.0)).collect::<Vec<_>>();
     if !include_metadata {
         let projects = rows
             .into_iter()
             .map(|(_, body, revision)| {
                 Ok(json!({"project":serde_json::from_str::<Value>(&body)?,"revision":revision}))
-            })
-            .collect::<Result<Vec<_>>>()?;
+            }).collect::<Result<Vec<_>>>()?;
         return Ok(json!({"projects":projects}));
     }
 
@@ -944,9 +899,7 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
         let guard = state.deployments.read().await;
         guard.iter()
             .filter(|(_, deployment)| visible_ids.contains(deployment.project_id.as_str()))
-            .map(|(host, deployment)| (deployment.project_id.clone(), host.clone()))
-            .collect::<HashMap<_, _>>()
-    };
+.map(|(host, deployment)| (deployment.project_id.clone(), host.clone())).collect::<HashMap<_, _>>() };
 
     let mut projects = Vec::with_capacity(rows.len());
     for (id, _, _) in rows {
@@ -957,14 +910,11 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
                 "SELECT body,revision,sources FROM projects WHERE id=?1 AND owner=?2",
                 params![id, owner.id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get::<_, u64>(2)?)),
-            ).optional()?
-        };
+).optional()? };
         let Some((body, revision, sources_revision)) = record else { continue };
         let deployment = if let Some(host) = hosts.get(&id) {
             state.deployments.read().await.get(host)
-                .filter(|deployment| deployment.project_id == id)
-                .map(serde_json::to_value).transpose()?
-        } else { None };
+.filter(|deployment| deployment.project_id == id).map(serde_json::to_value).transpose()? } else { None };
         let sources = crate::sources::read_metadata(&state.data_root, &id).await?;
         let sources_revision = if sources.is_some() { sources_revision } else { 0 };
         let project = serde_json::from_str::<Value>(&body)?;
@@ -973,8 +923,7 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
             "revision": revision,
             "sources": sources,
             "sourcesRevision": sources_revision,
-            "deployment": deployment
-        }));
+            "deployment": deployment }));
     }
     Ok(json!({"projects":projects}))
 }
@@ -1032,9 +981,7 @@ async fn admin_call(
         }
         "project_create" => {
             let id = a["projectId"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("app_{}", Uuid::new_v4()));
+.as_str().map(str::to_owned).unwrap_or_else(|| format!("app_{}", Uuid::new_v4()));
             if kernel::app_recovery::StorageConfig::from_env()?.is_some() {
                 anyhow::ensure!(kernel::app_recovery::storage::valid_app_identity(&id), "This app ID is reserved by installation storage.");
             }
@@ -1051,15 +998,12 @@ async fn admin_call(
                 anyhow::ensure!(source["name"] == a["name"]
                     && a.get("slug").is_none_or(|slug| *slug == source["slug"])
                     && a.get("manifest").is_none_or(|manifest| super::sources::manifest_without_runtime(manifest) == source["manifest"]), "Initial files must match the project metadata.");
-                Some(source)
-            } else { None };
+                Some(source) } else { None };
             let _guard = kernel::AppLock::Project.acquire(state, &id, true).await;
             let db = store(state)?;
             let existing: Option<String> = db
                 .query_row("SELECT owner FROM projects WHERE id=?1", [&id], |r| {
-                    r.get(0)
-                })
-                .optional()?;
+                    r.get(0) }).optional()?;
             drop(db);
             if let Some(existing) = existing {
                 anyhow::ensure!(existing == owner.id, "Project not found or access denied.");
@@ -1073,11 +1017,9 @@ async fn admin_call(
                     } else {
                         let confirm = crate::projects::catalog::confirm_draft(state, &id, |tx| {
                             tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
-                            Ok(())
-                        });
+                            Ok(()) });
                         super::sources::write_with_confirmation(&state.data_root, &id, &source, confirm).await?;
-                        1
-                    };
+                        1 };
                     project["sourcesRevision"] = json!(revision);
                 }
                 return Ok(project);
@@ -1086,15 +1028,10 @@ async fn admin_call(
                 !state
                     .deployments
                     .read()
-                    .await
-                    .values()
-                    .any(|d| d.project_id == id),
-                "Existing deployments must be claimed by their original operator."
-            );
+.await.values().any(|d| d.project_id == id), "Existing deployments must be claimed by their original operator.");
             anyhow::ensure!(
                 !crate::layout::folder(&state.data_root, &id).exists(),
-                "An app folder with this ID already exists on this installation. Choose another project ID."
-            );
+                "An app folder with this ID already exists on this installation. Choose another project ID.");
             let template = project_template(a["template"].as_str())?;
             let mut project = json!({"id":id,"name":a["name"],"slug":a["slug"].as_str().map(str::to_owned).unwrap_or_else(||safe_slug(a["name"].as_str().unwrap())),"manifest":a.get("manifest").map(super::sources::manifest_without_runtime).unwrap_or(json!({"version":1,"visibility":template["visibility"]}))});
 
@@ -1102,8 +1039,7 @@ async fn admin_call(
             let pending = crate::copies::Pending::begin(&state.data_root, &id, "creating the project folder and catalogue entry")?;
             let created = async {
                 super::Settings::new(&id, project["name"].as_str().unwrap_or_default(), project["slug"].as_str().unwrap_or_default(), &project["manifest"])
-                    .write(&state.data_root)
-                    .await?;
+.write(&state.data_root).await?;
                 if let Some(source) = initial_sources.as_ref() {
                     super::sources::write(&state.data_root, &id, source).await?;
                 }
@@ -1112,9 +1048,7 @@ async fn admin_call(
                         "INSERT INTO projects(id,owner,body,sources) VALUES(?1,?2,?3,?4)",
                         params![id, owner.id, project.to_string(), u64::from(initial_sources.is_some())],
                     )?;
-                    Ok(())
-                }).await
-            }.await;
+                    Ok(()) }).await }.await;
             if let Err(error_value) = created {
                 match tokio::fs::remove_dir_all(crate::layout::folder(&state.data_root, &id)).await {
                     Ok(()) => pending.finish()?,
@@ -1126,10 +1060,7 @@ async fn admin_call(
             pending.finish()?;
             project["files"] = template["files"].clone();
             if initial_sources.is_some() { project["sourcesRevision"] = json!(1); }
-            Ok(project)
-        }
-        "project_inspect" => {
-            let id = a["projectId"].as_str().unwrap();
+            Ok(project) } "project_inspect" => { let id = a["projectId"].as_str().unwrap();
             let (project, revision) = owned_project(state, owner, id, "read")?;
             let deployment = find_project_deployment(&*state.deployments.read().await, id);
             let (mut sources_revision, mut saved_candidate) = crate::projects::sources::saved_candidate(state, owner, id)?;
@@ -1150,22 +1081,15 @@ async fn admin_call(
             Ok(json!({"deleted":true,"projectId":id,"deployments":deleted}))
         }
         "tokens_list" => {
-            anyhow::ensure!(
-                owner.session,
-                "Only owner browser sessions may list credentials."
-            );
+            anyhow::ensure!(owner.session, "Only owner browser sessions may list credentials.");
             let db = store(state)?;
             let mut query=db.prepare("SELECT hash,scopes,projects,expires FROM credentials WHERE owner=?1 AND expires>?2 ORDER BY expires DESC")?;
             let credentials=query.query_map(params![owner.id,now_ms()],|r|Ok(json!({"tokenId":r.get::<_,String>(0)?,"scopes":r.get::<_,String>(1)?,"projectIds":r.get::<_,String>(2)?,"expiresAt":r.get::<_,u64>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(json!({"credentials":credentials}))
         }
         "token_create" => {
-            anyhow::ensure!(
-                owner.session,
-                "Only owner browser sessions may delegate credentials."
-            );
-            let projects: Vec<String> =
-                serde_json::from_value(a.get("projectIds").cloned().unwrap_or(json!([])))?;
+            anyhow::ensure!(owner.session, "Only owner browser sessions may delegate credentials.");
+            let projects: Vec<String> = serde_json::from_value(a.get("projectIds").cloned().unwrap_or(json!([])))?;
             for id in &projects {
                 owned_project(state, owner, id, "read")?;
             }
@@ -1178,10 +1102,7 @@ async fn admin_call(
             Ok(json!({"token":token,"tokenId":hash,"expiresAt":expires}))
         }
         "token_revoke" => {
-            anyhow::ensure!(
-                owner.session,
-                "Only owner browser sessions may revoke credentials."
-            );
+            anyhow::ensure!(owner.session, "Only owner browser sessions may revoke credentials.");
             store(state)?.execute(
                 "DELETE FROM credentials WHERE hash=?1 AND owner=?2",
                 params![a["tokenId"].as_str().unwrap(), owner.id],
@@ -1200,8 +1121,7 @@ async fn admin_call(
             let db = if name == "secrets_list" || (name == "secret_delete" && !crate::layout::secrets(&state.data_root, id).try_exists()?) {
                 super::http::read_secrets(&state.data_root, id)?
             } else {
-                super::http::secrets_store(&state.data_root, id)?
-            };
+                super::http::secrets_store(&state.data_root, id)? };
             super::http::secrets_call(&db, id, deployment.as_ref(), name, &a)
         }
         "api_keys_list" | "api_keys_create" | "api_keys_revoke" => {
@@ -1230,15 +1150,13 @@ async fn admin_call(
                 kernel::query_rows(&db, "SELECT id, body FROM projects WHERE owner = ?1 AND id > ?2
                     AND (?3 = '[]' OR id IN (SELECT value FROM json_each(?3))) ORDER BY id LIMIT 51",
                     params![owner.id, cursor, serde_json::to_string(&owner.projects)?],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-            };
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? };
             let next = if rows.len() > 50 { rows.get(49).map(|r| r.0.clone()) } else { None };
             let deployments = state.deployments.read().await;
             let items = rows.into_iter().take(50).map(|(id, body)| {
                 let project: Value = serde_json::from_str(&body)?;
                 let deployment = find_project_deployment(&deployments, &id);
-                Ok((id, project["name"].clone(), deployment))
-            }).collect::<Result<Vec<_>>>()?;
+                Ok((id, project["name"].clone(), deployment)) }).collect::<Result<Vec<_>>>()?;
             drop(deployments);
             let root = state.data_root.clone();
             let from = a["from"].as_str().unwrap_or("").to_owned();
@@ -1275,23 +1193,16 @@ async fn admin_call(
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap_or_default(), "read").await?;
             let mut value = kernel::modules::read(&state, &deployment);
             value["modules"]["auth"]["current"] = sign_in_methods_value(state, &deployment);
-            Ok(value)
-        }
-        "module_set" => {
-            let id = a["projectId"].as_str().unwrap_or_default();
+            Ok(value) } "module_set" => { let id = a["projectId"].as_str().unwrap_or_default();
             let module = a["module"].as_str().unwrap_or_default();
             let scope = kernel::modules::configuration_permission(module).ok_or_else(|| anyhow::Error::new(kernel::refusal::refuse("module.unknown", format!("Unknown module {module}."))))?;
             let deployment = owned_deployment(state, owner, id, scope).await?;
             let on = a.get("on").map(|value| {
                 value.as_bool().ok_or_else(|| kernel::refusal::refuse(
                     "module.option-invalid", format!("Module {module} option on must be a boolean."),
-                ))
-            }).transpose()?;
+)) }).transpose()?;
             let result = kernel::modules::set_for_app(&state.kernel, &deployment.id, module, on, a.get("options"), a.get("expected")).await?;
-            Ok(result)
-        }
-        "contact_email_set" => {
-            let id = a["projectId"].as_str().unwrap_or_default();
+            Ok(result) } "contact_email_set" => { let id = a["projectId"].as_str().unwrap_or_default();
             let deployment = owned_deployment(state, owner, id, "publish").await?;
 
             let _publication = kernel::AppLock::lock_project_publication(state, &deployment.project_id, &deployment.id, true).await;
@@ -1318,11 +1229,7 @@ async fn admin_call(
             let mut input = a.get("input").cloned().unwrap_or(json!({}));
             anyhow::ensure!(input.is_object(), "Input must be an object.");
             input["operation"] = json!(op);
-            let answer = response_value(
-                admin_database(state, id, input.to_string().as_bytes())
-                .await,
-            )
-            .await?;
+            let answer = response_value(admin_database(state, id, input.to_string().as_bytes()).await).await?;
 
 
             if op == "restore-backup" && answer["holds"].as_array().is_some_and(|holds| holds.iter().any(|part| part == "sources")) {
@@ -1363,8 +1270,7 @@ async fn admin_call(
                     let view = super::path::admin_call(state, &deployment, "path_read", &a).await?;
                     json!({"enabled":view["enabled"],"name":view["name"],"acceptSharedOrigin":view["acceptSharedOrigin"]})
                 } else {
-                    Value::Null
-                };
+                    Value::Null };
                 super::refusal::check_setting_expected(a.get("expected"), current, can_read)?;
             }
             if name.starts_with("domain_") {
@@ -1389,15 +1295,10 @@ async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a:
             |row| row.get(0),
         ).optional()?;
         let Some(project) = row else { return Ok(()) };
-        project
-    } else {
-        a["projectId"].as_str().unwrap_or_default().to_owned()
-    };
+        project } else { a["projectId"].as_str().unwrap_or_default().to_owned() };
     let deployment = find_project_deployment(&*state.deployments.read().await, &project);
     if let Some(deployment) = deployment
-        && state.kernel.app_recovery.protects(&deployment.id)
-    {
-        owned_project(state, owner, &project, scope)?;
+        && state.kernel.app_recovery.protects(&deployment.id) { owned_project(state, owner, &project, scope)?;
         let recovery = &state.kernel.app_recovery;
         match check {
             ProtectedWrite::Available => recovery.ensure_available(&deployment.id)?,
@@ -1435,7 +1336,6 @@ fn protected_write(name: &str, a: &Value) -> Option<(&'static str, ProtectedWrit
 fn recovery_write_scope(name: &str, operation: Option<&str>) -> Option<&'static str> {
     protected_write(name, &json!({ "operation": operation })).map(|(scope, _)| scope)
 }
-
 #[cfg(test)]
 mod recovery_write_tests {
     use super::recovery_write_scope;

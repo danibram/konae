@@ -32,27 +32,16 @@ fn install(connection: &Connection) -> Result<()> {
 }
 
 fn validate(snapshot: &Snapshot) -> Result<()> {
-    ensure!(
-        snapshot.version == 1,
-        "Unsupported installation configuration snapshot."
-    );
+    ensure!(snapshot.version == 1, "Unsupported installation configuration snapshot.");
     ensure!(
         !snapshot.files.contains_key("ftps.json"),
         "Saved configuration contains legacy ftps.json. Convert it explicitly to ftp.json and confirm a new snapshot; the saved bytes have not been changed."
     );
     let mut total = 0usize;
     for (name, bytes) in &snapshot.files {
-        ensure!(
-            FILES.contains(&name.as_str()),
-            "Unknown installation configuration filename."
-        );
-        total = total
-            .checked_add(bytes.len())
-            .context("Installation configuration is too large.")?;
-        ensure!(
-            total <= MAX_BYTES,
-            "Installation configuration exceeds 64 MiB."
-        );
+        ensure!(FILES.contains(&name.as_str()), "Unknown installation configuration filename.");
+        total = total.checked_add(bytes.len()).context("Installation configuration is too large.")?;
+        ensure!(total <= MAX_BYTES, "Installation configuration exceeds 64 MiB.");
         if name != "mail-key" {
             serde_json::from_slice::<serde_json::Value>(bytes)
                 .with_context(|| format!("Installation configuration {name} is not valid JSON."))?;
@@ -64,8 +53,7 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
 fn capture(root: &Path) -> Result<Snapshot> {
     ensure!(
         !root.join("ftps.json").try_exists()?,
-        "Legacy ftps.json must be explicitly renamed or converted to ftp.json before confirming configuration."
-    );
+        "Legacy ftps.json must be explicitly renamed or converted to ftp.json before confirming configuration.");
     let mut files = BTreeMap::new();
     let mut remaining = MAX_BYTES;
     for name in FILES {
@@ -75,18 +63,10 @@ fn capture(root: &Path) -> Result<Snapshot> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        ensure!(
-            metadata.is_file(),
-            "Installation configuration {name} must be a regular file."
-        );
+        ensure!(metadata.is_file(), "Installation configuration {name} must be a regular file.");
         let mut bytes = Vec::new();
-        fs::File::open(&path)?
-            .take((remaining + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() <= remaining,
-            "Installation configuration exceeds 64 MiB."
-        );
+        fs::File::open(&path)?.take((remaining + 1) as u64).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= remaining, "Installation configuration exceeds 64 MiB.");
         remaining -= bytes.len();
         files.insert((*name).to_owned(), bytes);
     }
@@ -97,10 +77,7 @@ fn capture(root: &Path) -> Result<Snapshot> {
 
 pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     let snapshot = capture(root)?;
-    let reference = config
-        .repository("installation")?
-        .put_source_object(&serde_json::to_vec(&snapshot)?)
-        .await?;
+    let reference = config.repository("installation")?.put_source_object(&serde_json::to_vec(&snapshot)?).await?;
     let mut connection = database::open(root)?;
     let transaction = connection.transaction()?;
     install(&transaction)?;
@@ -115,35 +92,23 @@ pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
         [],
         |row| row.get(0),
     )?;
-    ensure!(
-        observed == reference,
-        "Installation configuration reference was not retained."
-    );
+    ensure!(observed == reference, "Installation configuration reference was not retained.");
     connection.verify_read()
 }
 
 fn saved_reference(root: &Path) -> Result<Option<String>> {
-    let connection = database::open_with_flags(
-        database::path(root),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    let connection = database::open_with_flags(database::path(root), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let reference = if crate::table_exists(&connection, "installation_configuration")? {
         Some(connection.query_row(
             "SELECT reference FROM installation_configuration WHERE id=1",
             [],
             |row| row.get::<_, String>(0),
-        ).optional()?.context("Installation configuration reference is missing.")?)
-    } else {
-        None
-    };
+).optional()?.context("Installation configuration reference is missing.")?) } else { None };
     connection.verified_read(reference)
 }
 
 async fn load(config: &StorageConfig, reference: &str) -> Result<Snapshot> {
-    let bytes = config
-        .repository("installation")?
-        .read_source_object(reference)
-        .await?;
+    let bytes = config.repository("installation")?.read_source_object(reference).await?;
     serde_json::from_slice(&bytes).context("Invalid saved installation configuration.")
 }
 
@@ -180,19 +145,13 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     );
     for name in FILES {
         if let Ok(metadata) = fs::symlink_metadata(root.join(name)) {
-            ensure!(
-                metadata.is_file(),
-                "Installation configuration {name} must be a regular file."
-            );
+            ensure!(metadata.is_file(), "Installation configuration {name} must be a regular file.");
         }
     }
     let temporary = TemporaryDirectory::create(root, ".installation-config-")?;
     let staging = &temporary.0;
     for (name, bytes) in &snapshot.files {
-        let mut file = crate::private_file_options()
-            .write(true)
-            .create_new(true)
-            .open(staging.join(name))?;
+        let mut file = crate::private_file_options().write(true).create_new(true).open(staging.join(name))?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
@@ -209,15 +168,11 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     }
     for (name, bytes) in &snapshot.files {
         fs::rename(staging.join(name), root.join(name))?;
-        ensure!(
-            fs::read(root.join(name))? == *bytes,
-            "Restored installation configuration differs."
-        );
+        ensure!(fs::read(root.join(name))? == *bytes, "Restored installation configuration differs.");
     }
     fs::File::open(root)?.sync_all()?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

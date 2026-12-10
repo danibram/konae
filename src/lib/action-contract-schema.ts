@@ -48,17 +48,13 @@ function describeContract() {
   const input = closedObject({
     key: text(),
     type: choice("string", "number", "boolean"),
-    required: flag(),
-    nullable: flag(),
-    maxLength: opt(positiveInteger()),
-  });
+    required: flag(), nullable: flag(), maxLength: opt(positiveInteger()) });
 
   const column = closedObject({
     name: text(),
     type: choice("integer", "real", "text", "blob", "numeric", "any", "unknown"),
     nullable: unsafe<boolean | null>({ type: ["boolean", "null"] }),
-    from: opt(closedObject({ table: text(), column: text() })),
-  });
+    from: opt(closedObject({ table: text(), column: text() })) });
 
   const call = closedObject({
     method: choice("GET", "POST"),
@@ -67,16 +63,10 @@ function describeContract() {
     auth: opt(oneOf(
       closedObject({ secret: text(), header: text(), scheme: text() }),
       closedObject({ key: text() }),
-    )),
-    then: opt(closedObject({ action: text(), inputs: mapOf(text()) })),
-    answer: text(),
-  });
+)), then: opt(closedObject({ action: text(), inputs: mapOf(text()) })), answer: text() });
 
   const caller = closedObject({
-    kind: choice("visitor", "person", "service"),
-    proof: text(),
-    actor: choice("none", "user id", "key id"),
-  });
+    kind: choice("visitor", "person", "service"), proof: text(), actor: choice("none", "user id", "key id") });
 
   const http = closedObject({
     method: choice("GET", "POST"),
@@ -99,15 +89,10 @@ function describeContract() {
     fields: opt(unsafe<Record<string, string>>({ type: "object", minProperties: 1, additionalProperties: text() })),
     callers: arrayOf(ref("caller", caller), { minItems: 1, maxItems: 3 }),
     declaredCallers: opt(arrayOf(choice("signature", "key", "session"), { minItems: 1, maxItems: 3, uniqueItems: true })),
-    onlyDoor: choice("always", "on a private Deployment"),
-  });
+    onlyDoor: choice("always", "on a private Deployment") });
 
   const error = closedObject({
-    message: text(),
-    when: text(),
-    via: choice("runtime", "http", "both"),
-    status: opt(int({ minimum: 100 })),
-  });
+    message: text(), when: text(), via: choice("runtime", "http", "both"), status: opt(int({ minimum: 100 })) });
 
   const limits = closedObject({
     limit: unsafe<number | null>({ type: ["integer", "null"], minimum: 0 }),
@@ -116,8 +101,7 @@ function describeContract() {
     maxResultBytes: positiveInteger(),
     statementSeconds: positiveInteger(),
     rate: arrayOf(closedObject({ caller: text(), calls: positiveInteger(), seconds: positiveInteger() })),
-    maxRequestBytes: opt(positiveInteger()),
-  });
+    maxRequestBytes: opt(positiveInteger()) });
 
   const binding = oneOf(
     closedObject({ source: literal("input"), key: text() }),
@@ -128,9 +112,7 @@ function describeContract() {
 
   const rows = closedObject({
     kind: literal("rows"),
-    columns: arrayOf(ref("column", column)),
-    unnamed: arrayOf(closedObject({ expression: text() })),
-  });
+    columns: arrayOf(ref("column", column)), unnamed: arrayOf(closedObject({ expression: text() })) });
   const changes = closedObject({
     kind: literal("changes"),
     fields: unsafe<["changes", "lastInsertId"]>(arrayOf(choice("changes", "lastInsertId"), { minItems: 2, maxItems: 2 })),
@@ -138,8 +120,7 @@ function describeContract() {
   const signal = closedObject({ kind: literal("signal"), signal: text() });
   const queued = closedObject({
     kind: literal("queued"),
-    fields: unsafe<["callId", "queued"]>(arrayOf(choice("callId", "queued"), { minItems: 2, maxItems: 2 })),
-  });
+    fields: unsafe<["callId", "queued"]>(arrayOf(choice("callId", "queued"), { minItems: 2, maxItems: 2 })) });
 
   // The published schema keeps its original access and notice fields.
   const action = closedObject({
@@ -179,10 +160,7 @@ function describeContract() {
     }),
     http: opt(ref("http", http)),
     errors: arrayOf(ref("error", error)),
-    limits: ref("limits", limits),
-    statement: text(),
-    bindings: arrayOf(ref("binding", binding)),
-  });
+    limits: ref("limits", limits), statement: text(), bindings: arrayOf(ref("binding", binding)) });
 
   const contract = closedObject({
     $schema: opt(text()),
@@ -190,9 +168,7 @@ function describeContract() {
     version: literal(1),
     project: opt(closedObject({ id: text(), name: text() })),
     errors: arrayOf(ref("error", error)),
-    actions: arrayOf(ref("action", action), { maxItems: 50 }),
-    notes: arrayOf(text()),
-  });
+    actions: arrayOf(ref("action", action), { maxItems: 50 }), notes: arrayOf(text()) });
 
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -209,12 +185,7 @@ function describeContract() {
       queued,
       call,
       caller,
-      http,
-      error,
-      limits,
-      binding,
-    },
-  };
+      http, error, limits, binding } };
 }
 
 type ContractDefinitions = ReturnType<typeof describeContract>["$defs"];

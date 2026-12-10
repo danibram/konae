@@ -91,8 +91,7 @@ function WorkspaceGate({ ownerSession, refreshOwnerSession, route }: {
     ...current,
     projects: current.projects.filter((item) => item.id !== projectId),
     missing: current.missing.filter((item) => item.id !== projectId),
-    deployments: Object.fromEntries(Object.entries(current.deployments).filter(([id]) => id !== projectId)),
-  }));
+    deployments: Object.fromEntries(Object.entries(current.deployments).filter(([id]) => id !== projectId)) }));
 
   if (route.screen === "editor" || editorOpened) return <Suspense fallback={<BootShell kind="editor" ownerSession={ownerSession} />}><EditorApp ownerSession={ownerSession} refreshOwnerSession={refreshOwnerSession} sources={sources} loaded={loaded} initialEntry={entry} workspaceNotice={notice} onWorkspaceNotice={setNotice} /></Suspense>;
   return <Suspense fallback={<BootShell ownerSession={ownerSession} />}><ProjectListScreen key={ownerSession.ownerId} ownerSession={ownerSession} sources={sources} loaded={loaded} notice={notice} onNotice={setNotice} onOpenProject={openProject} onProjectCreated={addProject} onProjectDeleted={removeProject} /></Suspense>;

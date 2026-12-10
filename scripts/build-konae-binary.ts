@@ -52,15 +52,10 @@ try {
       name: "raw-sql",
       setup(build) {
         build.onResolve({ filter: /\.sql\?raw$/ }, ({ path: request, importer }) => ({
-          path: path.resolve(path.dirname(importer), request.slice(0, -"?raw".length)),
-          namespace: "raw-sql",
-        }));
+          path: path.resolve(path.dirname(importer), request.slice(0, -"?raw".length)), namespace: "raw-sql" }));
         build.onLoad({ filter: /\.sql$/, namespace: "raw-sql" }, async ({ path }) => ({
-          contents: await Bun.file(path).text(), loader: "text",
-        }));
-      },
-    }],
-  });
+          contents: await Bun.file(path).text(), loader: "text" }));
+      } }] });
   if (!build.success) throw new AggregateError(build.logs, `Bun failed to compile ${output}.`);
 } finally {
   await rm(scratch, { recursive: true, force: true });

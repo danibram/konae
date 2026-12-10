@@ -29,10 +29,7 @@ pub struct Editor {
 impl Editor {
     pub fn from_env(public_origin: &str, https: bool) -> Result<Option<Self>> {
         let Some(dir) = std::env::var("KONAE_EDITOR_DIR")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-        else {
-            return Ok(None);
+.ok().filter(|value| !value.trim().is_empty()) else { return Ok(None);
         };
         Self::new(PathBuf::from(dir), public_origin, https).map(Some)
     }
@@ -67,10 +64,7 @@ impl Editor {
             .map(|value| {
                 value
                     .rsplit_once(':')
-                    .filter(|(_, port)| port.parse::<u16>().is_ok())
-                    .map_or(value, |(name, _)| name)
-            })
-            .map(str::to_ascii_lowercase);
+.filter(|(_, port)| port.parse::<u16>().is_ok()).map_or(value, |(name, _)| name) }).map(str::to_ascii_lowercase);
         host.as_deref() == Some(self.host.as_str())
     }
 
@@ -90,18 +84,14 @@ impl Editor {
         let head = method == Method::HEAD;
         let root = self.root.clone();
         let path = path.to_owned();
-        let result =
-            tokio::task::spawn_blocking(move || read_editor_response(&root, &path, head)).await;
+        let result = tokio::task::spawn_blocking(move || read_editor_response(&root, &path, head)).await;
         let mut response = match result {
             Ok(Ok(response)) => response,
             _ => kernel::error(StatusCode::NOT_FOUND, "Not found."),
         };
         if head {
             if let Some(length) = response.body().size_hint().exact() {
-                response
-                    .headers_mut()
-                    .entry(header::CONTENT_LENGTH)
-                    .or_insert(HeaderValue::from(length));
+                response.headers_mut().entry(header::CONTENT_LENGTH).or_insert(HeaderValue::from(length));
             }
             *response.body_mut() = Body::empty();
         }
@@ -141,18 +131,12 @@ fn read_editor_response(root: &Path, path: &str, head: bool) -> io::Result<Respo
     let relative = Path::new(path.trim_start_matches('/'));
     if path.contains('\\')
         || !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return Err(ErrorKind::InvalidInput.into());
+.components().all(|part| matches!(part, Component::Normal(_))) { return Err(ErrorKind::InvalidInput.into());
     }
 
     let root = root.canonicalize()?;
     let entry = if relative.as_os_str().is_empty() {
-        Path::new(INDEX)
-    } else {
-        relative
-    };
+        Path::new(INDEX) } else { relative };
     let (mut file, entry, cache) = match open_build_file(&root, entry)? {
         Some(file) => (
             file,
@@ -165,19 +149,13 @@ fn read_editor_response(root: &Path, path: &str, head: bool) -> io::Result<Respo
         ),
         None if !path.rsplit('/').next().unwrap_or_default().contains('.') => {
             let file = open_build_file(&root, Path::new(INDEX))?.ok_or(ErrorKind::NotFound)?;
-            (file, Path::new(INDEX), "no-cache")
-        }
-        None => return Err(ErrorKind::NotFound.into()),
-    };
+            (file, Path::new(INDEX), "no-cache") } None => return Err(ErrorKind::NotFound.into()), };
 
     let (body, len) = if head {
-        (Body::empty(), file.metadata()?.len())
-    } else {
-        let mut bytes = Vec::new();
+        (Body::empty(), file.metadata()?.len()) } else { let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let len = bytes.len() as u64;
-        (Body::from(bytes), len)
-    };
+        (Body::from(bytes), len) };
     Ok((
         [
             (
@@ -198,7 +176,6 @@ pub async fn serve(State(editor): State<Arc<Editor>>, request: Request, next: Ne
     }
     editor.respond(request.method(), request.uri().path()).await
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

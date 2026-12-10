@@ -81,9 +81,7 @@ impl SignupPolicy {
 
     pub fn from_input(mode: SignupMode, entries: &[String]) -> std::result::Result<Self, String> {
         if entries.len() > MAX_ALLOWLIST_ENTRIES {
-            return Err(format!(
-                "The allowlist holds at most {MAX_ALLOWLIST_ENTRIES} entries."
-            ));
+            return Err(format!("The allowlist holds at most {MAX_ALLOWLIST_ENTRIES} entries."));
         }
         let mut allowlist: Vec<String> = Vec::new();
         for entry in entries {
@@ -99,14 +97,9 @@ impl SignupPolicy {
                         && !domain.ends_with('.')
                         && domain
                             .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
-                }
-                None => auth::normalize_email(&entry).is_ok(),
-            };
+.all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)) } None => auth::normalize_email(&entry).is_ok(), };
             if !valid {
-                return Err(format!(
-                    "{entry} is not an email address or an @domain entry."
-                ));
+                return Err(format!("{entry} is not an email address or an @domain entry."));
             }
             if !allowlist.contains(&entry) {
                 allowlist.push(entry);
@@ -158,7 +151,6 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
     value["previousMode"] = json!(previous);
     Ok(value)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

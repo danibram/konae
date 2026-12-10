@@ -16,9 +16,7 @@ export function mergeProposal(current: SourceFiles, proposal: AgentProposal): Pr
   const drifted = [...allFiles].some(
     (file) => !changed.has(file) && (
       current.files[file] !== proposal.files[file] ||
-      (proposal.encodings !== undefined && current.encodings?.[file] !== proposal.encodings[file])
-    ),
-  );
+      (proposal.encodings !== undefined && current.encodings?.[file] !== proposal.encodings[file])));
   if (drifted) return { ok: false, reason: "drifted" };
 
   const files = { ...current.files };
@@ -37,17 +35,14 @@ export function materializeScratch(base: SourceFiles, scratch: SourceFiles, chan
   const retained = Object.keys(base.encodings ?? {}).filter((path) => !replaced.has(path) && Object.hasOwn(base.files, path));
   return {
     files: { ...Object.fromEntries(retained.map((path) => [path, base.files[path]])), ...scratch.files },
-    encodings: Object.fromEntries(retained.map((path) => [path, "base64" as const])),
-  };
+    encodings: Object.fromEntries(retained.map((path) => [path, "base64" as const])) };
 }
 
 export function materializeScratchProject(project: MiniAppProject, scratch: SourceFiles, changedFiles?: readonly ProjectFile[]): MiniAppProject & Required<SourceFiles> {
   const sources = materializeScratch(project, scratch, changedFiles);
   return {
     ...project,
-    ...sources,
-    directories: [...new Set([...project.directories, ...directoriesForFiles(sources.files)])].sort(),
-  };
+...sources, directories: [...new Set([...project.directories,...directoriesForFiles(sources.files)])].sort() };
 }
 
 export function applyProposal(project: MiniAppProject, proposal: AgentProposal, now = Date.now()): { project: MiniAppProject; changedFiles: ProjectFile[] } | null {
@@ -58,6 +53,5 @@ export function applyProposal(project: MiniAppProject, proposal: AgentProposal, 
   const candidate = materializeScratchProject(project, proposal, merge.changedFiles);
   return {
     project: { ...candidate, encodings: Object.keys(candidate.encodings).length ? candidate.encodings : undefined, updatedAt: now },
-    changedFiles: merge.changedFiles,
-  };
+    changedFiles: merge.changedFiles };
 }

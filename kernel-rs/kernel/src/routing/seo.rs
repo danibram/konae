@@ -16,10 +16,7 @@ pub fn address(state: &AppState, deployment: &Deployment) -> Address {
         let reason = if crate::domain::read_record(state, &deployment.id)
             .is_some_and(|record| record.verified)
         {
-            "Verified custom domain is the default."
-        } else {
-            "Generated hostname is the default."
-        };
+            "Verified custom domain is the default." } else { "Generated hostname is the default." };
         Address {
             url,
             reason: reason.into(),
@@ -42,16 +39,14 @@ pub fn address(state: &AppState, deployment: &Deployment) -> Address {
             let Some(origin) = &state.path_origin else {
                 return Address {
                     reason: "Path address is unavailable, so the default address is in use.".into(),
-                    ..default()
-                };
+..default() };
             };
             let Some(record) =
                 crate::path::read_record(state, &deployment.id).filter(|record| record.enabled)
             else {
                 return Address {
                     reason: "Path address is not enabled, so the default address is in use.".into(),
-                    ..default()
-                };
+..default() };
             };
             if record.name.as_deref() == Some(crate::path::HOME_NAME) {
                 Address {
@@ -96,10 +91,7 @@ fn enrich_html_with(
     let escaped = |value: &str| if escape_entities { escape_all(value) } else { escape(value) };
     let mut tags = String::new();
     if !has_value(&head, "link", "rel", "canonical") {
-        tags.push_str(&format!(
-            "<link rel=\"canonical\" href=\"{}\">",
-            escaped(canonical)
-        ));
+        tags.push_str(&format!("<link rel=\"canonical\" href=\"{}\">", escaped(canonical)));
     }
     for (key, value, tag) in [
         (
@@ -141,27 +133,15 @@ fn enrich_html_with(
             let image = if image.starts_with("http://") || image.starts_with("https://") {
                 image.to_owned()
             } else {
-                format!(
-                    "{}/{}",
-                    canonical.trim_end_matches('/'),
-                    image.trim_start_matches('/')
-                )
-            };
-            tags.push_str(&format!(
-                "<meta property=\"og:image\" content=\"{}\">",
-                escaped(&image)
-            ));
+                format!("{}/{}", canonical.trim_end_matches('/'), image.trim_start_matches('/')) };
+            tags.push_str(&format!("<meta property=\"og:image\" content=\"{}\">", escaped(&image)));
         }
     }
     if !has_value(&head, "meta", "name", "twitter:card") {
         tags.push_str(&format!(
             "<meta name=\"twitter:card\" content=\"{}\">",
             if image.is_some() {
-                "summary_large_image"
-            } else {
-                "summary"
-            }
-        ));
+                "summary_large_image" } else { "summary" }));
     }
     html.insert_str(head_end, &tags);
     html.into_bytes()
@@ -243,9 +223,7 @@ pub fn page_path_canonical(base: &str, pattern: &str, params: &serde_json::Map<S
             params.get(key).map(|value| encode_path_value(&match value {
                 serde_json::Value::String(value) => value.clone(),
                 _ => value.to_string(),
-            })).unwrap_or_default()
-        } else { segment.to_owned() }
-    }).collect::<Vec<_>>().join("/");
+            })).unwrap_or_default() } else { segment.to_owned() } }).collect::<Vec<_>>().join("/");
     format!("{}/{}", base.trim_end_matches('/'), path)
 }
 
@@ -326,9 +304,7 @@ pub fn sitemap_response(
     let options = serde_json::to_string(&deployment.modules["seo"]).unwrap_or_default();
     let key = format!("{}|{}|{}|{}|{}", deployment.artifact_version, address.url, options, row_version, candidate);
     let body = if let Some((_, body)) = sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&deployment.id).filter(|(cached, _)| cached == &key).cloned() {
-        body
-    } else {
-        let program = crate::action_shape::read(&deployment.actions).ok();
+        body } else { let program = crate::action_shape::read(&deployment.actions).ok();
         let mut lists = std::collections::HashMap::new();
         let mut cacheable = true;
         if let Some(program) = &program {
@@ -342,9 +318,7 @@ pub fn sitemap_response(
                 let path = db.clone();
                 if let Ok(Ok(rows)) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    crate::run_query(&path, &list, bindings)
-                }).await {
-                    lists.insert(name.to_owned(), rows);
+                    crate::run_query(&path, &list, bindings) }).await { lists.insert(name.to_owned(), rows);
                 } else {
                     cacheable = false;
                 }
@@ -355,8 +329,7 @@ pub fn sitemap_response(
         let base = address.url.clone();
         let built = tokio::task::spawn_blocking(move || sitemap(&root, &deployment, &base, lists)).await.ok()?;
         if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(deployment_id, (key, built.clone())); }
-        built
-    };
+        built };
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
     let tagged = cache.for_document(deployment, digest);
     Some(tagged.respond(headers, body, candidate))
@@ -489,8 +462,7 @@ pub fn sitemap(root: &Path, deployment: &Deployment, base: &str, lists: std::col
             if title(&bytes).is_some() {
                 xml.push_str(&format!(
                     "<url><loc>{}</loc></url>",
-                    escape(&page_canonical(base, &file, crate::artifact::routing(&deployment.manifest)))
-                ));
+                    escape(&page_canonical(base, &file, crate::artifact::routing(&deployment.manifest)))));
             }
         }
     }
@@ -567,11 +539,7 @@ fn escape(value: &str) -> String {
         let character = rest.chars().next().unwrap();
         if character == '&' {
             let entity_end = rest.find(';').filter(|end| {
-                *end > 1
-                    && rest[1..*end]
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'#')
-            });
+                *end > 1 && rest[1..*end].bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'#') });
             if let Some(end) = entity_end {
                 output.push_str(&rest[..=end]);
                 cursor += end + 1;
@@ -623,7 +591,6 @@ fn find_head_tag(html: &str, lowercase: &str, element: &str, name: &str, value: 
     }
     None
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,12 +14,7 @@ export type ShortcutEvent = {
 };
 
 const panelKeys = new Map<string, PanelId>([
-  ["1", "code"],
-  ["2", "data"],
-  ["3", "files"],
-  ["4", "auth"],
-  ["u", "preview"],
-]);
+  ["1", "code"], ["2", "data"], ["3", "files"], ["4", "auth"], ["u", "preview"]]);
 
 export function shortcutFor(event: ShortcutEvent): ShortcutAction | null {
   if (!event.metaKey && !event.ctrlKey) return null;

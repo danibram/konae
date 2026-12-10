@@ -49,9 +49,7 @@ impl<T> Cache<T> {
         let index = self.entries.iter().position(|entry| {
             entry.data_root == data_root
                 && entry.deployment == deployment.id
-                && entry.revision == deployment.artifact_version
-                && entry.source == deployment.actions
-        })?;
+                && entry.revision == deployment.artifact_version && entry.source == deployment.actions })?;
         let entry = self.entries.remove(index).expect("located cache entry");
         let program = entry.program.clone();
         self.entries.push_back(entry);
@@ -65,20 +63,13 @@ impl<T> Cache<T> {
         load: impl FnOnce(&str) -> Result<T, E>,
     ) -> Result<Arc<T>, E> {
         let lock = || {
-            cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        };
-        if let Some(program) = lock().hit(data_root, deployment) {
-            return Ok(program);
-        }
+            cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) };
+        if let Some(program) = lock().hit(data_root, deployment) { return Ok(program); }
 
         let program = Arc::new(load(&deployment.actions)?);
         let mut cache = lock();
         if deployment.actions.len() <= cache.max_program_bytes {
-            if let Some(program) = cache.hit(data_root, deployment) {
-                return Ok(program);
-            }
+            if let Some(program) = cache.hit(data_root, deployment) { return Ok(program); }
             while cache.entries.len() >= MAX_ENTRIES
                 || cache.source_bytes + deployment.actions.len() > cache.max_source_bytes
             {
@@ -122,20 +113,12 @@ fn parse(source: &str) -> Result<CachedProgram, serde_json::Error> {
     let program: ActionProgram = serde_json::from_str(source)?;
     let raw = if program
         .actions
-        .values()
-        .any(|action| action.issue.is_some())
-    {
-        serde_json::from_str(source)?
-    } else {
-        serde_json::Value::Null
-    };
+.values().any(|action| action.issue.is_some()) { serde_json::from_str(source)? } else { serde_json::Value::Null };
     let mut continuations = crate::calls::continuations(&program).collect::<Vec<_>>();
     continuations.sort_unstable_by_key(|(name, _)| *name);
     let mut direct_continuations = BTreeMap::new();
     for (name, action) in continuations {
-        direct_continuations
-            .entry(action)
-            .or_insert_with(|| name.to_owned());
+        direct_continuations.entry(action).or_insert_with(|| name.to_owned());
     }
     Ok(CachedProgram {
         program,
@@ -143,7 +126,6 @@ fn parse(source: &str) -> Result<CachedProgram, serde_json::Error> {
         direct_continuations,
     })
 }
-
 #[cfg(test)]
 mod tests {
     use std::{path::Path, time::Instant};

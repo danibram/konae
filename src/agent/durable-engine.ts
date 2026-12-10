@@ -122,8 +122,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
     previewTest: options.previewTest,
     candidateSources: candidateSnapshot,
     functionPreparation: options.functionPreparation,
-    onValidated: (files, result, encodings) => options.onValidation?.(result, files, encodings),
-  };
+    onValidated: (files, result, encodings) => options.onValidation?.(result, files, encodings) };
   const validateCandidate = async (candidate: Required<SourceFiles>) => {
     const result = await validateCapsuleCandidate(validator, candidate.files, hooks, candidate.encodings);
     options.onValidation?.(result, candidate.files, candidate.encodings);
@@ -141,8 +140,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       isCurrent: options.isCurrent ?? (() => false),
       binding: options.platform,
       refreshSession: Boolean(options.openStorage),
-      onCallBoundary: (callId, boundary) => platformBoundaries.set(callId, boundary),
-    });
+      onCallBoundary: (callId, boundary) => platformBoundaries.set(callId, boundary) });
     tools.push(...platformTools);
   }
   const durableModels = createDurableModels(options.keyStore);
@@ -154,25 +152,16 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       hook(ToolTask, {
         beforeTool(call) {
           return { arguments: redactDurableValue(call.arguments, currentCredentials(options)) as Record<string, never> };
-        },
-        afterTool(_call, result) {
-          const credentials = currentCredentials(options);
+        }, afterTool(_call, result) { const credentials = currentCredentials(options);
           const output = result.output?.map((part: any) => part.type === "text" ? { ...part, text: redactDurableValue(part.text, credentials) as string } : part);
           return { ...result, ...(output ? { output } : {}), ...(result.details !== undefined ? { details: redactDurableValue(result.details, credentials) as never } : {}) };
-        },
-      }),
-      hook(GenerationTask, {
-        async beforeRequest(request) {
-          await options.assertExecution?.();
+        } }), hook(GenerationTask, { async beforeRequest(request) { await options.assertExecution?.();
           const messages = request.messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? message.content.filter((part: any) => part.type !== "thinking" && part.type !== "redacted_thinking") : message.content }));
           return { messages };
         },
         afterResponse(message: any) {
           if (Array.isArray(message.content)) message.content = message.content.filter((part: any) => part.type !== "thinking" && part.type !== "redacted_thinking");
-        },
-      }),
-    ],
-  });
+        } })] });
   const registry = createRegistry();
   registry.install(extension);
   const storage = options.openStorage ? await options.openStorage() : options.storage ?? await openDurableStorage({ projectId, conversationId: "local-only", localOnly: true });
@@ -186,8 +175,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
         thinkingLevel: "off",
         extensions: [extension],
         instructions: `${buildSystemPrompt(options.project)}${options.sessionConfig.systemAppend ? `\n\n${options.sessionConfig.systemAppend}` : ""}`,
-      },
-    });
+      } });
     if (options.restoredModelContext) {
       const messages = options.restoredModelContext.messages;
       if (!Array.isArray(messages)) throw new Error("The selected checkpoint has no complete model-visible context.");
@@ -236,9 +224,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
         options.onMutation?.(files, encodings);
         options.onValidation?.({ ok: false, errors: [], checked: [] }, files, encodings);
       }
-    },
-    adoptSavedBaseline(project: MiniAppProject, revision: number) {
-      currentProject = project;
+    }, adoptSavedBaseline(project: MiniAppProject, revision: number) { currentProject = project;
       workspace.adoptBaseline(textFiles(project));
       options.onSavedSourceReadback?.(revision, project);
     },
@@ -249,9 +235,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       const configured = modelsWithConfiguredModel(durableModels, config, options.keyStore);
       const configuredModel = durableModelFor(config, configured);
       pendingConfiguration = conversation.configure({ model: { provider: config.provider, modelId: configuredModel.id }, thinkingLevel: "off", instructions: `${buildSystemPrompt(project)}${config.systemAppend ? `\n\n${config.systemAppend}` : ""}` }, BACKGROUND_CONTEXT).catch((error) => { options.onModelEvent?.({ type: "error", error }); });
-    },
-    proposal,
-  };
+    }, proposal };
 }
 
 export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: AgentSessionConfig, keyStore: AgentKeyStore, options: Omit<DurableEngineOptions, "project" | "sessionConfig" | "keyStore" | "localOnly">): KonaeAgent & { initialize(): Promise<void>; dispose(): void; configure(config: AgentSessionConfig): void; discard(): void; reseed(files: CapsuleFiles, encodings?: MiniAppProject["encodings"]): void; adoptSavedBaseline(project: MiniAppProject, revision: number): void; retarget(next: MiniAppProject): void; assertExecution(): Promise<void>; exportLocalHistory(): Promise<Omit<LocalHistoryAttachment, "attachmentId" | "recordIdMap">>; execution(callId: string, observesCallId?: string): AgentExecution | null; recordDisposition?(status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }): Promise<void> } {
@@ -355,19 +339,13 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
           current: currentFiles, encodings: currentProject.encodings,
           ...(candidate && candidateFiles ? { candidate: candidateFiles, candidateEncodings: candidate.encodings ?? {} } : {}),
           changedFiles: candidate ? [...candidate.changedFiles].sort() : [],
-        },
-        continuation: { eligible: reasons.length === 0, reasons },
-      };
+        }, continuation: { eligible: reasons.length === 0, reasons } };
       const encoded = JSON.stringify(exportValue);
       if (new TextEncoder().encode(encoded).byteLength > 4 * 1024 * 1024) throw new Error("This local conversation is too large for a safe browser handoff. Download it or shorten it before attaching.");
       return exportValue;
-    },
-    execution(callId: string, observesCallId?: string) {
-      const identity = options.executionIdentity?.();
+    }, execution(callId: string, observesCallId?: string) { const identity = options.executionIdentity?.();
       return identity ? { ...identity, callId, ...(observesCallId ? { observesCallId } : {}) } : null;
-    },
-    async send(prompt, requestId = crypto.randomUUID()) {
-      const queuedFor = runToken;
+    }, async send(prompt, requestId = crypto.randomUUID()) { const queuedFor = runToken;
       try { await options.assertExecution?.(); }
       catch (error) { throw new AgentSubmissionNotAdmitted(safeString(error), { cause: error }); }
       if (queuedFor !== runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
@@ -410,9 +388,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       });
       serial = run.then(() => undefined, () => undefined);
       await run;
-    },
-    interrupt() {
-      runToken += 1;
+    }, interrupt() { runToken += 1;
       if (engine) {
         const stopped = engine;
         void stopped.interrupt().then(async () => {
@@ -423,27 +399,19 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
           emit({ type: "turn-end" });
         }).catch((error) => emit({ type: "error", message: safeString(error) }));
       }
-    },
-    configure(config) {
-      Object.assign(modelConfig, config);
+    }, configure(config) { Object.assign(modelConfig, config);
       if (engine) void engine.conversation.configure({ model: { provider: config.provider, modelId: config.modelId }, thinkingLevel: "off", instructions: `${buildSystemPrompt(currentProject)}${config.systemAppend ? `\n\n${config.systemAppend}` : ""}` }, BACKGROUND_CONTEXT).catch((error) => emit({ type: "error", message: safeString(error) }));
-    },
-    discard() {
-      runToken += 1;
+    }, discard() { runToken += 1;
       validation = null;
       const old = engine;
       engine = null;
       if (old) void old.close();
-    },
-    reseed(files, encodings) {
-      const next = { ...currentProject, files, encodings };
+    }, reseed(files, encodings) { const next = {...currentProject, files, encodings };
       if (sourceSignature(currentProject) === sourceSignature(next)) return;
       currentProject = next;
       validation = null;
       engine?.reseed(currentProject, modelConfig);
-    },
-    adoptSavedBaseline(project, revision) {
-      currentProject = project;
+    }, adoptSavedBaseline(project, revision) { currentProject = project;
       validation = null;
       engine?.adoptSavedBaseline(project, revision);
     },
@@ -451,15 +419,12 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       const changed = currentProject.id !== next.id || sourceSignature(currentProject) !== sourceSignature(next);
       currentProject = next;
       if (changed) this.discard();
-    },
-    dispose() {
-      runToken += 1;
+    }, dispose() { runToken += 1;
       listeners.clear();
       const old = engine;
       engine = null;
       if (old) void old.close();
-    },
-  };
+    } };
 }
 
 function sourceSignature({ files, encodings }: SourceFiles) { return JSON.stringify([files, encodings ?? {}]); }
@@ -517,11 +482,8 @@ function durableTool(tool: any, options: DurableEngineOptions, platformBoundarie
       if (bounded.truncated || bounded.redacted) api.diagnostic({ severity: "info", code: bounded.truncated ? "konae.output_truncated" : "konae.output_redacted", message: `Stored model output ${bounded.truncated ? "was bounded" : "was redacted"}; original structured details are stored separately.` });
       return {
         output: [{ type: "text", text: bounded.text }],
-        details: detail as never,
-        isError: Boolean(result.isError),
-      };
-    },
-  });
+        details: detail as never, isError: Boolean(result.isError) };
+    } });
 }
 
 function serializeError(error: unknown) {
@@ -533,8 +495,7 @@ function serializeError(error: unknown) {
     message: typeof value.message === "string" ? value.message : String(error),
     ...(refusal && typeof refusal === "object" ? { refusal: redactDurableValue(refusal) } : {}),
     ...(typeof value.code === "string" ? { code: value.code } : {}),
-    ...(typeof value.stack === "string" ? { stack: value.stack } : {}),
-  };
+...(typeof value.stack === "string" ? { stack: value.stack } : {}) };
 }
 
 function emptyKeyStore(): AgentKeyStore {

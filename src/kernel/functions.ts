@@ -112,8 +112,7 @@ function sourceImports(source: string) {
   const unsupported = [...imports, ...ignoredDynamic, ...(shadowedRequire ? [] : requires)]
     .filter(value => !value.endsWith("/"))
     .map(value => value.startsWith("node:") ? value.slice(5) : value)
-    .filter(name => builtins.has(name.split("/")[0]) && !supported.has(name))
-    .sort()[0];
+.filter(name => builtins.has(name.split("/")[0]) && !supported.has(name)).sort()[0];
   return { unsupported, specifiers: [...new Set([...imports, ...requires])].sort(compareUtf8) };
 }
 
@@ -308,9 +307,7 @@ function parseServerManifest(value: unknown): FunctionsManifest {
 export function withCronModules(
   manifest: FunctionsManifest | undefined,
   modules: Record<string, { on: boolean; [option: string]: unknown }> | undefined,
-  actions: Record<string, unknown>,
-): typeof modules {
-  const crons = Object.values(manifest?.crons ?? {});
+  actions: Record<string, unknown>): typeof modules { const crons = Object.values(manifest?.crons ?? {});
   if (!manifest || crons.length === 0) return modules;
 
   const usesActions = crons.some((cron) => manifest.functions[cron.function].actions.length > 0)
@@ -318,8 +315,7 @@ export function withCronModules(
   return {
     ...modules,
     functions: { ...modules?.functions, on: true },
-    ...(usesActions ? { actions: { ...modules?.actions, on: true } } : {}),
-  };
+...(usesActions ? { actions: {...modules?.actions, on: true } } : {}) };
 }
 
 export function functionsForBuild(files: Record<string, string>, modules?: Record<string, { on: boolean; [option: string]: unknown }>) {
@@ -413,8 +409,7 @@ export function validateServerArtifact(manifest: FunctionsManifest | undefined, 
 
 export function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, string>): string {
   const ordered = <T>(entries: Record<string, T>) => Object.fromEntries(
-    Object.keys(entries).sort(compareUtf8).map(key => [key, entries[key]]),
-  );
+    Object.keys(entries).sort(compareUtf8).map(key => [key, entries[key]]));
   const functions = Object.fromEntries(Object.keys(manifest.functions).sort(compareUtf8).map((name) => {
     const { entry, mount, methods, access, actions, operations, client } = manifest.functions[name];
     return [name, {
@@ -424,10 +419,7 @@ export function serverManifestText(manifest: FunctionsManifest, hashes: Record<s
         method: client.method,
         input: ordered(client.input),
         responses: ordered(Object.fromEntries(Object.entries(client.responses).map(([status, fields]) => [
-          status, fields === null ? null : ordered(fields),
-        ]))),
-      } } : {}),
-    }];
+          status, fields === null ? null : ordered(fields)]))) } } : {}) }];
   }));
   const crons = manifest.crons ?? {};
   const cronIds = Object.keys(crons).sort(compareUtf8);
@@ -438,9 +430,7 @@ export function serverManifestText(manifest: FunctionsManifest, hashes: Record<s
       crons: Object.fromEntries(cronIds.map((id) => {
         const { cron, function: target } = crons[id];
         return [id, { cron, function: target }];
-      })),
-    } : {}),
-  };
+      })) } : {}) };
   const orderedHashes = Object.fromEntries(Object.keys(hashes).sort(compareUtf8).map((name) => [name, hashes[name]]));
   // Match the Kernel's Published structs and BTreeMap ordering.
   return JSON.stringify({ version: 1, abi: FUNCTIONS_ABI, manifest: declarations, hashes: orderedHashes }, null, 2);

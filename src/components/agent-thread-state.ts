@@ -3,11 +3,7 @@ import type {
   AgentProposal,
   AgentUiEvent,
   ApplyGateStatus,
-  ProviderConfig,
-  ValidationResult,
-  ValidationStage,
-  ValidationWarning,
-} from "../agent/contracts";
+  ProviderConfig, ValidationResult, ValidationStage, ValidationWarning } from "../agent/contracts";
 import type { ProjectFile } from "../lib/types";
 
 export type ThreadMessage = {
@@ -56,12 +52,7 @@ export const initialAgentThreadState: AgentThreadState = {
   messages: [],
   tools: [],
   busy: false,
-  error: "",
-  proposal: null,
-  gate: { state: "empty" },
-  validation: null,
-  seq: 0,
-};
+  error: "", proposal: null, gate: { state: "empty" }, validation: null, seq: 0 };
 
 export function agentThreadReducer(state: AgentThreadState, action: AgentThreadAction): AgentThreadState {
   switch (action.type) {
@@ -71,12 +62,7 @@ export function agentThreadReducer(state: AgentThreadState, action: AgentThreadA
       return {
         ...state,
         messages: [...closeStream(state.messages), { id: `m${state.seq}`, role: "user", text, streaming: false }],
-        tools: [],
-        busy: true,
-        error: "",
-        validation: null,
-        seq: state.seq + 1,
-      };
+        tools: [], busy: true, error: "", validation: null, seq: state.seq + 1 };
     }
     case "unsubmit": {
       const last = state.messages[state.messages.length - 1];
@@ -93,8 +79,7 @@ export function agentThreadReducer(state: AgentThreadState, action: AgentThreadA
       return {
         ...state,
         messages: [...closeStream(state.messages), { id: `m${state.seq}`, role: "assistant", text, streaming: false }],
-        seq: state.seq + 1,
-      };
+        seq: state.seq + 1 };
     }
     case "dismiss-error":
       return state.error ? { ...state, error: "" } : state;
@@ -111,9 +96,7 @@ function applyEvent(state: AgentThreadState, event: AgentUiEvent, keepBusy = fal
       return appendDelta(state, event.text);
     case "tool-start":
       return {
-        ...state,
-        tools: [...state.tools, { id: event.id, name: event.name, detail: event.detail, state: "running" }],
-      };
+...state, tools: [...state.tools, { id: event.id, name: event.name, detail: event.detail, state: "running" }] };
     case "tool-end":
       return { ...state, tools: endTool(state.tools, event.id, event.ok, event.detail) };
     case "turn-end":
@@ -130,15 +113,12 @@ function appendDelta(state: AgentThreadState, text: string): AgentThreadState {
   const last = state.messages[state.messages.length - 1];
   if (last?.role === "assistant" && last.streaming) {
     return {
-      ...state,
-      messages: [...state.messages.slice(0, -1), { ...last, text: last.text + text }],
-    };
+...state, messages: [...state.messages.slice(0, -1), {...last, text: last.text + text }] };
   }
   return {
     ...state,
     messages: [...state.messages, { id: `m${state.seq}`, role: "assistant", text, streaming: true }],
-    seq: state.seq + 1,
-  };
+    seq: state.seq + 1 };
 }
 
 function endTool(tools: ToolChip[], id: string, ok: boolean, detail: string): ToolChip[] {
@@ -152,16 +132,14 @@ function endTool(tools: ToolChip[], id: string, ok: boolean, detail: string): To
 
 function closeStream(messages: ThreadMessage[]): ThreadMessage[] {
   return messages.some((message) => message.streaming)
-    ? messages.map((message) => (message.streaming ? { ...message, streaming: false } : message))
-    : messages;
+    ? messages.map((message) => (message.streaming ? {...message, streaming: false } : message)) : messages;
 }
 
 function settleRun(state: AgentThreadState): AgentThreadState {
   return {
     ...state,
     messages: closeStream(state.messages),
-    tools: state.tools.map((chip) => (chip.state === "running" ? { ...chip, state: "fail" } : chip)),
-  };
+    tools: state.tools.map((chip) => (chip.state === "running" ? {...chip, state: "fail" } : chip)) };
 }
 
 function withSnapshot(state: AgentThreadState, snapshot?: AgentThreadSnapshot): AgentThreadState {
@@ -199,8 +177,7 @@ export function proposalFooter(state: AgentThreadState): ProposalFooter {
       canApply: true,
       checked: gate.result.checked,
       warnings: (gate.result.warnings ?? []).filter((warning) => !warning.owner),
-      ...(owner ? { owner: { message: owner.message, ...(owner.detail ? { detail: owner.detail } : {}) } } : {}),
-    };
+...(owner ? { owner: { message: owner.message,...(owner.detail ? { detail: owner.detail } : {}) } } : {}) };
   }
   if (gate.state === "blocked") return blocked(gate.changedFiles, gate.result);
   return state.validation && !state.validation.ok
@@ -218,9 +195,7 @@ function blocked(changedFiles: ProjectFile[], result: ValidationResult): Proposa
     message: first ? first.message : "Validation failed.",
     ...(first?.detail ? { detail: first.detail } : {}),
     ...(first?.code ? { code: first.code } : {}),
-    ...(first?.hint ? { hint: first.hint } : {}),
-    remainingErrors: Math.max(0, result.errors.length - 1),
-  };
+...(first?.hint ? { hint: first.hint } : {}), remainingErrors: Math.max(0, result.errors.length - 1) };
 }
 
 export function firstValidationError(result: ValidationResult | null) {

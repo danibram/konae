@@ -85,9 +85,7 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
   const host: ts.ParseConfigHost = {
     useCaseSensitiveFileNames: true,
     fileExists: file => files.has(path.posix.normalize(file)),
-    readFile: file => files.get(path.posix.normalize(file)),
-    readDirectory: () => [],
-  };
+    readFile: file => files.get(path.posix.normalize(file)), readDirectory: () => [] };
   for (const file of projects) {
     const configPath = path.posix.join(app, file);
     const { options, errors } = compiler.parseJsonConfigFileContent(configs.get(file), host, path.posix.dirname(configPath), {}, configPath);

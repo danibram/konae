@@ -13,21 +13,11 @@ import {
   History,
   Pencil,
   Play,
-  Plus,
-  RefreshCw,
-  Table2,
-  Trash2,
-  X,
-} from "lucide-react";
+  Plus, RefreshCw, Table2, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { SqlValue } from "sql.js";
 import type {
-  DatabasePage,
-  DatabaseBackup,
-  DatabaseRunResult,
-  DatabaseTable,
-  DatabaseAdminHost,
-} from "../runtime/host";
+  DatabasePage, DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
 import { Badge, Button, Dialog, EmptyState, LoadingBlock, Segmented, TabBar } from "./ui";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
@@ -191,11 +181,7 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
     setError("");
     try {
       const next = await host.browseTable(tableName, {
-        page,
-        pageSize: 50,
-        sortColumn: sort?.column,
-        sortDirection: sort?.direction,
-      });
+        page, pageSize: 50, sortColumn: sort?.column, sortDirection: sort?.direction });
       const lastPage = Math.max(0, Math.ceil(next.totalRows / 50) - 1);
       if (page > lastPage) {
         setPage(lastPage);
@@ -234,8 +220,7 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
     if (!editing) return;
     await writeRow(
       () => host.updateCell(tableName, editing.rowId, editing.column, editing.value === "" ? null : editing.value),
-      () => setEditing(null),
-    );
+      () => setEditing(null));
   };
 
   const openInsert = () => {
@@ -249,13 +234,10 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
     await writeRow(() => {
       const values = Object.fromEntries(
         data.columns
-          .filter((column) => !column.primaryKey)
-          .flatMap((column) => {
-            const value = insertValues[column.name] ?? "";
+.filter((column) => !column.primaryKey).flatMap((column) => { const value = insertValues[column.name] ?? "";
             if (value === "" && column.defaultValue !== null) return [];
             return [[column.name, value === "" ? null : value]];
-          }),
-      );
+          }));
       return host.insertRow(tableName, values);
     }, () => {
       setInsertOpen(false);

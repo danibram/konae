@@ -16,8 +16,7 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Strin
     let valid = value.as_str().filter(|text| {
         !text.trim().is_empty()
             && text.chars().count() <= MAX_GUARD_CHARS
-            && !text.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
-    });
+            && !text.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f) });
     match valid {
         Some(text) => Ok(Some(text.to_owned())),
         None => Err(refuse("guard.invalid", format!("Action {name} has an invalid guard. Use a message of 1 to 200 characters on one line."))),
@@ -39,7 +38,6 @@ pub fn outcome(name: &str, action: &ActionDefinition, result: &Value) -> Outcome
         _ => Outcome::Unchanged,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

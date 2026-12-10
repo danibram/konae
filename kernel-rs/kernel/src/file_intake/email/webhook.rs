@@ -68,9 +68,7 @@ impl Webhooks {
                         rate: RateLimiter::new(webhook.messages_per_minute, ADMISSION_PERIOD, 1),
                         active: Semaphore::new(1),
                     },
-                )
-            })
-            .collect();
+) }).collect();
         Self {
             endpoints,
             rate: RateLimiter::new(30, ADMISSION_PERIOD, 1),
@@ -97,53 +95,36 @@ async fn receive(
     let mut credentials = request.headers().get_all(header::AUTHORIZATION).iter();
     let token = credentials
         .next()
-        .and_then(crate::runtime::bearer_value)
-        .filter(|value| config::valid_token(value) && credentials.next().is_none());
+.and_then(crate::runtime::bearer_value).filter(|value| config::valid_token(value) && credentials.next().is_none());
     let Some(endpoint) = endpoint.zip(token).and_then(|(endpoint, token)| {
         let supplied: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         bool::from(endpoint.token_hash.ct_eq(&supplied)).then_some(endpoint)
     }) else {
-        return error(
-            StatusCode::UNAUTHORIZED,
-            "Invalid email webhook credentials.",
-        );
+        return error(StatusCode::UNAUTHORIZED, "Invalid email webhook credentials.");
     };
 
     let media_type = crate::server::header_text(request.headers(), header::CONTENT_TYPE)
-        .and_then(|value| value.split(';').next())
-        .map(str::trim);
+.and_then(|value| value.split(';').next()).map(str::trim);
     if !media_type.is_some_and(|value| value.eq_ignore_ascii_case("message/rfc822"))
         || request.headers().contains_key(header::CONTENT_ENCODING)
     {
-        return error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Send the raw email as message/rfc822.",
-        );
+        return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send the raw email as message/rfc822.");
     }
     if crate::server::declared_body_exceeds(request.headers(), endpoint.max_message_bytes) {
         return message_too_large();
     }
 
     let (Ok(_endpoint_slot), Ok(_installation_slot)) =
-        (endpoint.active.try_acquire(), webhooks.active.try_acquire())
-    else {
-        return busy(Duration::from_secs(2));
+        (endpoint.active.try_acquire(), webhooks.active.try_acquire()) else { return busy(Duration::from_secs(2));
     };
     if let Err(wait) = endpoint
-        .rate
-        .check("")
-        .and_then(|()| webhooks.rate.check(""))
-    {
-        return busy(wait);
+.rate.check("").and_then(|()| webhooks.rate.check("")) { return busy(wait);
     }
 
     let Ok((deployment, is_email)) =
         deployment_for_source(&state, &endpoint.app_id, &endpoint.source_id).await
     else {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The email webhook's File Intake source is unavailable.",
-        );
+        return error(StatusCode::SERVICE_UNAVAILABLE, "The email webhook's File Intake source is unavailable.");
     };
 
     let (parts, body) = request.into_parts();
@@ -166,15 +147,9 @@ async fn receive(
             );
         };
         if !address.eq_ignore_ascii_case(to) {
-            return error(
-                StatusCode::FORBIDDEN,
-                "The recipient differs from the email webhook address.",
-            );
+            return error(StatusCode::FORBIDDEN, "The recipient differs from the email webhook address.");
         }
-        Some(Envelope { from, to: address })
-    } else {
-        None
-    };
+        Some(Envelope { from, to: address }) } else { None };
 
     let raw = match timeout(
         BODY_TIMEOUT,
@@ -190,24 +165,18 @@ async fn receive(
 
     let result = async {
         let Some(message) =
-            StagedMessage::parse(&state, &raw, endpoint.max_message_bytes, is_email).await?
-        else {
-            return Ok(None);
+            StagedMessage::parse(&state, &raw, endpoint.max_message_bytes, is_email).await? else { return Ok(None);
         };
         let delivery = if let Some(envelope) = envelope {
             let event = message
                 .prepare_email(&envelope, &state.files.limits)?
-                .accept(&state, &deployment, &endpoint.source_id, Some(&operation))
-                .await?;
+.accept(&state, &deployment, &endpoint.source_id, Some(&operation)).await?;
             json!({"event": event})
         } else {
             let source = IntakeSource::DeclaredDuringRequest(&endpoint.source_id, &operation);
             let attachments = message.accept_attachments(&state, &deployment, source).await?;
-            json!({"attachments": attachments})
-        };
-        Ok(Some(delivery))
-    }
-    .await;
+            json!({"attachments": attachments}) };
+        Ok(Some(delivery)) }.await;
     response_for(&id, result)
 }
 
@@ -236,8 +205,7 @@ async fn read_message(body: Body, limit: usize) -> Result<Vec<u8>, Response> {
     let mut stream = body.into_data_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk
-            .map_err(|_| error(StatusCode::BAD_REQUEST, "Could not read the email message."))?;
+        let chunk = chunk.map_err(|_| error(StatusCode::BAD_REQUEST, "Could not read the email message."))?;
         if chunk.len() > limit - bytes.len() {
             return Err(message_too_large());
         }
@@ -254,14 +222,9 @@ fn message_too_large() -> Response {
 }
 
 fn busy(wait: Duration) -> Response {
-    let mut response = error(
-        StatusCode::TOO_MANY_REQUESTS,
-        "The email webhook is at capacity. Retry later.",
-    );
+    let mut response = error(StatusCode::TOO_MANY_REQUESTS, "The email webhook is at capacity. Retry later.");
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
     response
 }
 

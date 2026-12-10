@@ -34,8 +34,7 @@ fn write_json(value: &Value, out: &mut Vec<u8>) -> Result<()> {
             let number = number.as_f64().context("Invalid build identity number.")?;
             ensure!(
                 number.fract() != 0.0 || number.abs() <= 9_007_199_254_740_991.0,
-                "Build identity requires JSON values and exact integers."
-            );
+                "Build identity requires JSON values and exact integers.");
             out.extend_from_slice(ryu_js::Buffer::new().format_finite(number).as_bytes());
         }
         _ => serde_json::to_writer(out, value)?,
@@ -50,19 +49,10 @@ fn digest_json(value: Value) -> Result<String> {
 }
 
 pub(crate) fn candidate_digest(owner_id: &str, project: &Value, modules: &Value) -> Result<String> {
-    let project_id = project["id"]
-        .as_str()
-        .context("Missing candidate project id.")?;
-    ensure!(
-        !owner_id.is_empty() && !project_id.is_empty() && modules.is_object(),
-        "Missing candidate scope."
-    );
+    let project_id = project["id"].as_str().context("Missing candidate project id.")?;
+    ensure!(!owner_id.is_empty() && !project_id.is_empty() && modules.is_object(), "Missing candidate scope.");
     let files = super::sources::validate_sources(project, project_id)?;
-    let source_digest = sources::digest(
-        files
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-    );
+    let source_digest = sources::digest(files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())));
     let directories: BTreeSet<String> = serde_json::from_value(project["directories"].clone())?;
     let mut identity = json!({
         "v": 1, "ownerId": owner_id, "projectId": project_id, "name":project["name"], "slug":project["slug"],
@@ -90,10 +80,7 @@ pub(crate) fn input_digest(
         "architecture",
         "libc",
     ] {
-        ensure!(
-            profile.get(name).is_some_and(|value| !value.is_null()),
-            "Build profile is missing {name}."
-        );
+        ensure!(profile.get(name).is_some_and(|value| !value.is_null()), "Build profile is missing {name}.");
     }
     let files = sources::decode_document(project)?;
     let mut locks = BTreeMap::new();
@@ -109,7 +96,6 @@ pub(crate) fn input_digest(
         json!({ "v": 1, "candidateDigest": candidate_digest, "profile": profile, "locks": locks }),
     )
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

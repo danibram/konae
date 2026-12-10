@@ -113,8 +113,7 @@ impl CopyConfig {
             let data_root = std::path::absolute(data_root)?;
             ensure!(
                 !directory.starts_with(&data_root) && !data_root.starts_with(&directory),
-                "KONAE_COPY_DIR must be outside KONAE_DATA_DIR, on another disk."
-            );
+                "KONAE_COPY_DIR must be outside KONAE_DATA_DIR, on another disk.");
             for target in &targets {
                 if let Target::BlocksDirectory(v3) = target {
                     let legacy = blocks::resolve_existing_ancestors(&directory)?;
@@ -228,15 +227,10 @@ pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
         let error = match result {
             Ok(pruned) => {
                 println!("Copy {id} sent to the {kind} target; pruned {pruned} old copies.");
-                None
-            }
-            Err(error) => {
-                let message = format!("{error:#}");
+                None } Err(error) => { let message = format!("{error:#}");
                 eprintln!("Copy {id} to the {kind} target failed: {message}");
                 failures.push(format!("{kind}: {message}"));
-                Some(message)
-            }
-        };
+                Some(message) } };
         state.copies.update(kind, |report| {
             report.running = false;
             report.last_error = error;
@@ -423,8 +417,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         destination.display(),
         summary.deployments,
         summary.files,
-        summary.sessions_removed
-    );
+        summary.sessions_removed);
     match summary.reconciled {
         Ok(changed) => println!("Applied the revocation record: {changed} rows changed, so no account suspended or API key revoked after this copy is active again."),
         Err(reason) => println!(
@@ -491,8 +484,7 @@ pub(crate) async fn read_source_record(source: &Source, key: Option<&CopyKey>) -
             recovery::check_signed(key, name, bytes)?;
         }
         if name == start { check_record_start(bytes)?; }
-        Ok(())
-    };
+        Ok(()) };
     match source {
         Source::Directory(root) => {
             let folder = root.join(dir);
@@ -509,10 +501,7 @@ pub(crate) async fn read_source_record(source: &Source, key: Option<&CopyKey>) -
                     files.push(bytes);
                 }
             }
-            Ok(Some(files))
-        }
-        Source::S3 { client, bucket, prefix } => {
-            let base = format!("{prefix}{dir}/");
+            Ok(Some(files)) } Source::S3 { client, bucket, prefix } => { let base = format!("{prefix}{dir}/");
             let keys = list_s3_keys(client, bucket, &base).await?;
             if !keys.iter().any(|key| key[base.len()..] == *start) {
                 return Ok(None);
@@ -583,19 +572,14 @@ async fn restore_with_witness(
             }
             (source, None) => {
                 let latest = source.complete_copies().await?.pop();
-                (source, latest.context("No complete copy found. A complete copy has a manifest.json.")?)
-            }
-        };
+                (source, latest.context("No complete copy found. A complete copy has a manifest.json.")?) } };
         let reader = CopyReader::open(source, &copy, key.map(CopyKey::files), installation).await.map_err(|error| {
             if error.is::<konae_backup::UnencryptedS3Copy>() {
                 anyhow::anyhow!("{error} Name a copy this installation sent with --copy, for example from the copy IDs under the S3 prefix: {} restore --from <source> --copy <copy ID>. Nothing was installed.", crate::program())
             } else {
-                error
-            }
-        })?;
+                error } })?;
         reader.restore(&staging).await?;
-        (source, reader.manifest().clone())
-    };
+        (source, reader.manifest().clone()) };
     let copy = manifest.copy_id.clone();
     let staged = async {
         let root = staging.clone();
@@ -607,9 +591,7 @@ async fn restore_with_witness(
             history::warn_incomplete(&root, &copy_id)?;
             check_databases(&root, &stores)?;
             validation::check_cut(&root, &stores)?;
-            invalidate_sessions(&root, &stores)
-        })
-        .await??;
+            invalidate_sessions(&root, &stores) }).await??;
         let record = read_source_record(source, key).await;
         let witness = witness.map(str::to_owned);
         let cut = manifest.created_at;
@@ -620,9 +602,7 @@ async fn restore_with_witness(
             Some(hash) => recovery::prove_revocation(&root, &stores, record, &hash, cut).map(Ok),
             None => recovery::apply_or_hold_for_key(&root, &stores, record, key_check.as_deref()),
         }).await??;
-        Ok((removed, reconciled))
-    }
-    .await;
+        Ok((removed, reconciled)) }.await;
     let (sessions_removed, reconciled) = match staged {
         Ok(count) => count,
         Err(error_value) => {
@@ -632,11 +612,7 @@ async fn restore_with_witness(
     };
     let _volume = activate_stopped(staging, destination.to_owned(), volume, sync_path).await?;
     crate::files::invalidate_file_indexes(destination);
-    let deployments = manifest
-        .files
-        .iter()
-        .filter(|file| file.path.ends_with("/deployment.json"))
-        .count();
+    let deployments = manifest.files.iter().filter(|file| file.path.ends_with("/deployment.json")).count();
     Ok(RestoreSummary { copy_id: copy, deployments, files: manifest.files.len(), sessions_removed, reconciled })
 }
 
@@ -735,8 +711,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
     let mut clear = |path: &Path, names: &[&str]| -> Result<()> {
         let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         removed += crate::app_data::clear_existing_tables(&connection, names)?;
-        Ok(())
-    };
+        Ok(()) };
     for (file, names) in tables {
         if root.join(file).is_file() {
             clear(&root.join(file), names)?;
@@ -791,7 +766,6 @@ fn retire_restored_calls(path: &Path, table: &str) -> Result<()> {
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     mod activation;

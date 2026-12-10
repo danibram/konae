@@ -31,49 +31,27 @@ where
     F: FnOnce(kernel::AppState, String, kernel::functions::ServerArtifact) -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
-    let project_id = args["projectId"]
-        .as_str()
-        .context("projectId is required")?;
+    let project_id = args["projectId"].as_str().context("projectId is required")?;
     owned_project(state, owner, project_id, "write")?;
-    let transfer_id = args["transferId"]
-        .as_str()
-        .context("transferId is required")?;
-    let upload =
-        kernel::server::transfers::transfer(state, principal, &json!({"transferId":transfer_id}))?;
+    let transfer_id = args["transferId"].as_str().context("transferId is required")?;
+    let upload = kernel::server::transfers::transfer(state, principal, &json!({"transferId":transfer_id}))?;
     ensure!(
         upload["direction"] == "upload" && upload["complete"] == true,
-        "A completed candidate upload is required."
-    );
-    ensure!(
-        upload["projectId"] == project_id,
-        "Candidate upload belongs to another project."
-    );
+        "A completed candidate upload is required.");
+    ensure!(upload["projectId"] == project_id, "Candidate upload belongs to another project.");
     ensure!(
         upload["size"].as_u64().unwrap_or(u64::MAX) <= kernel::size::MAX_RELEASE_JSON_BYTES as u64,
-        "Candidate Server Artifact exceeds 26000000 UTF-8 bytes."
-    );
-    let expected = args["buildFingerprint"]
-        .as_str()
-        .context("buildFingerprint is required")?;
-    ensure!(
-        kernel::is_lower_sha256(expected),
-        "buildFingerprint must be a lowercase SHA-256 digest."
-    );
-    ensure!(
-        upload["sha256"] == expected,
-        "Candidate upload digest does not match buildFingerprint."
-    );
+        "Candidate Server Artifact exceeds 26000000 UTF-8 bytes.");
+    let expected = args["buildFingerprint"].as_str().context("buildFingerprint is required")?;
+    ensure!(kernel::is_lower_sha256(expected), "buildFingerprint must be a lowercase SHA-256 digest.");
+    ensure!(upload["sha256"] == expected, "Candidate upload digest does not match buildFingerprint.");
 
     let path = kernel::server::transfers::transfer_path(state, transfer_id)?;
     let bytes = tokio::fs::read(path).await?;
     ensure!(
         bytes.len() == upload["size"].as_u64().unwrap_or(u64::MAX) as usize,
-        "Candidate upload size does not match its transfer record."
-    );
-    ensure!(
-        kernel::digest(&bytes) == expected,
-        "Candidate upload digest does not match buildFingerprint."
-    );
+        "Candidate upload size does not match its transfer record.");
+    ensure!(kernel::digest(&bytes) == expected, "Candidate upload digest does not match buildFingerprint.");
     let value: Value = serde_json::from_slice(&bytes)
         .context("Candidate upload must be a Server Artifact JSON object")?;
     let artifact = kernel::functions::parse_server_artifact(&value)?;
@@ -84,7 +62,6 @@ where
         "buildFingerprint":expected
     }))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

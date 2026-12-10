@@ -203,8 +203,7 @@ function ProjectCard({ entry, onOpen, onCopy, onDelete, onExport, exporting = fa
       { label: "Usage", icon: <BarChart3 size={14} />, onSelect: () => window.location.assign(`/usage?deployment=${encodeURIComponent(deployment.id)}`) },
     ] : []),
     ...(onExport ? [{ label: exporting ? "Exporting…" : "Export app folder", icon: <Download size={14} />, disabled: exporting, onSelect: onExport }] : []),
-    { label: "Delete…", icon: <Trash2 size={14} />, danger: true, onSelect: onDelete },
-  ];
+    { label: "Delete…", icon: <Trash2 size={14} />, danger: true, onSelect: onDelete }];
   return <li className="project-card-item" data-opens="true" data-project-id={entry.id}>
     <h3>
       <a className="project-card-link" href={href} onClick={(event) => { if (!plainClick(event)) return; event.preventDefault(); onOpen("preview"); }}>{entry.name}</a>

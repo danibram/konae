@@ -59,15 +59,11 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     let sources = layout::sources(root, id);
     let stored = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
         .map(|bytes| serde_json::from_slice::<Installed>(&bytes)
-            .with_context(|| format!("apps/{id}/.konae/deployment.json is malformed")))
-        .transpose()?;
+.with_context(|| format!("apps/{id}/.konae/deployment.json is malformed"))).transpose()?;
     let released = if let Some(record) = stored.as_ref() {
         let recovered = crate::sources::capture_released_state(root, id, &settings, record)?;
         settings.released = Some(recovered.clone());
-        Some(recovered)
-    } else {
-        settings.released.clone()
-    };
+        Some(recovered) } else { settings.released.clone() };
     let dist = read_dist(&layout::dist(root, id))
         .with_context(|| format!("apps/{id}/dist/ is missing or not readable. Build it with npm run build"))?;
     let dist_digest = version_of(&dist);
@@ -102,15 +98,11 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     } else if read_candidate_sources {
         tokio::fs::read_to_string(sources.join("schema.sql")).await.unwrap_or_default()
     } else if let Some(snapshot) = released.as_ref() {
-        snapshot.schema_sql.clone()
-    } else {
-        crate::sources::database_schema(root, id)?
-    };
+        snapshot.schema_sql.clone() } else { crate::sources::database_schema(root, id)? };
     let schema_transforms = if read_candidate_sources {
         optional_text(&sources.join("schema-transforms.json")).await?
     } else {
-        released.as_ref().and_then(|snapshot| snapshot.schema_transforms.clone())
-    };
+        released.as_ref().and_then(|snapshot| snapshot.schema_transforms.clone()) };
     let mut manifest = crate::sources::manifest_without_runtime(
         published_settings.map_or(&settings.manifest, |snapshot| &snapshot.manifest),
     );
@@ -214,9 +206,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         None if stored.is_some() => (stored.as_ref().unwrap().hostname.clone(), stored.as_ref().unwrap().created_at, None),
         None => {
             let (hostname, taking) = free_hostname(state, input.project.slug.as_str(), id).await;
-            (hostname, now_ms(), Some(taking))
-        }
-    };
+            (hostname, now_ms(), Some(taking)) } };
     let unchanged = !use_candidate_settings;
     let released_at = if unchanged { released.as_ref().and_then(|snapshot| snapshot.released_at).or_else(|| stored.as_ref().and_then(|record| record.released_at)).or_else(|| existing.as_ref().map(|current| current.released_at)).unwrap_or_else(now_ms) } else { now_ms() };
     let source_digest = if read_candidate_sources { Some(crate::sources::digest_folder(&sources).await?) } else { released.as_ref().and_then(|snapshot| snapshot.source_digest.clone()).or_else(|| stored.as_ref().and_then(|record| record.source_digest.clone())).or_else(|| existing.as_ref().and_then(|current| current.source_digest.clone())) };
@@ -311,8 +301,7 @@ pub(crate) fn read_dist(dist: &Path) -> Result<HashMap<String, Vec<u8>>> {
                 .map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
             files.insert(relative, std::fs::read(path)?);
         }
-        Ok(())
-    })?;
+        Ok(()) })?;
     Ok(files)
 }
 
@@ -364,7 +353,6 @@ async fn reload(state: &AppState, deployment: Deployment) {
     updated.modules = settings.modules;
     deployments.insert(updated.hostname.clone(), updated);
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

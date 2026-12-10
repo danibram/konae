@@ -111,13 +111,9 @@ fn validate_release_inner(
         crate::modules::validate_state(&initial_package.manifest.modules).map_err(anyhow::Error::new)?;
     }
     artifact::check_entry(&input.artifact)?;
-    anyhow::ensure!(
-        ["public", "private"].contains(&input.visibility.as_str()),
-        "Invalid visibility."
-    );
+    anyhow::ensure!(["public", "private"].contains(&input.visibility.as_str()), "Invalid visibility.");
     artifact::check_paths(&input.artifact, &input.project.files, |path| {
-        path.starts_with("_konae/") || matches!(path.split('/').next(), Some("server" | "functions"))
-    })?;
+        path.starts_with("_konae/") || matches!(path.split('/').next(), Some("server" | "functions")) })?;
     let artifact_files = artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
     let destinations = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
     let uses_files = destinations.is_some() || crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
@@ -154,8 +150,7 @@ fn validate_release_inner(
     let first_release = existing_modules.is_none();
     let needs_auth = uses_auth || input.visibility != "public" || input.initial_signup_policy.is_some();
     let mut candidate_modules = existing_modules.unwrap_or_else(|| {
-        crate::modules::initial_for_release(initial_modules, uses_files, needs_auth, uses_http, uses_calls)
-    });
+        crate::modules::initial_for_release(initial_modules, uses_files, needs_auth, uses_http, uses_calls) });
     crate::functions::enable_cron_modules(&mut candidate_modules, functions.as_ref());
     if first_release {
         crate::modules::enable_inferred_modules(&mut candidate_modules, initial_modules, [
@@ -220,8 +215,7 @@ fn validate_release_inner(
     anyhow::ensure!(
         existing.is_none() || (input.initial_signup_policy.is_none()
             && input.initial_package.is_none()),
-        "Portable state can only be imported on the first deployment."
-    );
+        "Portable state can only be imported on the first deployment.");
     if let Some(policy) = input.initial_signup_policy.as_ref() {
         SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
     }
@@ -234,11 +228,7 @@ fn validate_release_inner(
             search: &search,
         }, |path| {
             std::fs::create_dir_all(root)?;
-            prepare_database(path)
-        })
-    } else {
-        Ok(crate::schema_change::Change::default())
-    };
+            prepare_database(path) }) } else { Ok(crate::schema_change::Change::default()) };
     crate::modules::complete(&mut candidate_modules);
     Ok(ValidatedRelease {
         change: result?, modules: candidate_modules, artifact_files, program, search, server,

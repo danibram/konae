@@ -72,8 +72,7 @@ impl<R: Serialize + DeserializeOwned, I> Store<R, I> {
         let result = async {
             let answer = change.await?;
             state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
-            Ok(answer)
-        }.await;
+            Ok(answer) }.await;
         if result.is_err() {
             state.app_recovery.mark_unavailable(id);
             self.write(state, id, previous.as_ref()).await?;

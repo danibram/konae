@@ -90,8 +90,7 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
       : option.type === "enum" ? option.values?.includes(String(input.value)) === true
       : option.type === "signup-policy" ? isSignupPolicy(input.value)
       : option.type === "sign-in-methods" ? JSON.stringify(input.value) === JSON.stringify(["password"]) || JSON.stringify(input.value) === JSON.stringify(["password", "google"])
-      : option.type === "path" ? input.value === null || isRelativePath(input.value)
-      : false);
+      : option.type === "path" ? input.value === null || isRelativePath(input.value) : false);
     if (!valid) {
       const message = option.type === "enum"
         ? `Module ${input.module} option ${input.option} must be one of ${option.values?.join(", ") ?? ""}.`

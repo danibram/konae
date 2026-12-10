@@ -81,8 +81,7 @@ pub fn check_storage_catalog(state: &Konae) -> Result<()> {
     anyhow::ensure!(
         missing.is_none(),
         "Project {} has no confirmed source reference.",
-        missing.unwrap_or_default()
-    );
+        missing.unwrap_or_default());
     Ok(())
 }
 
@@ -95,10 +94,7 @@ pub fn check_restored_catalog(root: &Path) -> Result<()> {
     let catalog = kernel::installation::database::open_with_flags(path, read)?;
     if !crate::table_exists(&catalog, "projects")?
         || !catalog.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |row| {
-            row.get::<_, bool>(0)
-        })?
-    {
-        return Ok(());
+            row.get::<_, bool>(0) })? { return Ok(());
     }
     let mut owner_tables = Vec::new();
     for (table, column) in [("app_users", "id"), ("creator_identities", "owner")] {
@@ -106,14 +102,8 @@ pub fn check_restored_catalog(root: &Path) -> Result<()> {
             owner_tables.push(format!("SELECT 1 FROM {table} WHERE {column}=?1"));
         }
     }
-    anyhow::ensure!(
-        !owner_tables.is_empty(),
-        "The project catalog has no owner store."
-    );
-    let mut owner = catalog.prepare(&format!(
-        "SELECT EXISTS({})",
-        owner_tables.join(" UNION ALL ")
-    ))?;
+    anyhow::ensure!(!owner_tables.is_empty(), "The project catalog has no owner store.");
+    let mut owner = catalog.prepare(&format!("SELECT EXISTS({})", owner_tables.join(" UNION ALL ")))?;
     let mut projects = catalog.prepare("SELECT id, owner FROM projects")?;
     let mut rows = projects.query([])?;
     while let Some(row) = rows.next()? {
@@ -121,12 +111,10 @@ pub fn check_restored_catalog(root: &Path) -> Result<()> {
         let account: String = row.get(1)?;
         anyhow::ensure!(
             crate::runtime::valid_app_id(&id) && crate::layout::settings(root, &id).is_file(),
-            "Catalog project {id} has no matching app folder."
-        );
+            "Catalog project {id} has no matching app folder.");
         anyhow::ensure!(
             owner.query_row([account], |r| r.get::<_, bool>(0))?,
-            "Catalog project {id} has no matching owner."
-        );
+            "Catalog project {id} has no matching owner.");
     }
     catalog.verify_read()?;
     Ok(())
@@ -136,8 +124,7 @@ fn project_owner(root: &Path, project_id: &str) -> Option<String> {
     let connection = kernel::installation::database::open_with_flags(
         root.join("konae.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .ok()?;
+).ok()?;
     connection
         .query_row(
             "SELECT owner FROM projects WHERE id = ?1",
@@ -193,7 +180,6 @@ pub fn initialize_store(root: &Path) -> Result<()> {
     if crate::builds::managed() { crate::builds::open(root)?; }
     db.verify_read()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,8 +67,7 @@ export class McpClient {
     if (!this.connecting) {
       this.connecting = (async () => {
         const result = await this.request("initialize", {
-          protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "konae", version: "0.1.0" },
-        });
+          protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "konae", version: "0.1.0" } });
         if (result.protocolVersion !== "2025-11-25") throw new McpError("Unsupported MCP protocol version.");
         await this.request("notifications/initialized", undefined, true);
       })().catch((error) => { this.connecting = undefined; throw error; });
@@ -92,8 +91,7 @@ export class McpClient {
       "x-konae-execution-id": execution.executorId,
       "x-konae-execution-generation": String(execution.generation),
       "x-konae-execution-call": execution.callId,
-      ...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}),
-    } : {};
+...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}) } : {};
     const result = await this.request("tools/call", { name, arguments: args }, false, signal, headers);
     if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
     if (!result.structuredContent || typeof result.structuredContent !== "object" || !("result" in result.structuredContent)) {

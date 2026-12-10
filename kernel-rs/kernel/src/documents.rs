@@ -64,10 +64,7 @@ impl crate::execution::TransactionEffect for IssueEffect {
         if pending >= MAX_PENDING_PER_APP {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!(
-                    "Documents already has {MAX_PENDING_PER_APP} pending issues for this app."
-                )),
-            ));
+                Some(format!("Documents already has {MAX_PENDING_PER_APP} pending issues for this app."))));
         }
         let input = serde_json::to_vec(&self.input).map_err(encode)?;
         if input.len() > MAX_RENDER_INPUT_BYTES {
@@ -97,10 +94,7 @@ pub(crate) fn check_snapshot_columns(
     };
     let sql = crate::notify::with_returning(&action.statement, &issue.snapshot);
     if connection
-        .prepare(&sql)
-        .is_ok_and(|statement| statement.column_count() == issue.snapshot.len())
-    {
-        return Ok(());
+.prepare(&sql).is_ok_and(|statement| statement.column_count() == issue.snapshot.len()) { return Ok(());
     }
     anyhow::bail!(crate::refusal::refuse(
         "documents.snapshot-column-unknown",
@@ -146,14 +140,11 @@ async fn download(
             [query_key],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).optional()?;
-        Ok(row)
-    }).await;
+        Ok(row) }).await;
     let (_, stored_rule, file, size) = record.ok().and_then(Result::ok).flatten()
-        .filter(|(release, _, _, _)| !release.is_empty())
-        .ok_or_else(document_missing)?;
+.filter(|(release, _, _, _)| !release.is_empty()).ok_or_else(document_missing)?;
     let rule = serde_json::from_str::<crate::ActionDefinition>(&stored_rule).ok()
-        .filter(|rule| rule.kind == "query" && rule.access == "authenticated")
-        .ok_or_else(rule_unavailable)?;
+.filter(|rule| rule.kind == "query" && rule.access == "authenticated").ok_or_else(rule_unavailable)?;
     let params = crate::resolve_bindings(&rule, &serde_json::json!({"issueKey": key}), Some(&actor.user_id))
         .map_err(|_| rule_unavailable())?;
     let permit = state.guards.statement_permit(&deployment.id).await
@@ -240,8 +231,7 @@ pub(crate) async fn render_for_function(
     static SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
         std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
     let _slot = SLOTS.try_acquire().map_err(|_| "function.document-limit")?;
-    let request: FunctionRender = serde_json::from_value(args)
-        .map_err(|_| "function.document-input")?;
+    let request: FunctionRender = serde_json::from_value(args).map_err(|_| "function.document-input")?;
     let name = request.name.unwrap_or_else(|| "document.pdf".into());
     if !request.snapshot.is_object()
         || name.is_empty()
@@ -249,9 +239,7 @@ pub(crate) async fn render_for_function(
         || name.chars().any(|character| character.is_control() || matches!(character, '/' | '\\'))
         || request.resources.keys().any(|key| {
             key.split('/').next().is_some_and(|part| matches!(part, "document.typ" | "typst.log" | "result.pdf"))
-        })
-    {
-        return Err("function.document-input".into());
+        }) { return Err("function.document-input".into());
     }
     let input = RenderInput {
         template: request.template,
@@ -314,30 +302,21 @@ impl IssueEffect {
         let key = context
             .input
             .get(&declaration.key)
-            .and_then(Value::as_str)
-            .context("The document issue key input must be a string.")?
-            .to_owned();
+.and_then(Value::as_str).context("The document issue key input must be a string.")?.to_owned();
         ensure!(
             !key.is_empty()
                 && key.len() <= 200
                 && key
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte)),
-            "Document issue key must contain 1 to 200 URL-safe characters."
-        );
-        ensure!(
-            ran.rows.len() == 1,
-            "A document issue mutation must change exactly one row."
-        );
+            "Document issue key must contain 1 to 200 URL-safe characters.");
+        ensure!(ran.rows.len() == 1, "A document issue mutation must change exactly one row.");
         let row = &ran.rows[0];
         let mut snapshot = serde_json::Map::new();
         for column in &declaration.snapshot {
             snapshot.insert(
                 column.clone(),
-                row.get(column)
-                    .cloned()
-                    .context("The document issue snapshot column was not returned.")?,
-            );
+                row.get(column).cloned().context("The document issue snapshot column was not returned.")?);
         }
         Ok(Some(Self {
             key,
@@ -401,9 +380,7 @@ fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
                     resources: serde_json::from_str(&resources).unwrap_or_default(),
                     typst_version: row.get("typst_version")?,
                 },
-            })
-        },
-    ).optional()?;
+            }) }).optional()?;
     tx.commit()?;
     Ok(job)
 }
@@ -451,8 +428,7 @@ pub(crate) fn check_pending_on_connection(db: &Connection) -> Result<()> {
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-            ))
-        })?;
+)) })?;
         for row in rows {
             let (snapshot, template, resources, version) = row?;
             let input = RenderInput {
@@ -463,8 +439,7 @@ pub(crate) fn check_pending_on_connection(db: &Connection) -> Result<()> {
             };
             ensure!(
                 serde_json::to_vec(&input)?.len() <= MAX_RENDER_INPUT_BYTES,
-                "A pending Documents issue exceeds the render input limit."
-            );
+                "A pending Documents issue exceeds the render input limit.");
         }
     }
     Ok(())
@@ -485,10 +460,7 @@ pub(crate) fn pause_export(database: &Path) -> Result<()> {
 pub(crate) fn resume_import(database: &Path) -> Result<()> {
     let db = Connection::open(database)?;
     if table_exists(&db)? {
-        db.execute(
-            "UPDATE __konae_documents SET state='pending' WHERE state='paused'",
-            [],
-        )?;
+        db.execute("UPDATE __konae_documents SET state='pending' WHERE state='paused'", [])?;
     }
     Ok(())
 }
@@ -518,8 +490,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
                     let state = state.clone();
                     renders.spawn(async move {
                         let result = run_one(&state, turn.app()).await;
-                        (turn, result)
-                    });
+                        (turn, result) });
                 }
                 Some(finished) = renders.join_next(), if !renders.is_empty() => {
                     match finished {
@@ -550,21 +521,13 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
         let _lock = crate::database_lock(state, app).await;
         if !database.is_file()
             || crate::maintenance::pause(&state.data_root, app).is_some()
-            || !crate::deployments::deployment_exists(state, app).await
-        {
-            return Ok(false);
+            || !crate::deployments::deployment_exists(state, app).await { return Ok(false);
         }
         let database = database.clone();
         tokio::task::spawn_blocking(move || -> Result<_> {
             let db = crate::app_recovery::open_read_write(&database)?;
             if table_exists(&db)? {
-                Ok(claim_render(&db)?)
-            } else {
-                Ok(None)
-            }
-        })
-        .await??
-    };
+                Ok(claim_render(&db)?) } else { Ok(None) } }).await?? };
     let Some(RenderJob { attempt, input }) = job else {
         return Ok(false);
     };
@@ -603,15 +566,9 @@ async fn store_rendered(
 ) -> Result<()> {
     let size = pdf.length();
     let file_limit = MAX_PDF_BYTES.min(state.files.limits.max_file_bytes);
-    ensure!(
-        size <= file_limit,
-        "Rendered PDF exceeds the app's {file_limit} per-file limit."
-    );
+    ensure!(size <= file_limit, "Rendered PDF exceeds the app's {file_limit} per-file limit.");
     let used = crate::modules::blob_bytes(&state.data_root, app)?;
-    ensure!(
-        used.saturating_add(size) <= state.files.limits.quota_bytes,
-        "The app's shared file quota is full."
-    );
+    ensure!(used.saturating_add(size) <= state.files.limits.quota_bytes, "The app's shared file quota is full.");
 
     let blob = uuid::Uuid::new_v4().to_string();
     state.files.store.put(app, &blob, pdf.path()).await?;
@@ -630,11 +587,8 @@ async fn store_rendered(
             move |tx| {
                 ensure!(
                     attempt.complete(tx, &blob, size)?,
-                    "The document render attempt no longer owns this issue."
-                );
-                Ok(())
-            },
-        ).await;
+                    "The document render attempt no longer owns this issue.");
+                Ok(()) }).await;
     }
     let committed = crate::app_recovery::open_read_write(database)
         .and_then(|db| Ok(attempt.complete(&db, &blob, size)?));
@@ -642,23 +596,14 @@ async fn store_rendered(
         if let Err(error) = state.files.store.delete(app, &blob).await {
             eprintln!("Could not remove uncommitted document blob {blob} for {app}: {error:#}");
         }
-        ensure!(
-            committed?,
-            "The document render attempt no longer owns this issue."
-        );
+        ensure!(committed?, "The document render attempt no longer owns this issue.");
     }
     Ok(())
 }
 
 pub(crate) async fn record_issue(state: &crate::AppState, deployment: &crate::Deployment) {
-    state
-        .dispatcher
-        .wake(
-            crate::execution::WorkResource::Documents,
-            deployment.id.clone(),
-        );
+    state.dispatcher.wake(crate::execution::WorkResource::Documents, deployment.id.clone());
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

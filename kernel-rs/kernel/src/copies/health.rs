@@ -107,8 +107,7 @@ impl CopyStatus {
             let mut reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
             let report = reports.entry(kind).or_default();
             change(report);
-            report.clone()
-        };
+            report.clone() };
         if let Some(path) = self.paths.get(kind) {
             let result = crate::write_atomic(&path.with_extension("json"), &serde_json::to_vec(&report).expect("serializable status")).await;
             let error = result.err().map(|error| format!("Could not save the {kind} copy status ({error})."));
@@ -146,10 +145,7 @@ impl CopyStatus {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         problems.push(format!("Could not read the verified restore for {kind} ({error})."));
-                        None
-                    }
-                }
-            });
+                        None } } });
             alerts.extend(problems.iter().cloned());
             json!({
                 "kind": kind,
@@ -165,8 +161,7 @@ impl CopyStatus {
                 "alert": (!problems.is_empty()).then(|| problems.join(" ")),
                 "lastVerifiedRestoreAt": receipt.as_ref().map(|receipt| receipt.verified_at),
                 "lastVerifiedRestoreCopyId": receipt.map(|receipt| receipt.copy_id),
-            })
-        }).collect::<Vec<_>>();
+            }) }).collect::<Vec<_>>();
         json!({
             "targets": targets, "intervalSeconds": self.interval_seconds,
             "maxCutAgeMs": self.interval_seconds.map(|_| max_age),
@@ -182,8 +177,7 @@ pub(super) async fn record_restore(source: &Source, directory: &Path, copy_id: &
                 Target::BlocksDirectory(super::blocks::resolve_existing_ancestors(root)?)
             } else {
                 let root = if root.join(super::MANIFEST).is_file() { root.parent().unwrap_or(Path::new(".")) } else { root };
-                Target::Directory(root.to_owned())
-            };
+                Target::Directory(root.to_owned()) };
             target_file(directory, &target, "", "")
         }
         Source::S3 { bucket, prefix, .. } => {
@@ -195,7 +189,6 @@ pub(super) async fn record_restore(source: &Source, directory: &Path, copy_id: &
     crate::write_atomic(&path, &serde_json::to_vec(&receipt)?).await
         .with_context(|| format!("Copy {copy_id} was restored. Could not save its verified restore receipt to {}", path.display()))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

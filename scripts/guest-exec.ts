@@ -42,9 +42,7 @@ export async function runGuest(options: GuestRun) {
     distro: options.distro,
     memoryMiB: guestMemoryMiB,
     log: () => {},
-    net: options.net,
-    mounts: { "/inputs": { fs: options.inputs, readOnly: true }, "/transfer": transfer },
-  });
+    net: options.net, mounts: { "/inputs": { fs: options.inputs, readOnly: true }, "/transfer": transfer } });
   const stop = () => vm.stop();
   options.signal.addEventListener("abort", stop, { once: true });
   try {
@@ -64,8 +62,7 @@ cp -- "$1" /transfer/result
     try {
       const copy = (dest: NodeJS.WriteStream) => new WritableStream<Uint8Array>({ write(bytes) { dest.write(bytes); } });
       const [end] = await Promise.all([
-        cmd.ended, cmd.stdout.pipeTo(copy(process.stdout)), cmd.stderr.pipeTo(copy(process.stderr)),
-      ]);
+        cmd.ended, cmd.stdout.pipeTo(copy(process.stdout)), cmd.stderr.pipeTo(copy(process.stderr))]);
       if (end.type === "exit" && end.code === 0) return options.capture ? transfer.readFile("result") : undefined;
       throw new GuestExit(end.type === "exit" ? end.code : null, end.type === "signal" ? end.signal : null);
     } finally {

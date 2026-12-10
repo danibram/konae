@@ -58,13 +58,9 @@ impl<'a> Streams<'a> {
         let handle = self.register(value, Handle::Reader { remaining: 0 })?;
         let size = value["size"].as_u64().ok_or("worker_protocol_error")?;
         if ["id", "name", "type"]
-            .iter()
-            .any(|key| !value[*key].is_string())
-        {
-            return Err("worker_protocol_error".into());
+.iter().any(|key| !value[*key].is_string()) { return Err("worker_protocol_error".into());
         }
-        self.handles
-            .insert(handle, Handle::Reader { remaining: size });
+        self.handles.insert(handle, Handle::Reader { remaining: size });
         Ok(())
     }
 
@@ -126,9 +122,7 @@ impl<'a> Streams<'a> {
                 let chunk = provider.read(handle, capacity)?;
                 if chunk.bytes.len() > capacity
                     || chunk.bytes.len() as u64 > *remaining
-                    || (!chunk.done && chunk.bytes.is_empty())
-                {
-                    return Err("resource_invalid_chunk".into());
+                    || (!chunk.done && chunk.bytes.is_empty()) { return Err("resource_invalid_chunk".into());
                 }
                 *remaining -= chunk.bytes.len() as u64;
                 self.reads.bytes += chunk.bytes.len();
@@ -185,7 +179,6 @@ impl Drop for Streams<'_> {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

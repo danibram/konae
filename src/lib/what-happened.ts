@@ -58,8 +58,7 @@ export const noticeFailures: Record<string, Outcome> = {
   suppressed: { tone: "danger", words: "Not sent: the provider suppresses this address after an earlier bounce or complaint.", fix: { who: "operator", what: "Remove the address from the provider's suppression list." } },
   restored: { tone: "neutral", words: "Not sent: a restore of the installation ended it." },
   "notice-expired": { tone: "danger", words: "Not sent within a day, so the Kernel dropped it.", fix: { who: "operator", what: operatorMail } },
-  "sender-not-ready": noticeReasons["sender-not-ready"],
-};
+  "sender-not-ready": noticeReasons["sender-not-ready"] };
 
 const actionsJson = "Change the call's url in actions.json.";
 
@@ -214,9 +213,7 @@ export const actorWords: Record<Actor, string> = {
   capsule: "The app needs a change.",
   operator: "The person who runs this installation needs to act.",
   service: "The other service needs to act.",
-  person: "The person with the app account needs to act.",
-  wait: "Nobody needs to act. It waits.",
-};
+  person: "The person with the app account needs to act.", wait: "Nobody needs to act. It waits." };
 
 export type Read = { sources: Sources; days: number };
 
@@ -230,8 +227,7 @@ export async function readDeploymentActivity(
     client.call<UsageSummary>("usage_summary", { projectId: deploymentId, ...range }, ...signal),
     client.call<{ calls: Call[] }>("calls_read", { projectId: deploymentId }, ...signal),
     client.call<{ notices: Notice[] }>("notices_read", { projectId: deploymentId }, ...signal),
-    client.call<{ signals: Signal[] }>("signals_read", { projectId: deploymentId }, ...signal),
-  ]);
+    client.call<{ signals: Signal[] }>("signals_read", { projectId: deploymentId },...signal)]);
   return { summary, calls: calls.calls, notices: notices.notices, signals: signals.signals };
 }
 

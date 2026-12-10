@@ -36,8 +36,7 @@ use index::{check_file_room, find_file_metadata, read_file_index};
 
 async fn files_deployment(state: &AppState, headers: &HeaderMap) -> Result<Deployment, Response> {
     let deployment = deployment_for(state, headers)
-        .await
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Deployment not found."))?;
+.await.ok_or_else(|| error(StatusCode::NOT_FOUND, "Deployment not found."))?;
     modules::require_on(&deployment.modules, "files").map_err(|refused| refusal_error(&refused))?;
     Ok(deployment)
 }

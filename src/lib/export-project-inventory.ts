@@ -33,10 +33,7 @@ export function folderRecipeEntries(sources: SourceFiles, hasPublishedArtifacts:
 }
 
 export function exportProjectInventory(
-  entries: readonly FolderEntry[],
-  resources?: TemplateResources,
-) {
-  const files = new Map<string, FolderEntry>();
+  entries: readonly FolderEntry[], resources?: TemplateResources) { const files = new Map<string, FolderEntry>();
   const repeated = new Set<string>();
   const duplicate = (path: string) => new Error(`Duplicate app folder path ${JSON.stringify(path)}.`);
   for (const entry of entries) {
@@ -50,8 +47,7 @@ export function exportProjectInventory(
   const settingsEntry = files.get(SETTINGS_FILE);
   if (!settingsEntry) throw new Error(`The app folder has no ${SETTINGS_FILE}.`);
   const settingsText = typeof settingsEntry.contents === "string"
-    ? settingsEntry.contents
-    : new TextDecoder("utf-8", { fatal: true }).decode(settingsEntry.contents);
+    ? settingsEntry.contents : new TextDecoder("utf-8", { fatal: true }).decode(settingsEntry.contents);
   const settings: AppSettings = JSON.parse(settingsText);
   const appEntries = [...files.values()].filter(entry => entry.path.startsWith(`${SOURCES_FOLDER}/`)
     && !entry.path.split("/").some(skippedName)).map(({ path, contents }) => [
@@ -96,7 +92,6 @@ function folderTemplates(input: TemplateInput) {
     const { actions, schemaSql } = input.settings.released ?? {};
     if (typeof actions !== "string" || typeof schemaSql !== "string") throw error;
     return generatedFiles({
-      ...input, actionsSource: actions || emptyActions, schemaSource: schemaSql, functionsSource: undefined,
-    });
+...input, actionsSource: actions || emptyActions, schemaSource: schemaSql, functionsSource: undefined });
   }
 }

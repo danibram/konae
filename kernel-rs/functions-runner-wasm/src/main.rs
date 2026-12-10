@@ -34,13 +34,7 @@ fn main() -> Result<()> {
 
 fn native_target() -> Result<()> {
     let engine = wasmtime::Engine::new(&engine_config::starling())?;
-    println!(
-        "{}",
-        serde_json::json!({
-            "wasmtime": "38.0.4",
-            "targetFingerprint": native_fingerprint(&engine),
-        })
-    );
+    println!("{}", serde_json::json!({ "wasmtime": "38.0.4", "targetFingerprint": native_fingerprint(&engine), }));
     Ok(())
 }
 
@@ -56,10 +50,7 @@ fn native_fingerprint(engine: &wasmtime::Engine) -> String {
 fn native_fingerprint_tracks_engine_configuration() {
     let mut config = engine_config::starling();
     let first = wasmtime::Engine::new(&config).unwrap();
-    assert_eq!(
-        native_fingerprint(&first),
-        native_fingerprint(&wasmtime::Engine::new(&config).unwrap())
-    );
+    assert_eq!(native_fingerprint(&first), native_fingerprint(&wasmtime::Engine::new(&config).unwrap()));
     config.epoch_interruption(false);
     let second = wasmtime::Engine::new(&config).unwrap();
     assert_ne!(native_fingerprint(&first), native_fingerprint(&second));
@@ -69,22 +60,13 @@ fn compile_component(output: &std::path::Path) -> Result<()> {
     use std::io::Read;
     anyhow::ensure!(output.is_absolute(), "output path must be absolute");
     let mut bytes = Vec::new();
-    std::io::stdin()
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        bytes.len() <= 64 * 1024 * 1024,
-        "portable component exceeds 64 MiB"
-    );
+    std::io::stdin().take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= 64 * 1024 * 1024, "portable component exceeds 64 MiB");
     let engine = wasmtime::Engine::new(&engine_config::starling())?;
     let component = wasmtime::component::Component::new(&engine, &bytes)?;
     let native = component.serialize()?;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(output)?;
+    let mut file = std::fs::OpenOptions::new().mode(0o600).write(true).create_new(true).open(output)?;
     use std::io::Write;
     file.write_all(&native)?;
     file.sync_all()?;
@@ -140,10 +122,7 @@ fn worker() -> Result<()> {
         let cancel_active = |capability: &protocol::Capability| {
             let active = waiting.lock().unwrap();
             if let Some(request) = active
-                .as_ref()
-                .filter(|request| request.capability == *capability)
-            {
-                request.cancel();
+.as_ref().filter(|request| request.capability == *capability) { request.cancel();
                 interrupt.increment_epoch();
             }
         };
@@ -152,9 +131,7 @@ fn worker() -> Result<()> {
             &replies_tx,
             |message| {
                 let (ParentMessage::Invoke { ref capability, .. }
-                | ParentMessage::Spin { ref capability }) = message
-                else {
-                    return false;
+                | ParentMessage::Spin { ref capability }) = message else { return false;
                 };
                 if capability.generation != invoke_generation {
                     return false;
@@ -167,10 +144,7 @@ fn worker() -> Result<()> {
                     } => Command::Invoke(request, function, input),
                     _ => Command::Spin(request),
                 };
-                command_tx.try_send(command).is_ok()
-            },
-            |capability, _| cancel_active(capability),
-        );
+                command_tx.try_send(command).is_ok() }, |capability, _| cancel_active(capability));
         if let Some(request) = waiting.lock().unwrap().as_ref() {
             request.cancel();
             interrupt.increment_epoch();
@@ -211,12 +185,8 @@ fn worker() -> Result<()> {
             let component = prepared.load(&compiler, function)?;
             let guest = instance.insert(Invocation::new(&compiler, bridge, &limits, component)?);
             if let Some((_, input)) = input {
-                guest.invoke(input, limits.response_bytes)
-            } else {
-                guest.spin()?;
-                bail!("unexpected_spin_result")
-            }
-        })();
+                guest.invoke(input, limits.response_bytes) } else { guest.spin()?;
+                bail!("unexpected_spin_result") } })();
         let capability = request.capability.clone();
         let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
         send(&response)?;

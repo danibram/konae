@@ -55,15 +55,10 @@ pub(crate) struct FileSave {
 
 async fn stage_upload(root: &Path) -> Result<(TemporaryFile, tokio::fs::File), SaveError> {
     let directory = root.join("transfers");
-    tokio::fs::create_dir_all(&directory)
-        .await
-        .map_err(unavailable)?;
+    tokio::fs::create_dir_all(&directory).await.map_err(unavailable)?;
     let path = directory.join(format!(".function-upload-{}", Uuid::new_v4()));
     tokio::task::spawn_blocking(move || {
-        let file = crate::private_file_options()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
+        let file = crate::private_file_options().write(true).create_new(true).open(&path)?;
         Ok::<_, std::io::Error>((TemporaryFile(path), tokio::fs::File::from_std(file)))
     })
     .await
@@ -82,29 +77,21 @@ impl FileSave {
         let key = options.idempotency_key.as_str();
         if !crate::accepted_owner_id(actor)
             || !(1..=128).contains(&key.len())
-            || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
-        {
-            return Err(SaveError::InvalidInput);
+            || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) { return Err(SaveError::InvalidInput);
         }
         let destination = match (options.to, options.input) {
             (None, None) => None,
             (Some(id), Some(input)) if options.folder.is_none() && options.visibility.is_none() => {
                 let reference = DestinationRef::new(id, input).ok_or(SaveError::InvalidInput)?;
-                upload_folder(state, deployment, actor, &reference)
-                    .await
-                    .ok_or(SaveError::DestinationRefused)?;
-                Some(reference)
-            }
-            _ => return Err(SaveError::InvalidInput),
-        };
+                upload_folder(state, deployment, actor, &reference).await.ok_or(SaveError::DestinationRefused)?;
+                Some(reference) } _ => return Err(SaveError::InvalidInput), };
         let upload = Upload {
             name: Some(&options.name),
             content_type: options.content_type.as_deref(),
             visibility: options.visibility.as_deref(),
             folder: options.folder.as_deref(),
         }
-        .prepare(deployment)
-        .map_err(|_| SaveError::InvalidInput)?;
+.prepare(deployment).map_err(|_| SaveError::InvalidInput)?;
         let id = Uuid::new_v4().to_string();
         let mut metadata = upload.metadata(&id, actor, 0, "");
         metadata[SAVE_KEY] = json!(digest_fields(b"konae-file-save-key-v1", &[actor, key]));
@@ -146,8 +133,7 @@ impl FileSave {
             destination,
             digest,
             size,
-            ..
-        } = self;
+.. } = self;
         modules::require_on(&deployment.modules, "files").map_err(SaveError::Module)?;
         if size == 0 {
             return Err(SaveError::Limit);
@@ -157,9 +143,7 @@ impl FileSave {
             code = interrupted => return Err(SaveError::Interrupted(code)),
             result = async {
                 output.flush().await.map_err(unavailable)?;
-                Ok::<NamedLockGuard, SaveError>(database_lock(state, &deployment.id).await)
-            } => result?,
-        };
+                Ok::<NamedLockGuard, SaveError>(database_lock(state, &deployment.id).await) } => result?, };
         drop(output);
         check().map_err(SaveError::Interrupted)?;
         metadata["size"] = json!(size);
@@ -168,25 +152,15 @@ impl FileSave {
             .map(|field| metadata[field].as_str().unwrap_or_default());
         metadata[SAVE_FINGERPRINT] = json!(digest_fields(b"konae-file-save-payload-v1", &fields));
         let index = WritableFileIndex::open_locked(state, deployment, guard)
-            .await
-            .map_err(|_| SaveError::Unavailable)?;
-        state
-            .app_recovery
-            .verify_available(&deployment.id)
-            .await
-            .map_err(unavailable)?;
+.await.map_err(|_| SaveError::Unavailable)?;
+        state.app_recovery.verify_available(&deployment.id).await.map_err(unavailable)?;
         if let Some(reference) = destination {
             let folder = upload_folder(state, deployment, actor, &reference)
-                .await
-                .ok_or(SaveError::DestinationRefused)?;
+.await.ok_or(SaveError::DestinationRefused)?;
             let binding = serde_json::to_value(reference).map_err(unavailable)?;
             metadata[SAVE_FINGERPRINT] = json!(digest_fields(
                 b"konae-file-save-destination-v1",
-                &[
-                    metadata[SAVE_FINGERPRINT].as_str().unwrap_or_default(),
-                    &binding.to_string()
-                ],
-            ));
+                &[ metadata[SAVE_FINGERPRINT].as_str().unwrap_or_default(), &binding.to_string() ]));
             metadata[FILE_DESTINATION] = binding;
             metadata["ownerOnly"] = json!(true);
             if !folder.is_empty() {
@@ -201,29 +175,18 @@ impl FileSave {
             if previous["ownerId"] != actor
                 || previous[SAVE_FINGERPRINT] != metadata[SAVE_FINGERPRINT]
                 || previous["sha256"] != metadata["sha256"]
-                || previous["size"] != size
-            {
-                return Err(SaveError::Conflict);
+                || previous["size"] != size { return Err(SaveError::Conflict);
             }
             index.sync().await.map_err(|_| SaveError::Unavailable)?;
             return Ok(file_view(deployment, previous, Some(actor)));
         }
         index.check_room(size).await.map_err(|response| {
             if response.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
-                SaveError::Limit
-            } else {
-                SaveError::Unavailable
-            }
-        })?;
+                SaveError::Limit } else { SaveError::Unavailable } })?;
         check().map_err(SaveError::Interrupted)?;
         let id = metadata["id"].as_str().expect("A staged file has an ID");
         // Keep the index lock until the blob and catalog entry have been published.
-        state
-            .files
-            .store
-            .put(&deployment.id, id, staged.path())
-            .await
-            .map_err(unavailable)?;
+        state.files.store.put(&deployment.id, id, staged.path()).await.map_err(unavailable)?;
         publish_index_entry(index, deployment, actor, metadata)
             .await
             .map_err(|_| SaveError::Unavailable)
@@ -244,7 +207,6 @@ fn unavailable(failure: impl std::fmt::Display) -> SaveError {
     eprintln!("konae: could not save a Function file: {failure}");
     SaveError::Unavailable
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

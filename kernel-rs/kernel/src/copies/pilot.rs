@@ -29,8 +29,7 @@ async fn read_pilot_cut() -> Result<()> {
     if let Some(repository) = blocks::source_identity(&source) {
         blocks::restore(&source, repository, key.as_ref(), Some(&id), &scope, &output).await?;
     } else {
-        CopyReader::open(&source, &id, key.as_ref().map(CopyKey::files), &scope)
-            .await?.restore(&output).await?;
+        CopyReader::open(&source, &id, key.as_ref().map(CopyKey::files), &scope).await?.restore(&output).await?;
     }
     Ok(())
 }

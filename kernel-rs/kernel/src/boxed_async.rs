@@ -3,9 +3,7 @@ macro_rules! boxed_async {
         $(fn $name<$lifetime>($($args)*)
             -> std::pin::Pin<Box<dyn std::future::Future<Output = $result> + Send + $lifetime>>
         {
-            Box::pin(async move $body)
-        })*
-    };
+            Box::pin(async move $body) })* };
 }
 
 pub(crate) use boxed_async;

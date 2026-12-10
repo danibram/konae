@@ -31,8 +31,7 @@ export class BuildConsole {
   private event(kind: string, fields: object) {
     this.seq++;
     if (this.jsonl) process.stdout.write(JSON.stringify({
-      v: 1, buildId: this.buildId, candidateDigest: this.candidateDigest, seq: this.seq, kind, ...fields,
-    }) + "\n");
+      v: 1, buildId: this.buildId, candidateDigest: this.candidateDigest, seq: this.seq, kind,...fields }) + "\n");
   }
 
   phase(phase: string) {

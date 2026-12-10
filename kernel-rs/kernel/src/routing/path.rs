@@ -123,9 +123,7 @@ pub async fn route(State(state): State<AppState>, mut request: Request, next: Ne
     headers.remove(PREFIX_HEADER);
 
     let Some(Resolution { deployment_id: Some(id), prefix }) =
-        resolve(&state, request.headers(), request.uri().path()).await
-    else {
-        return next.run(request).await;
+        resolve(&state, request.headers(), request.uri().path()).await else { return next.run(request).await;
     };
     if let Some(prefix) = prefix.as_deref() {
         let rest = &request.uri().path()[prefix.len()..];
@@ -340,10 +338,7 @@ pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&
             },
             Err(refusal) => {
                 notices.push(format!("The export's path name {raw} is not valid here, so the import dropped it. {refusal}"));
-                None
-            }
-        },
-    };
+                None } }, };
     let mut record = Record { enabled: carried.enabled, name, accept_shared_origin: carried.accept_shared_origin };
     if record.needs_shared_origin_acceptance(deployment) {
         record.enabled = false;
@@ -355,7 +350,6 @@ pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&
     write_record(state, &deployment.id, Some(&record)).await?;
     Ok(notices)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -154,9 +154,7 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
         await installPull(rename, [
           { staged: stagedApp, target: currentApp, retired: retiredApp, directory: true },
           { staged: stagedSettings, target: path.join(root, SETTINGS_FILE), retired: retiredSettings },
-          pullSwap,
-          { staged: stagedMarker, target: markerPath, retired: retiredMarker },
-        ]);
+          pullSwap, { staged: stagedMarker, target: markerPath, retired: retiredMarker }]);
       } finally {
         await rm(stagedMarker, { force: true });
         await rm(stagedSettings, { force: true });
@@ -178,9 +176,7 @@ async function installDataOnlyPull(
   const sourceBaseline = previous?.sourceBaseline ?? (previous ? {
     packageId: previous.manifest.packageId,
     sourcesRevision: previous.sourcesRevision ?? previous.manifest.sourcesRevision ?? undefined,
-    sourceDigest: previous.sourceDigest,
-    capturedAt: previous.at,
-  } : undefined);
+    sourceDigest: previous.sourceDigest, capturedAt: previous.at } : undefined);
   const pulled: Pulled = { manifest, from, at: Date.now(), snapshotId: randomUUID(), dataOnly: true, ...(sourceBaseline ? { sourceBaseline } : {}) };
   const target = path.join(root, PULL_DIRECTORY);
   const merged = path.join(root, `.konae-pull-data-staged-${randomUUID()}`);

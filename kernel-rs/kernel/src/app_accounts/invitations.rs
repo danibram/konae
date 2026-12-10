@@ -34,8 +34,7 @@ fn install(connection: &Connection) -> rusqlite::Result<()> {
            sends INTEGER NOT NULL DEFAULT 0,
            delivery TEXT NOT NULL DEFAULT 'not-sent' CHECK (delivery IN ('not-sent', 'queued', 'failed')),
            accepted_at INTEGER,
-           revoked_at INTEGER
-         );
+           revoked_at INTEGER);
          CREATE UNIQUE INDEX IF NOT EXISTS app_invitations_one_pending ON app_invitations(email) WHERE state = 'pending';
          CREATE INDEX IF NOT EXISTS app_invitations_created ON app_invitations(created_at, id);
          CREATE TABLE IF NOT EXISTS app_invitation_requests (
@@ -81,12 +80,7 @@ pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> 
                        AND c.consumed_at IS NULL AND c.expires_at > ?3",
                     params![token_hash, scope, auth::now_seconds()],
                     |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(Into::into)
-        })
-    })
-    .await?;
+).optional().map_err(Into::into) }) }).await?;
     let Some((email, account)) = found else {
         return Err(AuthError::InvalidChallenge);
     };
@@ -118,10 +112,7 @@ pub async fn accept(
         deployments
             .blocking_read()
             .values()
-            .find(|current| current.id == id)
-            .is_some_and(|current| current.signup_policy.allows_invitation(email))
-    }))
-    .await?;
+.find(|current| current.id == id).is_some_and(|current| current.signup_policy.allows_invitation(email)) })).await?;
     crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Signup);
     Ok(session)
 }
@@ -174,10 +165,7 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
             "<button>Accept and enter</button></form>",
             r#"<button>Accept and enter</button><button id="google" type="button">Accept with Google</button></form>"#,
             1,
-        )
-    } else {
-        INVITATION_PAGE.to_owned()
-    };
+) } else { INVITATION_PAGE.to_owned() };
     accounts::account_link_page(page)
 }
 
@@ -226,9 +214,7 @@ fn write<T>(auth: &AuthService, work: impl FnOnce(&rusqlite::Transaction<'_>) ->
         Err(Refusal::Auth(error_value)) => Err(error_value),
         Err(Refusal::Said(message)) => {
             refused = Some(message);
-            Err(AuthError::InvalidChallenge)
-        }
-    });
+            Err(AuthError::InvalidChallenge) } });
     match (result, refused) {
         (_, Some(message)) => anyhow::bail!(message),
         (result, None) => Ok(result?),
@@ -269,10 +255,7 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                 crate::recovery::record(state, entry).await?;
                 pending.finish()?;
             }
-            Ok(value)
-        }
-        "app_invitation_revoke" => {
-            let invitation = text("invitationId");
+            Ok(value) } "app_invitation_revoke" => { let invitation = text("invitationId");
             off(move || write(&auth, |tx| revoke(tx, &invitation))).await
         }
         "app_invitations_create" | "app_invitation_resend" => {
@@ -286,8 +269,7 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             } else {
                 let invitation = text("invitationId");
                 let (auth, inviter, key) = (auth.clone(), inviter.clone(), key.clone());
-                off(move || write(&auth, |tx| resend(tx, &auth, &target, &inviter, &key, &invitation))).await?
-            };
+                off(move || write(&auth, |tx| resend(tx, &auth, &target, &inviter, &key, &invitation))).await? };
             let Prepared { mut response, issued, request } = prepared;
             if issued.is_empty() {
                 return Ok(response);
@@ -309,9 +291,7 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                     }
                     Err(error_value) => {
                         eprintln!("Invitation email for {scope} failed: {error_value}");
-                        "failed"
-                    }
-                };
+                        "failed" } };
                 outcomes.insert(invitation, delivery);
             }
             let mark = |entry: &mut Value| {
@@ -343,8 +323,7 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                             params![delivery, invitation],
                         )?;
                     }
-                    remember(tx, &inviter, &key, &request, &stored).map_err(Into::into)
-                })?;
+                    remember(tx, &inviter, &key, &request, &stored).map_err(Into::into) })?;
                 Ok(response)
             })
             .await
@@ -369,8 +348,7 @@ fn replay(tx: &Connection, inviter: &str, key: &str, request: &str) -> Result<Op
             "SELECT request, response FROM app_invitation_requests WHERE inviter = ?1 AND key = ?2",
             params![inviter, key],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
+).optional()?;
     match stored {
         None => Ok(None),
         Some((previous, response)) if previous == request => Ok(Some(serde_json::from_str(&response).unwrap_or(Value::Null))),
@@ -467,8 +445,7 @@ fn resend(
             "SELECT email, state, token_hash FROM app_invitations WHERE id = ?1",
             [invitation],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
+).optional()?;
     let Some((email, state, old_hash)) = row else {
         return Err(Refusal::Said("No invitation with that ID on this deployment."));
     };
@@ -500,8 +477,7 @@ fn revoke(tx: &rusqlite::Transaction<'_>, invitation: &str) -> Result<Value, Ref
             "SELECT email, state, token_hash, user_id, created_user FROM app_invitations WHERE id = ?1",
             [invitation],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        )
-        .optional()?;
+).optional()?;
     let Some((email, state, token_hash, user_id, created_user)) = row else {
         return Err(Refusal::Said("No invitation with that ID on this deployment."));
     };
@@ -532,9 +508,7 @@ fn set_suspended(auth: &AuthService, user_id: &str, suspend: bool, root: &std::p
     -> Result<(Value, Option<crate::copies::Pending>)> {
     let email: Option<String> = auth.read(|db| {
         db.query_row("SELECT email FROM app_users WHERE id = ?1", [user_id], |row| row.get(0))
-            .optional()
-            .map_err(Into::into)
-    })?;
+.optional().map_err(Into::into) })?;
     let Some(email) = email else {
         anyhow::bail!("No account with that ID on this deployment.");
     };
@@ -567,20 +541,17 @@ fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit:
             "verified": verified_at.is_some(),
             "verifiedAt": verified_at,
             "createdAt": row.get::<_, i64>(4)?,
-        }))
-    })?;
+        })) })?;
     let next = (users.len() > limit).then(|| {
         users.truncate(limit);
-        users.last().map(|user| user["email"].clone())
-    });
+        users.last().map(|user| user["email"].clone()) });
     Ok(json!({"users": users, "nextCursor": next.flatten()}))
 }
 
 fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
     let (before_at, before_id) = cursor
         .and_then(|value| value.split_once(':'))
-        .and_then(|(at, id)| at.parse::<i64>().ok().map(|at| (at, id.to_owned())))
-        .unwrap_or((i64::MAX, String::new()));
+.and_then(|(at, id)| at.parse::<i64>().ok().map(|at| (at, id.to_owned()))).unwrap_or((i64::MAX, String::new()));
     let now = auth::now_seconds();
     let sql = "SELECT i.id, i.email, i.state, i.inviter, i.created_at, i.expires_at, i.accepted_at, i.revoked_at,
                     i.delivery, i.sends, c.token_hash IS NOT NULL, c.expires_at, u.state = 'active'
@@ -618,15 +589,12 @@ fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Resu
                 "delivery": row.get::<_, String>(8)?,
                 "sends": row.get::<_, i64>(9)?,
             }),
-        ))
-    })?;
+)) })?;
     let next = (rows.len() > limit).then(|| {
         rows.truncate(limit);
-        rows.last().map(|(cursor, _)| cursor.clone())
-    });
+        rows.last().map(|(cursor, _)| cursor.clone()) });
     Ok(json!({"invitations": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(), "nextCursor": next.flatten()}))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

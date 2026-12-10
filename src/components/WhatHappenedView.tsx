@@ -14,18 +14,12 @@ type Props = {
 const icons: Record<Kind, ReactNode> = {
   notice: <Mail size={15} />,
   call: <Send size={15} />,
-  scheduled: <CalendarClock size={15} />,
-  route: <Webhook size={15} />,
-  signal: <Bell size={15} />,
-};
+  scheduled: <CalendarClock size={15} />, route: <Webhook size={15} />, signal: <Bell size={15} /> };
 
 const badges = { success: "Done", warning: "Check", danger: "Needs action", neutral: "Noted" } as const;
 
 const places: Record<Place, string> = {
-  integrations: "Open Access > Integrations",
-  users: "Open Access > Users",
-  capsule: "Open actions.json",
-};
+  integrations: "Open Access > Integrations", users: "Open Access > Users", capsule: "Open actions.json" };
 
 export function WhatHappenedView({ deployment, onOpen }: Props) {
   const [days, setDays] = useState(7);

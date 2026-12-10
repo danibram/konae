@@ -16,10 +16,7 @@ pub fn check_signal_action(name: &str, action: &ActionDefinition) -> Result<(), 
     if action.kind == "signal" && !action.statement.trim().is_empty() {
         return Err(refuse(
             "signal.statement",
-            format!(
-                "Action {name} is a signal action, so it runs no SQL and cannot declare a statement."
-            ),
-        ));
+            format!("Action {name} is a signal action, so it runs no SQL and cannot declare a statement.")));
     }
     Ok(())
 }
@@ -43,22 +40,12 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Signa
         ));
     }
     let invalid = || {
-        refuse(
-            "signal.invalid",
-            format!("Action {name} has an invalid signal declaration."),
-        )
-    };
+        refuse("signal.invalid", format!("Action {name} has an invalid signal declaration.")) };
     let record = value.as_object().ok_or_else(invalid)?;
     if record
-        .keys()
-        .any(|key| key != "name" && key != "properties")
-    {
-        return Err(invalid());
+.keys().any(|key| key != "name" && key != "properties") { return Err(invalid());
     }
-    let signal_name = record
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or_else(invalid)?;
+    let signal_name = record.get("name").and_then(Value::as_str).ok_or_else(invalid)?;
     if signal_name.len() > 64 || !crate::action_shape::dotted_name(signal_name) {
         return Err(refuse(
             "signal.name-invalid",
@@ -101,10 +88,7 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Signa
         if key != SIGNAL_ACTOR && !inputs.contains(&key.as_str()) {
             return Err(refuse(
                 "signal.property-unbound",
-                format!(
-                    "Action {name} names signal property {key}, which is not one of its input bindings."
-                ),
-            ));
+                format!("Action {name} names signal property {key}, which is not one of its input bindings.")));
         }
     }
     Ok(Some(Signal {

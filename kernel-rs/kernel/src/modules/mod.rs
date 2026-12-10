@@ -428,8 +428,7 @@ pub fn require_not_in_use(module: &str, used: bool) -> std::result::Result<(), c
     let message = if module == "actions" {
         "Module actions is in use by actions.json, which declares Server Actions, HTTP routes, calls, schedules, notices, Signals or page paths, or by schema.sql or miniapp.actions. Remove those uses before turning it off.".to_owned()
     } else {
-        format!("Module {module} is in use by the published app. Remove its use before turning it off.")
-    };
+        format!("Module {module} is in use by the published app. Remove its use before turning it off.") };
     Err(crate::refusal::refuse("module.in-use", message))
 }
 
@@ -485,10 +484,7 @@ pub fn preserve_release_state(
     if let Some(previous) = previous {
         next.updated_at = previous.updated_at;
         next.modules = if previous.released.is_none() {
-            next.modules.clone()
-        } else {
-            previous.modules
-        };
+            next.modules.clone() } else { previous.modules };
     } else if let Some(initial) = initial {
         next.modules = initial.clone();
     }
@@ -536,8 +532,7 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
             let crons = manifest.into_iter().flat_map(|manifest| manifest.crons.keys()).collect::<Vec<_>>();
             module["current"] = json!({"functions": functions, "crons": crons});
         }
-        (name.clone(), module)
-    }).collect::<Map<String, Value>>();
+        (name.clone(), module) }).collect::<Map<String, Value>>();
     json!({"projectId":deployment.id,"modules":modules})
 }
 
@@ -568,8 +563,7 @@ pub async fn set_for_app(
     state.app_recovery.ensure_available(id)?;
     let deployment = {
         let deployments = state.deployments.read().await;
-        crate::find_project_deployment(&deployments, id)
-    };
+        crate::find_project_deployment(&deployments, id) };
     let root = &state.data_root;
     ensure!(deployment.is_some() || !crate::layout::record(root, id).try_exists()?, "Rebuild the published app before changing its modules.");
     let settings = Settings::read(root, id)?;
@@ -584,14 +578,9 @@ pub async fn set_for_app(
         let search_change = if module == "search" {
             let before = crate::app_data::search::Search::published(&deployment)?;
             let after = crate::app_data::search::Search::from_manifest(&deployment.manifest, is_on(&settings.modules, "search"))?;
-            Some((crate::layout::database(root, id), before, after))
-        } else {
-            None
-        };
+            Some((crate::layout::database(root, id), before, after)) } else { None };
         if let Some((path, _, after)) = &search_change
-            && after.active()
-        {
-            crate::app_data::search::synchronize(path, after)?;
+            && after.active() { crate::app_data::search::synchronize(path, after)?;
         }
         deployment.modules = settings.modules;
         deployment.signup_policy = settings.signup_policy;
@@ -608,9 +597,7 @@ pub async fn set_for_app(
         }
         state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
         if let Some((path, _, after)) = search_change
-            && !after.active()
-        {
-            crate::app_data::search::synchronize(&path, &after)?;
+            && !after.active() { crate::app_data::search::synchronize(&path, &after)?;
         }
     } else {
         persist_draft_configuration(root, &settings).await?;
@@ -629,12 +616,10 @@ async fn persist_draft_configuration(root: &std::path::Path, settings: &Settings
     settings.write(root).await?;
     let result = async {
         let references = crate::installation::source_objects::capture_configuration(root, id).await?;
-        crate::installation::source_objects::confirm_configuration(root, id, references.as_ref())
-    }.await;
+        crate::installation::source_objects::confirm_configuration(root, id, references.as_ref()) }.await;
     if let Err(failure) = result {
         crate::write_atomic(&path, &previous).await.with_context(|| {
-            format!("Could not restore the app configuration after its confirmation failed: {failure:#}")
-        })?;
+            format!("Could not restore the app configuration after its confirmation failed: {failure:#}") })?;
         return Err(failure);
     }
     Ok(())
@@ -660,11 +645,7 @@ fn prepare_change(
     let description = &registry()["modules"][module];
     check_known(module, !description.is_null())?;
     check_switch(module, description["switch"] == true)?;
-    let mut current = settings
-        .modules
-        .get(module)
-        .cloned()
-        .unwrap_or_else(|| defaults()[module].clone());
+    let mut current = settings.modules.get(module).cloned().unwrap_or_else(|| defaults()[module].clone());
     check_expected(module, &current, expected)?;
     if let Some(on) = on {
         if on {
@@ -694,9 +675,7 @@ fn prepare_change(
         current["on"] = json!(on);
     }
     if let Some(options) = options {
-        let incoming = options
-            .as_object()
-            .ok_or_else(|| anyhow!("Module options must be an object."))?;
+        let incoming = options.as_object().ok_or_else(|| anyhow!("Module options must be an object."))?;
         for (key, value) in incoming {
             if module == "auth" && key == "signInMethods" {
                 settings.sign_in_methods = crate::google::requested_sign_in_methods(root, id, value)?;
@@ -787,14 +766,8 @@ pub fn uses_calls(root: &std::path::Path, id: &str) -> bool {
 
 pub fn folder_uses_actions(root: &std::path::Path, id: &str) -> bool {
     let sources = crate::layout::sources(root, id);
-    let actions = match crate::optional_file(std::fs::read(sources.join("actions.json"))) {
-        Ok(actions) => actions,
-        Err(_) => return true,
-    };
-    let schema = match crate::optional_file(std::fs::read(sources.join("schema.sql"))) {
-        Ok(schema) => schema,
-        Err(_) => return true,
-    };
+    let Ok(actions) = crate::optional_file(std::fs::read(sources.join("actions.json"))) else { return true; };
+    let Ok(schema) = crate::optional_file(std::fs::read(sources.join("schema.sql"))) else { return true; };
     released_actions_used(root, id, actions.as_deref().unwrap_or(br#"{"version":1,"actions":{}}"#),
         schema.as_deref().unwrap_or_default(), true)
 }
@@ -856,17 +829,13 @@ pub fn uses_documents(root: &std::path::Path, id: &str) -> bool {
 
 fn database_has_tables(path: &std::path::Path) -> bool {
     if !path.is_file() { return false; }
-    let connection = match rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(connection) => connection,
-        Err(_) => return true,
-    };
+    let Ok(connection) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return true; };
     match connection.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1", [], |_| Ok(())) {
         Ok(()) => true,
         Err(rusqlite::Error::QueryReturnedNoRows) => false,
         Err(_) => true,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

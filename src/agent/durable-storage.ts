@@ -267,8 +267,7 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
       };
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? (...args: unknown[]) => ordered(() => Promise.resolve(Reflect.apply(value, target, args))) : value;
-    },
-  }) as Storage;
+    } }) as Storage;
 
   function hydrate(batches: readonly NativeBatch[]) {
     for (const batch of batches) {
@@ -359,8 +358,7 @@ export async function uploadDurableBlob(options: ConversationScope, bytes: Uint8
 
 async function putDurableBlob(options: ConversationScope, digest: string, body: BodyInit, failure: string, fetcher: typeof fetch) {
   const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/blobs/${digest}`, options.ownerId, {
-    method: "PUT", headers: { "content-type": "application/octet-stream" }, body,
-  });
+    method: "PUT", headers: { "content-type": "application/octet-stream" }, body });
   if (!response.ok) throw new Error(`${failure} (${response.status}).`);
 }
 
@@ -408,8 +406,7 @@ function refusalMessage(failure: HttpFailure) {
 
 export async function createDurableConversation(projectId: string, ownerId?: string, fetcher: typeof fetch = fetch, title = "New conversation", id: string = crypto.randomUUID()): Promise<DurableConversationInfo> {
   return conversationJson(fetcher, conversationPath(projectId), ownerId, "Could not create conversation",
-    postJson({ id, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title }),
-  );
+    postJson({ id, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title }));
 }
 
 export type LocalHistoryAttachment = {
@@ -474,8 +471,7 @@ export async function attachLocalHistory(options: {
           ...(hasProposal ? { candidateId: crypto.randomUUID() } : {}),
           lifecycle: { origin: "local-attachment", inspectionOnly: !eligible, reasons: options.attachment.continuation.reasons },
         });
-      },
-    });
+      } });
     const generation = await readDurableLease(options.project.id, conversation.id, options.ownerId, fetcher);
     if (generation.live || generation.unresolvedEffects) throw new Error("Project execution changed before local attachment. No local provider or source operation was started.");
     await (storage as any).claimWriter(generation.generation, executorId, true);

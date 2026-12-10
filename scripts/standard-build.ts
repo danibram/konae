@@ -39,9 +39,7 @@ export async function buildDirectoryExists(directory: string) {
 export async function stageBuildSources(root: string, work: string, source: SourceTree, settings: AppSettings | undefined) {
   await createSourceDirectories(work, source.directories);
   await writeBuildEntries(work, [
-    ...folderFileEntries(source),
-    ...(settings ? [{ path: "konae.json", contents: JSON.stringify(settings) }] : []),
-  ]);
+...folderFileEntries(source),...(settings ? [{ path: "konae.json", contents: JSON.stringify(settings) }] : [])]);
   for (const relative of ["node_modules", "app/node_modules"]) {
     const installed = path.resolve(root, relative);
     if (await buildDirectoryExists(installed)) {
@@ -63,14 +61,10 @@ export async function writeBuildEntries(root: string, entries: FolderEntry[]) {
 export async function writeBuildTypes(root: string, files: Record<string, string>, functions?: FunctionsManifest) {
   const { contract } = generateActionContract({
     actionsSource: files["actions.json"] ?? '{"version":1,"actions":{}}',
-    schemaSource: files["schema.sql"] ?? "",
-  });
+    schemaSource: files["schema.sql"] ?? "" });
   await writeBuildEntries(root, [
     { path: ACTION_TYPES_FILE, contents: renderActionTypes(contract) },
-    ...(functions ? [
-      { path: "functions.d.ts", contents: renderFunctionContextTypes(contract, functions) },
-    ] : []),
-  ]);
+...(functions ? [ { path: "functions.d.ts", contents: renderFunctionContextTypes(contract, functions) }] : [])]);
   if (!functions) await rm(path.join(root, "functions.d.ts"), { force: true });
   await writeFunctionClientTypes(root, functions);
 }
@@ -123,8 +117,7 @@ export async function buildPageEntries(options: {
   const artifact = await tools.buildStandardPages({
     app: path.join(root, "app"), paths: Object.keys(source.files), read: async (file: string) => sourceContents(source, file),
     development, runtime, sdk, routing, warn: (message: string) => console.warn(`Warning: ${message}`),
-    assembleStaticArtifact: tools.assembleStaticArtifact, appEntry: tools.appEntry, onExternalInput, tsconfig,
-  });
+    assembleStaticArtifact: tools.assembleStaticArtifact, appEntry: tools.appEntry, onExternalInput, tsconfig });
   return folderFileEntries(artifact, "dist", contents => Buffer.from(contents, "base64"));
 }
 
@@ -175,8 +168,7 @@ export async function runGeneratedBuild(root: string, options: {
       await writeBuildTypes(root, files, functions);
       await commitBuildGeneration(root, entries, {
         candidateDigest, mode: development ? "development" : "production", ...(configDigest ? { configDigest } : {}),
-        ...(externalInputs ? { externalInputs: true } : {}),
-      }, settings?.released);
+...(externalInputs ? { externalInputs: true } : {}) }, settings?.released);
     }
   }
 }

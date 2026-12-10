@@ -30,10 +30,7 @@ fn app_unauthorized(state: &AppState, headers: &HeaderMap) -> Response {
 fn oauth_challenge(resource_metadata: &str) -> Response {
     let mut response = error(StatusCode::UNAUTHORIZED, "Sign in to use Konae MCP.");
     let metadata = format!("Bearer resource_metadata=\"{resource_metadata}\"");
-    response.headers_mut().insert(
-        header::WWW_AUTHENTICATE,
-        HeaderValue::from_str(&metadata).unwrap(),
-    );
+    response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_str(&metadata).unwrap());
     response
 }
 
@@ -100,13 +97,9 @@ pub(crate) fn published_mcp_tools(deployment: &Deployment) -> Vec<Value> {
 
 async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> Result<RuntimeCaller, Response> {
     let host_known = valid_host(state, headers)
-        || crate::domain::is_alias_request(state, headers)
-        || crate::path::on_path_host(state, headers);
+        || crate::domain::is_alias_request(state, headers) || crate::path::on_path_host(state, headers);
     if !same_origin(headers) || !host_known {
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            "Cross-origin or unrecognized-host MCP request rejected.",
-        ));
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin or unrecognized-host MCP request rejected."));
     }
     let Some(observed) = deployment_for(state, headers).await else {
         return Err(error(StatusCode::NOT_FOUND, "Deployment not found."));
@@ -167,15 +160,13 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
                 "SELECT EXISTS(SELECT 1 FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND request_hash='direct')",
                 rusqlite::params![id, caller.principal],
                 |row| row.get::<_, bool>(0),
-            ).unwrap_or(false)
-        });
+).unwrap_or(false) });
     let body = request.into_body();
     let result = if direct {
         receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, body).await
     } else {
         crate::transfers::receive_body(&state, &caller.principal, &id, body).await
-            .map_err(|failure| error(StatusCode::BAD_REQUEST, &failure.to_string()))
-    };
+.map_err(|failure| error(StatusCode::BAD_REQUEST, &failure.to_string())) };
     Ok(crate::security::no_store(result.map(|value| Json(json!({"result": value}))).into_response()))
 }
 
@@ -227,8 +218,7 @@ async fn receive_direct_upload(
             rusqlite::params![id, principal, result.to_string()],
         )?;
         transaction.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", rusqlite::params![id, principal])?;
-        transaction.commit()
-    };
+        transaction.commit() };
     record(&mut database).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
     if counted(state, &deployment.id, headers).await {
         crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Upload);
@@ -285,11 +275,8 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     let published_action_tool = name.contains('.') && app_tools.iter().any(|tool| tool["name"] == name);
     if name == "actions_invoke" || published_action_tool {
         let limited = state.guards.check_action(&app, actor.map(|user| user.user_id.as_str()), || {
-            state.guards.client_ip(peer, &headers)
-        });
-        if let Err(wait) = limited {
-            return Err(rate_limited_tool(&id, wait));
-        }
+            state.guards.client_ip(peer, &headers) });
+        if let Err(wait) = limited { return Err(rate_limited_tool(&id, wait)); }
     }
     let result = if name == "transfer_read" && anonymous && fixed_file_access {
         Err(anyhow::anyhow!("File not found."))
@@ -344,8 +331,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
             None => Err(anyhow::anyhow!("authentication-required")),
         }
     } else {
-        runtime_call(&state, &headers, &principal, Some(&app), name, arguments.clone()).await
-    };
+        runtime_call(&state, &headers, &principal, Some(&app), name, arguments.clone()).await };
     if let Some(limits::Busy(wait)) = result.as_ref().err().and_then(|e| e.downcast_ref::<limits::Busy>()) {
         return Err(rate_limited_tool(&id, *wait));
     }
@@ -355,9 +341,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
         response.extensions_mut().insert(super::http::DatabaseReadResponse);
     }
     if clear_cookie {
-        response
-            .headers_mut()
-            .insert(header::SET_COOKIE, crate::cleared_app_cookie(&state, &app, &headers));
+        response.headers_mut().insert(header::SET_COOKIE, crate::cleared_app_cookie(&state, &app, &headers));
     }
     if let Some(cookie) = session_cookie {
         response.headers_mut().insert(header::SET_COOKIE, cookie);
@@ -605,17 +589,9 @@ pub async fn response_value(response: Response) -> Result<Value> {
     let bytes = axum::body::to_bytes(response.into_body(), MAX_TRANSFER).await?;
     let value: Value = serde_json::from_slice(&bytes)?;
     if !status.is_success() {
-        if let Some(refused) = crate::refusal::Refusal::from_http_body(&value) {
-            return Err(refused.into());
-        }
+        if let Some(refused) = crate::refusal::Refusal::from_http_body(&value) { return Err(refused.into()); }
     }
-    anyhow::ensure!(
-        status.is_success(),
-        "{}",
-        value["error"]
-            .as_str()
-            .unwrap_or("Kernel operation failed.")
-    );
+    anyhow::ensure!(status.is_success(), "{}", value["error"].as_str().unwrap_or("Kernel operation failed."));
     Ok(value["result"].clone())
 }
 
@@ -631,8 +607,7 @@ async fn runtime_action(
         headers.clone(),
         arguments.get("input").cloned().unwrap_or(json!({})),
         deferred_app,
-    )
-    .await;
+).await;
     runtime_action_result(response)
 }
 
@@ -698,8 +673,7 @@ pub async fn runtime_call(
                 State(state.clone()),
                 AxumPath(a["fileId"].as_str().unwrap().to_owned()),
                 whole,
-            )
-            .await;
+).await;
             if !response.status().is_success() {
                 if let Some(refused) = response.extensions().get::<crate::refusal::Refusal>() {
                     return Err(refused.clone().into());
@@ -712,10 +686,7 @@ pub async fn runtime_call(
                     crate::usage::count(&state.data_root, id, crate::usage::Operation::FileRead);
                 }
             }
-            result
-        }
-        "files_upload" => {
-            let id = a["transferId"].as_str().unwrap();
+            result } "files_upload" => { let id = a["transferId"].as_str().unwrap();
             transfer_path(state, id)?;
             let _guard = database_lock(state, &format!("transfer:{id}")).await;
             let request_hash = digest(a.to_string().as_bytes());
@@ -727,8 +698,7 @@ pub async fn runtime_call(
             let t = transfer(state, principal, &a)?;
             anyhow::ensure!(
                 t["complete"] == true && t["direction"] == "upload" && t["directUpload"] != true,
-                "File upload is incomplete."
-            );
+                "File upload is incomplete.");
             let upload = files::Upload {
                 name: a["name"].as_str(),
                 content_type: a.get("type").and_then(Value::as_str),
@@ -736,9 +706,7 @@ pub async fn runtime_call(
                 folder: a["folder"].as_str(),
             };
             let source = transfer_path(state, id)?;
-            let mut result =
-                response_value(files::upload_from_path(state, headers, upload, &source).await)
-                    .await?;
+            let mut result = response_value(files::upload_from_path(state, headers, upload, &source).await).await?;
             result.as_object_mut().unwrap().remove("url");
             crate::transfers::store(state)?.execute("INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,?3,?4)",params![id,principal,request_hash,result.to_string()])?;
             if let Some(deployment) = app {
@@ -798,12 +766,9 @@ pub fn configured_request_origin(state: &AppState) -> Option<&str> {
 }
 
 pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
-    if let Some(origin) = configured_request_origin(state) {
-        return origin.trim_end_matches('/').to_owned();
-    }
+    if let Some(origin) = configured_request_origin(state) { return origin.trim_end_matches('/').to_owned(); }
     super::http::host_origin(state, headers)
 }
-
 
 #[cfg(test)]
 mod tests {

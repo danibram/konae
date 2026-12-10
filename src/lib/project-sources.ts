@@ -106,8 +106,7 @@ export class ProjectSources {
         id: sources.id, name: sources.name, slug: sources.slug,
         files: {}, encodings: {}, directories: sources.directories ?? [],
         manifest: sources.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: sources.updatedAt ?? 0,
-        ...(sources.purpose ? { purpose: sources.purpose } : {}),
-      };
+...(sources.purpose ? { purpose: sources.purpose } : {}) };
       projects.push(stub);
     }
     return { projects, missing, deployments };
@@ -157,8 +156,7 @@ export class ProjectSources {
         activeSignal.removeEventListener("abort", cancelRead);
         active.delete(controller);
         if (!active.size) this.downloads.delete(projectId);
-      },
-    };
+      } };
   }
 
   async inspectRevision(projectId: string) {

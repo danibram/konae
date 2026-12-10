@@ -12,11 +12,9 @@ export async function main() {
   const sources = snapshot.filter(file => file.path.startsWith("app/"));
   const source = {
     ...sourceFilesFrom(sources.map(file => [file.path.slice(4), file.contents]), settings.sourceEncodings),
-    directories: settings.directories ?? [],
-  };
+    directories: settings.directories ?? [] };
   const buildsStandard = process.argv.includes("--standard");
   const { entries } = await buildLocal(process.cwd(), {
-    managed: true, settings, source, ...(buildsStandard ? { recipe: "standard" } : {}),
-  });
+    managed: true, settings, source,...(buildsStandard ? { recipe: "standard" } : {}) });
   await writeFile("/tmp/artifacts.tar", createTar(entries));
 }

@@ -44,8 +44,7 @@ pub fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
             let (size, sha256) = checksum_file(&path)?;
             files.push(ManifestFile { path: relative, size, sha256, home_copy: None });
         }
-        Ok(())
-    })?;
+        Ok(()) })?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
@@ -91,8 +90,7 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
     let manifest_bytes = encode_manifest(scope, id, manifest)?;
     ensure!(manifest.files.iter().all(|file| file.home_copy.as_deref().is_none_or(|home| home == id)),
         "A directory copy must contain each file under its own copy ID.");
-    std::fs::create_dir_all(directory)
-        .with_context(|| format!("Could not create {}", directory.display()))?;
+    std::fs::create_dir_all(directory).with_context(|| format!("Could not create {}", directory.display()))?;
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         if entry.file_name().to_string_lossy().starts_with(".partial-") {
@@ -103,11 +101,9 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
     let partial = directory.join(&partial_name);
     let previous = std::fs::read_dir(directory)?.filter_map(|entry| entry.ok()).filter_map(|entry| {
         let name = entry.file_name().to_string_lossy().into_owned();
-        (parse_copy_id(&name).is_some() && entry.path().join(MANIFEST).is_file()).then_some(name)
-    }).max();
+        (parse_copy_id(&name).is_some() && entry.path().join(MANIFEST).is_file()).then_some(name) }).max();
     let previous_manifest = previous.as_deref().map(|copy| -> Result<Manifest> {
-        Ok(serde_json::from_slice(&std::fs::read(directory_file(directory, copy, MANIFEST)?)?)?)
-    }).transpose()?;
+        Ok(serde_json::from_slice(&std::fs::read(directory_file(directory, copy, MANIFEST)?)?)?) }).transpose()?;
     if let Some(previous) = &previous_manifest { check_legacy_blobs(previous, legacy)?; }
     let previous_files = previous_manifest.into_iter().flat_map(|manifest| manifest.files)
         .map(|file| (file.path.clone(), file)).collect();
@@ -179,10 +175,7 @@ pub fn prune_directory(directory: &Path, now: u64) -> Result<usize> {
 }
 
 pub fn expired_copies(ids: &[String], now: u64) -> Vec<String> {
-    let mut dated = ids
-        .iter()
-        .filter_map(|id| parse_copy_id(id).map(|at| (at, id)))
-        .collect::<Vec<_>>();
+    let mut dated = ids.iter().filter_map(|id| parse_copy_id(id).map(|at| (at, id))).collect::<Vec<_>>();
     dated.sort_by(|a, b| b.0.cmp(&a.0));
     let mut days = HashSet::new();
     let mut expired = Vec::new();

@@ -60,8 +60,7 @@ impl IndexCache {
             if !retained {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
             }
-            retained
-        });
+            retained });
     }
 }
 
@@ -125,12 +124,9 @@ async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Optio
     let candidates = files
         .into_iter()
         .filter(|file| folder.is_none_or(|value| file["folder"].as_str().unwrap_or("") == value))
-        .filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file))
-        .collect();
+.filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file)).collect();
     let files = super::destinations::filter_readable(&state, &deployment, actor_id, candidates).await;
-    let visible = files.iter()
-        .map(|file| file_view(&deployment, file, actor_id))
-        .collect::<Vec<_>>();
+    let visible = files.iter().map(|file| file_view(&deployment, file, actor_id)).collect::<Vec<_>>();
     Ok(Json(json!({"result": visible})))
 }
 
@@ -306,7 +302,6 @@ pub(super) async fn check_file_room(
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,12 +12,7 @@ import {
   movePanel,
   panelLabels,
   panelsIn,
-  resizeSplit,
-  type DropZone,
-  type LayoutNode,
-  type LayoutState,
-  type PanelId,
-} from "../ui/layout";
+  resizeSplit, type DropZone, type LayoutNode, type LayoutState, type PanelId } from "../ui/layout";
 import "./workbench-layout.css";
 
 export type PanelRender = {
@@ -99,10 +94,7 @@ export function WorkbenchLayout({ layout, compact = false, onLayoutChange, panel
     function onTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
       const moves: Record<string, number | undefined> = {
         ArrowRight: (index + 1) % members.length,
-        ArrowLeft: (index - 1 + members.length) % members.length,
-        Home: 0,
-        End: members.length - 1,
-      };
+        ArrowLeft: (index - 1 + members.length) % members.length, Home: 0, End: members.length - 1 };
       const next = moves[event.key];
       if (next !== undefined) {
         event.preventDefault();
@@ -121,10 +113,7 @@ export function WorkbenchLayout({ layout, compact = false, onLayoutChange, panel
 
     return (
       <section
-        className="group"
-        data-panels={members.join(",")}
-        onDragOver={(event) => {
-          if (!dragging) return;
+        className="group" data-panels={members.join(",")} onDragOver={(event) => { if (!dragging) return;
           const spot = dropTargetAt(event, members, dragging);
           if (!spot) return;
           event.preventDefault();
@@ -235,9 +224,7 @@ function pairShare(sizes: number[], index: number): number {
 function dropTargetAt(
   event: ReactDragEvent<HTMLElement>,
   members: PanelId[],
-  dragging: PanelId,
-): DropTarget | null {
-  const node = event.target instanceof Element ? event.target : null;
+  dragging: PanelId): DropTarget | null { const node = event.target instanceof Element ? event.target : null;
   if (node?.closest(".group-tabs")) return tabStripTarget(node, members, dragging, event.clientX);
 
   const anchor = members.find((panel) => panel !== dragging);
@@ -267,11 +254,7 @@ function tabStripTarget(node: Element, members: PanelId[], dragging: PanelId, x:
 }
 
 function Handle({
-  direction,
-  share,
-  onResize,
-}: {
-  direction: "row" | "column";
+  direction, share, onResize }: { direction: "row" | "column";
   share: number;
   onResize: (share: number) => void;
 }) {

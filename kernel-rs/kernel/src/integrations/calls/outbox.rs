@@ -22,8 +22,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     anyhow::ensure!(
         in_flight.is_none(),
         "App transfer is blocked while Call {} has an in-flight attempt. Keep the app in maintenance and retry after the attempt finishes.",
-        in_flight.as_deref().unwrap_or_default()
-    );
+        in_flight.as_deref().unwrap_or_default());
     Ok(())
 }
 
@@ -47,10 +46,7 @@ pub(super) fn app_connection(data_root: &Path, app_id: &str) -> Result<crate::ap
 pub(crate) fn resume_import(database: &Path, app: &str) -> Result<()> {
     let db = crate::app_recovery::open_read_write(database)?;
     if crate::table_exists(&db, "__konae_calls")? {
-        db.execute(
-            "UPDATE __konae_calls SET deployment=?1 WHERE deployment<>?1",
-            [app],
-        )?;
+        db.execute("UPDATE __konae_calls SET deployment=?1 WHERE deployment<>?1", [app])?;
     }
     db.verify_read()
 }
@@ -104,8 +100,7 @@ fn claim_work(data_root: &Path, app_id: &str, continuation: Option<ExecutionMode
                 answer: row.get::<_, Option<Vec<u8>>>(12)?.unwrap_or_default(),
             });
         }
-        Ok(job)
-    }).optional()?;
+        Ok(job) }).optional()?;
     tx.commit()?;
     Ok(claimed)
 }
@@ -150,9 +145,7 @@ pub(super) fn release(data_root: &Path, job: &Claimed, delay_ms: i64, counted: b
             attempt.excerpt(),
             job.id,
             job.attempts,
-            job.leased_until
-        ],
-    )?;
+            job.leased_until ])?;
     Ok(())
 }
 
@@ -179,9 +172,7 @@ pub(super) fn finish(data_root: &Path, job: &Claimed, attempt: &Attempt, then: O
             then_message,
             job.id,
             job.attempts,
-            job.leased_until
-        ],
-    )?;
+            job.leased_until ])?;
     Ok(())
 }
 

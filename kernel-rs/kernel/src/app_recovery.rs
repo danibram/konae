@@ -81,21 +81,13 @@ unsafe extern "C" fn confirm_wal_commit(
     let frame_count = frames as u32;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         blocking_runtime(runtime, async move {
-            database.confirm_external_commit(frame_count, None).await
-        })
-    }));
+            database.confirm_external_commit(frame_count, None).await }) }));
     match result {
         Ok(Ok(_)) => ffi::SQLITE_OK,
         Ok(Err(error)) => {
             app.unavailable.store(true, Ordering::Release);
-            eprintln!(
-                "Could not confirm SQLite commit for app {}: {error:#}",
-                app.id
-            );
-            ffi::SQLITE_ERROR
-        }
-        Err(_) => {
-            app.unavailable.store(true, Ordering::Release);
+            eprintln!("Could not confirm SQLite commit for app {}: {error:#}", app.id);
+            ffi::SQLITE_ERROR } Err(_) => { app.unavailable.store(true, Ordering::Release);
             eprintln!("SQLite commit confirmation panicked for app {}.", app.id);
             ffi::SQLITE_ERROR
         }
@@ -186,35 +178,21 @@ impl ProtectedConnection {
                 && name != "temp"
                 && !name.is_empty()
                 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-            "Invalid attached database name."
-        );
-        ensure!(
-            self.is_autocommit(),
-            "Attach a protected database before beginning a transaction."
-        );
-        let app = protected_databases()
-            .get(&normalized_path(path)?)
-            .and_then(Weak::upgrade);
+            "Invalid attached database name.");
+        ensure!(self.is_autocommit(), "Attach a protected database before beginning a transaction.");
+        let app = protected_databases().get(&normalized_path(path)?).and_then(Weak::upgrade);
         let attached = if let Some(app) = app {
             ensure!(
                 path.is_file(),
-                "Protected attached database is missing; recover its S3 head before opening it."
-            );
+                "Protected attached database is missing; recover its S3 head before opening it.");
             if let Some(guard) = self.guard.as_ref() {
                 ensure!(
                     !Arc::ptr_eq(&guard.app, &app)
                         && !guard.attached.iter().any(|g| Arc::ptr_eq(&g.app, &app)),
-                    "Reuse the existing SQLite schema instead of attaching the same protected database twice."
-                );
+                    "Reuse the existing SQLite schema instead of attaching the same protected database twice.");
             }
-            ensure!(
-                app.is_ready(),
-                "Attached database has no valid S3 writer lease."
-            );
-            Some(app.hold_writer()?)
-        } else {
-            None
-        };
+            ensure!(app.is_ready(), "Attached database has no valid S3 writer lease.");
+            Some(app.hold_writer()?) } else { None };
         if let Err(failure) = self.execute(
             &format!("ATTACH DATABASE ?1 AS \"{name}\""),
             [path.to_string_lossy()],
@@ -230,10 +208,7 @@ impl ProtectedConnection {
             let guard = if self.guard.is_some() {
                 let guard = self.guard.as_mut().expect("existing guard");
                 guard.attached.push(attached);
-                guard
-            } else {
-                self.guard.insert(attached)
-            };
+                guard } else { self.guard.insert(attached) };
             let connection = self.connection.as_ref().expect("connection is open");
             guard.install_wal_hook(connection, name, app);
         }
@@ -254,11 +229,7 @@ impl ProtectedConnection {
             apps.push(app);
         }
         for app in apps {
-            ensure!(
-                app.is_ready(),
-                "Database {} has no valid S3 writer lease.",
-                app.id
-            );
+            ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
             if let Err(failure) = app.verify_connection() {
                 app.unavailable.store(true, Ordering::Release);
                 return Err(failure);
@@ -303,10 +274,7 @@ impl Drop for ProtectedConnection {
         if let (Some(connection), Some(guard)) = (self.connection.as_ref(), self.guard.as_ref()) {
             guard.uninstall_wal_hook(connection);
         }
-        let can_finish = self
-            .connection
-            .as_ref()
-            .is_some_and(Connection::is_autocommit);
+        let can_finish = self.connection.as_ref().is_some_and(Connection::is_autocommit);
         drop(self.connection.take());
         if can_finish {
             if let Some(guard) = self.guard.take() {
@@ -335,8 +303,7 @@ impl CopyReadFence {
         ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
         if let Err(failure) = app.database.verify_reader().await {
             app.unavailable.store(true, Ordering::Release);
-            return Err(failure)
-                .with_context(|| format!("Could not verify the copied database {}.", app.id));
+            return Err(failure).with_context(|| format!("Could not verify the copied database {}.", app.id));
         }
         Ok(())
     }
@@ -378,11 +345,7 @@ impl ProtectedApp {
         files: &dyn crate::file_store::FileStore,
         change: repository::BlobChange<'_>,
     ) -> Result<konae_backup::database_log::PreparedAppCut> {
-        let reference = self
-            .database
-            .app_cut_ref()
-            .await?
-            .context("Protected app has no confirmed cut.")?;
+        let reference = self.database.app_cut_ref().await?.context("Protected app has no confirmed cut.")?;
         let previous = self.repository.app_cut_reuse(&reference).await?;
         repository::prepare_with_blob_change(
             &self.repository, root, &self.id, files, Some(previous), change,
@@ -409,23 +372,16 @@ impl RecoveryRegistry {
         );
         let auxiliaries = self.auxiliaries.get(app_id).map(Vec::as_slice).unwrap_or_default();
         if let Some(app) = self.protected.get(app_id) {
-            ensure!(
-                app.is_ready(),
-                "App {app_id} has no available S3 writer lease."
-            );
+            ensure!(app.is_ready(), "App {app_id} has no available S3 writer lease.");
         } else {
-            ensure!(
-                auxiliaries.is_empty(),
-                "App {app_id} has no registered main database."
-            );
+            ensure!(auxiliaries.is_empty(), "App {app_id} has no registered main database.");
         }
         for identity in auxiliaries {
             ensure!(
                 self.protected
                     .get(identity)
                     .is_some_and(|store| store.is_ready()),
-                "App {app_id} auxiliary database {identity} is not available."
-            );
+                "App {app_id} auxiliary database {identity} is not available.");
         }
         Ok(())
     }
@@ -450,8 +406,7 @@ impl AppRecovery {
             return Ok(());
         }
         registry.ensure_available(app_id)?;
-        let complete = registry.auxiliaries.get(app_id)
-            .is_some_and(|ids| ids.len() == auxiliary::KINDS.len());
+        let complete = registry.auxiliaries.get(app_id).is_some_and(|ids| ids.len() == auxiliary::KINDS.len());
         cut_change_result(app_id, !complete, operation)
     }
 
@@ -493,14 +448,12 @@ impl AppRecovery {
             Err(failure) => {
                 app.unavailable.store(true, Ordering::Release);
                 return Err(failure).with_context(|| {
-                    format!("App {app_id} could not prepare its updated app cut.")
-                });
+                    format!("App {app_id} could not prepare its updated app cut.") });
             }
         };
         if let Err(failure) = app.database.publish_app_cut(cut).await {
             app.unavailable.store(true, Ordering::Release);
-            return Err(failure)
-                .with_context(|| format!("App {app_id} could not publish its updated app cut."));
+            return Err(failure).with_context(|| format!("App {app_id} could not publish its updated app cut."));
         }
         Ok(())
     }
@@ -545,16 +498,14 @@ impl AppRecovery {
             let registry = self.registry();
             registry.ensure_available(app_id)?;
             let auxiliary = registry.auxiliaries.get(app_id).into_iter().flatten().map(String::as_str);
-            std::iter::once(app_id).chain(auxiliary).map(str::to_owned).collect::<Vec<_>>()
-        };
+            std::iter::once(app_id).chain(auxiliary).map(str::to_owned).collect::<Vec<_>>() };
         for identity in identities {
             let Some(database) = self.database(&identity) else {
                 continue;
             };
             if let Err(failure) = verification.check(&database).await {
                 self.mark_unavailable(&identity);
-                return Err(failure)
-                    .with_context(|| format!("App {app_id} cannot verify database {identity}."));
+                return Err(failure).with_context(|| format!("App {app_id} cannot verify database {identity}."));
             }
         }
         self.ensure_available(app_id)
@@ -586,8 +537,7 @@ impl AppRecovery {
         let mut stores = self.registry();
         ensure!(
             !stores.protected.contains_key(&identity),
-            "Database {identity} already has an S3 recovery writer."
-        );
+            "Database {identity} already has an S3 recovery writer.");
         let app = Arc::new(ProtectedApp {
             id: identity.clone(),
             repository,
@@ -601,10 +551,7 @@ impl AppRecovery {
         let database_path = normalized_path(&database_path)?;
         let mut registry = protected_databases();
         registry.retain(|_, entry| entry.strong_count() > 0);
-        ensure!(
-            !registry.contains_key(&database_path),
-            "An app database already has an S3 recovery writer."
-        );
+        ensure!(!registry.contains_key(&database_path), "An app database already has an S3 recovery writer.");
         registry.insert(database_path, Arc::downgrade(&app));
         stores.blocked.remove(&identity);
         stores.protected.insert(identity, app);
@@ -618,18 +565,12 @@ impl AppRecovery {
 
     pub(crate) fn database_for_path(&self, path: &Path) -> Result<Option<Database>> {
         let path = normalized_path(path)?;
-        let app = protected_databases()
-            .get(&path)
-            .and_then(Weak::upgrade);
+        let app = protected_databases().get(&path).and_then(Weak::upgrade);
         let Some(app) = app else {
             return Ok(None);
         };
         self.ensure_available(&app.id)?;
-        ensure!(
-            app.is_ready(),
-            "Database {} has no valid S3 writer lease.",
-            app.id
-        );
+        ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
         Ok(Some(app.database.clone()))
     }
 
@@ -649,7 +590,6 @@ fn cut_change_result(app_id: &str, protected: bool, operation: &str) -> Result<(
     );
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::cut_change_result;

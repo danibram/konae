@@ -11,9 +11,7 @@ export function usePublishedSetting<State>(
   { onRead, holdWhileReading = false }: {
     onRead?: (state: State | null, source: "load" | "write") => void;
     holdWhileReading?: boolean;
-  } = {},
-) {
-  const [state, setState] = useState<State | null>(null);
+  } = {}) { const [state, setState] = useState<State | null>(null);
   const [reading, setReading] = useState(Boolean(deploymentId));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -37,14 +35,10 @@ export function usePublishedSetting<State>(
   }, [deploymentId, reload, onSignedOut, read, accept]);
 
   const save = async <Written>(
-    write: () => Promise<Written>,
-    readback?: {
-      prepare?: (observed: State, written: Written) => State;
+    write: () => Promise<Written>, readback?: { prepare?: (observed: State, written: Written) => State;
       confirm?: (observed: State, written: Written) => void;
       handleRefusal?: (cause: unknown) => boolean;
-    },
-  ) => {
-    if (!deploymentId || busy) return;
+    }) => { if (!deploymentId || busy) return;
     setBusy(true);
     setError("");
     let awaitingObservation = false;

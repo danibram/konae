@@ -58,62 +58,40 @@ pub struct AcceptOutcome {
 }
 
 pub fn validate_declaration(raw: &str) -> Result<Declaration> {
-    ensure!(
-        raw.len() <= MAX_DECLARATION_BYTES,
-        "file-intake.json exceeds 65536 bytes."
-    );
-    let declaration: Declaration =
-        serde_json::from_str(raw).context("file-intake.json is not valid JSON.")?;
-    ensure!(
-        declaration.version == 1,
-        "file-intake.json version must be 1."
-    );
+    ensure!(raw.len() <= MAX_DECLARATION_BYTES, "file-intake.json exceeds 65536 bytes.");
+    let declaration: Declaration = serde_json::from_str(raw).context("file-intake.json is not valid JSON.")?;
+    ensure!(declaration.version == 1, "file-intake.json version must be 1.");
     ensure!(
         declaration.sources.len() <= MAX_SOURCES
             && (!declaration.sources.is_empty() || declaration.consumers.iter().any(|consumer| {
                 consumer.function.is_some() && consumer.source.starts_with("ftps:")
             })),
-        "file-intake.json must declare between 1 and 32 sources."
-    );
-    ensure!(
-        declaration.consumers.len() <= MAX_CONSUMERS,
-        "file-intake.json may declare at most 32 consumers."
-    );
+        "file-intake.json must declare between 1 and 32 sources.");
+    ensure!(declaration.consumers.len() <= MAX_CONSUMERS, "file-intake.json may declare at most 32 consumers.");
     let mut sources = std::collections::HashSet::new();
     let mut email_addresses = std::collections::HashSet::new();
     for source in &declaration.sources {
         valid_id(&source.id, "source")?;
-        ensure!(
-            source.version == 1,
-            "File intake source {} version must be 1.",
-            source.id
-        );
+        ensure!(source.version == 1, "File intake source {} version must be 1.", source.id);
         ensure!(
             source.replay.is_empty() || source.replay == "delivery-key-or-current-path-sha256",
             "File intake source {} has an unsupported replay rule.",
-            source.id
-        );
+            source.id);
         if let Some(address) = &source.email {
             ensure!(
                 (1..=24).contains(&address.len())
                     && address.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
                 "File intake source {} email must use 1 to 24 lowercase ASCII letters, digits or hyphens.",
-                source.id
-            );
+                source.id);
             ensure!(email_addresses.insert(address), "File intake email address {address} is declared twice.");
             let mut consumers = declaration.consumers.iter().filter(|consumer| consumer.source == source.id);
             ensure!(
                 consumers.next().is_some_and(|consumer| consumer.function.is_some() && consumer.action.is_none())
                     && consumers.next().is_none(),
                 "File intake email source {} must have exactly one Function consumer.",
-                source.id
-            );
+                source.id);
         }
-        ensure!(
-            sources.insert(source.id.as_str()),
-            "file-intake.json declares source {} twice.",
-            source.id
-        );
+        ensure!(sources.insert(source.id.as_str()), "file-intake.json declares source {} twice.", source.id);
     }
     let mut consumers = std::collections::HashSet::new();
     for consumer in &declaration.consumers {
@@ -123,16 +101,14 @@ pub fn validate_declaration(raw: &str) -> Result<Declaration> {
             ensure!(
                 consumer.function.is_some(),
                 "File intake consumer {} must name a Function for an FTPS destination.",
-                consumer.id
-            );
+                consumer.id);
         } else {
             valid_id(&consumer.source, "source")?;
             ensure!(
                 sources.contains(consumer.source.as_str()),
                 "File intake consumer {} names undeclared source {}.",
                 consumer.id,
-                consumer.source
-            );
+                consumer.source);
         }
         match (&consumer.action, &consumer.function) {
             (Some(action), None) => ensure!(
@@ -146,13 +122,11 @@ pub fn validate_declaration(raw: &str) -> Result<Declaration> {
                 ensure!(
                     valid_component(function) && function.as_bytes()[0].is_ascii_alphabetic(),
                     "File intake consumer {} must name a Function with access scheduled in functions.json. Check {function}.",
-                    consumer.id
-                );
+                    consumer.id);
                 ensure!(
                     consumer.input.as_object().is_some_and(|input| input.is_empty()),
                     "File intake consumer {} cannot set input for a Function.",
-                    consumer.id
-                );
+                    consumer.id);
             }
             _ => anyhow::bail!(
                 "File intake consumer {} must declare exactly one of action or function.",
@@ -162,8 +136,7 @@ pub fn validate_declaration(raw: &str) -> Result<Declaration> {
         ensure!(
             consumers.insert(consumer.id.as_str()),
             "file-intake.json declares consumer {} twice.",
-            consumer.id
-        );
+            consumer.id);
     }
     Ok(declaration)
 }
@@ -173,24 +146,19 @@ pub(super) fn validate_consumer_action(
     name: &str,
     action: &crate::actions::ActionDefinition,
 ) -> Result<()> {
-    ensure!(
-        action.kind == "mutation",
-        "File intake consumer {consumer} action {name} must be a mutation."
-    );
+    ensure!(action.kind == "mutation", "File intake consumer {consumer} action {name} must be a mutation.");
     ensure!(
         action.guard.is_none()
             && action.issue.is_none()
             && action.notify.is_none()
             && action.signal.is_none(),
-        "File intake consumer {consumer} action cannot declare guard, issue, notify or signal."
-    );
+        "File intake consumer {consumer} action cannot declare guard, issue, notify or signal.");
     ensure!(
         !action
             .bindings
             .iter()
             .any(|binding| binding.source == "actor"),
-        "File intake consumer {consumer} action cannot bind a human actor."
-    );
+        "File intake consumer {consumer} action cannot bind a human actor.");
     Ok(())
 }
 
@@ -201,39 +169,28 @@ pub fn validate_consumers(
     for consumer in &declaration.consumers {
         let Some(name) = &consumer.action else { continue };
         let action = program.actions.get(name).with_context(|| {
-            format!(
-                "File intake consumer {} names missing action {}.",
-                consumer.id, name
-            )
-        })?;
+            format!("File intake consumer {} names missing action {}.", consumer.id, name) })?;
         validate_consumer_action(&consumer.id, name, action)?;
         let allowed = action.input_keys().collect::<std::collections::HashSet<_>>();
-        let input = consumer
-            .input
-            .as_object()
-            .context("File intake consumer input must be an object.")?;
+        let input = consumer.input.as_object().context("File intake consumer input must be an object.")?;
         ensure!(
             !input.keys().any(|key| matches!(
                 key.as_str(),
                 "versionId" | "sourceId" | "path" | "sha256" | "size"
             )),
             "File intake consumer {} input uses a reserved version field.",
-            consumer.id
-        );
+            consumer.id);
         ensure!(
             input.keys().all(|key| allowed.contains(key.as_str())),
             "File intake consumer {} input has an undeclared action field.",
-            consumer.id
-        );
+            consumer.id);
         for binding in action.inputs() {
             if let Some(key) = binding.key.as_deref() {
-                let supplied_by_version =
-                    matches!(key, "versionId" | "sourceId" | "path" | "sha256" | "size");
+                let supplied_by_version = matches!(key, "versionId" | "sourceId" | "path" | "sha256" | "size");
                 ensure!(
                     binding.nullable || input.contains_key(key) || supplied_by_version,
                     "File intake consumer {} does not supply action input {key}.",
-                    consumer.id
-                );
+                    consumer.id);
             }
         }
     }
@@ -253,8 +210,7 @@ pub fn validate_function_consumers(
                 ftps.and_then(|declaration| declaration.destinations.get(id))
                     .is_some_and(|destination| destination.kind == crate::ftps_declaration::DestinationKind::Device),
                 "File intake consumer {} must name an FTPS device destination. Check {id}.",
-                consumer.id
-            );
+                consumer.id);
         }
     }
     Ok(())
@@ -276,10 +232,7 @@ fn validate_function_target(
 pub(super) use crate::valid_component_id as valid_component;
 
 fn valid_id(value: &str, kind: &str) -> Result<()> {
-    ensure!(
-        valid_component(value),
-        "File intake {kind} ID must use 1 to 64 ASCII letters, digits, '_' or '-'."
-    );
+    ensure!(valid_component(value), "File intake {kind} ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
     Ok(())
 }
 
@@ -291,14 +244,10 @@ pub async fn accept_staged(
     relative_path: &str,
     delivery_key: Option<&str>,
 ) -> Result<AcceptOutcome> {
-    ensure!(
-        state.execution_mode.is_test(),
-        "Kernel test controls require KONAE_EXECUTION_MODE=test."
-    );
+    ensure!(state.execution_mode.is_test(), "Kernel test controls require KONAE_EXECUTION_MODE=test.");
     ensure!(
         crate::modules::is_on(&deployment.modules, "file-intake"),
-        "Turn on the file-intake module before accepting files."
-    );
+        "Turn on the file-intake module before accepting files.");
     accept_declared_staged(
         state,
         deployment,
@@ -408,8 +357,7 @@ impl IntakeSource<'_> {
                 let (source, consumers) = declared_source(active, id)?;
                 ensure!(
                     source.email.is_some() == matches!(self, Self::Email(_, _)),
-                    "File intake source {id} requires its declared event type."
-                );
+                    "File intake source {id} requires its declared event type.");
                 Ok((source, consumers))
             },
             Self::Ftps(id) => {
@@ -420,8 +368,7 @@ impl IntakeSource<'_> {
                         .as_ref()
                         .is_some_and(|destination| destination.kind == DestinationKind::Device)
                         && destination == published_destination(admitted, id),
-                    "The published FTPS destination changed."
-                );
+                    "The published FTPS destination changed.");
                 Ok((
                     Source {
                         id: format!("ftps:{id}"),
@@ -445,8 +392,7 @@ impl IntakeSource<'_> {
 pub(super) fn declared_source(active: &Deployment, id: &str) -> Result<(Source, Vec<Consumer>)> {
     ensure!(
         crate::modules::is_on(&active.modules, "file-intake"),
-        "Turn on the file-intake module before accepting files."
-    );
+        "Turn on the file-intake module before accepting files.");
     let declaration = declaration(active)?;
     let source = declaration
         .sources
@@ -476,32 +422,23 @@ pub(super) async fn accept(
         IntakeSource::Email(_, _) => super::email::event_byte_limit(&state.files.limits),
         _ => state.files.limits.max_file_bytes,
     };
-    let metadata = tokio::fs::metadata(staged_bytes)
-        .await
-        .context("The staged intake file cannot be read.")?;
+    let metadata = tokio::fs::metadata(staged_bytes).await.context("The staged intake file cannot be read.")?;
     ensure!(
         metadata.is_file()
             && metadata.len() > 0
             && metadata.len() <= file_limit,
-        "File intake bytes must be between 1 byte and {file_limit} bytes."
-    );
+        "File intake bytes must be between 1 byte and {file_limit} bytes.");
     let staging = state.data_root.join("transfers");
     tokio::fs::create_dir_all(&staging).await?;
     let frozen_path = staging.join(format!(".intake-{}", uuid::Uuid::new_v4()));
     let (_frozen, mut target) = TemporaryFile::create_async(frozen_path.clone()).await?;
-    let mut source_file = tokio::fs::File::open(staged_bytes)
-        .await?
-        .take(metadata.len().saturating_add(1));
+    let mut source_file = tokio::fs::File::open(staged_bytes).await?.take(metadata.len().saturating_add(1));
     let copied = tokio::io::copy(&mut source_file, &mut target).await?;
     target.flush().await?;
     drop(target);
-    ensure!(
-        copied == metadata.len(),
-        "The staged intake file changed while it was being read."
-    );
+    ensure!(copied == metadata.len(), "The staged intake file changed while it was being read.");
     let checksum_path = frozen_path.clone();
-    let (size, digest) =
-        tokio::task::spawn_blocking(move || crate::copies::checksum_file(&checksum_path)).await??;
+    let (size, digest) = tokio::task::spawn_blocking(move || crate::copies::checksum_file(&checksum_path)).await??;
     let operation = match &intake_source {
         IntakeSource::DeclaredDuringRequest(_, operation) | IntakeSource::Email(_, Some(operation)) => operation.0.clone(),
         _ => std::sync::Arc::new(state.copies.operations.clone().read_owned().await),
@@ -509,8 +446,7 @@ pub(super) async fn accept(
     let write = database_lock(state, &deployment.id).await;
     ensure!(
         crate::maintenance::pause(&state.data_root, &deployment.id).is_none(),
-        "File intake is paused while the app is in maintenance."
-    );
+        "File intake is paused while the app is in maintenance.");
     let active = current_deployment(state, deployment).await?;
     let (source, consumers) = intake_source.resolve(deployment, &active)?;
     let source_id = source.id.as_str();
@@ -521,8 +457,7 @@ pub(super) async fn accept(
     if let Some(key) = delivery_key {
         ensure!(
             !key.is_empty() && key.len() <= 512 && !key.bytes().any(|byte| byte.is_ascii_control()),
-            "File intake delivery key must contain 1 to 512 non-control bytes."
-        );
+            "File intake delivery key must contain 1 to 512 non-control bytes.");
     }
     let database = crate::layout::database(&state.data_root, &deployment.id);
     let durable = state.app_recovery.database(&deployment.id);
@@ -539,9 +474,7 @@ pub(super) async fn accept(
             let connection = Connection::open(&database)
                 .with_context(|| format!("Cannot open app database for {}.", deployment.id))?;
             ensure_schema(&connection)?;
-            connection
-        }
-    };
+            connection } };
 
     let replay = if let Some(key) = delivery_key {
         let previous: Option<(String, String, String)> = connection
@@ -549,8 +482,7 @@ pub(super) async fn accept(
                 "SELECT version_id, sha256, path FROM __konae_intake_deliveries WHERE source_id=?1 AND delivery_key=?2",
                 params![delivery_scope, key],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
+).optional()?;
         previous.map(|(version_id, old_digest, old_path)| {
             (version_id, old_digest == digest && old_path == path)
         })
@@ -560,18 +492,11 @@ pub(super) async fn accept(
                 "SELECT version_id, sha256 FROM __konae_intake_current WHERE source_id=?1 AND path=?2",
                 params![source_id, path],
                 |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        previous
-            .filter(|(_, old_digest)| *old_digest == digest)
-            .map(|(version_id, _)| (version_id, true))
-    };
+).optional()?;
+        previous.filter(|(_, old_digest)| *old_digest == digest).map(|(version_id, _)| (version_id, true)) };
     if let Some((version_id, matches)) = replay {
         authorize()?;
-        ensure!(
-            matches,
-            "File intake delivery key was reused for different bytes or a different path."
-        );
+        ensure!(matches, "File intake delivery key was reused for different bytes or a different path.");
         drop(connection);
         state.app_recovery.verify_available(&deployment.id).await?;
         return Ok(AcceptOutcome {
@@ -584,12 +509,8 @@ pub(super) async fn accept(
     ensure!(
         used.saturating_add(size) <= state.files.limits.quota_bytes,
         "File intake exceeds the app's {} byte file quota.",
-        state.files.limits.quota_bytes
-    );
-    let consumers = consumers
-        .into_iter()
-        .filter(|consumer| consumer.source == source_id)
-        .collect::<Vec<_>>();
+        state.files.limits.quota_bytes);
+    let consumers = consumers.into_iter().filter(|consumer| consumer.source == source_id).collect::<Vec<_>>();
     let mut jobs = Vec::with_capacity(consumers.len());
     if !consumers.is_empty() {
         let pending: usize = connection.query_row(
@@ -599,8 +520,7 @@ pub(super) async fn accept(
         )?;
         ensure!(
             pending.saturating_add(consumers.len()) <= MAX_PENDING_JOBS_PER_APP,
-            "File intake already has 1000 pending consumer jobs for this app."
-        );
+            "File intake already has 1000 pending consumer jobs for this app.");
         for consumer in consumers {
             let target = if let Some(name) = consumer.function {
                 crate::modules::require_on(&active.modules, "functions")?;
@@ -611,8 +531,7 @@ pub(super) async fn accept(
                 )?;
                 ensure!(
                     size <= crate::functions::http::MAX_FUNCTION_BODY_BYTES as u64,
-                    "File intake exceeds the maximum Function request body size."
-                );
+                    "File intake exceeds the maximum Function request body size.");
                 SavedConsumer::Function { name }
             } else {
                 let name = consumer.action.context("File intake consumer has no target.")?;
@@ -633,10 +552,7 @@ pub(super) async fn accept(
     authorize()?;
     let version_id = uuid::Uuid::new_v4().to_string();
     let store = &state.files.store;
-    store
-        .put(&deployment.id, &version_id, &frozen_path)
-        .await
-        .context("The intake blob could not be staged.")?;
+    store.put(&deployment.id, &version_id, &frozen_path).await.context("The intake blob could not be staged.")?;
     let has_jobs = !jobs.is_empty();
     let committed_id = version_id.clone();
     let delivery_scope = delivery_scope.to_owned();
@@ -678,8 +594,7 @@ pub(super) async fn accept(
                 )?;
             }
         }
-        Ok(())
-    };
+        Ok(()) };
     let committed: Result<()> = async {
         if durable.is_some() {
             drop(connection);
@@ -702,33 +617,21 @@ pub(super) async fn accept(
                 if has_jobs {
                     state.dispatcher.wake(crate::execution::WorkResource::FileIntake, app);
                 }
-                Ok(())
-            }).await?
-        } else {
-            let (_operation, _write) = (operation, write);
+                Ok(()) }).await? } else { let (_operation, _write) = (operation, write);
             let transaction = connection.unchecked_transaction()?;
             commit(&transaction)?;
             transaction.commit()?;
-            Ok(())
-        }
-    }.await;
+            Ok(()) } }.await;
     if let Err(error) = committed {
         if durable.is_none()
             && let Err(failure) = store.delete(&deployment.id, &version_id).await
         {
-            eprintln!(
-                "Uncommitted file intake blob {version_id} could not be deleted: {failure:#}"
-            );
+            eprintln!("Uncommitted file intake blob {version_id} could not be deleted: {failure:#}");
         }
         return Err(error).context("The intake version could not be committed.");
     }
     if has_jobs && durable.is_none() {
-        state
-            .dispatcher
-            .wake(
-                crate::execution::WorkResource::FileIntake,
-                deployment.id.clone(),
-            );
+        state.dispatcher.wake(crate::execution::WorkResource::FileIntake, deployment.id.clone());
     }
     Ok(AcceptOutcome {
         version_id,
@@ -738,9 +641,7 @@ pub(super) async fn accept(
 
 pub(super) fn declaration(deployment: &Deployment) -> Result<Declaration> {
     let value = deployment
-        .manifest
-        .get("fileIntake")
-        .context("The active Deployment has no pinned file-intake.json declaration.")?;
+.manifest.get("fileIntake").context("The active Deployment has no pinned file-intake.json declaration.")?;
     validate_declaration(&serde_json::to_string(value)?)
 }
 

@@ -29,10 +29,7 @@ pub async fn deploy(state: &AppState, body: &[u8]) -> Response {
         Ok(value) => value,
         Err(error_value) => {
             if let Some(refused) = refusal::of(&error_value) { return refusal_error(refused); }
-            return error(
-                StatusCode::BAD_REQUEST,
-                &format!("Invalid deployment: {error_value}"),
-            );
+            return error(StatusCode::BAD_REQUEST, &format!("Invalid deployment: {error_value}"));
         }
     };
     deploy_input(state, input).await
@@ -97,9 +94,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         ReleaseEntry::Publish(project) => (ReleaseValidation::Publish, project, None),
         ReleaseEntry::HeldImport => (ReleaseValidation::HeldImport, None, None),
         ReleaseEntry::ConfirmImport { switch, journal, owner, revision, metadata } => {
-            (ReleaseValidation::HeldImport, None, Some((switch, journal, owner, revision, metadata)))
-        }
-    };
+            (ReleaseValidation::HeldImport, None, Some((switch, journal, owner, revision, metadata))) } };
     if let Err(failure) = state.app_recovery.ensure_available(&input.project.id) {
         return failed(FailureKind::Unavailable, &failure.to_string());
     }
@@ -116,17 +111,12 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     validate_candidate(state, &input, None, validation).await.map_err(ReleaseFailure::invalid_candidate)?;
     crate::artifact::check_entry(&input.artifact).map_err(ReleaseFailure::invalid_candidate)?;
     if input.visibility != "public" && input.visibility != "private" {
-        return failed(
-            FailureKind::Invalid,
-            "Visibility must be public or private.",
-        );
+        return failed(FailureKind::Invalid, "Visibility must be public or private.");
     }
     let prepared = match functions::prepare_artifact(state, input.server_artifact.as_ref()).await {
         Ok(prepared) => prepared,
         Err(error_value) => {
-            if let Some(refusal) = crate::refusal::of(&error_value) {
-                return refused(refusal);
-            }
+            if let Some(refusal) = crate::refusal::of(&error_value) { return refused(refusal); }
             return failed(FailureKind::Unavailable, &format!("Function preparation failed: {error_value:#}"));
         }
     };
@@ -141,9 +131,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         Some(item) => (item.hostname.clone(), None),
         None => {
             let (hostname, taking) = folder::free_hostname(state, &input.project.slug, &input.project.id).await;
-            (hostname, Some(taking))
-        }
-    };
+            (hostname, Some(taking)) } };
     let url = existing.as_ref().map(|item| item.url.clone())
         .unwrap_or_else(|| deployment_url(&state.public_origin, &hostname));
     let candidate = super::candidate::prepare_candidate(input, validated, existing.as_ref(), hostname, url, storage)?;
@@ -161,8 +149,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         stage_local_artifact(state, &id, artifact_version, &candidate.artifact_files).await?;
         release_step(&id, "stage_local_artifact")?;
         functions::stage(&staged_server(state, &id, artifact_version), input.server_artifact.as_ref()).await?;
-        release_step(&id, "stage_server")
-    }.await;
+        release_step(&id, "stage_server") }.await;
     if let Err(error_value) = staged_artifacts {
         remove_staged_dist(state, &id, artifact_version).await;
         return failed(FailureKind::Internal, &error_value.to_string());
@@ -181,9 +168,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     let mut notices = Vec::new();
     if let Some(package) = input.initial_package.as_ref() {
         if let Err(error_value) = package::install(&state, package, &id)
-            .await
-        {
-            remove_staged_dist(&state, &id, &artifact_version).await;
+.await { remove_staged_dist(&state, &id, &artifact_version).await;
             let _ = tokio::fs::remove_dir_all(&data).await;
             file_store::forget_deployment(state.files.store.as_ref(), &id).await;
             return failed(FailureKind::Invalid, &format!("Package import failed: {error_value:#}"));
@@ -204,18 +189,14 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     if (actions_enabled || storage) && !db_path.exists() {
         if let Err(error_value) = initialize_database(&db_path) {
             remove_staged_dist(&state, &id, &artifact_version).await;
-            return failed(
-                FailureKind::Invalid,
-                &format!("Database initialization failed: {error_value}"),
-            );
+            return failed(FailureKind::Invalid, &format!("Database initialization failed: {error_value}"));
         }
     }
     let identity_path = layout::identity(&state.data_root, &id);
     let identity = if !modules::is_on(&deployment.modules, "auth") || identity_path.exists() {
         Ok(())
     } else {
-        open_auth(state, deployment).map(drop).map_err(|error_value| anyhow::anyhow!(error_value.to_string()))
-    };
+        open_auth(state, deployment).map(drop).map_err(|error_value| anyhow::anyhow!(error_value.to_string())) };
     if let Err(error_value) = identity.and_then(|()| if modules::is_on(&deployment.modules, "auth") { release_step(&id, "open_auth") } else { Ok(()) }) {
         remove_staged_dist(&state, &id, &artifact_version).await;
         return failed(FailureKind::Internal, &error_value.to_string());
@@ -223,10 +204,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
 
 
     let release_switch = if import.is_none() {
-        Some(crate::app_data::lock_release_switch(state, &id).await)
-    } else {
-        None
-    };
+        Some(crate::app_data::lock_release_switch(state, &id).await) } else { None };
     let protected = state.app_recovery.protects(&id);
     if let Err(failure) = state.app_recovery.ensure_available(&id) {
         remove_staged_dist(state, &id, &artifact_version).await;
@@ -244,8 +222,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     let search_matches = db_path.exists() && candidate.search.matches_database(&db_path).unwrap_or(false);
     let schema_unchanged = actions_enabled && existing.is_some() && search_matches
         && existing.as_ref().is_some_and(|current| current.released_schema == *schema)
-        && candidate_transforms == saved_transforms.as_deref()
-        && !search_changed && !import_rebuilds_search;
+        && candidate_transforms == saved_transforms.as_deref() && !search_changed && !import_rebuilds_search;
     let staged = if schema_unchanged {
         Ok(schema_change::Change::default())
     } else if actions_enabled { stage_database(&db_path, &staged_database, candidate.target_schema(), input.schema_confirmation.as_deref())
@@ -296,8 +273,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         discard_staged_release().await;
         return failed(FailureKind::Internal, &format!("The changed database could not take the place of the live one: {error_value}"));
     } else {
-        true
-    };
+        true };
     let undo_database = || {
         if swapped {
             if let Err(error_value) = restore_database(&db_path, &replaced) {
@@ -307,10 +283,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     };
     if let Err(error_value) = async {
         candidate.record(&state.data_root).await?;
-        release_step(&id, "persist_deployment")
-    }.await
-    {
-        recorded.put_back().await;
+        release_step(&id, "persist_deployment") }.await { recorded.put_back().await;
         undo_database();
         staged_sources.discard().await;
         discard_staged_release().await;
@@ -324,8 +297,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             installed.put_back().await;
             return Err(failure);
         }
-        Ok(installed)
-    }.await;
+        Ok(installed) }.await;
     let installed_sources = match swapped_sources {
         Ok(installed) => installed,
         Err(error_value) => {
@@ -354,12 +326,10 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         release_step(&id, "prepare_publication")?;
         let publication = if storage || project.is_some() {
             let reference = crate::installation::source_objects::capture(&state.data_root, &id)
-                .await?
-                .map(crate::installation::source_objects::CapturedSource::into_reference);
+.await?.map(crate::installation::source_objects::CapturedSource::into_reference);
             Some(Publication::prepare(&state.data_root, &id, reference.clone(), reference, project, receipt.clone())?)
         } else {
-            None
-        };
+            None };
         confirming_app_state = true;
         release_step(&id, "confirm_app_cut")?;
         if protected {
@@ -385,8 +355,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             journal.confirm(&tx)?;
             tx.commit()?;
         }
-        Ok::<_, anyhow::Error>(receipt)
-    }.await;
+        Ok::<_, anyhow::Error>(receipt) }.await;
     let receipt = match confirmation {
         Ok(receipt) => receipt,
         Err(failure) => {
@@ -403,8 +372,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             let message = if confirming_app_state {
                 format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}")
             } else {
-                format!("The release sources could not be confirmed: {failure:#}")
-            };
+                format!("The release sources could not be confirmed: {failure:#}") };
             if let Err(rollback) = rollback {
                 return failed(FailureKind::Unavailable, &format!("{message}. The previous artifacts could not be restored: {rollback}"));
             }
@@ -510,8 +478,7 @@ async fn switch_artifacts(
             let retired = crate::rename_existing(&live, &retired).await?.then_some(retired);
             changed.push(TreeSwap { live: live.clone(), retired });
             release_step(id, step).map_err(|e| std::io::Error::other(e.to_string()))?;
-            tokio::fs::rename(&staged, &live).await
-        }.await;
+            tokio::fs::rename(&staged, &live).await }.await;
         if let Err(error) = moved {
             if let Err(rollback) = (ArtifactSwap { changed }).rollback().await {
                 return Err(std::io::Error::new(
@@ -564,7 +531,6 @@ pub async fn remove_stale_dist(state: &AppState, id: &str) {
         }
     }
 }
-
 #[cfg(test)]
 mod persistence_tests {
     use super::*;

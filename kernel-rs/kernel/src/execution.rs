@@ -78,9 +78,7 @@ impl Default for Dispatcher {
                     limits,
                     ready: Mutex::default(),
                     changed: tokio::sync::Notify::new(),
-                }))
-            })
-            .collect();
+                })) }).collect();
         Self { queues }
     }
 }
@@ -109,9 +107,7 @@ impl Dispatcher {
                     .then(|| {
                         queue.apps.iter().position(|app| {
                             queue.active.get(app).copied().unwrap_or_default() < limits.per_app.get()
-                        })
-                    })
-                    .flatten();
+                        }) }).flatten();
                 if let Some(app) = eligible.and_then(|index| queue.apps.remove(index)) {
                     queue.queued.remove(&app);
                     *queue.active.entry(app.clone()).or_default() += 1;
@@ -194,10 +190,7 @@ pub struct AppTimers {
 
 impl AppTimers {
     pub fn schedule(&mut self, app: String, deadline: Instant) {
-        self.deadlines
-            .entry(app)
-            .and_modify(|old| *old = (*old).min(deadline))
-            .or_insert(deadline);
+        self.deadlines.entry(app).and_modify(|old| *old = (*old).min(deadline)).or_insert(deadline);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -226,11 +219,7 @@ impl AppTimers {
 
     fn take_due(&mut self, now: Instant) -> Vec<String> {
         let due: Vec<String> = self
-            .deadlines
-            .iter()
-            .filter(|(_, deadline)| **deadline <= now)
-            .map(|(app, _)| app.clone())
-            .collect();
+.deadlines.iter().filter(|(_, deadline)| **deadline <= now).map(|(app, _)| app.clone()).collect();
         for app in &due {
             self.deadlines.remove(app);
         }
@@ -398,10 +387,7 @@ impl<'a> PermittedOperation<'a> {
             }
             (Actor::Human(_), "scheduled") | (Actor::Job { .. }, "authenticated")
             | (Actor::ApiKey(_) | Actor::SignedRequest, "authenticated" | "scheduled") => {
-                Err(AuthorizationError::ActorNotAllowed)
-            }
-            _ => Err(AuthorizationError::InvalidAccess),
-        }?;
+                Err(AuthorizationError::ActorNotAllowed) } _ => Err(AuthorizationError::InvalidAccess), }?;
         Ok(AuthorizedAction { actor })
     }
 }
@@ -427,8 +413,7 @@ impl ExecutionMode {
         };
         if mode.is_test() && !super::is_local_host(bind) {
             anyhow::bail!(
-                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1."
-            );
+                "KONAE_EXECUTION_MODE=test requires a loopback KONAE_BIND. Set KONAE_BIND to 127.0.0.1 or ::1.");
         }
         Ok(mode)
     }
@@ -439,7 +424,6 @@ pub const TEST_CAPABILITY_VERSION: u8 = 1;
 pub fn capabilities() -> serde_json::Value {
     serde_json::json!({"executionTest": TEST_CAPABILITY_VERSION, "schemaTransforms": 1})
 }
-
 #[cfg(test)]
 mod context_tests {
     use super::*;

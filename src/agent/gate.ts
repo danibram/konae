@@ -23,12 +23,7 @@ import type {
   CapsuleFiles,
   CapsuleValidator,
   LiveDatabase,
-  ValidationError,
-  ValidationResult,
-  ValidationStage,
-  ValidationWarning,
-  ValidationFacts,
-} from "./contracts";
+  ValidationError, ValidationResult, ValidationStage, ValidationWarning, ValidationFacts } from "./contracts";
 
 export { ownerFixes, releaseRefusal, type ReleaseFacts };
 
@@ -38,9 +33,7 @@ let browserSql: Promise<SqlJsStatic> | undefined;
 
 export const loadBrowserSqlJs: SqlJsLoader = () => {
   browserSql ??= import("../runtime/host")
-    .then((module) => module.loadSqlJs())
-    .catch((error) => {
-      browserSql = undefined;
+.then((module) => module.loadSqlJs()).catch((error) => { browserSql = undefined;
       throw error;
     });
   return browserSql;
@@ -66,9 +59,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       const refused = refusalOf(error);
       return failure({
         stage: "sources",
-        message: describe(error),
-        ...(refused ? { code: refused.code, hint: hintOf(refused.code) } : {}),
-      });
+        message: describe(error),...(refused ? { code: refused.code, hint: hintOf(refused.code) } : {}) });
     }
     const functionsSource = files["functions.json"];
     const cronsSource = files["crons.json"];
@@ -113,9 +104,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       http: sourcesUseHttp(files),
       calls: sourcesUseCalls(files),
       mcp: sourcesUseMcp(files),
-      documents: sourcesUseDocuments(files),
-      "file-intake": intakeDeclaration !== undefined,
-    };
+      documents: sourcesUseDocuments(files), "file-intake": intakeDeclaration !== undefined };
     const usesFtpsMember = Object.values(ftpsDeclaration?.destinations ?? {}).some((destination) => destination.kind === "member");
     for (const module of moduleCheckOrder) {
       if (!used[module as keyof typeof used] && !(usesFtpsMember && module === "files")) continue;
@@ -188,8 +177,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       } catch (error) {
         const refused = refusalOf(error);
         const message = refused?.code === "search.declaration" || refused?.code === "search.predicate"
-          ? refused.message
-          : "actions.json is not a valid server action program.";
+          ? refused.message : "actions.json is not a valid server action program.";
         errors.push({ stage: "actions", message, detail: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) });
       }
 
@@ -237,8 +225,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         errors.push({
           stage: "preview-rows",
           message: "The current database could not be read, so the preview-rows stage could not run.",
-          detail: live.reason,
-        });
+          detail: live.reason });
       }
 
       if (live.state === "loaded") {
@@ -301,9 +288,7 @@ function checkActions(db: Database, program: ServerActionProgram, stage: "action
         errors.push({
           stage,
           message: refused?.message ?? `Server action ${action.name} does not prepare against ${target}.`,
-          detail: describe(error),
-          ...(refused ? { code: refused.code, hint: refused.hint } : {}),
-        });
+          detail: describe(error),...(refused ? { code: refused.code, hint: refused.hint } : {}) });
         continue;
       }
       for (const refused of [notifyColumnsRefusal(db, action), documentsSnapshotRefusal(db, action)]) {
@@ -319,8 +304,7 @@ function checkActions(db: Database, program: ServerActionProgram, stage: "action
       errors.push({
         stage,
         message: `The bindings of server action ${action.name} cannot be resolved.`,
-        detail: describe(error),
-      });
+        detail: describe(error) });
       continue;
     }
 

@@ -209,16 +209,11 @@ function registryNetwork(budget: AbortController): NetBackend {
       if (++connections > maxConnections) budget.abort(Error(`npm exceeded ${maxConnections} connections.`));
       budget.signal.throwIfAborted();
       return tcp.connect({ host: pinned, port }, {
-        ...events,
-        onData(data) {
-          received += data.byteLength;
+...events, onData(data) { received += data.byteLength;
           if (received > maxDownloadBytes) budget.abort(Error(`npm exceeded ${maxDownloadBytes} download bytes.`));
           else events.onData(data);
-        },
-      });
-    },
-    close() { tcp.close?.(); },
-  };
+        } });
+    }, close() { tcp.close?.(); } };
 }
 
 function stage(root: GuestDependencyRoot, inputs: Record<string, Uint8Array>) {

@@ -1,12 +1,7 @@
 import { byteSizeLabel } from "../lib/size";
 import {
   File,
-  FileImage,
-  HardDriveUpload,
-  Plug,
-  ShieldCheck,
-  Users,
-} from "lucide-react";
+  FileImage, HardDriveUpload, Plug, ShieldCheck, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DatabaseAdminHost, MiniAppRuntimeHost, StoredFile } from "../runtime/host";
 import { actionsForDisplay, routeCallers } from "../kernel/actions";

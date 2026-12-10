@@ -54,13 +54,8 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     let result = match change {
         Change::Visibility(visibility) => {
             files[position]["visibility"] = json!(visibility);
-            file_view(&deployment, &files[position], Some(actor_id))
-        }
-        Change::Delete => {
-            files.remove(position);
-            json!({"id": id, "deleted": true})
-        }
-    };
+            file_view(&deployment, &files[position], Some(actor_id)) } Change::Delete => { files.remove(position);
+            json!({"id": id, "deleted": true}) } };
     index.publish().await?;
     if matches!(change, Change::Delete) {
         if let Err(e) = state.files.store.delete(&deployment.id, id).await {

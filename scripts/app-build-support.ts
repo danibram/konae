@@ -19,9 +19,7 @@ export { runGeneratedBuild } from "../scripts/standard-build";
     minifySyntax: true,
     legalComments: "none",
     alias: { "@babel/parser": "./babel-parser.cjs" },
-    external: ["./babel-parser.cjs", "esbuild", "typescript"],
-    write: false,
-  });
+    external: ["./babel-parser.cjs", "esbuild", "typescript"], write: false });
   return outputFiles[0].text;
 }
 

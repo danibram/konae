@@ -32,9 +32,7 @@ const candidates: { sentence: string; done: (actions: ServerActionDefinition[], 
   },
   {
     sentence: "Add a search box above the list.",
-    done: (actions) => actions.some((action) => /search/.test(action.name)),
-  },
-];
+    done: (actions) => actions.some((action) => /search/.test(action.name)) }];
 
 export function suggestedChanges(facts: SuggestionFacts, count = 3): string[] {
   const actions = actionsForDisplay(facts.files["actions.json"]);

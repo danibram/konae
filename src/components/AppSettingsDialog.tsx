@@ -40,9 +40,7 @@ type Section = "addresses" | "modules" | "email" | "move";
 const sections: { id: Section; label: string }[] = [
   { id: "addresses", label: "Addresses" },
   { id: "modules", label: "Modules" },
-  { id: "email", label: "Contact email" },
-  { id: "move", label: "Move this app" },
-];
+  { id: "email", label: "Contact email" }, { id: "move", label: "Move this app" }];
 
 export type AppSettingsSection = Section;
 
@@ -96,8 +94,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
           : observed.status === "active"
             ? "Ownership verified. Your hosting provider must also connect traffic and HTTPS."
             : "Ownership is still pending. Check the TXT record below and try again.");
-      },
-    });
+      } });
   };
 
   const submit = (event: FormEvent) => {
@@ -289,13 +286,10 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
           throw new Error(notObserved);
         }
         setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "Path address on." : "Path address off. Its name is free for another app.");
-      },
-      handleRefusal(cause) {
-        if (!isSharedOriginRefusal(cause)) return false;
+      }, handleRefusal(cause) { if (!isSharedOriginRefusal(cause)) return false;
         setConfirmation({ kind: "accept", change: next, message: errorText(cause) });
         return true;
-      },
-    });
+      } });
   };
 
   const checked = name.trim() ? checkPathName(name) : null;

@@ -31,9 +31,7 @@ impl Pending {
     }
 
     pub async fn through_catalogue<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-        CATALOGUE_WRITES
-            .scope(Default::default(), async {
-                let result = work.await?;
+        CATALOGUE_WRITES.scope(Default::default(), async { let result = work.await?;
                 for record in CATALOGUE_WRITES.with(|records| records.take()) {
                     let path = record.path.clone();
                     if let Err(error) = record.remove() {
@@ -77,10 +75,7 @@ impl Pending {
             .try_with(|records| records.borrow_mut().push(Pending {
                 path: self.path.clone(),
                 local_import: false,
-            }))
-            .is_ok()
-        {
-            return Ok(());
+            })).is_ok() { return Ok(());
         }
         self.remove()
     }
@@ -182,7 +177,6 @@ pub(crate) async fn confirm_action<T>(
     pending.finish()?;
     Ok(outcome)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

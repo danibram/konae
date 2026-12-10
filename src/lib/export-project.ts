@@ -38,21 +38,17 @@ export async function createProjectExport(
     const settings = settingsForFolder({
       sourceEncodings: keptEncodings(project.encodings, project.files), directories: project.directories,
       id: project.id, name: project.name, slug: project.slug, visibility,
-      kernel: KERNEL_VERSION, modules, manifest,
-    });
+      kernel: KERNEL_VERSION, modules, manifest });
     entries = [
       ...artifact?.serverArtifact ? await serverFolderEntries(artifact.serverArtifact) : [],
       { path: SETTINGS_FILE, contents: `${JSON.stringify(settings, null, 2)}\n` },
-      ...folderFileEntries(project),
-      ...(artifact ? folderFileEntries(artifact, DIST_FOLDER) : []),
-    ];
+...folderFileEntries(project),...(artifact ? folderFileEntries(artifact, DIST_FOLDER) : [])];
   }
   const { parserSource, parserLicense } = await import("../kernel/parser-assets");
   const inventory = exportProjectInventory(entries, {
     runtime: hostedRuntime, staticArtifact: staticArtifactSource, localBuilder: localBuilderSource,
     typecheckApp: typecheckAppSource, nodeCompat: nodeCompatSource, nodeCompatProviders: nodeCompatProvidersSource,
-    parserSource, parserLicense,
-  });
+    parserSource, parserLicense });
   const folder = safeFilename(project.slug);
   const archive = createTar(inventory.entries.map((entry) => ({ path: `${folder}/${entry.path}`, contents: entry.contents })));
   const bytes = new ArrayBuffer(archive.byteLength);

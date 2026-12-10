@@ -16,8 +16,7 @@ pub(super) async fn list_effects(
         let stored_state: String = r.get(5)?;
         let visible_state = visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
         Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
-    })
-    .map_err(internal)?;
+    }).map_err(internal)?;
     Ok(json_response(json!({"items":items,"limit":50})))
 }
 
@@ -46,8 +45,7 @@ pub(super) async fn read_effect(
                     visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
                 Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
             },
-        )
-        .map_err(|_| fail(StatusCode::NOT_FOUND, "Effect receipt is not available."))?;
+).map_err(|_| fail(StatusCode::NOT_FOUND, "Effect receipt is not available."))?;
     Ok(json_response(value))
 }
 pub(super) async fn settle_effect(
@@ -58,12 +56,7 @@ pub(super) async fn settle_effect(
 ) -> Response {
     let (input, _) = match read_json::<EffectSettlement>(
         request, BODY_LIMIT, "Effect settlement exceeds 4 MiB.", "Invalid effect settlement.",
-    )
-    .await
-    {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
+).await { Ok(decoded) => decoded, Err(response) => return response, };
     if input.state != "acknowledged"
         || input.refusal.is_some()
         || input.result.is_some()
@@ -83,15 +76,9 @@ pub(super) async fn settle_effect(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     else {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "An informed acknowledgement must name the owner's decision.",
-        );
+        return fail(StatusCode::BAD_REQUEST, "An informed acknowledgement must name the owner's decision.");
     };
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(tx) => tx,
-        Err(error) => return internal(error),
-    };
+    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) { Ok(v) => v, Err(error) => return internal(error) };
     let active = match running_effects() {
         Ok(active) => active.contains(&EffectKey::new(&state, &owner, &project, &call_id)),
         Err(message) => return fail(StatusCode::SERVICE_UNAVAILABLE, &message),
@@ -108,21 +95,11 @@ pub(super) async fn settle_effect(
             call_id,
             format!("Owner acknowledged unresolved outcome: {acknowledgement}"),
             now,
-            active
-        ],
-    ) {
-        Ok(changed) => changed,
-        Err(error) => return internal(error),
-    };
+            active ]) { Ok(changed) => changed, Err(error) => return internal(error), };
     if changed == 0 {
-        return fail(
-            StatusCode::CONFLICT,
-            "Effect is already settled or unavailable.",
-        );
+        return fail(StatusCode::CONFLICT, "Effect is already settled or unavailable.");
     }
-    if let Err(error) = tx.commit() {
-        return internal(error);
-    }
+    if let Err(error) = tx.commit() { return internal(error); }
     json_response(json!({"callId":call_id,"state":input.state,"updatedAt":now}))
 }
 
@@ -158,27 +135,16 @@ impl AgentExecution<'_> {
         }
         let mut db = crate::database::store(state).map_err(|e| e.to_string())?;
         schema(&db).map_err(|e| e.to_string())?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let now = now_ms();
         let bound_project = if let Some(id) = args["projectId"].as_str() {
             Some(id.to_owned())
         } else if tool == "release_apply" {
             let plan = args["planId"].as_str().unwrap_or_default();
             tx.query_row("SELECT project FROM plans WHERE id=?1", [plan], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()
-            .map_err(|e| e.to_string())?
-        } else {
-            None
-        };
+                r.get::<_, String>(0) }).optional().map_err(|e| e.to_string())? } else { None };
         if bound_project.as_deref().is_some_and(|id| id != project) {
-            return Err(
-                "Agent MCP call refused: its project binding does not match the leased project."
-                    .into(),
-            );
+            return Err("Agent MCP call refused: its project binding does not match the leased project.".into());
         }
         let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5 AND expires_at>?6)",params![owner,project,conversation,executor,generation,now],|r|r.get(0)).unwrap_or(false);
         let staging = project_build_transfer(&tx, owner, project, conversation, tool, args, now)?;
@@ -188,12 +154,7 @@ impl AgentExecution<'_> {
             "SELECT tool,state,intent FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state IN ('unknown','running')",
             params![owner, project, conversation, original],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-        } else {
-            None
-        };
+).optional().map_err(|e| e.to_string())? } else { None };
         let authorized_observation = if let (Some(original), Some((original_tool, stored_state, intent))) =
             (observes, observed_write.as_ref())
         {
@@ -204,10 +165,7 @@ impl AgentExecution<'_> {
                 || read_project.is_some_and(|id| id != project)
                 || (read_tool_requires_project(tool) && read_project != Some(project))
             {
-                return Err(
-                    "This is not the documented read-back for the selected effect and project."
-                        .into(),
-                );
+                return Err("This is not the documented read-back for the selected effect and project.".into());
             }
             if tool == "release_read" {
                 let plan = intent.as_deref().and_then(|value| serde_json::from_str::<Value>(value).ok());
@@ -224,8 +182,7 @@ impl AgentExecution<'_> {
                     args["requestId"] == request || args["buildId"].as_str().is_some_and(|job|
                         crate::builds::open(&state.data_root).and_then(|db| crate::builds::jobs::find_by_request(&db, owner, project, request)).is_ok_and(|id| id == job))
                 } else {
-                    intent["buildId"].is_string() && intent["buildId"] == args["buildId"]
-                };
+                    intent["buildId"].is_string() && intent["buildId"] == args["buildId"] };
                 if !matches_job {
                     return Err("Build read-back must name the job admitted by this effect.".into());
                 }
@@ -238,24 +195,16 @@ impl AgentExecution<'_> {
             }
             if stored_state == "running" {
                 if running_effects()?.contains(&EffectKey::new(state, owner, project, original)) {
-                    return Err(
-                        "The original MCP write is still running; read-back is not available yet."
-                            .into(),
-                    );
+                    return Err("The original MCP write is still running; read-back is not available yet.".into());
                 }
                 tx.execute("UPDATE conversation_effects SET state='unknown',updated_at=?5 WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state='running'",params![owner,project,conversation,original,now]).map_err(|e|e.to_string())?;
             }
-            true
-        } else {
-            false
-        };
+            true } else { false };
         if observes.is_some() && !authorized_observation {
             return Err("The original effect is not awaiting its documented read-back.".into());
         }
         if !live && !authorized_observation {
-            return Err(
-                "Agent MCP call refused: project execution lease is expired or fenced.".into(),
-            );
+            return Err("Agent MCP call refused: project execution lease is expired or fenced.".into());
         }
         let running = if is_write {
             let blocked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state IN ('running','unknown'))",params![owner,project],|r|r.get(0)).unwrap_or(true);
@@ -278,12 +227,7 @@ impl AgentExecution<'_> {
             if metadata_bytes(&tx, owner).map_err(|e| e.to_string())? > OWNER_METADATA_LIMIT {
                 return Err("Project effect receipts reached the owner's conversation metadata quota; no MCP write was dispatched.".into());
             }
-            Some(RunningEffect::register(EffectKey::new(
-                state, owner, project, call_id,
-            ))?)
-        } else {
-            None
-        };
+            Some(RunningEffect::register(EffectKey::new(state, owner, project, call_id))?) } else { None };
         tx.commit().map_err(|error| error.to_string())?;
         Ok(AdmittedCall {
             owner: owner.to_owned(),
@@ -331,17 +275,12 @@ impl AdmittedCall {
         let now = now_ms();
         if let Some(running) = running {
             let status = if definitive_refusal {
-                "refused"
-            } else {
-                "unknown"
-            };
+                "refused" } else { "unknown" };
             let refusal = definitive_refusal.then(|| {
                 if tool == "project_sources_save" {
                     "Source revision compare-and-swap refused this write before mutation."
                 } else {
-                    "The platform definitively refused this write before mutation."
-                }
-            });
+                    "The platform definitively refused this write before mutation." } });
             let db = crate::database::store(state).map_err(|error| error.to_string())?;
             db.execute(
                 "UPDATE conversation_effects SET state=?5,refusal=?6,updated_at=?7
@@ -354,9 +293,7 @@ impl AdmittedCall {
             if let Some(original) = observes {
                 let db = crate::database::store(state).map_err(|error| error.to_string())?;
                 if !readback_matches(&db, &owner, &project, &original, &tool)? {
-                    return Err(
-                        "This read is not the documented read-back for the pending effect.".into(),
-                    );
+                    return Err("This read is not the documented read-back for the pending effect.".into());
                 }
                 let changed = db.execute(
                     "UPDATE conversation_effects SET state='observed',observation_call_id=?5,updated_at=?6
@@ -470,9 +407,7 @@ fn readback_matches(
             "SELECT tool,intent FROM conversation_effects WHERE owner=?1 AND project=?2 AND call_id=?3",
             params![owner, project, call_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
+).optional().map_err(|e| e.to_string())?;
     Ok(write.and_then(|(tool, intent)| effect_read_back_tool(&tool, intent.as_deref())) == Some(read_tool))
 }
 
@@ -500,10 +435,7 @@ fn project_build_transfer(
     if tool == "transfer_begin" {
         return if args["projectId"] == project && args["component"].is_null()
             && args["agentBuildConversation"] == conversation {
-            Ok(true)
-        } else {
-            Err("An agent build upload must name its leased project.".into())
-        };
+            Ok(true) } else { Err("An agent build upload must name its leased project.".into()) };
     }
     let id = input.or_else(|| args["transferId"].as_str()).ok_or("Missing transfer ID.")?;
     let body: Option<String> = db.query_row(
@@ -524,8 +456,7 @@ fn project_build_transfer(
         return if staged && receipt["projectId"] == project {
             Ok(false)
         } else {
-            Err("The build source transfer must belong to this conversation and project.".into())
-        };
+            Err("The build source transfer must belong to this conversation and project.".into()) };
     }
     let download = receipt["buildDownload"] == true && matches!(tool, "transfer_read" | "transfer_status" | "transfer_cancel");
     if receipt["projectId"] == project && (staged || download) {
@@ -552,9 +483,7 @@ fn agent_tool_writes(tool: &str, args: &Value) -> bool {
         && crate::mcp::owner_tool(tool).is_some_and(|(_, definition)| {
             definition["annotations"]["readOnlyHint"] == true
                 && definition["inputSchema"]["required"]
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|field| field == "projectId"))
-        });
+.as_array().is_some_and(|required| required.iter().any(|field| field == "projectId")) });
     !documented_read
         && !matches!(
             tool,
@@ -573,7 +502,6 @@ fn agent_tool_writes(tool: &str, args: &Value) -> bool {
                 | "hostname_read"
         )
 }
-
 #[cfg(test)]
 mod agent_sql_classification_tests {
     use super::agent_sql_is_read_only;

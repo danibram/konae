@@ -78,18 +78,15 @@ struct Listener {
 pub(super) async fn start(state: &AppState, config: config::Smtp) -> Result<Runtime> {
     ensure!(
         !state.execution_mode.is_test() || config.bind.ip().is_loopback(),
-        "SMTP in test mode must bind to a loopback address."
-    );
+        "SMTP in test mode must bind to a loopback address.");
     let tls = config
         .certificate
         .as_ref()
         .zip(config.private_key.as_ref())
         .map(|(cert, key)| crate::server::tls::load(&state.data_root, cert, key, "SMTP"))
-        .transpose()?
-        .map(TlsAcceptor::from);
+.transpose()?.map(TlsAcceptor::from);
     let listener = TcpListener::bind(config.bind)
-        .await
-        .with_context(|| format!("Could not bind SMTP at {}.", config.bind))?;
+.await.with_context(|| format!("Could not bind SMTP at {}.", config.bind))?;
     let address = listener.local_addr()?;
     let server = Arc::new(Listener {
         state: state.clone(),
@@ -141,12 +138,7 @@ impl Listener {
             };
             let permit = self.connections.clone().try_acquire_owned();
             if let Ok(permit) = permit
-                && self
-                    .ip_rate
-                    .check(&peer.ip().to_canonical().to_string())
-                    .is_ok()
-            {
-                let server = self.clone();
+                && self.ip_rate.check(&peer.ip().to_canonical().to_string()).is_ok() { let server = self.clone();
                 connections.spawn(async move {
                     let _permit = permit;
                     let _ = timeout(CONNECTION_TIMEOUT, server.connection(stream)).await;
@@ -155,8 +147,7 @@ impl Listener {
                 let _ = timeout(
                     Duration::from_millis(100),
                     reply(&mut stream, "421 4.3.2 Too many connections. Retry later"),
-                )
-                .await;
+).await;
             }
         }
     }
@@ -189,10 +180,7 @@ impl Listener {
                     greeted = true;
                     transaction = None;
                     let tls = if can_start_tls {
-                        "\r\n250-STARTTLS"
-                    } else {
-                        ""
-                    };
+                        "\r\n250-STARTTLS" } else { "" };
                     let response = format!(
                         "250-{}\r\n250-8BITMIME{tls}\r\n250 SIZE {}",
                         self.hostname, self.max_message_bytes,
@@ -262,11 +250,7 @@ impl Listener {
             };
             reply(stream, response).await?;
         }
-        reply(
-            stream,
-            "421 4.3.2 Command limit reached. Reconnect to continue",
-        )
-        .await?;
+        reply(stream, "421 4.3.2 Command limit reached. Reconnect to continue").await?;
         Ok(false)
     }
 
@@ -318,26 +302,18 @@ impl Listener {
                 crate::file_intake::accept::declaration(app)
                     .ok()
                     .and_then(|declaration| {
-                        declaration
-                            .sources
-                            .into_iter()
-                            .find(|source| source.email.as_deref() == Some(alias))
-                    });
+                        declaration.sources.into_iter().find(|source| source.email.as_deref() == Some(alias)) });
             let Some(source) =
                 source.filter(|_| crate::modules::is_on(&app.modules, "file-intake"))
             else {
                 return "550 5.1.1 Recipient unavailable";
             };
-            (app, source.id)
-        };
+            (app, source.id) };
         if self
             .state
             .app_recovery
             .ensure_available(&deployment.id)
-            .is_err()
-            || crate::maintenance::pause(&self.state.data_root, &deployment.id).is_some()
-        {
-            return UNAVAILABLE;
+.is_err() || crate::maintenance::pause(&self.state.data_root, &deployment.id).is_some() { return UNAVAILABLE;
         }
         let app_id = deployment.id.clone();
         let release_id = deployment.artifact_version.clone();
@@ -393,44 +369,28 @@ impl Listener {
     }
 
     fn reserve_deliveries(&self, deliveries: &[Delivery<'_>]) -> Result<(), Duration> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _admission = self.admission.lock().unwrap_or_else(|error| error.into_inner());
         let recipients = deliveries.len() as u32;
         let now = Instant::now();
         for delivery in deliveries {
-            delivery
-                .rate_limit(&self.automatic_rate)
-                .peek_units(&delivery.address, 1, now)?;
+            delivery.rate_limit(&self.automatic_rate).peek_units(&delivery.address, 1, now)?;
         }
         self.delivery_rate.check_units("", recipients, now)?;
         for delivery in deliveries {
-            delivery
-                .rate_limit(&self.automatic_rate)
-                .check_units(&delivery.address, 1, now)?;
+            delivery.rate_limit(&self.automatic_rate).check_units(&delivery.address, 1, now)?;
         }
         Ok(())
     }
 
     async fn deliver(&self, raw: &[u8], transaction: Transaction<'_>) -> Result<bool> {
         let Some(message) =
-            StagedMessage::parse(&self.state, raw, self.max_message_bytes, true).await?
-        else {
-            return Ok(false);
+            StagedMessage::parse(&self.state, raw, self.max_message_bytes, true).await? else { return Ok(false);
         };
         let messages = transaction
             .recipients
-            .into_iter()
-            .map(|delivery| {
-                let envelope = Envelope {
-                    from: &transaction.from,
-                    to: &delivery.address,
-                };
+.into_iter().map(|delivery| { let envelope = Envelope { from: &transaction.from, to: &delivery.address, };
                 let prepared = message.prepare_email(&envelope, &self.state.files.limits)?;
-                Ok::<_, anyhow::Error>((delivery, prepared))
-            })
-            .collect::<Result<Vec<_>>>()?;
+                Ok::<_, anyhow::Error>((delivery, prepared)) }).collect::<Result<Vec<_>>>()?;
         for (delivery, message) in messages {
             let deployment = self
                 .state
@@ -440,12 +400,8 @@ impl Listener {
                 .values()
                 .find(|app| {
                     app.id == delivery.app_id && app.artifact_version == delivery.release_id
-                })
-                .cloned()
-                .context("The email recipient's publication changed.")?;
-            message
-                .accept(&self.state, &deployment, &delivery.source, None)
-                .await?;
+                }).cloned().context("The email recipient's publication changed.")?;
+            message.accept(&self.state, &deployment, &delivery.source, None).await?;
         }
         Ok(true)
     }
@@ -498,10 +454,7 @@ async fn read_command(
         let newline = memchr::memchr(b'\n', chunk);
         let consumed = newline.map_or(chunk.len(), |index| index + 1);
         if consumed > MAX_COMMAND_BYTES - line.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "SMTP command exceeds 512 bytes",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "SMTP command exceeds 512 bytes"));
         }
         line.extend_from_slice(&chunk[..consumed]);
         stream.consume(consumed);

@@ -22,11 +22,7 @@ export function AgentSettingsModal({
   onClose,
   sessionConfig,
   onSessionConfigChange,
-  keyStore,
-  onKeyStoreChange,
-  providers = PROVIDERS,
-}: Props) {
-  const [keyDraft, setKeyDraft] = useState("");
+  keyStore, onKeyStoreChange, providers = PROVIDERS }: Props) { const [keyDraft, setKeyDraft] = useState("");
   const [keyVersion, setKeyVersion] = useState(0);
   const [editingKey, setEditingKey] = useState(false);
   const [failure, setFailure] = useState("");
@@ -34,10 +30,7 @@ export function AgentSettingsModal({
   const keyFieldRef = useRef<HTMLInputElement>(null);
 
   const provider = resolveProvider(providers, sessionConfig.provider);
-  const hasKey = useMemo(
-    () => Boolean(keyStore.getKey(provider.id)),
-    [keyStore, provider.id, keyVersion],
-  );
+  const hasKey = useMemo(() => Boolean(keyStore.getKey(provider.id)), [keyStore, provider.id, keyVersion]);
   const key = keyState(hasKey);
   const customModel = isCustomModelId(provider, sessionConfig.modelId);
   const askingForKey = key === "missing" || editingKey;

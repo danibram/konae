@@ -8,20 +8,14 @@ pub const MARKER: &str = "/*KERNEL_PAGE_CSS*/";
 
 macro_rules! inline_stylesheet {
     () => {
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/own-page/page.css"
-        ))
-    };
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/own-page/page.css")) };
     ($before:literal, $after:literal) => {
         concat!(
             $before,
             "<style>",
             $crate::own_page::inline_stylesheet!(),
             "</style>",
-            $after
-        )
-    };
+            $after) };
 }
 pub(crate) use inline_stylesheet;
 
@@ -36,11 +30,7 @@ pub const FONTS: [(&str, &[u8]); 3] = [
         "bricolage-latin-ext.woff2",
         include_bytes!("own-page/bricolage-latin-ext.woff2"),
     ),
-    (
-        "jetbrains-mono-latin.woff2",
-        include_bytes!("own-page/jetbrains-mono-latin.woff2"),
-    ),
-];
+    ("jetbrains-mono-latin.woff2", include_bytes!("own-page/jetbrains-mono-latin.woff2")), ];
 
 pub fn style(page: &str) -> String {
     page.replacen(MARKER, CSS, 1)
@@ -85,7 +75,6 @@ pub fn font_response(name: &str) -> Response {
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

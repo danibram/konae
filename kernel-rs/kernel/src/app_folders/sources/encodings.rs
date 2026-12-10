@@ -66,10 +66,7 @@ pub(crate) fn decode_files<'a, Output: FromIterator<(String, Vec<u8>)>>(
     files.iter().map(|(path, contents)| {
         let bytes = if encodings.contains_key(path) {
             base64::engine::general_purpose::STANDARD
-                .decode(contents).map_err(|_| EncodingError::Base64(path))?
-        } else {
-            contents.as_bytes().to_vec()
-        };
+.decode(contents).map_err(|_| EncodingError::Base64(path))? } else { contents.as_bytes().to_vec() };
         Ok((path.clone(), bytes))
     }).collect()
 }

@@ -72,8 +72,7 @@ impl konae_functions_executor::RequestBody for IngressBody {
         maximum: usize,
     ) -> Result<konae_functions_executor::RequestBodyChunk, String> {
         #[cfg(test)]
-        self.reads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.receiver.lock().unwrap().blocking_recv() {
             Some(BodyFrame::Data(bytes, last, permit)) if bytes.len() <= maximum => {
                 Ok(konae_functions_executor::RequestBodyChunk::retaining(
@@ -137,10 +136,7 @@ impl IngressBody {
     fn summary(&self) -> Option<(usize, [u8; 32])> {
         let state = self.state.lock().unwrap();
         (state.complete && state.error.is_none())
-            .then(|| (state.length, state.digest.clone().finalize().into()))
-    }
-}
-struct BodyPump(tokio::task::JoinHandle<()>);
+.then(|| (state.length, state.digest.clone().finalize().into())) } } struct BodyPump(tokio::task::JoinHandle<()>);
 impl BodyPump {
     #[cfg(test)]
     async fn cancel(&mut self) {
@@ -180,8 +176,7 @@ fn start_body_pump_with_length(
             let item = tokio::time::timeout_at(
                 tokio::time::Instant::from_std(budget.deadline()),
                 http_body_util::BodyExt::frame(&mut body),
-            )
-            .await;
+).await;
             let frame = match item {
                 Err(_) => {
                     state.state.lock().unwrap().error = Some("deadline_exceeded");
@@ -230,11 +225,7 @@ fn start_body_pump_with_length(
                     tokio::time::timeout_at(
                         tokio::time::Instant::from_std(budget.deadline()),
                         sender.send(frame),
-                    )
-                    .await,
-                    Ok(Ok(()))
-                ) {
-                    state.state.lock().unwrap().error = Some("deadline_exceeded");
+).await, Ok(Ok(()))) { state.state.lock().unwrap().error = Some("deadline_exceeded");
                     return;
                 }
             }
@@ -291,17 +282,10 @@ impl ActionResources {
         tokio::time::timeout_at(tokio::time::Instant::from_std(budget.deadline()), async {
             let lock = {
                 let _phase = trace.phase("konae.function.action_lock_wait");
-                crate::action_lock(
-                    state,
-                    deployment,
-                    if method == "GET" { "query" } else { "mutation" },
-                ).await
-            };
+                crate::action_lock(state, deployment, if method == "GET" { "query" } else { "mutation" }).await };
             let slot = {
                 let _phase = trace.phase("konae.function.statement_wait");
-                state.guards.statement_permit(deployment).await
-                    .map_err(|_| "function.capacity")?
-            };
+                state.guards.statement_permit(deployment).await.map_err(|_| "function.capacity")? };
             Ok(Self { _slot: slot, _lock: lock })
         })
         .await
@@ -371,9 +355,7 @@ impl Completion {
     }
 
     fn worker(error: &anyhow::Error, native: Option<function_data::Failure>, budget: &Budget) -> Self {
-        if let Some(error) = native {
-            return Self::native(error);
-        }
+        if let Some(error) = native { return Self::native(error); }
         let code = budget.failure_code().unwrap_or_else(|| executor_error_code(error));
         Self::failure(executor_failure(code), code, konae_functions_executor::error_detail(error).map(str::to_owned))
     }
@@ -381,10 +363,7 @@ impl Completion {
 
 impl Timed {
     fn refusal(response: Response, elapsed: Duration) -> Self {
-        let error_code = response
-            .extensions()
-            .get::<ResponseCode>()
-            .map(|value| value.0.clone());
+        let error_code = response.extensions().get::<ResponseCode>().map(|value| value.0.clone());
         Self {
             response,
             queue: elapsed,
@@ -421,8 +400,7 @@ async fn prelookup_receipt(
         function_data::lookup_receipt(&database, actor.as_deref(), &function_name, &key, &lookup_budget)
     })
     .await
-    .map_err(|_| failure(500, "receipt_lookup_failed", "The function receipt lookup failed."))?
-    .map_err(data_refusal)?;
+.map_err(|_| failure(500, "receipt_lookup_failed", "The function receipt lookup failed."))?.map_err(data_refusal)?;
     let Some(stored_fingerprint) = candidate else {
         return Ok(ReceiptPrelookup::Continue(body));
     };
@@ -459,11 +437,8 @@ fn failure(status: u16, code: &str, message: &str) -> Response {
     let mut response = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         Json(json!({"error":message,"code":code})),
-    )
-        .into_response();
-    response
-        .extensions_mut()
-        .insert(ResponseCode(code.to_owned()));
+).into_response();
+    response.extensions_mut().insert(ResponseCode(code.to_owned()));
     response
 }
 fn executor_failure(code: &str) -> Response {
@@ -539,30 +514,16 @@ fn abort_after_cancel_grace(budget: Budget) {
 fn interrupted(budget: &Budget, code: &str, started: Instant, progress: &RunProgress) -> Timed {
     let mutation = budget.cancel();
     let code = if mutation.may_have_committed() {
-        "mutation_outcome_unknown"
-    } else {
-        code
-    };
+        "mutation_outcome_unknown" } else { code };
     let now = Instant::now();
     let queue = progress
-        .initialization_started
-        .or(progress.execution_started)
-        .unwrap_or(now)
-        .saturating_duration_since(started);
+.initialization_started.or(progress.execution_started).unwrap_or(now).saturating_duration_since(started);
     let initialization = progress
         .initialization_started
         .map(|at| {
             progress
-                .execution_started
-                .or(progress.finished)
-                .unwrap_or(now)
-                .saturating_duration_since(at)
-        })
-        .unwrap_or_default();
-    let execution = progress
-        .execution_started
-        .map(|at| now.saturating_duration_since(at))
-        .unwrap_or_default();
+.execution_started.or(progress.finished).unwrap_or(now).saturating_duration_since(at) }).unwrap_or_default();
+    let execution = progress.execution_started.map(|at| now.saturating_duration_since(at)).unwrap_or_default();
     Timed {
         response: executor_failure(code),
         queue,
@@ -610,8 +571,7 @@ fn record(
             name: "konae.function.receipt_replay",
             duration_us: timed.queue.as_micros().min(u64::MAX as u128) as u64,
             error_code: Some(function_data::IDEMPOTENCY_REPLAY_CODE),
-            ..TraceRecord::default()
-        });
+..TraceRecord::default() });
     }
     let outcome = timed.outcome.name();
     let data_root = state.data_root.clone();
@@ -666,32 +626,17 @@ async fn http_actor(
     if !crate::same_origin(headers)
         || crate::path::foreign_referer(state, headers, &deployment.id)
     {
-        return Err(failure(
-            403,
-            "function.origin-refused",
-            "Cross-origin function request rejected.",
-        ));
+        return Err(failure(403, "function.origin-refused", "Cross-origin function request rejected."));
     }
     if crate::runtime::bearer(headers).is_some_and(|token| token.starts_with("lbk_"))
     {
-        return Err(failure(
-            403,
-            "function.key-refused",
-            "Functions do not accept API keys.",
-        ));
+        return Err(failure(403, "function.key-refused", "Functions do not accept API keys."));
     }
     let actor = if crate::modules::is_on(&deployment.modules, "auth") {
-        crate::authenticate_deployment(state, deployment, headers).await?
-    } else {
-        None
-    };
+        crate::authenticate_deployment(state, deployment, headers).await? } else { None };
     if (crate::is_private(deployment) || function.access == "authenticated") && actor.is_none()
     {
-        return Err(failure(
-            401,
-            "authentication-required",
-            "authentication-required",
-        ));
+        return Err(failure(401, "authentication-required", "authentication-required"));
     }
     let client = state.guards.client_ip(peer, headers);
     let limited = state.guards.check_action(&deployment.id, actor.as_ref().map(|user| user.user_id.as_str()), || client);
@@ -740,27 +685,21 @@ pub(super) async fn invoke(
     let started = Instant::now();
     let verify_read_response = request.extensions().get::<crate::server::DatabaseReadResponse>().is_some();
     let runner_kind = if super::runtime::wasm_selected() {
-        "wasm"
-    } else {
-        "deno"
-    };
+        "wasm" } else { "deno" };
     let mut trace_context = TraceContext::from_headers(request.headers(), false);
     trace_context.sampled = state
         .otlp
         .as_ref()
-        .map(|exporter| exporter.should_sample(&trace_context.trace_id))
-        .unwrap_or(state.execution_mode.is_test());
+.map(|exporter| exporter.should_sample(&trace_context.trace_id)).unwrap_or(state.execution_mode.is_test());
     let exporter = state.otlp.clone().filter(|_| trace_context.sampled);
     let trace = TraceBuffer::new_with_exporter(trace_context, started, runner_kind, exporter);
     let budget = Budget::until(started + state.functions.deadline);
     let _cancel = Cancel(budget.clone());
     let deadline = tokio::time::Instant::from_std(budget.deadline());
     let preparation_timeout = || {
-        interrupted(&budget, "deadline_exceeded", started, &RunProgress::default())
-    };
+        interrupted(&budget, "deadline_exceeded", started, &RunProgress::default()) };
     let record_invocation = |deployment: &Deployment, name, timed| {
-        record(state, deployment, name, &budget, started, timed, &trace)
-    };
+        record(state, deployment, name, &budget, started, timed, &trace) };
     let early_admission = if matches!(trigger, Trigger::Http)
         && !crate::is_private(observed)
         && declaration(observed, request.uri().path())
@@ -775,8 +714,7 @@ pub(super) async fn invoke(
             Err(_) => None,
         }
     } else {
-        None
-    };
+        None };
     let skip_cron = || (StatusCode::NO_CONTENT, axum::Extension(CronSkipped)).into_response();
     let intake_release_unavailable = || failure(
         409,
@@ -827,9 +765,7 @@ pub(super) async fn invoke(
                 || state.execution_mode.is_test() != manual
                 || (!manual && !super::cron::released_before_slot(&deployment, at))
                 || crate::maintenance::pause(&state.data_root, &deployment.id).is_some()
-                || !crate::modules::is_on(&deployment.modules, "functions")
-            {
-                return Ok(skip_cron());
+                || !crate::modules::is_on(&deployment.modules, "functions") { return Ok(skip_cron());
             }
             let Some(function) = server.manifest.functions.get(&cron.function).filter(|fn_def| fn_def.access == "scheduled" && fn_def.operations.is_empty()) else {
                 return Ok(skip_cron());
@@ -842,13 +778,9 @@ pub(super) async fn invoke(
             }
             let Some(function) = deployment.server.as_ref()
                 .and_then(|server| server.manifest.functions.get(&event.function))
-                .filter(|function| function.access == "scheduled")
-            else {
-                return Ok(intake_release_unavailable());
+.filter(|function| function.access == "scheduled") else { return Ok(intake_release_unavailable());
             };
-            (event.function.clone(), function.clone())
-        }
-    };
+            (event.function.clone(), function.clone()) } };
     let server_digest = super::pinned_release::release_digest(&deployment);
     if let Trigger::Cron { id, at, manual: false } = trigger {
         let folder = crate::layout::data(&state.data_root, &deployment.id);
@@ -856,8 +788,7 @@ pub(super) async fn invoke(
         let locks = locks.clone();
         let task = tokio::task::spawn_blocking(move || {
             let _locks = locks;
-            crate::usage::claim_cron(&folder, &name, super::cron::slot(at))
-        });
+            crate::usage::claim_cron(&folder, &name, super::cron::slot(at)) });
         match task.await {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Ok(skip_cron()),
@@ -890,17 +821,9 @@ pub(super) async fn invoke(
             .into_iter()
             .filter_map(|name| {
                 crate::server::header_text(request.headers(), &name)
-                    .map(|value| (name.as_str().to_owned(), value.trim().to_owned()))
-            })
-            .collect::<Vec<_>>();
-        let key = crate::server::header_text(request.headers(), "idempotency-key")
-            .map(str::to_owned);
-        let path = request
-            .uri()
-            .path_and_query()
-            .map(|value| value.as_str())
-            .unwrap_or("/")
-            .to_owned();
+.map(|value| (name.as_str().to_owned(), value.trim().to_owned())) }).collect::<Vec<_>>();
+        let key = crate::server::header_text(request.headers(), "idempotency-key").map(str::to_owned);
+        let path = request.uri().path_and_query().map(|value| value.as_str()).unwrap_or("/").to_owned();
         let method = request.method().as_str().to_owned();
         let has_data = !function.actions.is_empty();
         let mut request_body = Some(request.into_body());
@@ -920,8 +843,7 @@ pub(super) async fn invoke(
                 "functions",
                 module,
                 crate::modules::is_on(&deployment.modules, module),
-            )
-            .map_err(|refused| crate::refusal_error(&refused))?;
+).map_err(|refused| crate::refusal_error(&refused))?;
         }
         if has_data && method == "POST" {
             let key = function_data::required_receipt_key(key.as_deref()).map_err(data_refusal)?;
@@ -945,10 +867,7 @@ pub(super) async fn invoke(
                 ReceiptPrelookup::Replay(timed) => return Ok(Prepared::Replay(timed)),
             }
         }
-        let cache_key = format!(
-            "{}:{}:{server_digest}",
-            deployment.id, deployment.artifact_version
-        );
+        let cache_key = format!("{}:{}:{server_digest}", deployment.id, deployment.artifact_version);
         let admission = match early_admission {
             Some(admission) => admission,
             None => state.functions.admit(&deployment.id, &budget).map_err(|code| executor_failure(&code))?,
@@ -962,18 +881,11 @@ pub(super) async fn invoke(
                         &deployment.id,
                         state.functions.app_slots(),
                         deadline,
-                    )
-                    .await
-                    .map_err(|code| executor_failure(code))?,
-            )
-        } else {
-            None
-        };
+).await.map_err(|code| executor_failure(code))?) } else { None };
         let lease = {
             let _phase = trace.phase("konae.function.worker_wait");
             state.functions.lease_admitted(cache_key, &budget, admission).await
-                .map_err(|code| executor_failure(&code))?
-        };
+.map_err(|code| executor_failure(&code))? };
         let (body, body_pump) = match trigger {
             Trigger::Http | Trigger::Intake(_) => {
                 let (body, pump) = start_body_pump_with_length(
@@ -981,18 +893,10 @@ pub(super) async fn invoke(
                     budget.clone(),
                     declared_length,
                 );
-                (body, Some(pump))
-            }
-            Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
-        };
+                (body, Some(pump)) } Trigger::Cron {.. } => (IngressBody::channel(true).1, None), };
         let program = crate::actions::checked_program(&state.data_root, &deployment)
             .map_err(|_| {
-                failure(
-                    500,
-                    "function.program-invalid",
-                    "The published actions cannot be read.",
-                )
-            })?;
+                failure(500, "function.program-invalid", "The published actions cannot be read.") })?;
         let config = InvocationConfig {
             app_id: deployment.id.clone(),
             release_id: deployment.artifact_version.clone(),
@@ -1014,8 +918,7 @@ pub(super) async fn invoke(
             config,
             body,
             body_pump,
-        }))
-    };
+        })) };
     let prepared = tokio::time::timeout_at(deadline, prepare).await;
     let timed = match prepared {
         Err(_) => preparation_timeout(),
@@ -1059,11 +962,7 @@ pub(super) async fn invoke(
                     start_us: worker_trace.elapsed_us().saturating_sub(prepare_us),
                     duration_us: prepare_us,
                     error_code: bundles_result
-                        .as_ref()
-                        .err()
-                        .map(|_| "function.artifact-changed"),
-                    ..TraceRecord::default()
-                });
+.as_ref().err().map(|_| "function.artifact-changed"),..TraceRecord::default() });
                 let bundles = match bundles_result {
                     Ok(bundles) => bundles,
                     Err(_) => {
@@ -1111,8 +1010,7 @@ pub(super) async fn invoke(
                     }
                     function_data::admit_checked_program(
                         config, budget.clone(), verify_read_response, Some(&worker_trace),
-                    ).map_err(ActionAdmissionFailure::Data)
-                };
+).map_err(ActionAdmissionFailure::Data) };
                 let mut ipc_sequence = 0u16;
                 let request_body: Arc<dyn konae_functions_executor::RequestBody> = body.clone();
                 let action_body = body.clone();
@@ -1153,8 +1051,7 @@ pub(super) async fn invoke(
                     if operation != "action" {
                         let _ = action_trace.push(TraceRecord {
                             error_code: Some("function.operation-forbidden"),
-                            ..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us())
-                        });
+..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us()) });
                         return Err("function.operation-forbidden".into());
                     }
                     if request_method == "POST" && intake.is_none() && !action_body.complete() {
@@ -1180,8 +1077,7 @@ pub(super) async fn invoke(
                                         let (status, message) = if code == "function.capacity" {
                                             (503, "The function could not acquire a data slot.")
                                         } else {
-                                            (504, "The function exceeded its execution budget.")
-                                        };
+                                            (504, "The function exceeded its execution budget.") };
                                         function_data::Failure { code, status, message: message.into() }
                                     }
                                 };
@@ -1196,17 +1092,13 @@ pub(super) async fn invoke(
                     let Some(action) = args["name"].as_str() else {
                         let _ = action_trace.push(TraceRecord {
                             error_code: Some("function.input-invalid"),
-                            ..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us())
-                        });
+..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us()) });
                         return Err("function.input-invalid".into());
                     };
                     match invocation.action_traced(action, args.get("input").unwrap_or(&Value::Null), &action_trace, ipc_sequence) {
                         Ok(answer) => Ok(answer),
                         Err(error) => {
-                            Err(native_failure.insert(error).code.to_owned())
-                        }
-                    }
-                });
+                            Err(native_failure.insert(error).code.to_owned()) } } });
                 let worker_us = handler_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
                 let init_us = run.initialization.as_micros().min(u64::MAX as u128) as u64;
                 let handler_us = worker_us.saturating_sub(init_us);
@@ -1216,31 +1108,19 @@ pub(super) async fn invoke(
                     start_us: action_trace.elapsed_us().saturating_sub(worker_us),
                     duration_us: worker_us,
                     action_name: Some(if run.cold { "cold" } else { "warm" }),
-                    ..TraceRecord::default()
-                });
+..TraceRecord::default() });
                 let _ = action_trace.push(TraceRecord {
                     parent: Some(0),
                     name: "konae.function.handler",
                     start_us: action_trace.elapsed_us().saturating_sub(handler_us),
                     duration_us: handler_us,
-                    error_code: run
-                        .output
-                        .as_ref()
-                        .err()
-                        .map(executor_error_code),
-                    ..TraceRecord::default()
-                });
+                    error_code: run.output.as_ref().err().map(executor_error_code),..TraceRecord::default() });
                 if run.cold {
                     let _ = action_trace.push(TraceRecord {
                         parent: Some(0),
                         name: "konae.function.init",
                         start_us: action_trace
-                            .elapsed_us()
-                            .saturating_sub(handler_us)
-                            .saturating_sub(init_us),
-                        duration_us: init_us,
-                        ..TraceRecord::default()
-                    });
+.elapsed_us().saturating_sub(handler_us).saturating_sub(init_us), duration_us: init_us,..TraceRecord::default() });
                 }
                 let _admission = lease.take_admission();
                 drop(lease);
@@ -1258,11 +1138,7 @@ pub(super) async fn invoke(
                 };
                 let ingress = body.drain().and_then(|()| {
                     if intake.as_ref().is_some_and(|event| body.summary() != event.request_body_summary()) {
-                        Err("invalid_body".into())
-                    } else {
-                        Ok(())
-                    }
-                });
+                        Err("invalid_body".into()) } else { Ok(()) } });
                 if let Err(code) = ingress {
                     if let Some(Admission::Run(mut invocation)) = admitted_actions.take() {
                         let _ = invocation.abort();
@@ -1307,13 +1183,10 @@ pub(super) async fn invoke(
                     },
                     Err(error) => {
                         let _ = invocation.abort();
-                        Completion::worker(&error, native_failure, &budget)
-                    }
-                };
+                        Completion::worker(&error, native_failure, &budget) } };
                 drop(action_resources);
                 drop(_write_slot);
-                timed(result)
-            });
+                timed(result) });
             match tokio::time::timeout_at(deadline, task).await {
                 Ok(Ok(timed)) if Instant::now() < budget.deadline() => timed,
                 Ok(Err(_)) if Instant::now() < budget.deadline() => {
@@ -1323,11 +1196,7 @@ pub(super) async fn invoke(
                 _ => {
                     let progress = progress.lock().unwrap_or_else(|error| error.into_inner());
                     abort_after_cancel_grace(budget.clone());
-                    interrupted(&budget, "deadline_exceeded", started, &progress)
-                }
-            }
-        }
-    };
+                    interrupted(&budget, "deadline_exceeded", started, &progress) } } } };
     Ok(record_invocation(&deployment, name, timed))
 }
 
@@ -1340,8 +1209,7 @@ fn pinned_bundle(
 }
 fn respond(output: Output) -> Response {
     let mut response = Response::new(Body::from(output.body));
-    *response.status_mut() =
-        StatusCode::from_u16(output.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    *response.status_mut() = StatusCode::from_u16(output.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (name, value) in output.headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
@@ -1350,10 +1218,7 @@ fn respond(output: Output) -> Response {
             response.headers_mut().append(name, value);
         }
     }
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     response
 }
 

@@ -387,8 +387,7 @@ impl ChildMessage {
                 let error = outcome.err();
                 let worker_error = error.as_ref().and_then(|cause| cause.downcast_ref::<crate::WorkerError>());
                 let code = refusal.unwrap_or_else(|| {
-                    worker_error.map_or(fallback, crate::WorkerError::code).to_owned()
-                });
+                    worker_error.map_or(fallback, crate::WorkerError::code).to_owned() });
                 Self::Failure {
                     capability: Some(capability),
                     code,
@@ -587,10 +586,7 @@ pub fn write_child(writer: &mut impl Write, message: &ChildMessage) -> io::Resul
         handle,
         request: ResourceRequest::Write,
         bytes,
-    } = message
-    {
-        if bytes.is_empty() {
-            return Err(invalid_binary_frame());
+    } = message { if bytes.is_empty() { return Err(invalid_binary_frame());
         }
         let header = BinaryHeader {
             kind: BinaryKind::ResourceWrite,
@@ -610,7 +606,6 @@ pub fn write<W: Write, T: Serialize>(writer: &mut W, message: &T) -> io::Result<
     writer.write_all(&encode(message)?)?;
     writer.flush()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

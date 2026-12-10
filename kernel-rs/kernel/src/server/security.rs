@@ -101,10 +101,7 @@ pub fn inline_script_hashes(html: &[u8]) -> Vec<String> {
         let text = &html[text_start..text_end];
         if !text.is_empty() {
             let digest = if memchr::memchr(b'\r', text).is_some() {
-                Sha256::digest(normalize_newlines(text))
-            } else {
-                Sha256::digest(text)
-            };
+                Sha256::digest(normalize_newlines(text)) } else { Sha256::digest(text) };
             let hash = format!("'sha256-{}'", encode_base64(&digest));
             if !hashes.contains(&hash) {
                 hashes.push(hash);
@@ -222,14 +219,10 @@ async fn content_policy(response: Response, publication: Option<&PublicationHead
     let html = parts
         .headers
         .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
+.and_then(|value| value.to_str().ok()).is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
     let (hashes, body) = if html {
         let bytes = axum::body::to_bytes(body, MAX_HASHED_HTML).await?;
-        (inline_script_hashes(&bytes), Body::from(bytes))
-    } else {
-        (Vec::new(), body)
-    };
+        (inline_script_hashes(&bytes), Body::from(bytes)) } else { (Vec::new(), body) };
     let policy = match publication {
         Some(snapshot) => HeaderValue::from_str(&app_policy(&hashes, &snapshot.connects)).unwrap(),
         None if html => HeaderValue::from_str(&platform_page_policy(&hashes)).unwrap(),
@@ -238,7 +231,6 @@ async fn content_policy(response: Response, publication: Option<&PublicationHead
     parts.headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     Ok(Response::from_parts(parts, body))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -64,11 +64,7 @@ export function parseCall(name: string, bindings: Binding[], candidate: Record<s
   return {
     url,
     method,
-    body,
-    ...(Object.keys(headers).length ? { headers } : {}),
-    ...(auth ? { auth } : {}),
-    ...(then ? { then } : {}),
-  };
+    body,...(Object.keys(headers).length ? { headers } : {}),...(auth ? { auth } : {}),...(then ? { then } : {}) };
 }
 
 function staticUrl(name: string, value: unknown): string {

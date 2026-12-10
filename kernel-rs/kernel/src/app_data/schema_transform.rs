@@ -121,9 +121,7 @@ fn after_error(message: impl Into<String>) -> Refusal {
 
 pub fn parse(source: &str) -> Result<Definition, Refusal> {
     if source.len() > MAX_DOCUMENT_BYTES {
-        return Err(invalid(format!(
-            "schema-transforms.json must be at most {MAX_DOCUMENT_BYTES} bytes."
-        )));
+        return Err(invalid(format!("schema-transforms.json must be at most {MAX_DOCUMENT_BYTES} bytes.")));
     }
     let definition: Definition = serde_json::from_str(source)
         .map_err(|_| invalid("schema-transforms.json must be valid JSON."))?;
@@ -133,14 +131,10 @@ pub fn parse(source: &str) -> Result<Definition, Refusal> {
 
 fn validate_definition(definition: &Definition) -> Result<(), Refusal> {
     if definition.version != FORMAT_VERSION {
-        return Err(invalid(format!(
-            "schema-transforms.json version must be {FORMAT_VERSION}."
-        )));
+        return Err(invalid(format!("schema-transforms.json version must be {FORMAT_VERSION}.")));
     }
     if definition.transitions.len() > MAX_TRANSITIONS {
-        return Err(invalid(format!(
-            "schema-transforms.json may contain at most {MAX_TRANSITIONS} transitions."
-        )));
+        return Err(invalid(format!("schema-transforms.json may contain at most {MAX_TRANSITIONS} transitions.")));
     }
     let mut ids = HashSet::new();
     let mut previous: Option<&Transition> = None;
@@ -156,48 +150,35 @@ fn validate_definition(definition: &Definition) -> Result<(), Refusal> {
             ));
         }
         if !ids.insert(transition.id.as_str()) {
-            return Err(invalid(format!(
-                "Transition {} appears more than once.",
-                transition.id
-            )));
+            return Err(invalid(format!("Transition {} appears more than once.", transition.id)));
         }
         let expected_predecessor = previous.map(|item| item.id.as_str());
         if transition.predecessor.as_deref() != expected_predecessor {
             return Err(invalid(format!(
                 "Transition {} must name its immediately preceding transition as predecessor.",
-                transition.id
-            )));
+                transition.id)));
         }
         if previous.is_some_and(|item| item.after != transition.before) {
             return Err(invalid(format!(
                 "Transition {} does not start at the previous transition's after fingerprint.",
-                transition.id
-            )));
+                transition.id)));
         }
         if !valid_fingerprint(&transition.before) || !valid_fingerprint(&transition.after) {
-            return Err(invalid(format!(
-                "Transition {} must use lowercase sha256 fingerprints.",
-                transition.id
-            )));
+            return Err(invalid(format!("Transition {} must use lowercase sha256 fingerprints.", transition.id)));
         }
         if transition.max_rows == 0 || transition.max_rows > MAX_ROWS {
-            return Err(invalid(format!(
-                "Transition {} maxRows must be from 1 to {MAX_ROWS}.",
-                transition.id
-            )));
+            return Err(invalid(format!("Transition {} maxRows must be from 1 to {MAX_ROWS}.", transition.id)));
         }
         if transition.statements.is_empty() || transition.statements.len() > MAX_STATEMENTS {
             return Err(invalid(format!(
                 "Transition {} must contain from 1 to {MAX_STATEMENTS} statements.",
-                transition.id
-            )));
+                transition.id)));
         }
         for statement in &transition.statements {
             if statement.len() > MAX_STATEMENT_BYTES {
                 return Err(refused(format!(
                     "Transition {} has a statement over {MAX_STATEMENT_BYTES} bytes.",
-                    transition.id
-                )));
+                    transition.id)));
             }
             validate_statement(statement)
                 .map_err(|message| refused(format!("Transition {}: {message}", transition.id)))?;
@@ -225,8 +206,7 @@ pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
     objects.sort_by_cached_key(|(kind, name, table, _)| [kind, name, table].map(|value| value.to_ascii_lowercase()));
     let mut hash = Sha256::new();
     for (kind, name, table, sql) in objects {
-        let mut identifiers =
-            HashSet::from([name.to_ascii_lowercase(), table.to_ascii_lowercase()]);
+        let mut identifiers = HashSet::from([name.to_ascii_lowercase(), table.to_ascii_lowercase()]);
         let mut default_tokens = HashSet::new();
         let columns = super::database::table_xinfo(connection, &table, |row| {
             Ok((row.get::<_, String>(1)?, if kind == "table" { row.get::<_, Option<String>>(4)? } else { None }))
@@ -237,11 +217,7 @@ pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
                 default_tokens.extend(schema_change::double_quoted_tokens(&default));
             }
         }
-        let fields = [
-            kind.to_ascii_lowercase(),
-            name.to_ascii_lowercase(),
-            table.to_ascii_lowercase(),
-        ];
+        let fields = [ kind.to_ascii_lowercase(), name.to_ascii_lowercase(), table.to_ascii_lowercase(), ];
         for field in fields {
             hash_field(&mut hash, field.as_bytes());
         }
@@ -279,9 +255,7 @@ fn refuse_stored_trigger_or_view(connection: &Connection) -> Result<(), Refusal>
             "SELECT upper(type), name FROM sqlite_schema WHERE lower(type) IN ('trigger', 'view') ORDER BY lower(type), name LIMIT 1",
             [],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()
-        .map_err(|error| invalid(format!("Cannot inspect stored schema objects: {error}")))?;
+).optional().map_err(|error| invalid(format!("Cannot inspect stored schema objects: {error}")))?;
     if let Some((kind, name)) = stored {
         return Err(refused(format!(
             "The app database contains CREATE {kind} {name}; schema transformations require tables and indexes only."
@@ -315,12 +289,7 @@ pub fn load_history(connection: &Connection) -> Result<HistoryState, Refusal> {
                     row.get::<_, String>(3)?,
                 ))
             },
-        )
-        .map_err(|error| {
-            history_error(format!(
-                "The schema transformation state is unreadable: {error}"
-            ))
-        })?;
+).map_err(|error| { history_error(format!("The schema transformation state is unreadable: {error}")) })?;
     let sql = format!("SELECT id, predecessor, definition_sha256, before_fingerprint, after_fingerprint, affected_rows, baseline_skipped FROM {HISTORY_TABLE} ORDER BY ordinal");
     let entries = crate::query_rows(connection, &sql, [], |row| {
         Ok(HistoryEntry {
@@ -333,8 +302,7 @@ pub fn load_history(connection: &Connection) -> Result<HistoryState, Refusal> {
             baseline_skipped: row.get::<_, i64>(6)? != 0,
         })
     }).map_err(|error| {
-        history_error(format!("The schema transformation history is unreadable: {error}"))
-    })?;
+        history_error(format!("The schema transformation history is unreadable: {error}")) })?;
     if state.0 != FORMAT_VERSION as i64 {
         return Err(refuse(
             HISTORY_VERSION,
@@ -397,14 +365,8 @@ pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Re
     let applied_count = history.entries.len();
     let mut transitions = Vec::new();
     let ordered_definition_digests = definition
-        .transitions
-        .iter()
-        .map(definition_digest)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut expected = history
-        .fingerprint
-        .as_deref()
-        .unwrap_or(&current_fingerprint);
+.transitions.iter().map(definition_digest).collect::<Result<Vec<_>, _>>()?;
+    let mut expected = history.fingerprint.as_deref().unwrap_or(&current_fingerprint);
     for (index, transition) in definition
         .transitions
         .iter()
@@ -414,17 +376,12 @@ pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Re
         if transition.before != expected {
             return Err(before_error(format!(
                 "Transition {} expects {}, but the database is at {}.",
-                transition.id, transition.before, expected
-            )));
+                transition.id, transition.before, expected)));
         }
         let digest = ordered_definition_digests[index].clone();
         let writes_existing_data = transition.statements.iter().any(|sql| {
             let tokens = schema_change::canonical_tokens(sql);
-            matches!(
-                tokens.first().map(String::as_str),
-                Some("insert" | "update")
-            )
-        });
+            matches!(tokens.first().map(String::as_str), Some("insert" | "update")) });
         transitions.push(PlannedTransition {
             transition: transition.clone(),
             definition_sha256: digest,
@@ -433,10 +390,7 @@ pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Re
         expected = &transition.after;
     }
     let final_fingerprint = definition
-        .transitions
-        .last()
-        .map(|item| item.after.clone())
-        .unwrap_or_else(|| current_fingerprint.clone());
+.transitions.last().map(|item| item.after.clone()).unwrap_or_else(|| current_fingerprint.clone());
     Ok(Plan {
         ordered_definition_digests,
         requires_confirmation: transitions.iter().any(|item| item.writes_existing_data),
@@ -468,8 +422,7 @@ fn validate_history_prefix(definition: &Definition, history: &HistoryState) -> R
         {
             return Err(history_error(format!(
                 "Applied transition {} was changed or moved in schema-transforms.json.",
-                entry.id
-            )));
+                entry.id)));
         }
     }
     if let Some(head) = history.head_id.as_deref() {
@@ -489,11 +442,7 @@ fn validate_history_prefix(definition: &Definition, history: &HistoryState) -> R
 
 fn definition_digest(transition: &Transition) -> Result<String, Refusal> {
     let bytes = serde_json::to_vec(transition).map_err(|error| {
-        invalid(format!(
-            "Cannot encode transition {}: {error}",
-            transition.id
-        ))
-    })?;
+        invalid(format!("Cannot encode transition {}: {error}", transition.id)) })?;
     Ok(crate::digest(&bytes))
 }
 
@@ -524,18 +473,12 @@ pub fn initialize_fresh_baseline(
         .last()
         .is_some_and(|item| item.after != final_fingerprint)
     {
-        return Err(refuse(
-            FINAL_SCHEMA_MISMATCH,
-            "The final transition fingerprint does not match schema.sql.",
-        ));
+        return Err(refuse(FINAL_SCHEMA_MISMATCH, "The final transition fingerprint does not match schema.sql."));
     }
     apply_initial_schema(transaction, final_schema)?;
     let actual = fingerprint(transaction)?;
     if actual != final_fingerprint {
-        return Err(refuse(
-            FINAL_SCHEMA_MISMATCH,
-            "The initialized database does not match schema.sql.",
-        ));
+        return Err(refuse(FINAL_SCHEMA_MISMATCH, "The initialized database does not match schema.sql."));
     }
     let applied = Applied {
         transitions: definition
@@ -547,10 +490,7 @@ pub fn initialize_fresh_baseline(
                     definition_sha256: definition_digest(transition)?,
                     affected_rows: 0,
                     baseline_skipped: true,
-                })
-            })
-            .collect::<Result<Vec<_>, Refusal>>()?,
-    };
+                }) }).collect::<Result<Vec<_>, Refusal>>()?, };
     write_history(transaction, &applied, definition, &actual, "fresh")?;
     Ok(applied)
 }
@@ -584,12 +524,7 @@ pub fn apply_in_transaction(
 ) -> Result<Applied, Refusal> {
     refuse_stored_trigger_or_view(transaction)?;
     validate_definition(&plan.definition)?;
-    let plan_digests = plan
-        .definition
-        .transitions
-        .iter()
-        .map(definition_digest)
-        .collect::<Result<Vec<_>, _>>()?;
+    let plan_digests = plan.definition.transitions.iter().map(definition_digest).collect::<Result<Vec<_>, _>>()?;
     if plan_digests != plan.ordered_definition_digests {
         return Err(history_error(
             "The transformation plan's ordered definition digests changed.",
@@ -597,10 +532,7 @@ pub fn apply_in_transaction(
     }
     let expected_final = fingerprint_schema(final_schema)?;
     if expected_final != plan.final_fingerprint {
-        return Err(refuse(
-            FINAL_SCHEMA_MISMATCH,
-            "The planned final fingerprint does not match schema.sql.",
-        ));
+        return Err(refuse(FINAL_SCHEMA_MISMATCH, "The planned final fingerprint does not match schema.sql."));
     }
     let start = fingerprint(transaction)?;
     if start != plan.current_fingerprint {
@@ -620,11 +552,7 @@ pub fn apply_in_transaction(
         ));
     }
     let expected_pending = plan
-        .definition
-        .transitions
-        .iter()
-        .skip(history_before.entries.len())
-        .collect::<Vec<_>>();
+.definition.transitions.iter().skip(history_before.entries.len()).collect::<Vec<_>>();
     if expected_pending.len() != plan.transitions.len()
         || expected_pending
             .iter()
@@ -643,12 +571,7 @@ pub fn apply_in_transaction(
         .set_limit(
             rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
             super::database::MAX_SQLITE_VALUE_BYTES,
-        )
-        .map_err(|error| {
-            refused(format!(
-                "Cannot set the SQLite statement size limit: {error}"
-            ))
-        })?;
+).map_err(|error| { refused(format!("Cannot set the SQLite statement size limit: {error}")) })?;
     let deadline = Instant::now() + Duration::from_secs(30);
     transaction.progress_handler(10_000, Some(move || Instant::now() > deadline))
         .map_err(|error| refused(format!("Cannot configure the SQLite schema transform: {error}")))?;
@@ -661,18 +584,13 @@ pub fn apply_in_transaction(
             if before != planned.transition.before {
                 return Err(before_error(format!(
                     "Transition {} expects {}, but the database is at {}.",
-                    planned.transition.id, planned.transition.before, before
-                )));
+                    planned.transition.id, planned.transition.before, before)));
             }
             let mut affected_rows = 0u64;
             for sql in &planned.transition.statements {
                 let before_changes = transaction.total_changes();
                 transaction.execute_batch(sql).map_err(|error| {
-                    refused(format!(
-                        "Transition {} failed: {error}",
-                        planned.transition.id
-                    ))
-                })?;
+                    refused(format!("Transition {} failed: {error}", planned.transition.id)) })?;
                 let changed = transaction.total_changes().saturating_sub(before_changes) as u64;
                 affected_rows = affected_rows.saturating_add(changed);
                 if affected_rows > planned.transition.max_rows {
@@ -680,17 +598,14 @@ pub fn apply_in_transaction(
                         ROW_LIMIT,
                         format!(
                             "Transition {} changed more than its {} row limit.",
-                            planned.transition.id, planned.transition.max_rows
-                        ),
-                    ));
+                            planned.transition.id, planned.transition.max_rows)));
                 }
             }
             let after = fingerprint(transaction)?;
             if after != planned.transition.after {
                 return Err(after_error(format!(
                     "Transition {} produced {}, but declares {}.",
-                    planned.transition.id, after, planned.transition.after
-                )));
+                    planned.transition.id, after, planned.transition.after)));
             }
             applied.push(AppliedTransition {
                 id: planned.transition.id.clone(),
@@ -701,10 +616,7 @@ pub fn apply_in_transaction(
         }
         let final_actual = fingerprint(transaction)?;
         if final_actual != expected_final {
-            return Err(refuse(
-                FINAL_SCHEMA_MISMATCH,
-                "The transformed database does not match schema.sql.",
-            ));
+            return Err(refuse(FINAL_SCHEMA_MISMATCH, "The transformed database does not match schema.sql."));
         }
         transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)
         .map_err(|error| refused(format!("Cannot configure the SQLite schema transform: {error}")))?;
@@ -723,8 +635,7 @@ pub fn apply_in_transaction(
         }
         Ok(Applied {
             transitions: applied,
-        })
-    })();
+        }) })();
     transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)
         .map_err(|error| refused(format!("Cannot configure the SQLite schema transform: {error}")))?;
     transaction.progress_handler(0, None::<fn() -> bool>)
@@ -748,23 +659,14 @@ fn write_history(
             &format!("SELECT coalesce(max(ordinal),0) FROM {HISTORY_TABLE}"),
             [],
             |row| row.get(0),
-        )
-        .map_err(|error| {
-            history_error(format!(
-                "Cannot read the schema transformation journal: {error}"
-            ))
-        })?;
+).map_err(|error| { history_error(format!("Cannot read the schema transformation journal: {error}")) })?;
     for item in &applied.transitions {
         let transition = definition
             .transitions
             .iter()
             .find(|entry| entry.id == item.id)
             .ok_or_else(|| {
-                history_error(format!(
-                    "Transition {} is missing from its definition.",
-                    item.id
-                ))
-            })?;
+                history_error(format!("Transition {} is missing from its definition.", item.id)) })?;
         ordinal += 1;
         transaction.execute(&format!("INSERT INTO {HISTORY_TABLE}(ordinal,id,predecessor,definition_sha256,before_fingerprint,after_fingerprint,affected_rows,baseline_skipped) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"),
             rusqlite::params![ordinal, item.id, transition.predecessor, item.definition_sha256, transition.before, transition.after, item.affected_rows, item.baseline_skipped as i64])
@@ -775,18 +677,8 @@ fn write_history(
             &format!("SELECT head_id FROM {STATE_TABLE} WHERE singleton=1"),
             [],
             |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| {
-            history_error(format!(
-                "Cannot read the schema transformation state: {error}"
-            ))
-        })?;
-    let head = applied
-        .transitions
-        .last()
-        .map(|item| item.id.clone())
-        .or(previous_head);
+).optional().map_err(|error| { history_error(format!("Cannot read the schema transformation state: {error}")) })?;
+    let head = applied.transitions.last().map(|item| item.id.clone()).or(previous_head);
     transaction.execute(&format!("INSERT INTO {STATE_TABLE}(singleton,format_version,head_id,fingerprint,baseline_kind) VALUES (1,?1,?2,?3,?4) ON CONFLICT(singleton) DO UPDATE SET format_version=excluded.format_version,head_id=excluded.head_id,fingerprint=excluded.fingerprint,baseline_kind=excluded.baseline_kind"),
         rusqlite::params![FORMAT_VERSION, head, fingerprint, baseline_kind])
         .map_err(|error| history_error(format!("Cannot update the schema transformation state: {error}")))?;
@@ -840,7 +732,6 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
         _ => Authorization::Deny,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

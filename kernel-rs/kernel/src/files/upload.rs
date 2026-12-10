@@ -7,13 +7,8 @@ pub async fn upload_file(
     headers: HeaderMap,
     request: Request,
 ) -> Response {
-    let deployment = match files_deployment(&state, &headers).await {
-        Ok(deployment) => deployment,
-        Err(response) => return response,
-    };
-    if let Err(response) = signed_in_file_actor(&state, &deployment, &headers).await {
-        return response;
-    }
+    let deployment = match files_deployment(&state, &headers).await { Ok(v) => v, Err(response) => return response };
+    if let Err(response) = signed_in_file_actor(&state, &deployment, &headers).await { return response; }
     let limits = state.files.limits;
     let base64_bytes = (limits.max_file_bytes / 3).saturating_mul(4);
     let body_limit = base64_bytes.saturating_add(64 * 1024).min(usize::MAX as u64) as usize;
@@ -29,10 +24,7 @@ pub async fn upload_file(
     let input: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "File upload must be JSON with name, type, and dataUrl.",
-            );
+            return error(StatusCode::BAD_REQUEST, "File upload must be JSON with name, type, and dataUrl.");
         }
     };
     let data = match input
@@ -43,10 +35,7 @@ pub async fn upload_file(
     {
         Ok(Some(value)) => value,
         _ => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "File upload dataUrl must contain base64 data.",
-            );
+            return error(StatusCode::BAD_REQUEST, "File upload dataUrl must contain base64 data.");
         }
     };
     if input.get("folder").is_some_and(|value| !value.is_string()) {
@@ -56,9 +45,7 @@ pub async fn upload_file(
     let source = scratch.join(format!(".upload-{}", Uuid::new_v4()));
     let written = async {
         tokio::fs::create_dir_all(&scratch).await?;
-        tokio::fs::write(&source, &data).await
-    }
-    .await;
+        tokio::fs::write(&source, &data).await }.await;
     if let Err(e) = written {
         let _ = tokio::fs::remove_file(&source).await;
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
@@ -104,8 +91,7 @@ impl<'a> Upload<'a> {
             (_, Some(_)) => return Err(super::change::BAD_VISIBILITY),
         };
         let name = self.name.unwrap_or("file")
-            .replace(['/', '\\'], "-")
-            .chars().filter(|character| !character.is_control()).take(180).collect();
+.replace(['/', '\\'], "-").chars().filter(|character| !character.is_control()).take(180).collect();
         let content_type = self.content_type.filter(|value| {
             value.len() < 128 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-/".contains(&byte))
         }).unwrap_or("application/octet-stream");
@@ -167,9 +153,7 @@ pub async fn upload_body(
     expected: (&str, u64, &str),
 ) -> Result<Value, Response> {
     let (id, size, sha256) = expected;
-    if let Err(refused) = modules::require_on(&deployment.modules, "files") {
-        return Err(refusal_error(&refused));
-    }
+    if let Err(refused) = modules::require_on(&deployment.modules, "files") { return Err(refusal_error(&refused)); }
     if size == 0 || size > state.files.limits.max_file_bytes {
         return Err(error(StatusCode::PAYLOAD_TOO_LARGE, &state.files.limits.file_size_refused()));
     }

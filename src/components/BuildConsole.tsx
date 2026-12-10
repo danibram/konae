@@ -37,8 +37,7 @@ export type BuildConsoleProps = {
 };
 
 const statusLabel: Record<ProjectBuildState, string> = {
-  queued: "Queued", running: "Running", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled",
-};
+  queued: "Queued", running: "Running", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled" };
 const statusTone = {
   queued: "neutral", running: "accent", succeeded: "success", failed: "danger", cancelled: "neutral",
 } satisfies Record<ProjectBuildState, ComponentProps<typeof Badge>["tone"]>;
@@ -102,8 +101,7 @@ export function BuildConsole(props: BuildConsoleProps) {
 function SelectedBuild({ run, consoleProps }: { run: ProjectBuildRun; consoleProps: BuildConsoleProps }) {
   const {
     currentDigest, busy, reviewedUrl, dependencyFiles, proposedDependencies, canEditDependencies,
-    onReview, onVisitReview, onReadSource, onApproveDependencies,
-  } = consoleProps;
+    onReview, onVisitReview, onReadSource, onApproveDependencies } = consoleProps;
   const { buildId, candidateDigest, inputDigest, result, phase } = run;
   const current = candidateDigest === currentDigest;
   const review = current && result?.buildRef ? destinationReviewLink(reviewedUrl) : undefined;
