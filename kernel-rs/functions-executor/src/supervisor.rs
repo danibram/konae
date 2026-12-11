@@ -64,15 +64,12 @@ pub struct WorkerError {
 }
 impl WorkerError {
     pub fn new(code: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: None,
-        }
+        Self::with_detail(code, None)
     }
     pub fn with_detail(code: impl Into<String>, detail: Option<String>) -> Self {
         Self {
             code: code.into(),
-            detail: detail.map(|text| bounded_detail(&text)),
+            detail: detail.map(bounded_detail),
         }
     }
     pub fn code(&self) -> &str {
@@ -98,12 +95,9 @@ pub fn error_detail(error: &anyhow::Error) -> Option<&str> {
         .downcast_ref::<WorkerError>()
         .and_then(WorkerError::detail)
 }
-fn bounded_detail(detail: &str) -> String {
-    let mut end = detail.len().min(4096);
-    while !detail.is_char_boundary(end) {
-        end -= 1;
-    }
-    detail[..end].to_owned()
+fn bounded_detail(mut detail: String) -> String {
+    detail.truncate(detail.floor_char_boundary(4096));
+    detail
 }
 fn fail(code: &str) -> anyhow::Error {
     WorkerError::new(code).into()
@@ -249,7 +243,7 @@ impl Worker {
             budget,
             limits,
             policy,
-            Some(expected_engine),
+            expected_engine,
         )
     }
 
@@ -266,7 +260,7 @@ impl Worker {
             budget,
             limits,
             policy,
-            Some(crate::protocol::EngineKind::Starlingmonkey),
+            crate::protocol::EngineKind::Starlingmonkey,
         )
     }
 
@@ -276,7 +270,7 @@ impl Worker {
         budget: &impl ExecutionBudget,
         limits: WorkerLimits,
         policy: MemoryPolicy,
-        expected_engine: Option<crate::protocol::EngineKind>,
+        expected_engine: crate::protocol::EngineKind,
     ) -> Result<Self> {
         remaining(budget)?;
         if !limits.validate() {
@@ -472,10 +466,8 @@ impl Worker {
                 }
                 let mut tail = captured.lock().unwrap();
                 tail.extend_from_slice(&chunk[..n]);
-                if tail.len() > 65536 {
-                    let excess = tail.len() - 65536;
-                    tail.drain(..excess);
-                }
+                let excess = tail.len().saturating_sub(65536);
+                tail.drain(..excess);
             }
         });
         let mut worker = Self {
@@ -530,8 +522,7 @@ impl Worker {
                     engine,
                 } if abi == protocol::ABI
                     && generation == worker.generation
-                    && engine.is_some()
-                    && expected_engine.is_none_or(|expected| engine == Some(expected)) =>
+                    && engine == Some(expected_engine) =>
                 {
                     Ok(())
                 }
@@ -580,8 +571,7 @@ impl Worker {
                 None => return Err(self.crash_error("worker_failed")),
             };
             match write_result {
-                Ok(0) => return Err(self.crash_error("worker_failed")),
-                Ok(n) => offset += n,
+                Ok(n) if n > 0 => offset += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if let Err(error) = poll_writable(
                         self.input
@@ -597,7 +587,7 @@ impl Worker {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(self.crash_error("worker_failed")),
+                _ => return Err(self.crash_error("worker_failed")),
             }
         }
         Ok(())
@@ -1153,6 +1143,10 @@ mod tests {
         assert_eq!(error, "handler_error");
         let error: anyhow::Error = WorkerError::with_detail("handler_error", Some("x".repeat(4097))).into();
         assert_eq!(error_detail(&error).unwrap().len(), 4096);
+        let split = format!("{}€", "x".repeat(4095));
+        let error: anyhow::Error =
+            WorkerError::with_detail("handler_error", Some(split)).into();
+        assert_eq!(error_detail(&error).unwrap(), "x".repeat(4095));
     }
 
     #[test]

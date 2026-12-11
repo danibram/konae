@@ -200,15 +200,13 @@ pub fn parse(files: &[Vec<u8>]) -> Result<Vec<Entry>> {
 pub fn check_signed(key: &CopyKey, name: &str, bytes: &[u8]) -> Result<()> {
     let value: Value = serde_json::from_slice(bytes).with_context(|| format!("The revocation record file {name} does not parse."))?;
     let entry: Entry = serde_json::from_value(value.clone()).with_context(|| format!("The revocation record file {name} does not parse."))?;
+    let altered = format!("The revocation record file {name} has a MAC that does not verify, so it was not written with this KONAE_COPY_SECRET or was altered.");
     match value.get("mac") {
         Some(Value::String(mac)) => {
-            ensure!(
-                key.verify_entry(name, &entry, mac)?,
-                "The revocation record file {name} has a MAC that does not verify, so it was not written with this KONAE_COPY_SECRET or was altered."
-            );
+            ensure!(key.verify_entry(name, &entry, mac)?, "{altered}");
             Ok(())
         }
-        Some(_) => bail!("The revocation record file {name} has a MAC that does not verify, so it was not written with this KONAE_COPY_SECRET or was altered."),
+        Some(_) => bail!("{altered}"),
         None => bail!("The revocation record file {name} carries no MAC, so someone without this KONAE_COPY_SECRET wrote it."),
     }
 }

@@ -43,27 +43,22 @@ const MAX_PATH_STEPS = 16;
 const MAX_PATH_LENGTH = 200;
 const PATH_STEP = /\.([A-Za-z0-9_-]{1,64})|\[(0|[1-9][0-9]{0,2})\]/y;
 
-function quotedList(keys: readonly string[]): string {
+function quoted(keys: readonly string[], conjunction: string): string {
   const quoted = keys.map((key) => `"${key}"`);
-  return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}`;
+  return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(", ")} ${conjunction} ${quoted[quoted.length - 1]}`;
 }
 
 const PRESETS: Readonly<Record<string, Record<string, unknown>>> = signaturePresets;
 const PROVIDERS = Object.keys(PRESETS).sort();
 
-function quotedChoices(keys: readonly string[]): string {
-  const quoted = keys.map((key) => `"${key}"`);
-  return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`;
-}
-
 export function parseRouteSignature(name: string, method: "GET" | "POST", record: unknown): RouteSignature {
   if (!isRecord(record)) throw refusal("route.invalid", `Action ${name} has an invalid http binding.`);
   if (record.provider === undefined) return parseLongForm(name, method, record);
   const provider = typeof record.provider === "string" && Object.hasOwn(PRESETS, record.provider) ? record.provider : undefined;
-  if (provider === undefined) throw refusal("signature.provider-unknown", `Action ${name} names an unknown signature provider. Use ${quotedChoices(PROVIDERS)}.`);
+  if (provider === undefined) throw refusal("signature.provider-unknown", `Action ${name} names an unknown signature provider. Use ${quoted(PROVIDERS, "or")}.`);
   const extra = Object.keys(record).filter((key) => key !== "provider" && key !== "secret").sort();
   if (extra.length > 0) {
-    throw refusal("signature.provider-extra-keys", `Action ${name} names the signature provider "${provider}", so its signature takes only "provider" and "secret". Remove ${quotedList(extra)}.`);
+    throw refusal("signature.provider-extra-keys", `Action ${name} names the signature provider "${provider}", so its signature takes only "provider" and "secret". Remove ${quoted(extra, "and")}.`);
   }
   return parseLongForm(name, method, { ...PRESETS[provider], ...(record.secret === undefined ? {} : { secret: record.secret }) });
 }
@@ -74,7 +69,7 @@ function parseLongForm(name: string, method: "GET" | "POST", record: Record<stri
   const problems: RefusalError[] = [];
   const keys = SCHEME_KEYS[scheme];
   if (Object.keys(record).some((key) => !keys.includes(key))) {
-    problems.push(refusal("signature.keys-invalid", `Action ${name} has an invalid ${scheme} signature. It takes ${quotedList(keys)}.`));
+    problems.push(refusal("signature.keys-invalid", `Action ${name} has an invalid ${scheme} signature. It takes ${quoted(keys, "and")}.`));
   }
   if (method === "GET" && scheme !== "konae") {
     problems.push(refusal("signature.provider-on-get", `Action ${name} binds GET, so its signature must use the konae scheme. A provider's scheme signs a POST body.`));

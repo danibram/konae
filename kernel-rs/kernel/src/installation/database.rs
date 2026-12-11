@@ -57,15 +57,11 @@ pub async fn transaction<T: Send + 'static>(
 
     tokio::task::spawn_blocking(move || {
         let mut connection = open_path(path)?;
-        let transaction = local_write_transaction(&mut connection)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = work(&transaction)?;
         transaction.commit()?;
         Ok(result)
     }).await?
-}
-
-fn local_write_transaction(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
-    connection.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 pub fn migrate(root: &Path) -> Result<()> {
@@ -196,10 +192,10 @@ mod tests {
         first.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
         second.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
         first.execute_batch("CREATE TABLE value (n INTEGER)").unwrap();
-        let transaction = local_write_transaction(&mut first).unwrap();
-        assert!(local_write_transaction(&mut second).is_err());
+        let transaction = first.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        assert!(second.transaction_with_behavior(TransactionBehavior::Immediate).is_err());
         drop(transaction);
-        local_write_transaction(&mut second).unwrap().rollback().unwrap();
+        second.transaction_with_behavior(TransactionBehavior::Immediate).unwrap().rollback().unwrap();
         drop((first, second));
         std::fs::remove_file(path).unwrap();
     }
@@ -278,8 +274,8 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
         if crate::installation::historical_restore::resume(root, &recovery, config).await? {
             anyhow::bail!("Historical restore completed. Repeat the command with the recovered installation.");
         }
+        super::configuration::restore(root, config).await?;
     }
-    if let Some(config) = config.as_ref() { super::configuration::restore(root, config).await?; }
     Ok(OfflineStore { _lock: lock, _recovery: recovery })
 }
 

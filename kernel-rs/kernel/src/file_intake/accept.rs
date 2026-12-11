@@ -600,18 +600,11 @@ pub(super) async fn accept(
             drop(connection);
             let state = state.clone();
             let app = deployment.id.clone();
-            let blob = crate::modules::BlobReference {
-                id: version_id.clone(),
-                size,
-                module: "file-intake".to_owned(),
-            };
+            let change = crate::app_recovery::repository::BlobChange::adding("file-intake", &version_id, size, None);
             tokio::spawn(async move {
                 let (_operation, _write) = (operation, write);
-                state.app_recovery.commit_blob_change(
-                    &state.data_root,
-                    &app,
-                    state.files.store.as_ref(),
-                    crate::app_recovery::repository::BlobChange { new_blob: Some(blob), files_index: None },
+                crate::app_recovery::commit_blob_change(
+                    &state, &app, change,
                     commit,
                 ).await?;
                 if has_jobs {

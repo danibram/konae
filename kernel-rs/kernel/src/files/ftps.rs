@@ -54,12 +54,8 @@ pub async fn accept_ftps_staged(
             let row_id = id.clone();
             let encoded = serde_json::to_string(&metadata)?;
             index.insert(0, metadata);
-            let change = crate::app_recovery::repository::BlobChange {
-                new_blob: Some(crate::modules::BlobReference { module: "files".to_owned(), id: id.clone(), size }),
-                files_index: Some(&index),
-            };
-            state.app_recovery.commit_blob_change(
-                &state.data_root, &deployment.id, state.files.store.as_ref(), change,
+            let change = crate::app_recovery::repository::BlobChange::adding("files", &id, size, Some(&index));
+            crate::app_recovery::commit_blob_change(&state, &deployment.id, change,
                 move |tx| {
                     create_journal(tx)?;
                     tx.execute(
@@ -205,8 +201,7 @@ pub async fn reconcile_ftps_uploads(
     }
     if state.app_recovery.protects(&deployment.id) {
         let change = crate::app_recovery::repository::BlobChange { new_blob: None, files_index: Some(&files) };
-        state.app_recovery.commit_blob_change(
-            &state.data_root, &deployment.id, state.files.store.as_ref(), change,
+        crate::app_recovery::commit_blob_change(state, &deployment.id, change,
             move |tx| {
                 for (upload_id, _, _) in pending {
                     tx.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [&upload_id])?;

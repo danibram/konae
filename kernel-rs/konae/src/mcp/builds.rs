@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use kernel::runtime::tool;
+use super::tool_with_fields;
 use serde_json::{Value, json};
 
 use super::{Owner, OwnerToolAccess, OwnerToolGroup, first_granted_scope, owned_project};
@@ -19,32 +19,27 @@ const START: &[&str] = &["write", "publish"];
 pub(super) fn definitions() -> Vec<OwnerToolGroup> {
     let id = json!({"type":"string","minLength":1,"maxLength":128});
     let revision = json!({"type":"integer","minimum":0,"maximum":9007199254740991u64});
+    let boolean = json!({"type":"boolean"});
     let checksum = json!({"type":"string","minLength":64,"maxLength":64});
     vec![
         (
             OwnerToolAccess::Any(START),
             vec![
-                tool(
+                tool_with_fields(
                     "project_build",
                     "Queue a production build of saved sources or a complete project document uploaded for this project. Reusing the requestId with the same inputs recovers the job.",
-                    json!({
-                        "projectId":id,"baseRevision":revision,"sourcesTransferId":id,"candidateDigest":checksum,
-                        "mode":{"type":"string","enum":["production"]},"requestId":id
-                    }),
                     &[
-                        "projectId",
-                        "baseRevision",
-                        "candidateDigest",
-                        "mode",
-                        "requestId",
+                        ("projectId", &id), ("baseRevision", &revision), ("candidateDigest", &checksum),
+                        ("mode", &json!({"type":"string","enum":["production"]})), ("requestId", &id),
                     ],
+                    &[("sourcesTransferId", &id)],
                     false,
                 ),
-                tool(
+                tool_with_fields(
                     "project_build_cancel",
                     "Cancel a queued build or stop its worker. Read the terminal event with project_build_read.",
-                    json!({"projectId":id,"buildId":id}),
-                    &["projectId", "buildId"],
+                    &[("projectId", &id), ("buildId", &id)],
+                    &[],
                     false,
                 ),
             ],
@@ -52,50 +47,38 @@ pub(super) fn definitions() -> Vec<OwnerToolGroup> {
         (
             OwnerToolAccess::Any(READ),
             vec![
-                tool(
+                tool_with_fields(
                     "project_build_review",
                     "Open the verified production build at the returned URL. Call a Function at its declared mount on the review origin. When auth is on, sign in as review@example.invalid with the temporary password in the URL fragment reviewPassword.",
-                    json!({
-                        "projectId":id,"buildRef":id,"candidateDigest":checksum,"reviewedArtifactDigest":checksum
-                    }),
-                    &[
-                        "projectId",
-                        "buildRef",
-                        "candidateDigest",
-                        "reviewedArtifactDigest",
-                    ],
+                    &[("projectId", &id), ("buildRef", &id), ("candidateDigest", &checksum), ("reviewedArtifactDigest", &checksum)],
+                    &[],
                     false,
                 ),
-                tool(
+                tool_with_fields(
                     "project_build_read",
                     "Read by buildId or requestId. Pass nextCursor as after until result.lastSeq. Use sources to download the frozen source document or artifacts to download the verified inventory and bytes.",
-                    json!({
-                        "projectId":id,"buildId":id,"requestId":id,"after":revision,
-                        "waitMs":{"type":"integer","minimum":0,"maximum":15000},
-                        "sources":{"type":"boolean"},"artifacts":{"type":"boolean"},"dependencyDiff":{"type":"boolean"}
-                    }),
-                    &["projectId"],
+                    &[("projectId", &id)],
+                    &[
+                        ("buildId", &id), ("requestId", &id), ("after", &revision),
+                        ("waitMs", &json!({"type":"integer","minimum":0,"maximum":15000})),
+                        ("sources", &boolean), ("artifacts", &boolean), ("dependencyDiff", &boolean),
+                    ],
                     true,
                 ),
             ],
         ),
         (
             OwnerToolAccess::Scope("write"),
-            vec![tool(
+            vec![tool_with_fields(
                 "project_dependencies_edit",
                 "Queue an exact public npm dependency edit for saved sources. Read the proposed manifest and lock with project_build_read. Save approved changes with project_sources_save at the same revision.",
-                json!({
-                    "projectId":id,"baseRevision":revision,"root":{"type":"string","enum":["app","app/build"]},
-                    "package":{"type":"string","minLength":1,"maxLength":214},"version":{"type":"string","minLength":1,"maxLength":128},"requestId":id
-                }),
                 &[
-                    "projectId",
-                    "baseRevision",
-                    "root",
-                    "package",
-                    "version",
-                    "requestId",
+                    ("projectId", &id), ("baseRevision", &revision),
+                    ("root", &json!({"type":"string","enum":["app","app/build"]})),
+                    ("package", &json!({"type":"string","minLength":1,"maxLength":214})),
+                    ("version", &id), ("requestId", &id),
                 ],
+                &[],
                 false,
             )],
         ),

@@ -166,46 +166,17 @@ impl Guards {
     pub fn new(trusted_proxies: Vec<IpAddr>) -> Self {
         Self {
             action_commits: Default::default(),
-            anonymous_actions: RateLimiter::new(
-                ANONYMOUS_ACTIONS,
-                ANONYMOUS_ACTIONS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            signed_in_actions: RateLimiter::new(
-                SIGNED_IN_ACTIONS,
-                SIGNED_IN_ACTIONS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            registrations: RateLimiter::new(
-                REGISTRATIONS,
-                REGISTRATIONS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            auth_clients: RateLimiter::new(
-                AUTH_CLIENT_ATTEMPTS,
-                AUTH_ATTEMPTS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            auth_client_emails: RateLimiter::new(
-                AUTH_EMAIL_ATTEMPTS,
-                AUTH_ATTEMPTS_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            auth_email_failures: RateLimiter::new(
-                AUTH_EMAIL_FAILURES,
-                AUTH_FAILURES_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
-            auth_client_email_failures: RateLimiter::new(
+            anonymous_actions: client_limiter(ANONYMOUS_ACTIONS, ANONYMOUS_ACTIONS_PERIOD),
+            signed_in_actions: client_limiter(SIGNED_IN_ACTIONS, SIGNED_IN_ACTIONS_PERIOD),
+            registrations: client_limiter(REGISTRATIONS, REGISTRATIONS_PERIOD),
+            auth_clients: client_limiter(AUTH_CLIENT_ATTEMPTS, AUTH_ATTEMPTS_PERIOD),
+            auth_client_emails: client_limiter(AUTH_EMAIL_ATTEMPTS, AUTH_ATTEMPTS_PERIOD),
+            auth_email_failures: client_limiter(AUTH_EMAIL_FAILURES, AUTH_FAILURES_PERIOD),
+            auth_client_email_failures: client_limiter(
                 AUTH_CLIENT_EMAIL_FAILURES,
                 AUTH_FAILURES_PERIOD,
-                MAX_TRACKED_CLIENTS,
             ),
-            api_key_failures: RateLimiter::new(
-                API_KEY_FAILURES,
-                API_KEY_FAILURES_PERIOD,
-                MAX_TRACKED_CLIENTS,
-            ),
+            api_key_failures: client_limiter(API_KEY_FAILURES, API_KEY_FAILURES_PERIOD),
             trusted_proxies,
             statement_wait: STATEMENT_WAIT,
             statements: Mutex::new(HashMap::new()),
@@ -343,13 +314,14 @@ impl Guards {
     }
 }
 
+fn client_limiter(capacity: u32, period: Duration) -> RateLimiter {
+    RateLimiter::new(capacity, period, MAX_TRACKED_CLIENTS)
+}
+
 fn email_key(email: &str) -> String {
-    let email = email.trim().to_lowercase();
-    let mut end = email.len().min(254);
-    while !email.is_char_boundary(end) {
-        end -= 1;
-    }
-    email[..end].to_owned()
+    let mut email = email.trim().to_lowercase();
+    email.truncate(email.floor_char_boundary(email.len().min(254)));
+    email
 }
 
 pub fn client_key(address: IpAddr) -> String {

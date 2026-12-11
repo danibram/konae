@@ -745,19 +745,16 @@ pub fn valid_host(state: &AppState, headers: &HeaderMap) -> bool {
         return false;
     };
     let public = url::Url::parse(&state.public_origin).ok();
-    let configured: Vec<url::Url> = state.own_origins.iter().filter_map(|s| url::Url::parse(s).ok()).collect();
     let suffix = state.host_suffix.trim_start_matches('.').to_ascii_lowercase();
     ["localhost", "127.0.0.1", "[::1]", "app.localhost"].contains(&host.as_str())
         || host.ends_with(".localhost")
         || public.as_ref().is_some_and(|u| u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&host)))
-        || configured
-            .iter()
-            .any(|u| u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&host)))
+        || state.own_origins.iter().filter_map(|s| url::Url::parse(s).ok()).any(|u| u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&host)))
         || public
             .as_ref()
             .and_then(|u| u.host_str())
-            .is_some_and(|pub_host| host.ends_with(&format!(".{}", pub_host.to_ascii_lowercase())))
-        || (!suffix.is_empty() && host.ends_with(&format!(".{suffix}")))
+            .is_some_and(|pub_host| host.strip_suffix(&pub_host.to_ascii_lowercase()).is_some_and(|stem| stem.ends_with('.')))
+        || (!suffix.is_empty() && host.strip_suffix(&suffix).is_some_and(|stem| stem.ends_with('.')))
 }
 
 

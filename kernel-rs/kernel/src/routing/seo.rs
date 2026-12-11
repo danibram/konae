@@ -93,39 +93,16 @@ fn enrich_html_with(
     if !has_value(&head, "link", "rel", "canonical") {
         tags.push_str(&format!("<link rel=\"canonical\" href=\"{}\">", escaped(canonical)));
     }
-    for (key, value, tag) in [
-        (
-            "property",
-            "og:url",
-            format!(
-                "<meta property=\"og:url\" content=\"{}\">",
-                escaped(canonical)
-            ),
-        ),
-        (
-            "property",
-            "og:title",
-            format!(
-                "<meta property=\"og:title\" content=\"{}\">",
-                escaped(title)
-            ),
-        ),
-        (
-            "property",
-            "og:description",
-            format!(
-                "<meta property=\"og:description\" content=\"{}\">",
-                escaped(description)
-            ),
-        ),
-        (
-            "property",
-            "og:type",
-            "<meta property=\"og:type\" content=\"website\">".into(),
-        ),
+    for (property, content) in [
+        ("og:url", escaped(canonical)),
+        ("og:title", escaped(title)),
+        ("og:description", escaped(description)),
+        ("og:type", "website".to_owned()),
     ] {
-        if !has_value(&head, "meta", key, value) {
-            tags.push_str(&tag);
+        if !has_value(&head, "meta", "property", property) {
+            tags.push_str(&format!(
+                "<meta property=\"{property}\" content=\"{content}\">"
+            ));
         }
     }
     if let Some(image) = image {

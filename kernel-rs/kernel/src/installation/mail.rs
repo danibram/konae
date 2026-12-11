@@ -8,7 +8,6 @@ use ring::{
 };
 
 use rusqlite::params;
-use sha2::Digest;
 
 use crate::*;
 use accounts::AccountMessage;
@@ -315,7 +314,7 @@ fn purpose_named(name: &str) -> Option<Purpose> {
 }
 
 fn hashed(kind: &str, value: &str) -> String {
-    hex::encode(sha2::Sha256::digest(format!("{kind}:{value}").as_bytes()))
+    digest(format!("{kind}:{value}").as_bytes())
 }
 
 impl MailQueue {
@@ -477,7 +476,7 @@ impl MailQueue {
             return Ok(notice_outcome(&outcome));
         }
         let at = now();
-        let job_id = hex::encode(sha2::Sha256::digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes()));
+        let job_id = digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes());
         let (outcome, receipt_job, receipt_kind) = if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
             (NoticeOutcome::Refused(kind), None, kind)
         } else {
@@ -1225,19 +1224,12 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
 
 fn notice_outcome(value: &str) -> NoticeOutcome {
     if value == "queued" { return NoticeOutcome::Queued; }
-    let kind = match value {
-        "installation-limit" => "installation-limit",
-        "creator-limit" => "creator-limit",
-        "app-limit" => "app-limit",
-        "recipient-limit" => "recipient-limit",
-        "owner-has-no-email" => "owner-has-no-email",
-        "no-account" => "no-account",
-        "unverified-email" => "unverified-email",
-        "not-a-verified-account" => "not-a-verified-account",
-        "recipient-cap" => "recipient-cap",
-        _ => "storage-error",
-    };
-    NoticeOutcome::Refused(kind)
+    const KINDS: &[&str] = &[
+        "installation-limit", "creator-limit", "app-limit", "recipient-limit",
+        "owner-has-no-email", "no-account", "unverified-email", "not-a-verified-account",
+        "recipient-cap",
+    ];
+    NoticeOutcome::Refused(KINDS.iter().copied().find(|kind| *kind == value).unwrap_or("storage-error"))
 }
 
 pub struct JobOutbox<'a> {

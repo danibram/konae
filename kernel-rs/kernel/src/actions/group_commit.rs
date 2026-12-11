@@ -62,15 +62,12 @@ pub(super) fn supports_batch(
     deployment: &Deployment,
     action: &ActionDefinition,
 ) -> bool {
-    eligible(action) && state.app_recovery.protects(&deployment.id)
-}
-
-fn eligible(action: &ActionDefinition) -> bool {
     action.kind == "mutation"
         && action.issue.is_none()
         && action.signal.is_none()
         && action.notify.is_none()
         && action.subscribe.is_none()
+        && state.app_recovery.protects(&deployment.id)
 }
 
 pub(super) async fn submit(

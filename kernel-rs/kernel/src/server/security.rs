@@ -55,12 +55,11 @@ pub fn platform_page_policy(script_hashes: &[String]) -> String {
 }
 
 fn same_origin_sources(additional: &[String]) -> String {
-    let mut sources = String::from("'self'");
-    for source in additional {
+    additional.iter().fold(String::from("'self'"), |mut sources, source| {
         sources.push(' ');
         sources.push_str(source);
-    }
-    sources
+        sources
+    })
 }
 
 pub const PLATFORM_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -136,14 +135,7 @@ fn normalize_newlines(text: &[u8]) -> Vec<u8> {
     let mut output = Vec::with_capacity(text.len());
     let mut bytes = text.iter().peekable();
     while let Some(&byte) = bytes.next() {
-        if byte == b'\r' {
-            output.push(b'\n');
-            if bytes.peek() == Some(&&b'\n') {
-                bytes.next();
-            }
-        } else {
-            output.push(byte);
-        }
+        output.push(if byte == b'\r' { let _ = bytes.next_if(|&&b| b == b'\n'); b'\n' } else { byte });
     }
     output
 }
@@ -152,14 +144,12 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(origin) = crate::server::header_text(headers, header::ORIGIN) else {
         return false;
     };
-    let Some(host) = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)) else {
+    let configured = |value: &str| url::Url::parse(value).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+    let Some(host) = configured(origin) else {
         return false;
     };
-    let configured = |value: &str| url::Url::parse(value).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
     let public = configured(&state.public_origin);
-    let own = state.own_origins.iter().filter_map(|origin| configured(origin)).any(|own| own == host);
-    let installation = public.as_deref() == Some(host.as_str()) || own;
-    if installation {
+    if public.as_deref() == Some(host.as_str()) || state.own_origins.iter().filter_map(|origin| configured(origin)).any(|own| own == host) {
         return false;
     }
     if state.deployments.read().await.contains_key(&host) || crate::domain::claimed(state, &host) {
@@ -168,8 +158,7 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     if crate::path::path_host(state).as_deref() == Some(host.as_str()) {
         return true;
     }
-    let local = public.as_deref().is_some_and(is_local_host);
-    if local && ["localhost", "127.0.0.1", "[::1]", "app.localhost"].contains(&host.as_str()) {
+    if public.as_deref().is_some_and(is_local_host) && ["localhost", "127.0.0.1", "[::1]", "app.localhost"].contains(&host.as_str()) {
         return false;
     }
     let suffix = state.host_suffix.trim_start_matches('.').to_ascii_lowercase();

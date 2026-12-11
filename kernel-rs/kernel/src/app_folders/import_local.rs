@@ -202,7 +202,7 @@ impl LocalImport {
             remove_database(&layout::identity(root, app))?;
         }
         if !self.has_sources {
-            fs::remove_dir_all(layout::sources(root, app)).or_else(allow_missing)?;
+            crate::optional_file(fs::remove_dir_all(layout::sources(root, app)))?;
         }
         if self.replaces_data && !self.has_index {
             let directory = layout::files(root, app);
@@ -245,9 +245,8 @@ impl LocalImport {
             layout::usage(root, app),
         ] {
             for path in sqlite_paths(&base) {
-                match fs::File::open(&path) {
-                    Ok(file) => file.sync_all()?,
-                    Err(error) => allow_missing(error)?,
+                if let Some(file) = crate::optional_file(fs::File::open(&path))? {
+                    file.sync_all()?;
                 }
             }
         }
@@ -377,12 +376,4 @@ fn sync_tree(path: &Path) -> Result<()> {
 fn remove_database(base: &Path) -> io::Result<()> {
     crate::app_db::forget(base);
     remove_database_files(base)
-}
-
-fn allow_missing(error: io::Error) -> io::Result<()> {
-    if error.kind() == io::ErrorKind::NotFound {
-        Ok(())
-    } else {
-        Err(error)
-    }
 }

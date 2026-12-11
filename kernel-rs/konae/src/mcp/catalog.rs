@@ -131,9 +131,7 @@ fn project_owner(root: &Path, project_id: &str) -> Option<String> {
             [project_id],
             |row| row.get(0),
         )
-        .optional()
         .ok()
-        .flatten()
 }
 
 pub fn initialize_store(root: &Path) -> Result<()> {

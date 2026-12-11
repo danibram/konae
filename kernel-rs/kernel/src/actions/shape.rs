@@ -207,15 +207,6 @@ fn document_path(value: &str) -> bool {
         && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
-fn allowed_keys(kind: &str) -> &'static [&'static str] {
-    match kind {
-        "query" => &["kind", "access", "statement", "bindings", "http", "page", "mcp", "search"],
-        "mutation" => &["kind", "access", "statement", "bindings", "http", "page", "signal", "guard", "notify", "schedule", "issue"],
-        "signal" => &["kind", "access", "statement", "bindings", "signal", "page"],
-        _ => &["kind", "access", "statement", "bindings", "url", "method", "body", "headers", "auth", "then", "page"],
-    }
-}
-
 pub fn check_keys(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
     if action.kind == "query" {
         super::search::read(action, name)?;
@@ -245,7 +236,12 @@ pub fn check_keys(name: &str, action: &ActionDefinition) -> Result<(), Refusal> 
     keys.extend(action.call.present());
     keys.extend(action.extra.iter().filter(|(_, value)| !value.is_null()).map(|(key, _)| key.as_str()));
     keys.sort_unstable();
-    let allowed = allowed_keys(&action.kind);
+    let allowed: &[&str] = match action.kind.as_str() {
+        "query" => &["kind", "access", "statement", "bindings", "http", "page", "mcp", "search"],
+        "mutation" => &["kind", "access", "statement", "bindings", "http", "page", "signal", "guard", "notify", "schedule", "issue"],
+        "signal" => &["kind", "access", "statement", "bindings", "signal", "page"],
+        _ => &["kind", "access", "statement", "bindings", "url", "method", "body", "headers", "auth", "then", "page"],
+    };
     match keys.into_iter().find(|key| !allowed.contains(key)) {
         Some(key) => {
             let kind = &action.kind;
