@@ -23,6 +23,7 @@ const links = {
   cli: docs("guides/edit-files-with-the-cli"),
   operate: docs("operate"),
   "mcp-guide": docs("reference"),
+  offers: docs("what-konae-offers"),
   pieces: docs("pieces"),
   invite: at(apps, "/p/invitation/"),
   privacy: at(domain, "/politica-de-privacidad"),
