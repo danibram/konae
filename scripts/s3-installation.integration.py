@@ -1032,7 +1032,18 @@ def publication_recovery(args, root):
             second = rpc(port, cookie, 'release_apply', {'planId': plan['planId']})
             require(first == second and first['projectName'] == 'Recovered publication',
                     'Recovery did not reconstruct and replay the receipt')
-            source, revision = read_sources(port, cookie, app_id)
+            # The replacement volume can replay the receipt before the old app leases expire.
+            deadline = time.monotonic() + 45
+            identity = f'aux-{hashlib.sha256(app_id.encode()).hexdigest()}-identity'
+            while True:
+                try:
+                    source, revision = read_sources(port, cookie, app_id)
+                    break
+                except AssertionError as error:
+                    if (f'Could not hold the durable writer for app {identity}.' not in str(error)
+                            or time.monotonic() >= deadline):
+                        raise
+                    time.sleep(.5)
             require(source['files']['index.html'] == page and revision == model['revision'] + 1,
                     'Recovery did not apply the published source revision exactly once')
             installed = recovered / 'apps' / app_id / '.konae'

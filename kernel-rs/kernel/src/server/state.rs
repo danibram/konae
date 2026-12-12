@@ -69,6 +69,10 @@ impl AppState {
         }
         anyhow::ensure!(crate::app_recovery::storage::valid_app_identity(app),
             "The requested store is not an app.");
+        if !crate::installation::app_catalog::enabled(self) {
+            self.app_recovery.ensure_available(app)?;
+            return Ok(None);
+        }
         let lifecycle = self.app_lifecycle.clone();
         let state = self.clone();
         let id = app.to_owned();
