@@ -74,7 +74,7 @@ describe("the SDK contract", () => {
 
   test("renders owner-facing module titles and enum labels in the generated docs", () => {
     const docs = renderAll()["docs/sdk.md"];
-    expect(docs).toContain("### Search listing (`seo`)");
+    expect(docs).toContain("## Search listing (`seo`)");
     expect(docs).toContain("`path` (Path address)");
   });
 
@@ -257,7 +257,7 @@ describe("the rendered readers", () => {
       expect(prompt).toContain(`/reference/sdk/${module.name}.md: ${module.summary}`);
       const controls = prompt.split("\n").find((line) => line.startsWith(`- ${module.name}.`));
       expect(controls).toContain(`Permission: ${module.permission}. Build agent rule: ${module.agentRule}.`);
-      expect(read("docs/sdk.md")).toContain(`### ${module.title} (\`${module.name}\`)`);
+      expect(read("docs/sdk.md")).toContain(`## ${module.title} (\`${module.name}\`)`);
     }
     expect(prompt).toContain("module_set changes switchable modules or their options; read modules_read after each change.");
     expect(read("docs/guides/manage-modules.md")).toContain("read `modules_read` to confirm the new state");
