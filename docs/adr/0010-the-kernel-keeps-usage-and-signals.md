@@ -15,10 +15,10 @@ Each Deployment keeps `usage.sqlite` in its data, next to the database and the i
 Usage is always on and keeps daily totals by kind and name: `session`, `action`, `function`, `route`, `upload`, `file_read`, `signup`, `login`, `refused`, `notify`, `call`, `scheduled` and `page_view`. The tables in the [Usage reference](../reference/usage-and-signals.md#usage-and-signals) define when each kind counts.
 
 - A `page_view` is a browser navigation (`Sec-Fetch-Dest: document`) that the Kernel answers with one of the artifact's `.html` files and 200. Prefetches, assets, HEAD requests, requests without the header and 404s count nothing. The name is the file served, never the address asked for, so a visitor cannot grow the store by inventing paths.
-- A session that an owner entered as one of the app's users (ADR-0001) is not counted as that user.
+- Usage excludes [owner entry](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#owners-and-app-users) from the app user's activity.
 - A handler puts each count on a queue of 16,384 entries and returns. A Function call shares its queue entry with its latency sample. One writer thread groups counts and execution outcomes by UTC day and writes them in one transaction per Deployment and batch. When the queue fills, the Kernel counts dropped entries in `coverage`. Reads ask the writer to drain the queue first.
 - `usage_summary` adds daily outcomes per action and feature, by origin (runtime, HTTP route, schedule, call), and Signal totals per day. A page view is a load, not a person. The Kernel keeps no per-visitor key and counts no unique visitors.
-- A signed-in app account is the one person Usage counts. The Kernel already holds its ID, so `account_daily` keeps app opens and successful actions per account and day, by that ID only. The summary joins the email from `identity.sqlite` when it is read, so the store never copies an address. An owner's session as an app user adds no per-account activity.
+- A signed-in app account is the one person Usage counts. The Kernel already holds its ID, so `account_daily` keeps app opens and successful actions per account and day, by that ID only. The summary joins the email from `identity.sqlite` when it is read, so the store never copies an address.
 - `usage_summary` also reports the bytes the app takes now, by part, with backups apart because an export does not carry them.
 - The store keeps 400 days and bounded row counts, dropping the oldest first.
 
@@ -42,7 +42,7 @@ A mutation may declare `"guard": "<message>"`. When its statement changes no row
 
 ## Consequences
 
-- An export carries `usage.sqlite`, so Usage, Signals and the schedule's slots (ADR-0011) move with the app.
+- An export carries `usage.sqlite`, including the [schedule cursors](0011-the-kernel-runs-a-declared-schedule.md#mutation-receipts). The Kernel confirms Signals and schedule state synchronously.
 - Counts are approximate under pressure. The summary reports dropped entries and write errors since restart for the whole installation.
 - A queued call is not a delivered call, and an accepted email is not a delivered one. The summary does not add actions, Signals and notices into one total.
 - The editor preview records nothing. A signal action there answers `{ "recorded": true }` without a store.

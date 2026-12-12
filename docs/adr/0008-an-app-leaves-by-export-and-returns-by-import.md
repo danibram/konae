@@ -1,58 +1,36 @@
-# An app leaves by export and returns by import
+# Export and import move one app
 
 Status: accepted.
 
-Job 4 asks that either person can take the app to another machine with its accounts, its data and its rules. One export and one import serve every case: leaving Konae, moving between installations, pulling a published app's data to a laptop and putting a rehearsed version back. Scheduled copies support installation recovery. A signed split v3 point can also restore a selected app on the same installation.
+An owner can take an app to another machine or rehearse changes against published data. Both operations need the same [app folder](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md). Multiple export formats would leave owners guessing which one preserves accounts, data and rules.
 
 ## Decision
 
-### Export hands over the app folder
+### What crosses the boundary
 
-`project_export` hands over the app folder of ADR-0001 in block transfers. The `folder` download holds `konae.json`, the saved `app/` sources, and the published `dist/` and `server/` when present. The sources can be ahead of the release. Each part of `data/` is a separate component: database, identity, files, and usage. The Kernel captures them under the app's locks. The manifest lists each component's size and SHA-256 along with the source and publication revisions.
+`project_export` opens a sleeping app if necessary and captures its data under the app's locks. Downloading accounts and data requires [`export_data`](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md). The manifest identifies source and publication revisions and gives each component's size and SHA-256.
 
-- The export carries everything of the app and nothing of Konae: no owner account, no credential, no project record, no secret and none of the installation's `.konae/`.
-- The identity component leaves without sessions, email links or entry links. Each API key travels with its name, actions, file visibilities and hash, marked revoked with the reason `import`, so the export opens nothing even on a Kernel that would not revoke it. The editor lists such keys under "Revoked at import" with what each could call.
-- Downloading accounts and data needs `export_data`. OAuth offers it only to a client that redirects to this machine (ADR-0002).
-- `konae pull` stages the saved sources, published artifacts, settings and data in `.konae/pull/`. It applies the local source and settings checks before replacing `app/` and `konae.json`. `dev --reset` imports the pulled data after a local backup. A pending data import blocks `push` until the import completes. [Pull and reconcile local edits](../cli.md#pull)
-- `konae pull --data-only` refreshes the immutable data snapshot without replacing local sources, settings or their recorded source baseline. `rehearse` builds current sources in scratch and checks their import against that snapshot, not hand-fixed local rows. A rehearsal schema confirmation belongs to that snapshot; a production release plans against current Deployment rows. `publish` sends sources and the built artifact, never local rows. `push` remains the separate, explicit data replacement after a backup.
-- Local work never reaches the published app on its own. `konae dev` serves the folder's own `data/` on the `kernel` binary, `pull` runs only when asked, and `konae sql` and `konae events` read the published app only with `--prod`.
+| Part | Export |
+| --- | --- |
+| Folder | `konae.json`, saved `app/` sources and published `dist/` and `server/` when present. A draft can be ahead of the release. Importing that snapshot into S3-protected storage also requires the published sources. |
+| Data | Separate transfers for database, identity, files and Usage. The business database includes the Calls outbox. |
+| Identity | Accounts travel without sessions, email challenges, invitation tokens or entry links. API keys retain their names, scopes and hashes, revoked with reason `import`. The next owner can identify integrations that need new keys. |
+| Installation | Owner accounts, credentials, project records, mail jobs, `.konae/` and `data/secrets.sqlite` stay behind. The destination needs its own secrets and [address claims](0014-an-app-answers-on-its-hostname-a-custom-domain-or-a-path.md). |
 
-### Import takes a folder
+### Replacement and rollback
 
-- Into a new app, the components travel as transfers named in the release payload as `initialPackage`. `release_plan` checks the manifest, the checksums, SQLite integrity, the files against the accounts they name and the free space before any Deployment exists. Konae assigns the app to the owner who imports it.
-- Into an existing app, `project_import` can replace the sources, the data, or both. It takes a backup of what it replaces. The Data panel lists the backup. In local storage, `restore-backup` can restore it. With S3 storage protection, that command only accepts data backups. A data replacement checks the schema the app will run and replaces rows as a set. It keeps existing API keys and sessions for accounts that are still active. If the imported release takes a public app private, an Open Signup Policy becomes Closed.
-- On the standalone binary, `kernel import <folder>` replaces an existing app's data after a backup. To start a new app from its complete export, place the folder under `apps/<id>/` and start `kernel`.
-- An import that replaces data is the way local rows reach a published app. The owner decides that, and the backup is how they undo it.
+For a new app, `release_plan` checks the `initialPackage` transfers, manifest, hashes, SQLite integrity, file ownership and free space before creating a Deployment. Konae assigns the project to the importing owner. A standalone Kernel can start the complete folder under `apps/<id>/`.
 
-### Maintenance pauses an app
+For an existing app, `project_import` replaces sources, data or both after a backup. `kernel import` replaces data only. A data import checks the target schema and replaces rows as a set. It preserves destination API keys and sessions for accounts that remain active. When the imported release makes a public app private, Open signup becomes Closed. Under S3 protection `restore-backup` accepts only data backups. See [Import into an existing app](../reference/export-and-import.md#import-into-an-existing-app).
 
-An owner puts an app in maintenance with `maintenance_set` or the switch in App settings, and an operator with the `kernel` binary's `maintenance`. The state lives in the app's `.konae/maintenance.json`, so a restart, a copy and a restore keep it, and the Kernel reads it on every check. While it pauses an app, the app's host serves a maintenance page for the shell and refuses every other request, tools that would change the app are refused except `maintenance_set` and `project_import`, the mail worker holds the app's email, and its calls and schedule wait.
+### Local work and cutover
 
-Moving an app with no lost write is maintenance on the origin, export, import on the destination. Nothing enforces that the origin stays paused. The owner who moves the app decides when the old copy stops.
+`konae dev` uses local data. Automatic downloads would require production access for every developer. [`konae pull`](../cli.md#pull) stages incoming files and checks local edits before replacement. `--data-only` refreshes the snapshot without changing the source baseline. `dev --reset` imports it after a backup. A pending import blocks `push`.
 
-### A copy and a restore recover an installation
+`rehearse` checks current sources against the immutable snapshot. Its schema confirmation applies only there. `publish` plans against live rows and leaves local rows alone. `push` explicitly replaces published data after a backup.
 
-With [installation storage](0018-s3-holds-the-confirmed-sqlite-history.md), a sleeping app can have an incomplete working folder. Export must open it and assemble the portable data. A historical copy captures confirmed histories independently of any local cache. An ordinary wake keeps sessions. Restoring a historical point applies revocations and invalidates credentials within the restored scope.
-
-A signed split v3 installation point records the required app point IDs. The [single-app restore](../operate.md#restore-one-app-from-a-split-v3-copy) requires a stopped Kernel, a safety copy and the installation revocation record. It rewinds the selected app while retaining the other apps' state.
-
-- For local storage the Kernel copies its data directory on a schedule, every app folder and every installation store, to a directory, an S3 prefix or both, with a manifest of sizes and SHA-256. With `KONAE_S3_BUCKET`, the prefix is `copies/` in that bucket. With `KONAE_COPY_SECRET` set, each file sent to S3 is sealed with AES-256-GCM, and `restore` needs the same secret. The secret also signs each manifest and each revocation entry sent to S3, so `restore` refuses a copy it cannot authenticate.
-- `restore` installs one copy into an empty data directory. It signs out every session and agent credential and ends every open email link, because the people can sign in again in a minute. It keeps API keys live, because they sit in programs the owner may not control and the app is still the same app.
-- Every suspension of an account and every revocation of an API key is written to each copy target, as one file under `revocations/`, before the tool reports success. With `KONAE_S3_BUCKET`, the record lives under `copies/`. `restore` applies the available record before the Kernel serves, so recorded suspensions and revocations survive a restore. Signatures detect altered entries but cannot prove that no entries were removed. It applies only suspensions and revocations, never a resumption. When the record cannot be read, the restored installation starts in maintenance until `reconcile` applies it or the operator reopens without it.
-
-## Rejected options
-
-- **Several export formats.** A small JSON export, a database download, a self-host kit, an Eject package and a chunked package each left out something the others carried. One folder carries one set of things.
-- **A live migration that kept one writer through a confirmation handed between installations.** It cost five tools and a second manifest version to prevent something the owner who moves the app can prevent by pausing it.
-- **Refuse any push of local data to a published app.** It left the person who rehearses a change locally with no way to put the result back except retyping it. An import replaces data only after a backup and never merges rows.
-- **Let `dev` pull on its own when a credential is present.** Every run of the local loop would read production, and every developer would need the permission to download accounts.
-- **Delete API keys from an export.** The destination's owner could then not tell which programs had access at the origin.
-- **Revoke API keys on a restore.** A restore brings back the same app for the same owner, and its keys sit in programs the owner may not control.
-- **Apply resumptions from the revocation record.** An entry that failed to reach a target would leave an account suspended or active depending on which entry got through. A suspension that stays errs on the safe side.
+For a move, pause the origin before the final export and keep it paused while the destination delivers pending calls. `maintenance_set` and `kernel maintenance` persist the pause in `.konae/maintenance.json`. Pending notice deliveries can block transfer until the installation records their outcome. The Kernel serves a maintenance page, holds mail, calls and scheduled work, and refuses changes except `maintenance_set` and `project_import`.
 
 ## Consequences
 
-- An app imported into a new installation needs its secrets set again (ADR-0013), its custom domain proved again and its path name claimed again if another app holds it there (ADR-0014).
-- Installation mail jobs stay on the installation that queued them. The app database carries its Calls outbox, including pending calls. For a move, put the origin in maintenance before the final export and keep it paused while the destination delivers.
-- A key revoked at import shows to the new owner, who issues new keys.
-- A copy target that cannot be written makes suspensions and revocations report an error until it can.
+The owner decides when to retire the origin. A live handoff protocol would require coordination between installations, a second manifest and domain transfer. Maintenance keeps the move possible even when the installations cannot contact each other. [Historical restore](0021-historical-copies-run-per-app-in-object-storage.md) recovers the same installation and applies different rules to keys and queued work.
