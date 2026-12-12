@@ -110,6 +110,7 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=src/main.rs");
     println!("cargo:rerun-if-changed=src/streaming.rs");
     println!("cargo:rerun-if-changed=src/snapshot.rs");
+    println!("cargo:rerun-if-changed=vendor/spidermonkey-embedding-splicer/src");
     println!("cargo:rerun-if-changed={}", adapter.display());
     Ok(())
 }
