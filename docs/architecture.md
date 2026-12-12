@@ -30,32 +30,18 @@ Keep a capability's declarations, decisions, and state together. For example, Fi
 
 ```mermaid
 flowchart TB
-  OWN["Owners<br/>in the editor, the konae CLI<br/>or an agent's MCP client"]
-  RUN["Visitors, app users<br/>and other services"]
-  subgraph process["Main process, the konae binary"]
-    KO["Konae<br/>owner's MCP on /mcp, OAuth,<br/>owner accounts, project list"]
-    KE["Kernel<br/>Server Actions, functions, app accounts, files,<br/>schedules, notices, routes, calls, Usage"]
-    FX["functions-executor crate<br/>Rust supervisor and IPC"]
-  end
-  subgraph child["On-demand child process"]
-    RUNNER["Functions runner<br/>StarlingMonkey or deno_core"]
-  end
-  OWN -->|"the editor host"| KO
-  RUN -->|"each app's own host"| KE
-  KO -->|"calls the library"| KE
-  KE -->|"supervisor API"| FX
-  FX -->|"spawn, then bounded IPC/7"| RUNNER
-  subgraph data["One data directory"]
-    STORE[("konae.sqlite<br/>internal installation records")]
-    APPS[("apps/#lt;id#gt;/<br/>one app folder per app")]
-  end
-  KO --> STORE
-  KE --> APPS
-  KE --> STORE
-  STORE -.-> OUT["Mail provider<br/>and other services"]
+  O["Owners"] -->|Editor host| K["Konae"]
+  K --> R["Kernel"]
+  V["App users<br/>and services"] -->|App host| R
+  K --> I[("konae.sqlite")]
+  R --> I
+  R --> A[("App folders")]
+  R -->|Functions| F["Runner process"]
 ```
 
-An installation has a main server process and one data directory. Functions may start child runner processes on demand. Owners reach Konae on the editor host, through the editor, the CLI or an agent's MCP client. Visitors, app users and other services reach the Kernel on each app's own host. Konae keeps owners, projects, conversations and credentials in `konae.sqlite`. The Kernel uses that same database for installation mail, transfers and App MCP grants. The Kernel keeps pending Calls and Notify intents in each app folder, while the installation mail queue tracks delivery. The legacy `calls.sqlite` remains until queue migration. The `kernel` binary is the Kernel alone, with no Konae in front.
+Owners reach Konae on the editor host through the editor, CLI or an MCP client. Visitors, app users and other services reach the Kernel on the app's host. The `konae` binary runs both in one process. Its Functions supervisor starts child runners on demand and communicates over IPC/7. The standalone `kernel` binary runs without Konae.
+
+Konae keeps owners, projects, conversations and credentials in `konae.sqlite`. The Kernel uses that database for installation mail, transfers and App MCP grants. Each app folder holds pending Calls and Notify requests. The installation mail queue tracks delivery. The legacy `calls.sqlite` remains until queue migration.
 
 ## Kernel, Konae and the functions executor
 
@@ -218,18 +204,14 @@ For the portability test, render one receipt with template A and leave a second 
 
 ```mermaid
 flowchart TB
-  V["Visitor or app user<br/>in a browser"]
-  SV["Another service, or a program<br/>with an API key"]
-  K["Kernel, on the app's own host"]
-  V -->|"opens a page, after app sign-in<br/>when the app is private"| K
-  V -->|"the page calls named Server Actions<br/>on /_konae/mcp"| K
-  SV -->|"an HTTP route, proved by<br/>a signature or an API key"| K
-  K --> AF[("apps/#lt;id#gt;/<br/>dist/ and data/")]
-  K -.->|"queued email"| MP["Resend, SMTP or the<br/>development mailbox"]
-  K -.->|"queued calls"| OS["Another app's route<br/>or an https service"]
+  B["Browser"] -->|Page or Action| K["Kernel"]
+  S["Service"] -->|HTTP route| K
+  K --> A[("App folder")]
+  K -.->|Queued email| M["Mail provider"]
+  K -.->|Queued call| H["HTTPS service"]
 ```
 
-Every request to an app arrives at the Kernel on that app's host. A browser loads the pages and then calls named Server Actions, and another service calls an HTTP route with its proof. The Kernel answers from the app folder, and email and calls leave later from its queues. The owner never comes in this way. The editor, the CLI and an agent reach the same app through the owner's MCP on Konae, as [One installation](#one-installation) shows.
+The Kernel serves pages from `dist/` and reads the app's state from `data/`. For a private app, the visitor signs in first. The browser calls named Server Actions through `/_konae/mcp`. Other services call declared HTTP routes with the required credentials. The Kernel sends queued email and calls later. [One installation](#one-installation) shows how owners reach the same app through Konae.
 
 Visibility and data authorization are independent.
 
@@ -311,14 +293,16 @@ The owner's MCP, owner sign-in and the OAuth routes refuse a request whose `Orig
 
 ```mermaid
 flowchart TB
-  E["Editor and build agent"] -->|"draws the Capsule in"| P["Sandboxed iframe<br/>scripts and forms, no same-origin access"]
-  P -->|"one private MessageChannel,<br/>the same runtime tools a published app calls"| H["Preview host in the editor"]
-  H --> D[("SQLite WASM<br/>the preview's own test rows")]
-  H --> A["Preview session<br/>Guest, Alice or Bob"]
-  H --> F[("Preview file store<br/>in the browser")]
+  E["Editor"] --> P["Preview iframe"]
+  P -->|Private MessageChannel| H["Preview host"]
+  H --> D[("Test rows")]
+  H --> A["Test user"]
+  H --> F[("Test files")]
 ```
 
-The preview iframe has `allow-scripts` and `allow-forms` but no same-origin access, so generated code cannot read the editor's storage or credentials. Each preview gets one private MessageChannel and calls the same runtime tools a published app calls. The build agent edits a candidate copy of the Capsule. It appears in Preview before Apply, with separate candidate rows, files and actor. Discard drops that state. Apply is available after the candidate builds and its preview host is ready. The Gate shows refusal details and remedies, and reports only the stages it checked. When PREVIEW_BEHIND skips row checks, the summary says so ([ADR-0007](./adr/0007-the-build-agent-edits-a-scratch-copy-and-operates-through-the-owners-mcp.md)).
+The editor runs each proposal in an iframe with its own test rows, files and session. The preview host uses SQLite WASM and browser file storage. You can try the app as Guest, Alice or Bob. The iframe has `allow-scripts` and `allow-forms` without same-origin access. Its code calls runtime tools over a private MessageChannel and cannot read editor storage or credentials.
+
+The build agent edits a candidate copy of the Capsule. **Discard** drops the candidate state. **Apply** becomes available after the candidate builds and its preview host is ready. The Gate reports the checks it ran and suggests fixes for refusals. If `PREVIEW_BEHIND` skips row checks, the summary says so. See [ADR-0007](./adr/0007-the-build-agent-edits-a-scratch-copy-and-operates-through-the-owners-mcp.md).
 
 The preview is a development boundary, not a sandbox for hostile code. It applies no Content Security Policy and has no HTTP routes, schedule timer, notice email, Usage store or call outbox. [Named divergences](./divergences.md) lists every difference.
 
@@ -346,112 +330,37 @@ The rest of this page is for people who change the Kernel. It maps every module,
 
 ### Complete architecture
 
-This map shows how the Kernel serves apps, runs workers and talks to installation adapters. Blue boxes mark shared Kernel services. Each app keeps its own accounts, rows and access rules.
+Follow a release from the editor to the Kernel, then trace a request that queues an email. For all modules and adapters, see the [full diagram](../examples/architecture-map/kernel-architecture.svg), its [Mermaid source](./architecture/kernel-architecture.mmd) and the [module dependencies](#dependencies-between-the-boxes).
+
+#### Publish a revision
 
 ```mermaid
 flowchart TB
-  subgraph AUTHORING["Authoring on the owner's machine"]
-    EDITOR["Editor and agent"]
-    GATE["Validation Gate in the editor"]
-    CLI["konae CLI"]
-    BUILD["Build Artifact and optional Functions bundles"]
-    EDITOR --> GATE --> BUILD
-    CLI --> BUILD
-  end
-  USERS["Browser SDK · external clients"]
-  DEVICE["Devices"]
-  subgraph PLATFORM["Konae · owner operations"]
-    OWNER["Owner accounts + OAuth + MCP"]
-    PROJECT["Projects and source revisions"]
-    CHAT["Conversations"]
-    OWNER --> PROJECT
-    OWNER --> CHAT
-  end
-  EDITOR --> OWNER
-  CLI --> OWNER
-  BUILD -->|"candidate for release"| OWNER
-  subgraph KERNEL["Kernel · shared by all apps"]
-    subgraph LIFE["Publication and app lifecycle"]
-      REG["Module registry + contracts + data inventory"]
-      RELEASE["Deployments + compatibility + coherent activation"]
-      PORT["App Folders<br/>startup, export and import"]
-      REG --> RELEASE
-      RELEASE --> PORT
-    end
-    subgraph OPS["Installation storage and recovery"]
-      RECOVERY["App Recovery<br/>protected app stores"]
-      COPIES["Copies<br/>installation backup and restore"]
-    end
-    ENTRY["HTTP, MCP, Functions, cron, schedules<br/>resolve app + release + actor/job · admit authority and limits"]
-    subgraph MODS["App modules · each owns its operations and permissions"]
-      AUTH["auth<br/>accounts, sessions, invitations"]
-      ACTIONS["actions<br/>named SQL, guards, actor bindings"]
-      PAGE["page<br/>declared paths and parameters"]
-      HTTP["http<br/>routes, keys and signatures"]
-      MCP["mcp<br/>published query tools and app OAuth"]
-      CALLS["calls<br/>outbound requests and completions"]
-      FILES["files<br/>upload, access, list and delete"]
-      FUNCTIONS["functions<br/>JavaScript and allowed operations"]
-      SEO["seo<br/>canonical, cards, robots and sitemap"]
-      DOCUMENTS["documents<br/>issue and download"]
-      INTAKE["file intake<br/>versions and change events"]
-    end
-    subgraph COMMON["Shared Kernel services"]
-      TX["App transactions + idempotency<br/>commit rows, receipts and effect intentions together"]
-      BLOBS["Blob storage + quotas<br/>module-owned references"]
-      JOBS["Tokio dispatcher<br/>turns by app, wake-up and recovery"]
-      HANDLERS["Module handlers<br/>Calls, Notify, Documents and File intake"]
-      INVENTORY["Registered data inventory<br/>reserved tables + versions + migrations + export components"]
-      TIMER["Schedule + cron<br/>produce declared work"]
-      MAIL["Notify + account mail<br/>recipient verification and delivery"]
-      OBS["Usage + Signals + execution status<br/>operation counts and outcomes · Function latency"]
-      ROUTING["Routing + static serving<br/>hosts, domains, paths and CSP"]
-      RUNNER["Worker supervision<br/>timeouts, memory and bounded IPC"]
-    end
-    RELEASE --> ENTRY
-    ENTRY --> MODS
-    ENTRY --> ROUTING
-    MODS --> COMMON
-    REG --> INVENTORY
-    INVENTORY --> RELEASE
-    INVENTORY --> PORT
-    INVENTORY --> COPIES
-    TIMER --> ENTRY
-    JOBS --> HANDLERS
-    FUNCTIONS --> RUNNER
-    TX -->|"after commit"| JOBS
-  end
-  PROJECT --> RELEASE
-  USERS --> ENTRY
-  subgraph ADAPTERS["Runtime and installation adapters"]
-    JS["JavaScript runners<br/>StarlingMonkey and deno_core"]
-    TYPST["Local Typst process"]
-    FTP["Multi-app FTPS listener"]
-    PROVIDERS["SMTP / Resend · HTTP services"]
-    STORAGE["Local disk / S3"]
-  end
-  DEVICE --> FTP -->|"device destination credential"| INTAKE
-  RUNNER --> JS
-  DOCUMENTS --> TYPST
-  MAIL --> PROVIDERS
-  HANDLERS --> PROVIDERS
-  BLOBS --> STORAGE
-  subgraph DATA["Persistent state"]
-    APPDATA["Per app<br/>sources + release + accounts + rows<br/>module state + pending work + blob references"]
-    HOSTDATA["Per installation<br/>owners + projects + credentials<br/>bindings + delivery bookkeeping"]
-  end
-  TX --> APPDATA
-  PORT --> APPDATA
-  RECOVERY --> APPDATA
-  COPIES --> APPDATA
-  COPIES --> HOSTDATA
-  OWNER --> HOSTDATA
-  PROJECT --> HOSTDATA
-  classDef evolved fill:#d9e6ff,stroke:#3159a3,color:#172b4d
-  class REG,RELEASE,PORT,TX,JOBS,HANDLERS,INVENTORY evolved
+  E["Editor"] --> G["Validation Gate"]
+  G --> M["Owner's MCP"]
+  C["CLI"] --> M
+  M --> R["Release plan"]
+  I["Module registry"] --> R
+  R -->|Apply| A["Activate the revision"]
 ```
 
-The registry describes each module's state, reserved tables, format version and export components. Publication checks pending work against the candidate schema before activation. HTTP, MCP, Functions, schedules and cron resolve the app, release, actor or job, permissions and limits. Calls, Notify, Documents and File intake handle their own durable records through the shared dispatcher.
+The editor checks the proposal before Apply. The editor and CLI send the candidate to Konae through the owner's MCP. The Kernel checks the candidate schema against pending work before activating the release. The registry lists each module's reserved tables, state version and export components.
+
+#### Save a row and send a notice
+
+```mermaid
+flowchart TB
+  R["Request"] --> K["Kernel checks the release,<br/>caller and permissions"]
+  K --> A["Run the mutation"]
+  A --> T[("Commit the row and<br/>the notice together")]
+  T -->|After commit| D["Background dispatcher"]
+  D --> N["Notify handler"]
+  N --> P["Mail provider"]
+```
+
+The app declares `notify` on a mutation. When the mutation changes a row, the Kernel saves the notice request in the same transaction. The dispatcher runs the handler after commit. A successful write confirms that the app requested the email. Delivery can still fail.
+
+Calls, Documents and File intake use the same dispatcher with their own handlers. HTTP requests, MCP calls, Functions, schedules and cron jobs each run with the app, release, identity and limits for that operation.
 
 ### What app authors must declare
 

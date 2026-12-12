@@ -1,3 +1,17 @@
+const map = document.querySelector('.complete-map');
+function showPoint(button) {
+  const [x, y] = button.dataset.point.split(',').map(Number);
+  map.scrollTo(x - map.clientWidth / 2, y - map.clientHeight / 2);
+}
+
+for (const button of document.querySelectorAll('[data-point]')) {
+  button.addEventListener('click', () => {
+    showPoint(button);
+    map.focus({ preventScroll: true });
+  });
+}
+showPoint(document.querySelector('[data-point]'));
+
 const policy = {
   public: {
     title: 'Public deployment',

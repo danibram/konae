@@ -48,7 +48,7 @@ bun run home:site
 bun run docs:site
 bun run konae -- init --dir /tmp/konae-site --name "Konae site"
 rsync -a --delete --exclude node_modules --exclude .konae --exclude konae.json examples/site/ /tmp/konae-site/app/
-(cd /tmp/konae-site/app && bun install --frozen-lockfile)
+(cd /tmp/konae-site/app && npm ci --ignore-scripts)
 bun run konae -- login --browser --dir /tmp/konae-site --url https://app.<domain>
 ```
 

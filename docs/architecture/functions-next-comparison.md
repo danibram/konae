@@ -12,7 +12,7 @@ Both servers read 20 indexed rows from the same synthetic dataset of 12,544 rows
 
 The driver reused HTTP connections and kept the selected number of operations in flight. It alternated server order across five sessions. Each record or upload batch checked the HTTP response. The driver read back every successful write and checked the size and SHA-256 of every uploaded file. The two profiles offered 25,400 operations in all. The default profile accounted for 2,602 `503 queue_full` responses, with zero unexpected failures. Startup and session creation took place before timing.
 
-The p50 and p95 values use pooled samples in milliseconds. Refusals have their own counts and timings. Operations per second use the median completed throughput across the five sessions. The [full summary](../../spikes/functions-next/results/summary.json) includes p99, per-session ranges, and client CPU. See the [default samples](../../spikes/functions-next/results/default.json), [tuned samples](../../spikes/functions-next/results/tuned.json), and [fixture and commands](../../spikes/functions-next/README.md).
+The p50 and p95 values use pooled samples in milliseconds. Refusals have their own counts and timings. Operations per second use the median completed throughput across the five sessions. The archived full summary (`spikes/functions-next/results/summary.json`), raw samples (`default.json`, `tuned.json`), and fixture (`spikes/functions-next/README.md`) live in git history prior to v0.18.1.
 
 ## Reads and writes at one or eight in-flight requests
 
