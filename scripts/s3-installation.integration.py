@@ -622,11 +622,14 @@ def s3_history(args, root):
     live = root / 'history-live'
     live.mkdir()
     with APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
-        with server(args.konae, s3_env(live, gate.endpoint, True)) as (port, _):
+        target = s3_env(live, gate.endpoint, True)
+        target["KONAE_COPY_INTERVAL_SECONDS"] = "5"
+        with server(args.konae, target) as (port, _):
             model = seed(port)
             first = CUT['wait'](lambda: CUT['complete'](port), 'First S3 copy did not finish', 60)
             previous = next(item['lastCopyId'] for item in first if item['kind'] == 's3')
-        with start_recovered(args.konae, s3_env(live, gate.endpoint), live) as (port, _):
+        target.pop("KONAE_STORAGE_BOOTSTRAP")
+        with start_recovered(args.konae, target, live) as (port, _):
             cookie = verify(port, model)
             def next_copy():
                 complete = CUT['complete'](port)
@@ -898,6 +901,7 @@ def publication_import(args, root):
     live = root / 'publication-import'
     live.mkdir()
     target = s3_env(live, os.environ['KONAE_TEST_S3_ENDPOINT'], True)
+    target['KONAE_COPY_INTERVAL_SECONDS'] = '5'
     app_id = 'import_publication'
     with server(args.konae, target) as (port, _):
         reports = CUT['wait'](lambda: CUT['complete'](port), 'First copy after bootstrap did not finish', 60)
@@ -954,7 +958,7 @@ def publication_import(args, root):
     cold.mkdir()
     copies = root / 'import-copies'
     recovered_env = dict(s3_env(cold, os.environ['KONAE_TEST_S3_ENDPOINT']),
-                         KONAE_COPY_DIR=str(copies), KONAE_COPY_INTERVAL_SECONDS='3600')
+                         KONAE_COPY_DIR=str(copies), KONAE_COPY_INTERVAL_SECONDS='5')
     with start_recovered(args.konae, recovered_env, cold) as (port, _):
         reports = CUT['wait'](lambda: CUT['complete'](port), 'First copy after recovery did not finish', 60)
         directory = next(report for report in reports if report['kind'] == 'directory')

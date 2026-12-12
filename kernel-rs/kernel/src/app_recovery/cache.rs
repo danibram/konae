@@ -70,16 +70,21 @@ impl DiskCache {
                 continue;
             };
             let path = entry.path();
-            if key.len() == 64
-                && key.bytes().all(|c| c.is_ascii_hexdigit())
-                && let Ok((time, bytes)) = inspect(&path)
-            {
+            let published = key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit());
+            if published && let Ok((time, bytes)) = inspect(&path) {
                 index.insert(key, time, bytes);
-            } else if key
+                continue;
+            }
+            let pending = key
                 .strip_prefix("pending-")
-                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+            let interrupted = published
                 && entry.file_type()?.is_dir()
-            {
+                && path
+                    .join("receipt")
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if (pending || interrupted) && entry.file_type()?.is_dir() {
                 // An interrupted move has no readers after the volume lock
                 // is reacquired. Only remove the two files we created.
                 for name in ["receipt", "image.sqlite"] {
@@ -114,6 +119,9 @@ impl DiskCache {
             let path = self.root.join(key);
             if path.try_exists()? {
                 inspect(&path)?;
+                let pending = self.root.join(format!("pending-{}", uuid::Uuid::new_v4()));
+                fs::rename(path, &pending)?;
+                let path = pending;
                 fs::remove_file(path.join("receipt"))?;
                 fs::remove_file(path.join("image.sqlite"))?;
                 fs::remove_dir(path)?;
@@ -301,6 +309,23 @@ mod tests {
         assert_eq!(reopened.index.lock().unwrap().bytes, 0);
         assert_eq!(fs::read_dir(&pending)?.count(), 1);
         assert_eq!(fs::read(pending.join("unrelated"))?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_eviction_releases_space_and_allows_republishing() -> Result<()> {
+        let root = TemporaryDirectory::create(&std::env::temp_dir(), "konae-cache-")?;
+        let cache = DiskCache::open(&root.0, 100)?;
+        publish(&cache, "one", 1, 4)?;
+        let entry = cache.root.join(crate::digest(b"one"));
+        fs::remove_file(entry.join("receipt"))?;
+        drop(cache);
+        let empty = DiskCache::open(&root.0, 0)?;
+        assert!(!entry.exists());
+        drop(empty);
+        let reopened = DiskCache::open(&root.0, 100)?;
+        publish(&reopened, "one", 2, 4)?;
+        assert!(reopened.take("one", &root.0.join("working"))?);
         Ok(())
     }
 
