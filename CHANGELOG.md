@@ -8,6 +8,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
+- The English and Spanish home pages use the Pasaje logo and layout. The sample app is ready to try immediately, and the SQL demo loads as you approach it.
 - StarlingMonkey Functions prepare faster and use smaller native components, so workers can keep more entries loaded within the same memory budget. Each request still gets a fresh Wasm instance. The Kernel uses up to four compiler threads per preparation job and rebuilds cached components after upgrade. Native traps lose Wasm instruction offsets. JavaScript errors retain their messages and portable stack frames. [Measurements](docs/architecture/functions-performance.md)
 - Wasm workers avoid extra copies of response bodies and WebCrypto inputs for hashing, signing and verification. Idle workers no longer wake every two milliseconds to check the watchdog.
 - With `KONAE_STORAGE_*`, the Kernel routes requests from the installation catalog and opens each app's four SQLite stores on demand. Idle apps stop renewing leases. The first request after sleep needs S3 to verify the confirmed state. Stop older Kernels before upgrading and keep the volume's `kernel.lock`. See [upgrade instructions](./docs/operate.md#upgrade-app-head-ownership).
@@ -16,10 +17,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Added
 
+- Choose Neutral, Linear or Pasaje and an optional accent color when starting an app from a description or any template. Preview the designs in the editor’s component gallery. The app keeps its stylesheet when exported.
+- Use `konae init --dir my-app --design-system linear --accent '#146c60'` or pass `designSystem` and `accent` to MCP `project_create`. The build agent and MCP clients can read the same design guide and markup examples.
 - Signed v3 copies record the exact app points required by an installation point. Operators can [restore one app](./docs/operate.md#restore-one-app-from-a-split-v3-copy) while the Kernel is stopped. A copy can capture a dormant app from its confirmed histories without opening its SQLite stores.
 
 ### Fixed
 
+- New apps include the base styles for buttons, fields and cards. Their stylesheets use system fonts and work offline.
 - A normal wake preserves app sessions. Historical recovery invalidates credentials in the restored scope. Owner tools resolve the authorized app before opening it, and deletion drains admitted work before removing its stores.
 - Scheduled SQL mutations record the slot with the business change so recovery can reconcile Usage without repeating that mutation. The Gate and Kernel reserve `__konae_schedule_slots` for these receipts.
 

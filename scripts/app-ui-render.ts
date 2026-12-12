@@ -94,7 +94,7 @@ export function renderBundles() {
   const header = (fonts: string) => `@import url('https://fonts.googleapis.com/css2?${fonts}&display=swap');\n`;
   return {
     brutal: `${header("family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:wght@400..700")}${common}\n${brutalFonts}\n${base}\n`,
-    clean: `${header("family=Inter:wght@400..700")}${common}\n${cleanOnly}\n${base}\n`,
+    clean: `/* Konae design: neutral */\n${common}\n${filter(section(system, ".ui-button {", ".ui-dialog-backdrop {"))}\n${cleanOnly}\n${base}\n`,
   };
 }
 

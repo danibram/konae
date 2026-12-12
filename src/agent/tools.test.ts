@@ -337,6 +337,14 @@ describe("validate_capsule", () => {
     expect(workspace.changedFiles()).toEqual(["actions.json"]);
   });
 
+  test("reads the app design catalog without a platform connection", async () => {
+    const { tools } = setup({});
+    const reference = await call(tools, "read", { path: "/reference/design.json" });
+    for (const token of ["neutral", "linear", "pasaje", "ui-button-primary", "--ds-on-accent"]) {
+      expect(textOf(reference)).toContain(token);
+    }
+  });
+
   test("reads the module guides and asks to validate a File intake edit", async () => {
     const { tools } = setup({});
     for (const [guide, marker] of [
