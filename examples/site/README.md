@@ -2,7 +2,7 @@
 
 The home, the docs, `llms.txt` and the legal pages of Konae, published as one Konae app. On konae.es it answers as the app's custom domain: the home at `/`, the Spanish home at `/es/`, the docs at `/docs/`, the index for agents at `/llms.txt`, and the privacy policy and terms at `/politica-de-privacidad` and `/terminos-y-condiciones`. The markdown under `docs/` is the only source of the docs.
 
-The home's hero is a drawing of the editor that builds an example app when it scrolls into view, with a working list the visitor can add a name to. Below it come how an app is made, what every app has, the move of an app to another server, the two ways of working on one app, the example apps, a developer section, the questions people ask before requesting an invitation, and the steps to start. The editor in the hero is a recreation in the editor's own words, not a capture, so it needs updating when the editor's labels change.
+The home opens with three tickets for the app’s accounts, data and permissions. Below them a working list lets visitors add a name immediately and replay how the app was built. Below it come how an app is made, what every app has, the move of an app to another server, the two ways of working on one app, the example apps, a developer section, the questions people ask before requesting an invitation, and the steps to start. The editor in the hero is a recreation in the editor's own words, not a capture, so it needs updating when the editor's labels change.
 
 ## Addresses
 
@@ -22,8 +22,8 @@ The home's hero is a drawing of the editor that builds an example app when it sc
 | `pages/politica-de-privacidad.html`, `pages/terminos-y-condiciones.html`, `legal.css` | The legal pages, in Spanish, and their rules. Raise `?v=` on `legal.css` when it changes. |
 | `pages/es/index.html` | The Spanish home at `/es/`. `bun run home:site` writes it from `index.html` and `i18n.js`. |
 | `home.js`, `home.css`, `i18n.js` | The home's script, rules and Spanish text. Raise `?v=` in `index.html` when `home.css` or `home.js` changes, because a proxy may let browsers keep CSS and JavaScript for hours. |
-| `sql-demo.generated.mjs` | The row-limit box uses the editor SQL checker, bundled by `bun run ui:render`. Run `bash scripts/render-sql-checks.sh` from the repository root after changing the Rust check. |
-| `styles.css` | The design system, written by `bun run ui:render`. The home and the docs share it. |
+| `public/sql-demo.generated.mjs` | The row-limit box uses the editor SQL checker, bundled by `bun run ui:render`. Run `bash scripts/render-sql-checks.sh` from the repository root after changing the Rust check. |
+| `styles.css` | The design system, written by `bun run ui:render`. The docs use it. The home keeps only its own rules in home.css. |
 | `docs.template` | The shell of every docs page: header, navigation, search box and rendered article. Its `?v=` is a hash `bun run docs:site` derives from the shared files. |
 | `render.js`, `slug.js` | Render a page body with the pinned `marked`, and give headings the ids GitHub gives them. The generator and the browser share them. |
 | `shell.js`, `site.css` | The docs pages' script and styles: links between pages, diagrams, table of contents and search. |

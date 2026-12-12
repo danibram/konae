@@ -1,3 +1,6 @@
+import { AppDesignPicker } from "./AppDesignPicker";
+import { designGuide, styleTemplate, type DesignChoice } from "../lib/templates/design";
+import { appStyles } from "../lib/templates/shared";
 import { Download, FolderOpen, Globe2, LockKeyhole, MoreHorizontal, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates";
@@ -9,7 +12,7 @@ function Sample({ id, title, note, children }: { id: string; title: string; note
   return <section className="ds-sample" id={id} aria-labelledby={`${id}-title`}><h2 id={`${id}-title`}>{title}</h2>{note && <p className="ds-note">{note}</p>}{children}</section>;
 }
 
-const sections = [["foundations", "Foundations"], ["actions", "Actions"], ["fields", "Fields"], ["navigation", "Navigation"], ["feedback", "Feedback"], ["data", "Data"], ["charts", "Charts"], ["patterns", "App patterns"], ["surfaces", "Surfaces"], ["loading", "Loading"], ["dialogs", "Dialogs"]];
+const sections = [["foundations", "Foundations"], ["app-design", "App design"], ["actions", "Actions"], ["fields", "Fields"], ["navigation", "Navigation"], ["feedback", "Feedback"], ["data", "Data"], ["charts", "Charts"], ["patterns", "App patterns"], ["surfaces", "Surfaces"], ["loading", "Loading"], ["dialogs", "Dialogs"]];
 
 const days = Array.from({ length: 30 }, (_, index) => {
   const date = new Date(Date.UTC(2026, 9, 11 + index));
@@ -68,6 +71,18 @@ function ToastDemo() {
   return <><div className="ds-row"><Button onClick={() => push("success", "Published to tiny-tasks.example.com")}>Show success</Button><Button onClick={() => push("danger", "The Kernel refused this change")}>Show error</Button></div><ToastRegion toasts={toasts} onDismiss={(id) => setToasts((list) => list.filter((toast) => toast.id !== id))} /></>;
 }
 
+function AppDesignSample() {
+  const [design, setDesign] = useState<DesignChoice>({ designSystem: "neutral" });
+  const preview = `<!doctype html><html lang="en"><meta charset="utf-8"><style>${styleTemplate(appStyles(), design)}</style>
+    <body>${designGuide.example}</body></html>`;
+  return (
+    <Sample id="app-design" title="App design" note="Try the styles available in New project. Each app keeps its own stylesheet.">
+      <AppDesignPicker value={design} onChange={setDesign} />
+      <iframe title="App design preview" sandbox="" width="100%" height="320" srcDoc={preview} />
+    </Sample>
+  );
+}
+
 export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [sampleTemplate, setSampleTemplate] = useState<TemplateId>(defaultTemplate);
@@ -119,6 +134,7 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
                 <small>Brutal sets Bricolage Grotesque with JetBrains Mono labels. Clean uses the system sans for both.</small>
               </div>
             </Sample>
+            <AppDesignSample />
             <Sample id="actions" title="Actions"><div className="ds-row"><Button variant="primary"><Plus size={15} /> Create project</Button><Button>Cancel</Button><Button>View details</Button><Button variant="ghost">Skip for now</Button><Button variant="danger">Delete project</Button><Button disabled>Unavailable</Button><Button variant="primary" loading>Saving</Button><IconButton label="Settings"><Settings2 size={16} /></IconButton></div>
               <div className="ds-row ds-gap"><Button size="sm" variant="primary">Small primary</Button><Button size="sm">Small</Button><Badge tone="accent">Public</Badge><Badge tone="success">Saved</Badge><Badge tone="warning">Stops at 100</Badge><Badge>Starter</Badge><Badge tone="danger">Not saved</Badge></div></Sample>
             <Sample id="fields" title="Fields"><div className="ds-fields"><Field label="Project name" help="Choose a name you can recognize later."><Input placeholder="Weekend planner" /></Field><Field label="Visibility"><Select defaultValue="private"><option value="private">Private</option><option value="public">Public</option></Select></Field><Field label="Search"><Input type="search" placeholder="Search projects" /></Field><Field label="Unavailable field"><Input disabled value="Kept with this app" readOnly /></Field><Field label="Validation error" help="A project name is required."><Input aria-invalid="true" placeholder="Project name" /></Field><Field label="Description"><Textarea rows={3} placeholder="What will this app do?" /></Field></div>

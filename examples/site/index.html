@@ -11,18 +11,15 @@
 <meta name="twitter:card" content="summary">
 <link rel="alternate" hreflang="en" href="./">
 <link rel="alternate" hreflang="es" href="es/">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="styles.css?v=2">
-<link rel="stylesheet" href="home.css?v=25">
+<link rel="icon" href="favicon.svg?v=2" type="image/svg+xml">
+<link rel="stylesheet" href="home.css?v=26">
 <script type="module" src="home.js?v=28"></script>
 </head>
 <body>
 <a class="ui-skip" href="#main" data-t="skip">Skip to content</a>
 <header class="bar">
   <div class="wrap bar-in">
-    <a class="logo" href="./">Konae</a>
+    <a class="logo" href="./"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="38" viewBox="0 0 40 38" aria-hidden="true"><path d="M0 3H25L40 18 25 33H14L29 18 22 11H8ZM0 14H20L24 18 9 33H0L14 18H4Z" fill="#ff5326" stroke="none" stroke-width="1"/></svg>Konae</a>
     <nav class="bar-nav" aria-label="Site" data-t-label="nav.site">
       <a href="#how" data-t="nav.how">How it works</a>
       <a href="#examples" data-t="nav.examples">Examples</a>
@@ -41,16 +38,69 @@
 <main id="main" tabindex="-1">
   <section class="hero" aria-labelledby="title">
     <div class="wrap">
-      <p class="chip" data-t="hero.kicker">For a club, a shop or a team.</p>
-      <h1 class="display" id="title" data-t="hero.title"><span>Describe an app.</span> <span>Share the link.</span> <em>Keep it yours.</em></h1>
-      <p class="lede hero-lede" data-t="hero.lede">Build a sign-up sheet, a room booking app or a members' area. Describe it in the editor or edit the files yourself. Every app gets its own web address, SQLite database and sign-in, and exports as one folder you can run on any server.</p>
-      <div class="actions hero-actions">
-        <a class="ui-button ui-button-primary btn-lg" href="p/invitation/" data-link="invite" data-t="cta.invite">Request an invitation</a>
-        <a class="ui-button btn-lg" href="#how" data-t="cta.how">See how it works</a>
+      <div class="travel">
+        <div>
+          <p class="chip" data-t="hero.kicker">Open source web apps</p>
+          <h1 id="title" data-t="hero.title" class="display">Your app,<br>ready to go.</h1>
+          <p class="lede hero-lede" data-t="hero.lede">Describe it or write the code. When you switch servers, accounts, data and access rules travel together in one folder.</p>
+          <div class="actions hero-actions">
+            <a class="ui-button ui-button-primary btn-lg" href="p/invitation/" data-link="invite"><span data-t="cta.invite">Request an invitation</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12H22M14 4L22 12L14 20"/></svg></a>
+            <a class="secondary" href="#keep"><span data-t="hero.move">See how it moves</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path transform="rotate(90 12 12)" d="M2 12H22M14 4L22 12L14 20"/></svg></a>
+          </div>
+        </div>
+        <svg class="tickets" xmlns="http://www.w3.org/2000/svg" width="560" height="570" viewBox="0 0 560 570" aria-hidden="true">
+          <g transform="translate(25 123) rotate(-14)">
+            <rect x="0" y="0" width="410" height="296" rx="15" fill="#afa2ff" stroke="#171a19" stroke-width="2.4"/>
+            <text x="24" y="36" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2">03</text>
+            <text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" fill="#171a19" letter-spacing="-0.7" data-t="ticket.access">Permissions</text>
+            <path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/>
+            <path d="M356 22h25v21h-25zm5 0v-6a7.5 7.5 0 0 1 15 0v6h-4v-6a3.5 3.5 0 1 0 -7 0v6Z" fill="#171a19"/>
+          </g>
+          <g transform="translate(68 177) rotate(-6)">
+            <rect x="0" y="0" width="410" height="296" rx="15" fill="#e0fa68" stroke="#171a19" stroke-width="2.4"/>
+            <text x="24" y="36" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2">02</text>
+            <text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" fill="#171a19" letter-spacing="-0.7" data-t="ticket.accounts">Accounts</text>
+            <path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/>
+            <path d="M361 31a9 9 0 1 1 13 0q11 4 11 14h-35q0 -10 11 -14Z" fill="#171a19"/>
+          </g>
+          <g transform="translate(117 216) rotate(7)">
+            <path d="M15 0H395Q410 0 410 15V209A12 12 0 0 0 410 233V281Q410 296 395 296H15Q0 296 0 281V233A12 12 0 0 0 0 209V15Q0 0 15 0Z" fill="#ff5326" stroke="#171a19" stroke-width="2.4"/>
+            <text x="24" y="36" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2">01</text>
+            <text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" fill="#171a19" letter-spacing="-0.7" data-t="ticket.data">Data</text>
+            <g transform="translate(345 9) rotate(0) scale(1.22)">
+              <path d="M0 3H25L40 18 25 33H14L29 18 22 11H8ZM0 14H20L24 18 9 33H0L14 18H4Z" fill="#171a19"/>
+            </g>
+            <path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/>
+            <g transform="translate(318 140) rotate(-14)">
+              <g stroke="#171a19" stroke-width="2.4" fill="none">
+                <circle r="63"/><ellipse rx="32" ry="63"/>
+                <path d="M0 -63V63M-63 0H63M-54 -32H54M-54 32H54"/>
+              </g>
+            </g>
+            <text x="20" y="133" font-family="HelveticaNeue-Bold" font-size="47" fill="#171a19" letter-spacing="-3" data-t="ticket.line1">Saturday</text>
+            <text x="20" y="184" font-family="HelveticaNeue-Bold" font-size="47" fill="#171a19" letter-spacing="-3" data-t="ticket.line2">football</text>
+            <path stroke="#171a19" stroke-width="2" stroke-dasharray="6 6" d="M12 221H398"/>
+            <path fill="#171a19" d="M23 245h1v28H23ZM26.4 245h1.49v28H26.4ZM29.8 245h2.96v28H29.8ZM33.2 245h2.96v28H33.2ZM36.6 245h1.49v28H36.6ZM40 245h1v28H40ZM43.4 245h1.49v28H43.4ZM46.8 245h2.96v28H46.8ZM50.2 245h2.96v28H50.2ZM53.6 245h1.49v28H53.6ZM57 245h1v28H57ZM60.4 245h1.49v28H60.4ZM63.8 245h2.96v28H63.8ZM67.2 245h2.96v28H67.2ZM70.6 245h1.49v28H70.6ZM74 245h1v28H74ZM77.4 245h1.49v28H77.4ZM80.8 245h2.96v28H80.8ZM84.2 245h2.96v28H84.2ZM87.6 245h1.49v28H87.6ZM91 245h1v28H91ZM94.4 245h1.49v28H94.4ZM97.8 245h2.96v28H97.8ZM101.2 245h2.96v28H101.2ZM104.6 245h1.49v28H104.6ZM108 245h1v28H108ZM111.4 245h1.49v28H111.4ZM114.8 245h2.96v28H114.8ZM118.2 245h2.96v28H118.2ZM121.6 245h1.49v28H121.6ZM125 245h1v28H125ZM128.4 245h1.49v28H128.4ZM131.8 245h2.96v28H131.8ZM135.2 245h2.96v28H135.2ZM138.6 245h1.49v28H138.6ZM142 245h1v28H142ZM145.4 245h1.49v28H145.4ZM148.8 245h2.96v28H148.8ZM152.2 245h2.96v28H152.2ZM155.6 245h1.49v28H155.6ZM159 245h1v28H159ZM162.4 245h1.49v28H162.4ZM165.8 245h2.96v28H165.8ZM169.2 245h2.96v28H169.2ZM172.6 245h1.49v28H172.6ZM176 245h1v28H176ZM179.4 245h1.49v28H179.4ZM182.8 245h2.96v28H182.8Z"/>
+            <text x="309" y="264" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2" data-t="ticket.folder">football/</text>
+          </g>
+          <g transform="translate(477 158) rotate(13)">
+            <circle cx="0" cy="0" r="53" fill="#fffdfa"/>
+            <circle r="48" stroke="#171a19" fill="none" stroke-width="2"/>
+            <circle r="41" fill="none" stroke="#171a19" stroke-width="6" stroke-dasharray="1.4 6.65"/>
+            <path d="M-25 0 -8 17 24 -17" fill="none" stroke="#171a19" stroke-width="10"/>
+          </g>
+        </svg>
       </div>
-      <p class="small hero-note" data-t="hero.note">Use this site by invitation, <a href="#developers">try the CLI locally with no account</a>, or self-host Konae with Docker. The editor's build agent uses your own AI API key.</p>
+      <nav class="route" aria-label="App walkthrough" data-t-label="nav.route">
+        <a href="#demo"><b>01</b><span data-t="hero.try">Try the app</span></a>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12H22M14 4L22 12L14 20"/></svg>
+        <a href="#how"><b>02</b><span data-t="hero.share">Share the link</span></a>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12H22M14 4L22 12L14 20"/></svg>
+        <a href="#keep"><b>03</b><span data-t="hero.switch">Switch servers</span></a>
+      </nav>
+      <p class="small hero-note" data-t="hero.note">Use this site by invitation, <a href="#developers">try the CLI on your computer</a>, or host Konae yourself. To use the build agent, bring an API key from your model provider.</p>
 
-      <figure class="studio" data-studio aria-labelledby="studio-caption">
+      <figure id="demo" class="studio" data-studio aria-labelledby="studio-caption">
         <div class="studio-bar" aria-hidden="true">
           <span class="studio-crumb"><span>Projects</span><span class="sep">/</span><b data-t="app.title">Saturday football</b></span>
           <span class="studio-tabs"><i class="on">Preview</i><i>Describe</i><i>Files</i><i>Data</i><i>Access</i></span>
@@ -90,6 +140,7 @@
         <figcaption id="studio-caption" class="studio-caption"><span data-t="studio.caption">A drawing of the Konae editor, in the editor's own words. The list on the right works, so add your name. It stays in your browser.</span><button class="ui-button ui-button-sm replay" type="button" data-replay hidden>Play again</button></figcaption>
         <p class="sr-only" aria-live="polite" data-announce></p>
       </figure>
+      <a class="next" href="#keep"><span data-t="hero.next">Move the app and check the list</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path transform="rotate(90 12 12)" d="M2 12H22M14 4L22 12L14 20"/></svg></a>
 
       <ul class="facts" role="list">
         <li><b data-t="fact.1.t">Open source</b><span data-t="fact.1.p">MIT licence, on GitHub</span></li>
@@ -343,7 +394,7 @@ konae dev --dir football</pre></figure>
 
 <footer class="foot">
   <div class="wrap foot-in">
-    <div class="foot-brand"><a class="logo" href="./">Konae</a><p data-t="foot">This page is itself a Konae app, published the same way as any other. Konae is open source under the <a href="https://github.com/danibram/konae/blob/main/LICENSE">MIT licence</a>.</p></div>
+    <div class="foot-brand"><a class="logo" href="./"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="38" viewBox="0 0 40 38" aria-hidden="true"><path d="M0 3H25L40 18 25 33H14L29 18 22 11H8ZM0 14H20L24 18 9 33H0L14 18H4Z" fill="#ff5326" stroke="none" stroke-width="1"/></svg>Konae</a><p data-t="foot">This page is itself a Konae app, published the same way as any other. Konae is open source under the <a href="https://github.com/danibram/konae/blob/main/LICENSE">MIT licence</a>.</p></div>
     <nav class="foot-col" aria-label="Product" data-t-label="foot.product"><p data-t="foot.product.t">Product</p><a href="#how" data-t="nav.how">How it works</a><a href="#built-in" data-t="foot.builtin">What every app has</a><a href="#examples" data-t="nav.examples">Examples</a><a href="#faq" data-t="foot.faq">Questions</a></nav>
     <nav class="foot-col" aria-label="Developers" data-t-label="foot.devs"><p data-t="nav.devs">Developers</p><a href="docs/" data-link="docs" data-t="nav.docs">Docs</a><a href="https://github.com/danibram/konae">GitHub</a><a href="docs/guides/edit-files-with-the-cli" data-link="cli" data-t="foot.cli">CLI guide</a><a href="llms.txt" data-link="llms">llms.txt</a></nav>
     <nav class="foot-col" aria-label="This site" data-t-label="foot.site"><p data-t="foot.site.t">This site</p><a href="p/invitation/" data-link="invite" data-t="cta.invite">Request an invitation</a><a href="docs/" data-link="editor" data-t="cta.signin">Sign in</a><a href="politica-de-privacidad" data-link="privacy" data-t="nav.privacy">Privacy policy</a><a href="terminos-y-condiciones" data-link="terms" data-t="nav.terms">Terms</a></nav>

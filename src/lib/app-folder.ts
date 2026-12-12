@@ -214,6 +214,10 @@ This folder is one Konae app. The Kernel serves the pages in \`dist/\` and runs 
 - \`action-contract.md\`: every Server Action with its inputs and the columns it returns.
 - \`actions.d.ts\`: the types of \`miniapp.actions.call\` for each action a page may call. When \`app/src/\` holds TypeScript, \`npm run build\` checks it, and what it imports, against them with \`tsconfig.json\` and stops on an error.
 
+## App design
+
+Read app/styles.css for the selected design and accent. Reuse .ui-page, .ui-title, .ui-field, .ui-input and .ui-button.ui-button-primary. Keep the existing CSS when adapting another template. Pair --ds-accent with --ds-on-accent and check light and dark modes. For more examples read platform_guide topic design.
+
 ## Rules the Kernel checks
 
 A function exports \`handle(request, context)\` and returns a \`Response\`. Use \`await context.actions.call(name, input)\` for a query or mutation in its declared action allowlist. For HTTP Functions in an app without cron jobs, enable \`functions\` in \`konae.json\`. Authenticated functions need \`auth\`, and a nonempty action allowlist needs \`actions\`. The editor preview does not execute server functions. StarlingMonkey is the default production runner. Try \`konae dev\` or a published Deployment with its matching runner and preparer.

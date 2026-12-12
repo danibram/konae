@@ -46,6 +46,18 @@ Use the accent for primary actions and selection, and `--ds-blue` for the focus 
 
 ## In published apps
 
+In **New project**, choose an app design alongside the template or description. Preview the same controls under **App design** in the [gallery](#gallery).
+
+| Design | Use it for | Default accent |
+| --- | --- | --- |
+| Neutral (default) | Everyday forms and lists with comfortable spacing | Black in light mode, off-white in dark mode |
+| Linear | Compact tables, queues and workspaces | Indigo `#5e56cf` |
+| Pasaje | Bold titles, square controls and offset shadows like the home page | Orange `#ff5326` |
+
+Choose a custom accent or reset it to the design default. Konae chooses black or white text for contrast. New apps use system fonts and keep their rules in `app/styles.css`. Existing projects keep their own CSS. The editor’s appearance is independent of the app.
+
+Run `konae init --dir bookings --template form --design-system linear --accent '#146c60'` to start from a folder. Agents can read `platform_guide` topic `design` through MCP or `/reference/design.json` in the editor. Reuse the app's classes and pair `--ds-accent` with `--ds-on-accent`.
+
 A published app gets the design system as one stylesheet, with the components as `.ui-*` classes, such as `.ui-actions` for `Actions` and `.ui-list.ui-steps` for `Steps`.
 
 A page that stands on its own, such as the installation's home in `examples/site`, also uses these classes:
@@ -136,7 +148,7 @@ A screen renders its navigation, header and title on the first paint and keeps t
 - `src/lib/templates/app-ui.generated.ts`, with one stylesheet per variant for the templates.
 - `examples/site/styles.css`, in the default variant.
 
-It also copies `query-bound.ts` and `sql-tokens.ts` into `examples/site`. `src/lib/templates/app-ui.test.ts` fails when a written file drifts from its source, so run it after changing a token or a component's CSS.
+It also bundles the SQL demo as `examples/site/public/sql-demo.generated.mjs`. Run `bun run templates:render` after changing the template CSS or design catalog in `src/lib/templates/design.ts`. `src/lib/templates/app-ui.test.ts` fails when a written file drifts from its source, so run it after changing a token or a component's CSS.
 
 ## Read next
 
