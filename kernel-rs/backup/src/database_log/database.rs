@@ -25,6 +25,7 @@ type ReadCheck = oneshot::Sender<std::result::Result<(), Arc<str>>>;
 enum Job {
     Run(Work),
     VerifyResponse(ReadCheck),
+    Shutdown(bool, oneshot::Sender<Result<Option<super::ClosedImage>>>),
 }
 
 const WAITING_OPERATIONS: usize = 32;
@@ -90,6 +91,27 @@ impl Drop for ExternalCommitGuard {
 }
 
 impl Database {
+    /// Stops the dedicated worker and confirms release of an owned app writer lease.
+    pub async fn close(self) -> Result<()> {
+        self.shutdown(false).await.map(drop)
+    }
+
+    /// Issue a cache candidate only after a healthy app writer has stopped.
+    pub async fn close_for_cache(self) -> Result<Option<super::ClosedImage>> {
+        self.shutdown(true).await
+    }
+
+    async fn shutdown(self, cache: bool) -> Result<Option<super::ClosedImage>> {
+        if self.requests.is_closed() {
+            return Ok(None);
+        }
+        let (reply, waiting) = oneshot::channel();
+        if self.requests.send(Job::Shutdown(cache, reply)).await.is_err() {
+            return Ok(None);
+        }
+        waiting.await.context("Durable database stopped before confirming close.")?
+    }
+
     pub async fn create(
         repository: Repository,
         seed: PathBuf,
@@ -197,7 +219,7 @@ impl Database {
             self.external.record_skipped();
             return Ok(());
         }
-        self.run(async |writer| writer.verify_live_lease().await).await
+        self.run(async |writer| writer.verify_read_head().await).await
     }
 
     pub async fn verify_read_response(&self) -> Result<()> {
@@ -457,6 +479,7 @@ fn stagger_offset(label: &str, interval: Duration) -> Duration {
 }
 
 async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: Duration) {
+    let keeps_lease_warm = writer.keeps_lease_warm();
     let start = tokio::time::Instant::now() + stagger_offset(writer.store_label(), interval);
     let mut heartbeat = tokio::time::interval_at(start, interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -477,7 +500,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                     break;
                 }
             }
-            _ = heartbeat.tick() => {
+            _ = heartbeat.tick(), if keeps_lease_warm => {
                 if retry_at.is_some() {
                     continue;
                 }
@@ -494,10 +517,16 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 Some(Job::Run(work)) => work(&mut writer).await,
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
-                    let result = writer.verify_live_lease().await.map_err(|failure| Arc::from(format!("{failure:#}")));
+                    let result = writer.verify_read_head().await.map_err(|failure| Arc::from(format!("{failure:#}")));
                     for reply in batch {
                         let _ = reply.send(result.clone());
                     }
+                }
+                Some(Job::Shutdown(cache, reply)) => {
+                    let result = writer.close(cache).await;
+                    drop(writer);
+                    let _ = reply.send(result);
+                    return;
                 }
                 None => break,
             }

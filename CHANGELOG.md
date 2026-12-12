@@ -6,6 +6,21 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- With `KONAE_STORAGE_*`, the Kernel routes requests from the installation catalog and opens each app's four SQLite stores on demand. Idle apps stop renewing leases. The first request after sleep needs S3 to verify the confirmed state. Stop older Kernels before upgrading and keep the volume's `kernel.lock`. See [upgrade instructions](./docs/operate.md#upgrade-app-head-ownership).
+- After 60 seconds without work, the Kernel releases idle SQLite connections and Function resources. Set `KONAE_APP_IDLE_SECONDS=0` to disable the sweep. Disk-only installations keep their app folders intact.
+- S3 installations can reuse verified SQLite images and download just the missing WAL segments. `KONAE_STORAGE_CACHE_BYTES` defaults to 20 GiB across closed databases. Set it to `0` to keep no idle images. Active databases, uploads, builds and quarantine need additional space.
+
+### Added
+
+- Signed v3 copies record the exact app points required by an installation point. Operators can [restore one app](./docs/operate.md#restore-one-app-from-a-split-v3-copy) while the Kernel is stopped. A copy can capture a dormant app from its confirmed histories without opening its SQLite stores.
+
+### Fixed
+
+- A normal wake preserves app sessions. Historical recovery invalidates credentials in the restored scope. Owner tools resolve the authorized app before opening it, and deletion drains admitted work before removing its stores.
+- Scheduled SQL mutations record the slot with the business change so recovery can reconcile Usage without repeating that mutation. The Gate and Kernel reserve `__konae_schedule_slots` for these receipts.
+
 ## [0.18.2] - 2026-12-10
 
 ### Changed

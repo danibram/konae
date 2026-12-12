@@ -58,6 +58,9 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState, extra: Ro
     let shutdown = state.clone();
     axum::serve(listener, ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(stack(state, extra)))
 .with_graceful_shutdown(shutdown_signal()).await?;
+    if !tokio::task::spawn_blocking(crate::usage::drain).await.unwrap_or(false) {
+        eprintln!("The Kernel stopped before draining Usage.");
+    }
     shutdown.shutdown_exporters().await;
     Ok(())
 }
@@ -144,14 +147,29 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
     let deployment = crate::deployment_for(&state, request.headers()).await;
     let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
+    let app_handle = if let Some(app_id) = app_id {
+        match state.open_app(app_id).await {
+            Ok(handle) => handle,
+            Err(failure) => return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()),
+        }
+    } else { None };
     if let Some(app_id) = app_id
         && let Err(failure) = state.app_recovery.ensure_available(app_id)
     {
         return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
     }
+    // A cold open can replace the cached deployment with the authenticated cut.
+    // Never dispatch Functions with a route or permissions from the old copy.
+    let refreshed = if let Some(id) = app_id {
+        match crate::deployment_for(&state, request.headers()).await {
+            Some(current) if current.id == id => Some(current),
+            _ => return error(StatusCode::SERVICE_UNAVAILABLE, "The app route changed while opening. Retry the request."),
+        }
+    } else { None };
+    let deployment = refreshed.as_ref().or(deployment.as_ref());
     let matched = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
     let runtime = matched == Some("/_konae/mcp") && request.method() == Method::POST;
-    let mut request = if matched == Some("/{*path}") && let Some(deployment) = deployment.as_ref() {
+    let mut request = if matched == Some("/{*path}") && let Some(deployment) = deployment {
         match functions::http::dispatch(&state, deployment, request).await {
             Ok(response) => return verify_response(&state, app_id, response).await,
             Err(request) => request,
@@ -165,7 +183,7 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
             return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
         }
     }
-    serve_non_function(&state, request, next, app_id).await
+    serve_non_function(&state, request, next, app_id, app_handle.clone()).await
 }
 
 async fn serve_non_function(
@@ -173,11 +191,14 @@ async fn serve_non_function(
     request: Request,
     next: axum::middleware::Next,
     app_id: Option<&str>,
+    app_handle: Option<crate::app_lifecycle::AppHandle>,
 ) -> Response {
     let operation = request.extensions().get::<Operation>().cloned();
     let cancellation = app_id.map(|_| CancellationToken::new());
     let _cancel_on_drop = cancellation.clone().map(CancellationToken::drop_guard);
     let task = tokio::spawn(async move {
+        // The spawned handler can outlive a disconnected caller.
+        let _app_handle = app_handle;
         match (operation, cancellation) {
             (Some(operation), Some(cancellation)) => {
                 let admission = crate::actions::group_commit::BatchAdmission { _operation: operation.0, cancellation };
@@ -233,6 +254,7 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tower::ServiceExt;
 
     #[tokio::test]
     async fn installation_rejections_carry_isolation_headers_before_and_after_a_handler() {
@@ -253,6 +275,44 @@ mod tests {
             assert_eq!(response.headers()[header::STRICT_TRANSPORT_SECURITY], security::HSTS);
             assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], security::PLATFORM_POLICY);
             assert_eq!(response.headers()["x-robots-tag"], "noindex");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dormant_app_open_failure_returns_503_without_blocking_another_app() {
+        let root = std::env::temp_dir().join(format!("konae-app-open-503-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = AppState::for_test(&root);
+        let broken = deployment("fixture-broken", "broken.localhost");
+        let healthy = deployment("fixture-healthy", "healthy.localhost");
+        *state.deployments.write().await = std::collections::HashMap::from([
+            (broken.hostname.clone(), broken),
+            (healthy.hostname.clone(), healthy),
+        ]);
+        state.app_recovery.mark_unavailable("fixture-broken");
+        crate::installation::app_catalog::tombstone(&state, "fixture-broken").await.unwrap();
+
+        let app = Router::new().route("/probe", get(|| async { StatusCode::NO_CONTENT }));
+        let service = stack(state, app);
+        let request = |host: &'static str| Request::builder()
+            .uri("/probe").header(header::HOST, host)
+            .body(axum::body::Body::empty()).unwrap();
+        let broken_response = service.clone().oneshot(request("broken.localhost")).await.unwrap();
+        assert_eq!(broken_response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let healthy_response = service.oneshot(request("healthy.localhost")).await.unwrap();
+        assert_eq!(healthy_response.status(), StatusCode::NO_CONTENT);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn deployment(id: &str, hostname: &str) -> crate::Deployment {
+        crate::Deployment {
+            id: id.into(), project_id: id.into(), project_name: id.into(), slug: id.into(),
+            url: format!("http://{hostname}"), created_at: crate::now_ms(), released_at: 0,
+            source_digest: None, manifest: serde_json::json!({"visibility":"public"}),
+            hostname: hostname.into(), actions: "{}".into(), artifact_version: "v1".into(),
+            signup_policy: crate::SignupPolicy::default(),
+            sign_in_methods: crate::default_sign_in_methods(), modules: crate::modules::defaults(),
+            contact_email: None, released_schema: String::new(), server: None,
         }
     }
 }

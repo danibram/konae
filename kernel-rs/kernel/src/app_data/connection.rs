@@ -1,5 +1,6 @@
 
 use rusqlite::Connection;
+use std::time::{Duration, Instant};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,6 +36,7 @@ enum Profile {
 }
 
 struct Kept {
+    returned: Instant,
     connection: Connection,
     file: FileId,
     kernel_effects: Arc<std::sync::atomic::AtomicBool>,
@@ -127,6 +129,7 @@ impl Drop for AppConnection {
         give_back(
             &self.path,
             Kept {
+                returned: Instant::now(),
                 connection,
                 file,
                 kernel_effects: self.kernel_effects.clone(),
@@ -172,6 +175,7 @@ pub(crate) fn identity_reader(path: &Path) -> rusqlite::Result<crate::app_recove
 }
 
 struct IdleIdentityReader {
+    returned: Instant,
     path: PathBuf,
     file: FileId,
     db: crate::app_recovery::ProtectedConnection,
@@ -199,7 +203,7 @@ pub(crate) fn read_current_identity<T>(
     if result.is_ok() && db.is_autocommit() && !db.has_recovery_guard() && file_id(path) == Some(file) {
         let evicted = {
             let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
-            readers.push_back(IdleIdentityReader { path: path.to_owned(), file, db });
+            readers.push_back(IdleIdentityReader { returned: Instant::now(), path: path.to_owned(), file, db });
             (readers.len() > MAX_KEPT).then(|| readers.pop_front()).flatten() };
         drop(evicted);
     }
@@ -242,6 +246,7 @@ impl FunctionPoolSlot {
             give_back(
                 &self.path,
                 Kept {
+                    returned: Instant::now(),
                     connection,
                     file: self.file,
                     kernel_effects: receipts,
@@ -293,6 +298,35 @@ fn give_back(path: &Path, connection: Kept) {
     drop(evicted);
 }
 
+/// Only returned connections are present in these caches. Collect under
+/// the lock and close outside it, without scanning app folders on disk.
+pub(crate) fn close_idle(apps: &Path, idle: Duration) {
+    let expired = |path: &Path, returned: Instant| path.starts_with(apps) && returned.elapsed() >= idle;
+    let mut connections = Vec::new();
+    {
+        let mut pool = pool();
+        let Pool { by_path, order, total } = &mut *pool;
+        by_path.retain(|path, kept| {
+            connections.extend(kept.extract_if(.., |entry| expired(path, entry.returned)));
+            !kept.is_empty()
+        });
+        *total -= connections.len();
+        order.retain(|path| by_path.contains_key(path));
+    }
+    let mut identities = Vec::new();
+    {
+        let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
+        let mut index = 0;
+        while index < readers.len() {
+            if expired(&readers[index].path, readers[index].returned) {
+                identities.extend(readers.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+    }
+}
+
 pub fn forget(path: &Path) {
     let dropped = {
         let mut pool = pool();
@@ -329,6 +363,51 @@ mod tests {
         open(path).unwrap().query_row("SELECT count(*) FROM t", [], |row| row.get(0)).unwrap()
     }
 
+    #[tokio::test]
+    async fn installation_timer_releases_local_connections_without_a_second_request() {
+        let tmp = crate::temporary::TemporaryDirectory::create(&std::env::temp_dir(), "konae-idle-local-").unwrap();
+        let state = crate::AppState::for_test(&tmp.0);
+        let path = crate::layout::database(&tmp.0, "notes");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::initialize_database(&path).unwrap();
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1)").unwrap();
+        assert_eq!(count(&path), 1);
+        assert!(pool().by_path.contains_key(&path));
+        let timer = state.start_idle_closer(Duration::from_millis(15));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while pool().by_path.contains_key(&path) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        drop(timer);
+        assert_eq!(count(&path), 1);
+        forget(&path);
+    }
+
+    #[test]
+    fn idle_local_stores_close_and_reopen_from_disk_without_interrupting_a_reader() {
+        let path = scratch("idle");
+        let root = path.parent().unwrap();
+        let identity = root.join("identity.sqlite");
+        crate::initialize_database(&path).unwrap();
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1)").unwrap();
+        Connection::open(&identity).unwrap().execute_batch("CREATE TABLE users(id)").unwrap();
+        let active = open(&path).unwrap();
+        assert_eq!(count(&path), 1);
+        read_current_identity(&identity, |db| db.query_row("SELECT count(*) FROM users", [], |row| row.get::<_, i64>(0))).unwrap();
+        let has_reader = || IDENTITY_READERS.lock().unwrap().iter().any(|entry| entry.path == identity);
+        close_idle(root, Duration::from_secs(60));
+        assert!(pool().by_path.contains_key(&path) && has_reader());
+        close_idle(root, Duration::ZERO);
+        assert!(!pool().by_path.contains_key(&path) && !has_reader());
+        assert_eq!(active.query_row("SELECT x FROM t", [], |row| row.get::<_,i64>(0)).unwrap(), 1);
+        drop(active);
+        close_idle(root, Duration::ZERO);
+        assert_eq!(count(&path), 1);
+        close_idle(root, Duration::ZERO);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_kept_connection_is_lent_again() {
         let path = scratch("lent");
@@ -352,6 +431,30 @@ mod tests {
         Connection::open(&replacement).unwrap().execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)").unwrap();
         crate::replace_database_file(&replacement, &path).unwrap();
         assert_eq!(count(&path), 2, "the kept connection to the old file is not lent");
+    }
+
+    #[test]
+    fn an_in_flight_reader_keeps_its_file_while_replacement_gets_a_new_connection() {
+        let path = scratch("in-flight-replacement");
+        crate::initialize_database(&path).unwrap();
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE t(x); INSERT INTO t VALUES (1)",
+        ).unwrap();
+        let reader = open(&path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        assert_eq!(reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+
+        let replacement = path.with_extension("replacement.sqlite");
+        Connection::open(&replacement).unwrap().execute_batch(
+            "CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)",
+        ).unwrap();
+        crate::replace_database_file(&replacement, &path).unwrap();
+
+        assert_eq!(reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0)).unwrap(), 1,
+            "the open read remains on the original inode");
+        drop(reader);
+        assert_eq!(count(&path), 2, "a new borrow opens the replacement inode");
+        forget(&path);
     }
 
     #[test]

@@ -77,13 +77,16 @@ pub fn has_pending(root: &Path, id: &str) -> Result<bool> {
 struct ConfirmedImport(Pending);
 
 impl ConfirmedImport {
-    fn register(state: &AppState, pending: Pending) -> Result<Self> {
+    fn register(state: &AppState, stage: &Path, pending: Pending) -> Result<Self> {
         let result = (|| {
-            let connection = import_control_db(&state.data_root)?;
-            connection.execute(
+            let mut connection = import_control_db(&state.data_root)?;
+            let tx = connection.transaction()?;
+            crate::installation::app_catalog::stage_import(&tx, stage, &pending.app, &pending.cut)?;
+            tx.execute(
                 "INSERT INTO installation_app_imports(app_id,pending) VALUES(?1,?2)",
                 params![pending.app, serde_json::to_string(&pending)?],
             )?;
+            tx.commit()?;
             connection.verify_read() })();
         if result.is_err() {
             state.app_recovery.mark_unavailable(&pending.app);
@@ -309,7 +312,7 @@ async fn replace_configured(
             return Err(error);
         }
     };
-    let confirmed = ConfirmedImport::register(state, pending)?;
+    let confirmed = ConfirmedImport::register(state, &stage, pending)?;
     apply(state, &config, &confirmed).await?;
     if let Some(prepared) = prepared_functions {
         let activated = async {
@@ -343,6 +346,10 @@ async fn apply(
             && uuid::Uuid::parse_str(&pending.operation).is_ok(),
         "Invalid durable import control.");
     let id = &pending.app;
+    let mut wakes = Vec::new();
+    for resource in crate::installation::app_wakes::QUEUES {
+        wakes.push(crate::installation::app_wakes::lock(state, resource, id).await);
+    }
     crate::maintenance::set(&state.data_root, id, true)?;
     let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".resume-import-")?;
     let stage = &workspace.0;
@@ -373,9 +380,10 @@ async fn apply(
 .app_recovery.database(&auxiliary::identity(id, kind)?).context("Import auxiliary writer is missing.")?;
             database.replace_image(auxiliary::path(&root, id, kind)?).await?;
         }
-        state
-            .app_recovery
-.database(id).context("Import main writer is missing.")?.replace_with_app_cut(main, pending.cut.clone()).await?;
+        let database = state.app_recovery.database(id).context("Import main writer is missing.")?;
+        database.replace_with_app_cut(main, pending.cut.clone()).await?;
+        let cut_ref = database.app_cut_ref().await?.context("Confirmed import has no app cut.")?;
+        ensure!(cut_ref.sha256 == pending.cut.sha256(), "The confirmed app cut differs from the import.");
         let live_files = layout::files(&state.data_root, id);
         fs::create_dir_all(&live_files)?;
         write_atomic(
@@ -404,6 +412,8 @@ async fn apply(
             let reference = Some(release.reference.as_str());
             crate::installation::source_objects::record_versions(&tx, id, reference, reference)?;
         }
+        crate::installation::app_catalog::confirm_import(&tx, &cut_root, id, &cut_ref)?;
+        crate::installation::app_wakes::confirm_import(&tx, id)?;
         ensure!(tx.execute(
             "DELETE FROM installation_app_imports WHERE app_id=?1 AND pending=?2",
             params![id, serde_json::to_string(pending)?],

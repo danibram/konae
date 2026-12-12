@@ -145,13 +145,26 @@ pub async fn recover_app(
     app_id: &str,
     claim: HeadClaim,
 ) -> Result<()> {
-    start_app(root, stores, config, app_id, Start::Recover, claim).await
+    open_app(root, stores, config, app_id, claim, false).await
+}
+
+pub(crate) async fn open_app(
+    root: &Path,
+    stores: &AppRecovery,
+    config: &StorageConfig,
+    app_id: &str,
+    claim: HeadClaim,
+    ordinary_reopen: bool,
+) -> Result<()> {
+    let start = if ordinary_reopen { Start::Reopen } else { Start::Recover };
+    start_app(root, stores, config, app_id, start, claim).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Start {
     Enroll,
     Recover,
+    Reopen,
 }
 
 async fn start_app(
@@ -209,12 +222,11 @@ async fn start_one(
         start == Start::Enroll || state.is_some(),
         "App {app_id} has no auxiliary enrollment for {}. Enroll it explicitly before serving it.",
         kind.name());
-    let repository = config.repository(&id)?;
-    let exists = repository.has_head().await?;
-    ensure!(
-        state.as_deref() != Some("confirmed") || exists,
-        "Confirmed auxiliary database {} has no S3 head. Refusing to seed from an older app cut.",
-        kind.name());
+    let repository = config.app_repository(root, &id)?;
+    // A confirmed store must recover from a current head. Only pending
+    // enrollment may test for absence and fall through to local seeding.
+    let confirmed = state.as_deref() == Some("confirmed");
+    let exists = confirmed || repository.has_head().await?;
     ensure!(state.is_some() || !exists, "Auxiliary S3 head exists without an installation catalog entry.");
     if state.is_none() {
         record(root, app_id, kind, "pending")?;
@@ -223,7 +235,13 @@ async fn start_one(
     let staging = &temporary.0;
     let restored = staging.join("restored.sqlite");
     let mut recovery = if exists {
-        repository.begin_recovery(&restored, claim).await?
+        let claim = if start == Start::Recover && claim == HeadClaim::Startup {
+            HeadClaim::ReadOnly
+        } else {
+            claim
+        };
+        stores.recover_database(&repository, &id, &restored, claim).await
+            .with_context(|| format!("Cannot recover auxiliary database {} from its S3 head.", kind.name()))?
     } else {
         if !destination.is_file() {
             ensure!(
@@ -243,38 +261,72 @@ async fn start_one(
         SqliteSnapshot::pin(&destination)?.materialize(&seed, || Ok(()))?;
         repository.seed_database_recovery(&seed, &restored).await? };
     recovery.verify_lease().await?;
-    super::storage::quarantine_database(root, ".s3-auxiliary-quarantine", &destination)?;
+    // During an ordinary wake the verified remote head supersedes the
+    // closed working image. Only crash recovery keeps a persistent quarantine.
+    let previous = if start == Start::Reopen { staging.as_path() } else { root };
+    super::storage::quarantine_database(previous, ".s3-auxiliary-quarantine", &destination)?;
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(id, destination, repository, database)?;
     if start == Start::Recover {
         invalidate_recovered_credentials(root, app_id, kind)?;
     }
-    record(root, app_id, kind, "confirmed")?;
+    if state.as_deref() != Some("confirmed") {
+        record(root, app_id, kind, "confirmed")?;
+    }
     Ok(())
 }
 
 fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind) -> Result<()> {
-    if kind == Kind::Usage {
+    let tables: &[&str] = match kind {
+        Kind::Usage => return Ok(()),
+        Kind::Identity => &crate::app_accounts::SESSION_AND_LINK_TABLES,
+        Kind::Secrets => &["__konae_ftps_credentials"],
+    };
+    let needs_write = {
+        let reader = open_auxiliary(root, app_id, kind, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut needs_write = false;
+        for table in tables {
+            if !crate::exact_table_exists(&reader, table)? {
+                continue;
+            }
+            let sql = if kind == Kind::Identity {
+                format!(r#"SELECT EXISTS(SELECT 1 FROM "{table}")"#)
+            } else {
+                "SELECT EXISTS(SELECT 1 FROM __konae_ftps_credentials
+                    WHERE kind='member' OR reserved_at IS NOT NULL)".to_owned()
+            };
+            if reader.query_row(&sql, [], |row| row.get::<_, bool>(0))? {
+                needs_write = true;
+                break;
+            }
+        }
+        reader.verified_read(needs_write)?
+    };
+    if !needs_write {
         return Ok(());
     }
+
     let mut connection = acquire_write(root, app_id, kind)?;
     let transaction = connection.transaction()?;
-    let tables: &[&str] = if kind == Kind::Identity {
-        &crate::app_accounts::SESSION_AND_LINK_TABLES } else { &["__konae_ftps_credentials"] };
     for table in tables {
         if !crate::exact_table_exists(&transaction, table)? {
             continue;
         }
         if kind == Kind::Identity {
-            transaction.execute(&format!("DELETE FROM \"{table}\""), [])?;
+            transaction.execute(&format!(r#"DELETE FROM "{table}""#), [])?;
         } else {
-            transaction.execute_batch("DELETE FROM __konae_ftps_credentials WHERE kind='member'; UPDATE __konae_ftps_credentials SET reserved_upload_id=NULL,reserved_at=NULL WHERE reserved_at IS NOT NULL;")?;
+            transaction.execute_batch(
+                "DELETE FROM __konae_ftps_credentials WHERE kind='member';
+                 UPDATE __konae_ftps_credentials SET reserved_upload_id=NULL,reserved_at=NULL
+                 WHERE reserved_at IS NOT NULL;",
+            )?;
         }
     }
     transaction.commit()?;
     connection.verify_read()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,15 +388,16 @@ mod tests {
         let seed = root.join("main-seed.sqlite");
         Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;
         let main_path = crate::layout::database(&original, app_id);
-        let repository = config.repository(app_id)?;
+        let repository = config.app_repository(&original, app_id)?;
         let database = Database::create(repository.clone(), seed, main_path.clone()).await?;
         let stores = AppRecovery::default();
+        stores.configure_cache(&original, "16777216")?;
         assert_eq!(
             enroll_app(&original, &stores, &config, app_id, HeadClaim::WhenFree).await.unwrap_err().to_string(),
             format!("App {app_id} has no registered main database."),
         );
         assert!(!has_enrollment(&original, app_id)?);
-        stores.install_database(app_id.into(), main_path, repository, database)?;
+        stores.install_database(app_id.into(), main_path.clone(), repository, database)?;
         assert!(stores.allow_store_change(app_id, "write account").is_err());
         enroll_app(&original, &stores, &config, app_id, HeadClaim::WhenFree).await?;
         stores.allow_store_change(app_id, "write account")?;
@@ -363,6 +416,37 @@ mod tests {
             let connection = acquire_write(&original, app_id, kind)?;
             connection.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('confirmed-auxiliary');")?;
             super::super::allow_path_store_change(&path(&original, app_id, kind)?, "write auxiliary")?;
+        }
+        let mut state = crate::AppState::for_test(&original);
+        state.app_recovery = stores.clone();
+        let handle = state.app_lifecycle.acquire(app_id, || async { Ok(false) }, || async { Ok(()) }).await?;
+        let mut writers = vec![stores.database(app_id).unwrap()];
+        for kind in KINDS {
+            writers.push(stores.database(&identity(app_id, kind)?).unwrap());
+        }
+        state.close_idle_writers(std::time::Duration::ZERO).await;
+        assert!(writers.iter().all(|db| !db.is_stopped()));
+        drop(handle);
+        state.close_idle_writers(std::time::Duration::ZERO).await;
+        assert!(writers.iter().all(Database::is_stopped));
+        assert!(stores.resident_apps().is_empty());
+        assert!(stores.ordinary_reopen(app_id));
+        let repository = config.app_repository(&original, app_id)?;
+        let reopened_main = root.join("reopened-main.sqlite");
+        assert!(!main_path.exists());
+        for kind in KINDS {
+            assert!(!path(&original, app_id, kind)?.exists());
+        }
+        let mut recovery = stores.recover_database(&repository, app_id, &reopened_main, HeadClaim::ReadOnly).await?;
+        super::super::storage::quarantine_database(&original, ".test-quarantine", &main_path)?;
+        recovery.relocate_database(&main_path)?;
+        let database = Database::open_recovered(recovery).await?;
+        stores.install_database(app_id.into(), main_path, repository, database)?;
+        open_app(&original, &stores, &config, app_id, HeadClaim::ReadOnly, true).await?;
+        {
+            let connection = open_auxiliary(&original, app_id, Kind::Identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let session_count = connection.query_row("SELECT count(*) FROM app_sessions", [], |row| row.get::<_, i64>(0))?;
+            assert_eq!(connection.verified_read(session_count)?, 1);
         }
         let replacement = root.join("usage-replacement.sqlite");
         Connection::open(&replacement)?.execute_batch(
@@ -401,7 +485,7 @@ mod tests {
         let main_path = crate::layout::database(&recovered, app_id);
         let database = Database::recover(repository.clone(), main_path.clone()).await?;
         stores.install_database(app_id.into(), main_path, repository, database)?;
-        recover_app(&recovered, &stores, &config, app_id, HeadClaim::WhenFree).await?;
+        recover_app(&recovered, &stores, &config, app_id, HeadClaim::Startup).await?;
         {
             let connection = open_auxiliary(&recovered, app_id, Kind::Identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             assert_eq!(

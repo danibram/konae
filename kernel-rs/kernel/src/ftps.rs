@@ -124,7 +124,7 @@ pub(crate) struct LegacyIntakeBinding<'a> {
 }
 
 impl<'a> LegacyIntakeBinding<'a> {
-    pub(crate) fn target(self) -> (&'a Deployment, &'a str) {
+    pub(crate) fn target(&self) -> (&'a Deployment, &'a str) {
         (self.deployment, self.source_id)
     }
 }
@@ -251,6 +251,8 @@ impl Backend for BackendState {
             return Ok(true);
         }
         let app_key = username.split('.').nth(1).ok_or(LoginError::Incorrect)?;
+        let observed = crate::deployment_by_id(&self.state, app_key).await.ok_or(LoginError::Incorrect)?;
+        let _app_handle = self.state.open_app(&observed.id).await.map_err(|_| LoginError::Unavailable)?;
         let deployment = crate::deployment_by_id(&self.state, app_key).await.ok_or(LoginError::Incorrect)?;
         let destination =
             credentials::destination_for_login(&self.state.data_root, &deployment.id, username)
@@ -286,6 +288,9 @@ impl Backend for BackendState {
             if !legacy_password_matches(password, &credential.password) {
                 return Err(LoginError::Incorrect);
             }
+            let observed = crate::deployment_by_id(&self.state, &credential.app_id).await
+                .ok_or(LoginError::Unavailable)?;
+            let _app_handle = self.state.open_app(&observed.id).await.map_err(|_| LoginError::Unavailable)?;
             let deployment = crate::deployment_by_id(&self.state, &credential.app_id).await
                 .ok_or(LoginError::Unavailable)?;
             ensure_declared_source(&deployment, &credential.source_id).map_err(|_| LoginError::Unavailable)?;
@@ -295,6 +300,8 @@ impl Backend for BackendState {
             });
         }
         let app_key = username.split('.').nth(1).ok_or(LoginError::Incorrect)?;
+        let observed = crate::deployment_by_id(&self.state, app_key).await.ok_or(LoginError::Unavailable)?;
+        let _app_handle = self.state.open_app(&observed.id).await.map_err(|_| LoginError::Unavailable)?;
         let deployment = crate::deployment_by_id(&self.state, app_key).await.ok_or(LoginError::Unavailable)?;
         let managed =
             credentials::verify(&self.state.data_root, &deployment.id, username, password)
@@ -361,9 +368,9 @@ impl Backend for BackendState {
         data: &mut (dyn AsyncRead + Send + Unpin),
     ) -> std::result::Result<u64, FsError> {
         let relative_path = normalize_device_path(path)?;
-        self.state
-            .app_recovery
-            .ensure_available(&user.deployment.id)
+        let _app_handle = self.state.open_app(&user.deployment.id).await
+            .map_err(|error| FsError::Local(format!("FTPS app is unavailable: {error:#}")))?;
+        self.state.app_recovery.ensure_available(&user.deployment.id)
             .map_err(|error| FsError::Local(format!("FTPS app is unavailable: {error:#}")))?;
         if let Some(credential) = user.managed().filter(|credential| credential.kind == "member")
         {
@@ -384,7 +391,7 @@ impl Backend for BackendState {
         let credential = match &user.binding {
             UserBinding::Managed(credential) => credential,
             UserBinding::Legacy(credential) => {
-                crate::file_intake::accept_legacy_ftps_staged(
+                crate::file_intake::accept_legacy_ftps_staged_held(
                     &self.state,
                     LegacyIntakeBinding { deployment: &user.deployment, source_id: &credential.source_id },
                     staged.path(),
@@ -454,7 +461,7 @@ impl Backend for BackendState {
             }
             Ok(()) };
         let accepted = match kind {
-            DestinationKind::Member => crate::files::accept_ftps_staged(
+            DestinationKind::Member => crate::files::accept_ftps_staged_held(
                 &self.state,
                 &user.deployment,
                 &upload_id,
@@ -597,22 +604,29 @@ pub async fn start(state: &AppState) -> Result<Option<Runtime>> {
     let tls = load_tls(&state.data_root, &settings)?;
     let config = Arc::new(session_config(&settings, tls)?);
 
+    let installation_storage = crate::installation::app_catalog::enabled(state);
     let deployments = state.deployments.read().await;
     let mut credentials = HashMap::new();
     for credential in &settings.credentials {
-        let deployment = deployments
-            .values()
-            .find(|deployment| deployment.id == credential.app_id)
-            .with_context(|| {
-                format!(
-                    "FTPS credential {} names app {}, which is not served by this installation",
-                    credential.username, credential.app_id) })?;
-        ensure_declared_source(deployment, &credential.source_id).with_context(|| {
-            format!("FTPS credential {} must bind to a declared intake source", credential.username) })?;
+        if !installation_storage || !state.app_recovery.protects(&credential.app_id)
+        {
+            let deployment = deployments
+                .values()
+                .find(|deployment| deployment.id == credential.app_id)
+                .with_context(|| {
+                    format!(
+                        "FTPS credential {} names app {}, which is not served by this installation",
+                        credential.username, credential.app_id) })?;
+            ensure_declared_source(deployment, &credential.source_id).with_context(|| {
+                format!("FTPS credential {} must bind to a declared intake source", credential.username) })?;
+        }
         credentials.insert(credential.username.clone(), Arc::new(credential.clone()));
     }
     for deployment in deployments.values() {
-        credentials::clear_stopped_reservations(&state.data_root, &deployment.id)?;
+        if !installation_storage || !state.app_recovery.protects(&deployment.id)
+        {
+            credentials::clear_stopped_reservations(&state.data_root, &deployment.id)?;
+        }
     }
     drop(deployments);
 
@@ -993,7 +1007,7 @@ pub async fn owner_credentials_call(
         .is_some_and(|items| items.iter().any(|item| item["credentialId"] == id));
     ensure!(listed == expected_listed, if expected_listed {
         "FTPS credential read-back failed." } else { "FTPS credential revocation did not persist." });
-    state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
+    state.app_recovery.publish_app_cut(state, &active.id).await?;
     Ok(response)
 }
 #[cfg(test)]

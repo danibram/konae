@@ -26,6 +26,7 @@ pub(crate) use policy::FileReader;
 pub(crate) use read::{FileReadError, FileReads, OpenFile};
 pub(crate) use save::{FileSave, FileSaveOptions, SaveError};
 pub use ftps::{accept_ftps_staged, ftps_upload_file_id, ftps_upload_file_id_locked, reconcile_ftps_uploads};
+pub(crate) use ftps::accept_ftps_staged_held;
 pub use upload::{upload_body, upload_from_path, Upload};
 #[cfg(any(test, feature = "testing"))]
 pub use upload::upload_file;

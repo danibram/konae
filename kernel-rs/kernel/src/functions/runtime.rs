@@ -70,6 +70,11 @@ impl State {
     }
 }
 
+struct PreparedRelease {
+    last_used: Instant,
+    pin: Arc<Mutex<PreparedPin>>,
+}
+
 pub struct Runtime {
     config: Option<Config>,
     pub deadline: Duration,
@@ -83,7 +88,7 @@ pub struct Runtime {
     app_slots: usize,
     protocol_failure: Arc<AtomicBool>,
     preparation_enabled: bool,
-    prepared_pins: Mutex<HashMap<String, Option<Arc<Mutex<PreparedPin>>>>>,
+    prepared_pins: Mutex<HashMap<String, Option<PreparedRelease>>>,
 }
 
 struct Reservation(Arc<Slot>, Arc<Notify>);
@@ -204,7 +209,7 @@ impl Runtime {
     }
 
     pub(crate) fn retain_prepared(&self, reference: &str, pin: PreparedPin) {
-        self.prepared_pins.lock().unwrap().insert(reference.to_owned(), Some(Arc::new(Mutex::new(pin))));
+        self.prepared_pins.lock().unwrap().insert(reference.to_owned(), Some(PreparedRelease { last_used: Instant::now(), pin: Arc::new(Mutex::new(pin)) }));
     }
 
     pub(crate) fn block_preparation(&self, reference: &str) {
@@ -290,9 +295,12 @@ impl Runtime {
     ) -> Result<Lease, String> {
         let config = self.checked_config(budget)?.clone();
         let app = key.split(':').next().unwrap_or(&key);
-        let prepared_pin = match self.prepared_pins.lock().unwrap().get(app) {
+        let prepared_pin = match self.prepared_pins.lock().unwrap().get_mut(app) {
             Some(None) => return Err("function.runner-unavailable".into()),
-            Some(Some(pin)) => Some(pin.clone()),
+            Some(Some(release)) => {
+                release.last_used = Instant::now();
+                Some(release.pin.clone())
+            }
             None => None,
         };
         let capacity = admission.capacity.clone();
@@ -322,6 +330,28 @@ impl Runtime {
             key.strip_prefix(app).and_then(|tail| tail.strip_prefix(':'))
                 .and_then(|key| key.split_once(':').map(|(version, _)| version))
 .is_some_and(|installed| installed != version) }).map(|(_, slot)| slot).collect();
+        retire_slots(retired).await;
+    }
+
+    pub(crate) async fn close_idle_resources(&self, idle: Duration) {
+        // Keep explicit preparation failures blocked. A missing cached component
+        // is rebuilt by the normal verified bundle path on the next invocation.
+        self.prepared_pins.lock().unwrap().retain(|_, release| {
+            release.as_ref().is_none_or(|entry| {
+                Arc::strong_count(&entry.pin) > 1 || entry.last_used.elapsed() < idle
+            })
+        });
+        let retired = self.state.lock().unwrap().slots.extract_if(|_, slot| {
+            slot.pins.load(Ordering::SeqCst) == 0 && slot.last_used.lock().unwrap().elapsed() >= idle
+        }).map(|(_, slot)| slot).collect();
+        retire_slots(retired).await;
+    }
+
+    pub(crate) async fn release_app(&self, app: &str) {
+        self.prepared_pins.lock().unwrap().remove(app);
+        let retired = self.state.lock().unwrap().slots.extract_if(|key, _| {
+            key.strip_prefix(app).is_some_and(|tail| tail.is_empty() || tail.starts_with([':', '#']))
+        }).map(|(_, slot)| slot).collect();
         retire_slots(retired).await;
     }
 
@@ -979,6 +1009,19 @@ mod tests {
         assert_eq!(runtime.lease("a".into(), &cancelled).await.err().unwrap(), "cancelled");
         assert!(runtime.state.lock().unwrap().slots.is_empty());
         assert_eq!(runtime.admission.available_permits(), ADMISSION);
+    }
+
+    #[tokio::test]
+    async fn app_idle_close_preserves_busy_workers_and_preparation_failures() {
+        let runtime = runtime(Duration::from_secs(60));
+        let held = runtime.lease("busy".into(), &budget()).await.unwrap();
+        runtime.block_preparation("blocked");
+        runtime.close_idle_resources(Duration::ZERO).await;
+        assert_eq!(runtime.state.lock().unwrap().slots.len(), 1);
+        assert!(runtime.prepared_pins.lock().unwrap().contains_key("blocked"));
+        drop(held);
+        runtime.close_idle_resources(Duration::ZERO).await;
+        assert!(runtime.state.lock().unwrap().slots.is_empty());
     }
 
     #[tokio::test]

@@ -38,6 +38,12 @@ struct Plan {
     version: u8,
     operation: String,
     stores: Vec<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_released: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,6 +116,16 @@ pub async fn publish(state: AppState, staged_root: &Path) -> Result<()> {
     publish_configured(&state, staged_root, &config, test_stop_after()).await
 }
 
+pub async fn publish_app(
+    state: AppState,
+    staged_root: &Path,
+    app: &str,
+    source_references: super::source_objects::ConfigurationReferences,
+) -> Result<()> {
+    let config = StorageConfig::from_env()?.context("App restore needs installation storage.")?;
+    publish_app_configured(&state, staged_root, app, source_references, &config, test_stop_after()).await
+}
+
 async fn publish_configured(
     state: &AppState,
     staged_root: &Path,
@@ -124,12 +140,50 @@ async fn publish_configured(
     );
     let staging = RestoreStaging::check(&state.data_root, staged_root)?;
     let plan = staging.prepare(config).await?;
+    register_and_apply(state, &staging.0, plan, config, stop_after).await
+}
+
+async fn publish_app_configured(
+    state: &AppState,
+    staged_root: &Path,
+    app: &str,
+    source_references: super::source_objects::ConfigurationReferences,
+    config: &StorageConfig,
+    stop_after: Option<InterruptAfter>,
+) -> Result<()> {
+    require_writer(&state.data_root, &state.app_recovery).await?;
+    ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before restoring a historical app.");
+    ensure!(
+        read_pending(&state.data_root)?.is_none(),
+        "A historical restore is pending. Start the Kernel to finish that operation before selecting another copy."
+    );
+    ensure!(crate::runtime::valid_app_id(app), "Invalid app ID for historical restore.");
+    let staging = RestoreStaging::check(&state.data_root, staged_root)?;
+    ensure!(
+        source_references.released.is_some(),
+        "App restore needs the exact released source reference from its installation point."
+    );
+    let plan = staging.prepare_app(config, app, Some(source_references)).await?;
+    let database = database::open(&state.data_root)?;
+    super::app_catalog::check_import(&database, &staging.0, app)?;
+    database.verify_read()?;
+    drop(database);
+    register_and_apply(state, &staging.0, plan, config, stop_after).await
+}
+
+async fn register_and_apply(
+    state: &AppState,
+    staged_root: &Path,
+    plan: Plan,
+    config: &StorageConfig,
+    stop_after: Option<InterruptAfter>,
+) -> Result<()> {
     let operation = plan.operation.clone();
     let fingerprint = crate::digest(serde_json::to_vec(&plan)?.as_slice());
     let repository = config.repository("installation")?;
     let package = repository
         .prepare_app_cut(
-            &staging.0,
+            staged_root,
             json!({
                 "publishedRevision": 0, "permissionsSha256": fingerprint,
                 "historicalRestore": plan,
@@ -194,6 +248,66 @@ impl RestoreStaging {
             version: 1,
             operation,
             stores,
+            app: None,
+            source_draft: None,
+            source_released: None,
+        };
+        validate_plan(&plan)?;
+        Ok(plan)
+    }
+
+    async fn prepare_app(
+        &self,
+        config: &StorageConfig,
+        app: &str,
+        source_references: Option<super::source_objects::ConfigurationReferences>,
+    ) -> Result<Plan> {
+        let root = &self.0;
+        let folder = layout::folder(root, app);
+        ensure!(folder.is_dir(), "Historical restore has no folder for app {app}.");
+        ensure!(layout::record(root, app).is_file(), "Historical restore has no publication record for app {app}.");
+        if !layout::dist(root, app).is_dir() {
+            ensure!(layout::private(root, app).join(super::source_objects::REBUILD_PENDING).is_file()
+                && !layout::server(root, app).try_exists()?, "Historical app {app} has no verified published build.");
+            let refs = source_references.as_ref().context("Rebuild requires the signed source versions.")?;
+            super::source_objects::verify_publication(
+                config, root, app, &crate::sources::digest_folder(&layout::sources(root, app)).await?,
+                &refs.draft, refs.released.as_deref().context("Rebuild requires released sources.")?,
+            ).await?;
+        }
+        let main_repository = config.repository(app)?;
+        ensure!(main_repository.has_head().await?, "Historical app {app} has no existing S3 head.");
+        let files = crate::file_store::LocalFolder::new(root);
+        let cut = crate::app_recovery::repository::prepare(&main_repository, root, app, &files, None).await?;
+        let mut stores = vec![Target {
+            identity: app.to_owned(),
+            app: app.to_owned(),
+            image: relative(root, &layout::database(root, app))?,
+            cut: Some(cut),
+        }];
+        for kind in KINDS {
+            let identity = auxiliary::identity(app, kind)?;
+            let repository = config.repository(&identity)?;
+            ensure!(repository.has_head().await?, "Historical app {app} has no existing {} S3 head.", kind.name());
+            let path = auxiliary::path(root, app, kind)?;
+            ensure!(path.is_file(), "Historical app {app} is missing its {} database.", kind.name());
+            stores.push(Target {
+                identity,
+                app: app.to_owned(),
+                image: relative(root, &path)?,
+                cut: None,
+            });
+        }
+        for target in &stores {
+            close_image(&root.join(&target.image))?;
+        }
+        let plan = Plan {
+            version: 1,
+            operation: uuid::Uuid::new_v4().to_string(),
+            stores,
+            app: Some(app.to_owned()),
+            source_draft: source_references.as_ref().map(|references| references.draft.clone()),
+            source_released: source_references.and_then(|references| references.released),
         };
         validate_plan(&plan)?;
         Ok(plan)
@@ -313,6 +427,16 @@ fn validate_plan(plan: &Plan) -> Result<()> {
                 "Historical auxiliary image belongs to a different store.");
         }
     }
+    if let Some(app) = &plan.app {
+        ensure!(
+            crate::runtime::valid_app_id(app)
+                && !plan.stores.is_empty()
+                && plan.stores.iter().all(|target| target.app == app.as_str())
+                && plan.source_draft.is_some()
+                && plan.source_released.is_some(),
+            "App restore plan contains a different app or no app stores."
+        );
+    }
     for target in plan.stores.iter().filter(|target| target.cut.is_some()) {
         for kind in KINDS {
             ensure!(
@@ -323,12 +447,22 @@ fn validate_plan(plan: &Plan) -> Result<()> {
     for target in &plan.stores {
         ensure!(identities.contains(&target.app), "Historical auxiliary store has no main app target.");
     }
+    if let Some(app) = &plan.app {
+        ensure!(
+            plan.stores.iter().filter(|target| target.cut.is_some()).count() == 1
+                && identities.len() == KINDS.len() + 1
+                && identities.contains(app),
+            "App restore plan must name exactly one main store and its auxiliaries."
+        );
+    }
     Ok(())
 }
 
 fn rebuild_catalog(root: &Path, targets: &[Target]) -> Result<()> {
     let mut db = database::open(root)?;
     let tx = db.transaction()?;
+    super::app_catalog::reset(&tx)?;
+    super::app_wakes::reset(&tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS installation_storage_apps(app_id TEXT PRIMARY KEY NOT NULL);
         CREATE TABLE IF NOT EXISTS installation_storage_pending_apps(app_id TEXT PRIMARY KEY NOT NULL);
         CREATE TABLE IF NOT EXISTS installation_storage_auxiliary(app_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -387,10 +521,35 @@ async fn apply(
     let plan: Plan = serde_json::from_value(package.metadata["historicalRestore"].clone())?;
     validate_plan(&plan)?;
     ensure!(plan.operation == pending.operation, "Historical restore package belongs to another operation.");
-    super::configuration::verify_saved(&staged, config)
-.await.context("The historical installation configuration could not be verified.")?;
+    if plan.app.is_none() {
+        super::configuration::verify_saved(&staged, config)
+            .await
+            .context("The historical installation configuration could not be verified.")?;
+    }
+    let files = if plan.app.is_some() {
+        Some(crate::file_store::Files::open(
+            root,
+            crate::file_store::FileLimits::from_env()?,
+            Some(config.s3.clone()),
+        ).await.context("Could not open the configured FileStore for app restore.")?)
+    } else {
+        None
+    };
     let mut writers = Vec::new();
     for (index, target) in plan.stores.iter().enumerate() {
+        if let (Some(app), Some(files), Some(cut)) = (&plan.app, &files, &target.cut) {
+            let cut_root = scratch.join(format!("historical-app-cut-{app}"));
+            let app_package = config.repository(app)?.materialize_prepared(cut, &cut_root).await?;
+            crate::app_recovery::repository::publish_verified_file_blobs(
+                &cut_root,
+                app,
+                &layout::database(&staged, app),
+                &app_package,
+                files.store.as_ref(),
+            )
+            .await
+            .with_context(|| format!("Could not verify FileStore blobs for restored app {app}."))?;
+        }
         phase(root, pending, &format!("replacing {}", target.identity))?;
         writers.push(
             replace_store(stores, config, target, &staged, &scratch)
@@ -404,7 +563,15 @@ async fn apply(
             "Injected historical restore interruption after store {}.",
             index + 1);
     }
-    replace_installation_with_control(root, stores, &staged, confirmed).await?;
+    if let Some(app) = &plan.app {
+        install_restored_app_folder(root, &staged, app, &plan.operation)
+            .context("Could not install the selected app folder.")?;
+        confirm_app_catalog(root, stores, root, app, &plan)
+            .await
+            .context("Could not confirm the restored app in the installation catalog.")?;
+    } else {
+        replace_installation_with_control(root, stores, &staged, confirmed).await?;
+    }
     ensure!(
         stop_after != Some(InterruptAfter::InstallationReplacement)
             && stop_after != Some(InterruptAfter::Store(plan.stores.len() + 1)),
@@ -418,8 +585,63 @@ async fn apply(
         ensure!(removed == 1, "Historical restore control changed before completion.");
         db.verify_read()?;
     }
+    if let Some(app) = &plan.app {
+        let backup = root.join(format!(".historical-app-restore-{}", plan.operation));
+        if backup.exists() {
+            fs::remove_dir_all(&backup)?;
+            fs::File::open(root)?.sync_all()?;
+        }
+        crate::files::invalidate_file_indexes(&layout::folder(root, app));
+    }
     drop(writers);
     Ok(())
+}
+
+fn install_restored_app_folder(root: &Path, staged: &Path, app: &str, operation: &str) -> Result<()> {
+    let source = layout::folder(staged, app);
+    let destination = layout::folder(root, app);
+    let backup = root.join(format!(".historical-app-restore-{operation}"));
+    if source.exists() {
+        if destination.exists() && !backup.exists() {
+            fs::rename(&destination, &backup)
+                .context("Could not preserve the pre-restore app folder.")?;
+            fs::File::open(root)?.sync_all()?;
+        }
+        if destination.exists() {
+            ensure!(backup.exists(), "App restore found an unexpected destination folder.");
+            fs::remove_dir_all(source)?;
+        } else {
+            fs::rename(&source, &destination)
+                .context("Could not install the restored app folder.")?;
+            fs::File::open(destination.parent().context("App folder has no parent.")?)?.sync_all()?;
+        }
+    } else {
+        ensure!(destination.is_dir(), "Interrupted app restore lost both staged and installed app folders.");
+    }
+    Ok(())
+}
+
+async fn confirm_app_catalog(
+    root: &Path,
+    stores: &AppRecovery,
+    staged: &Path,
+    app: &str,
+    plan: &Plan,
+) -> Result<()> {
+    let database = stores.database(app).context("Restored app writer is missing.")?;
+    let cut = database.app_cut_ref().await?.context("Restored app has no confirmed cut.")?;
+    let mut connection = database::open(root)?;
+    let tx = connection.transaction()?;
+    super::app_catalog::confirm_import(&tx, staged, app, &cut)?;
+    super::app_wakes::confirm_import(&tx, app)?;
+    super::source_objects::record_versions(
+        &tx,
+        app,
+        plan.source_draft.as_deref(),
+        plan.source_released.as_deref(),
+    )?;
+    tx.commit()?;
+    connection.verify_read()
 }
 
 async fn replace_installation_with_control(
@@ -487,9 +709,43 @@ fn test_stop_after() -> Option<InterruptAfter> {
 mod tests {
     use super::*;
     use konae_backup::SqliteSnapshot;
+    use sha2::Digest;
     use std::{sync::Arc, time::Duration};
 
-    async fn seed_historical_app(root: &Path) -> Result<()> {
+    struct ScopedEnvironment(Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>);
+
+    impl ScopedEnvironment {
+        fn new() -> Self { Self(Vec::new()) }
+
+        fn remember(&mut self, name: &str) {
+            if self.0.iter().all(|(saved, _)| saved != name) {
+                self.0.push((name.into(), std::env::var_os(name)));
+            }
+        }
+
+        fn set(&mut self, name: &str, value: &str) {
+            self.remember(name);
+            unsafe { std::env::set_var(name, value) };
+        }
+
+        fn remove(&mut self, name: &str) {
+            self.remember(name);
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+
+    impl Drop for ScopedEnvironment {
+        fn drop(&mut self) {
+            for (name, value) in self.0.drain(..).rev() {
+                match value {
+                    Some(value) => unsafe { std::env::set_var(name, value) },
+                    None => unsafe { std::env::remove_var(name) },
+                }
+            }
+        }
+    }
+
+    async fn seed_historical_app(root: &Path) -> Result<(String, String, String, String)> {
         let id = "historical_app";
         let schema = "CREATE TABLE IF NOT EXISTS fixture(value TEXT);";
         let source = json!({"id": id, "name": "Historical", "slug": id,
@@ -517,6 +773,17 @@ mod tests {
         crate::write_record_for_test(root, &deployment);
         fs::create_dir_all(layout::files(root, id))?;
         fs::write(layout::files(root, id).join("index.json"), b"[]")?;
+        fs::create_dir_all(layout::dist(root, id))?;
+        fs::write(layout::dist(root, id).join("index.html"), b"published historical build")?;
+        let artifact_digest = crate::folder::version_of(&crate::folder::read_dist(&layout::dist(root, id))?);
+        let mut settings = crate::Settings::read(root, id)?;
+        let mut installed: crate::Installed = serde_json::from_slice(&fs::read(layout::record(root, id))?)?;
+        let mut released = installed.released.clone().context("Fixture deployment has no released settings.")?;
+        released.artifact_digest = Some(artifact_digest);
+        settings.released = Some(released.clone());
+        installed.released = Some(released);
+        settings.write(root).await?;
+        fs::write(layout::record(root, id), serde_json::to_vec(&installed)?)?;
         for path in [
             database::path(root),
             layout::database(root, id),
@@ -529,7 +796,36 @@ mod tests {
             }
             Connection::open(path)?.execute_batch(&format!("{schema} INSERT INTO fixture VALUES('historical');"))?;
         }
-        Ok(())
+        let identity = layout::identity(root, id);
+        let auth = crate::auth::AuthService::open(&identity)?;
+        let owner = auth.signup("owner@historical.test", "correct horse battery")?;
+        let other = auth.signup("other@historical.test", "correct horse battery")?;
+        let file_id = uuid::Uuid::new_v4().to_string();
+        let blob = b"private file from the selected app point";
+        let files = layout::files(root, id);
+        fs::write(files.join(format!("{file_id}.blob")), blob)?;
+        let metadata = json!({
+            "id": file_id,
+            "name": "private.txt",
+            "type": "text/plain",
+            "size": blob.len(),
+            "sha256": hex::encode(sha2::Sha256::digest(blob)),
+            "visibility": "private",
+            "ownerId": owner.user.user_id,
+            "ownerOnly": true,
+            "createdAt": 1
+        });
+        fs::write(files.join("index.json"), serde_json::to_vec(&vec![metadata])?)?;
+        Connection::open(identity)?.execute_batch(
+            "CREATE TABLE api_keys(
+                id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                actions TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL,
+                revoked_at INTEGER, revoked_reason TEXT);
+             INSERT INTO api_keys VALUES
+                ('key-live','hash-live','Live','[]','[]',1,NULL,NULL),
+                ('key-revoked','hash-revoked','Revoked','[]','[]',1,2,'operator');"
+        )?;
+        Ok((owner.token, owner.user.user_id, other.user.user_id, file_id))
     }
 
     async fn recover_installation(root: &Path, config: &StorageConfig) -> Result<AppRecovery> {
@@ -568,7 +864,7 @@ mod tests {
         fs::create_dir(&root)?;
         let _cleanup = TemporaryDirectory(root.clone());
         let historical = root.join("historical");
-        seed_historical_app(&historical).await?;
+        let (stale_session, owner_id, other_id, private_file) = seed_historical_app(&historical).await?;
         let historical_clients = br#"{"version":1,"clients":[]}"#;
         fs::write(historical.join("mcp-app-clients.json"), historical_clients)?;
         super::super::configuration::preserve(&historical, &config).await?;
@@ -577,7 +873,7 @@ mod tests {
             .query_row("SELECT reference FROM installation_configuration WHERE id=1", [], |row| row.get(0))?;
         let live = root.join("live");
         fs::create_dir(&live)?;
-        let state = AppState::for_test(&live);
+        let mut state = AppState::for_test(&live);
         let app = "historical_app";
         let main_repository = config.repository(app)?;
         let cut = crate::app_recovery::repository::prepare(
@@ -615,6 +911,350 @@ mod tests {
 .await? } None => Database::create(repository.clone(), seed, path.clone()).await?, };
             state.app_recovery.install_database(identity, path, repository, writer)?;
         }
+        let app_sources = super::super::source_objects::capture_configuration_configured(&historical, app, &config).await?;
+        let expected_draft = app_sources.draft.clone();
+        let expected_released = app_sources.released.clone().context("Fixture has no released source reference.")?;
+        super::super::source_objects::verify_publication(
+            &config,
+            &historical,
+            app,
+            &crate::sources::digest_folder(&layout::sources(&historical, app)).await?,
+            &app_sources.draft,
+            app_sources.released.as_deref().context("Fixture has no released source reference.")?,
+        )
+        .await?;
+        crate::copies::invalidate_app_sessions(&historical, app)?;
+        let interrupted_app = publish_app_configured(
+            &state,
+            &historical,
+            app,
+            app_sources,
+            &config,
+            Some(InterruptAfter::Store(1)),
+        )
+        .await
+        .unwrap_err();
+        assert!(interrupted_app.to_string().contains("Injected historical restore interruption"), "{interrupted_app:#}");
+        assert!(read_pending(&live)?.is_some());
+        assert_eq!(
+            crate::app_recovery::open_read_only(&layout::database(&live, app))?
+                .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+            "historical"
+        );
+        assert_eq!(
+            Connection::open_with_flags(&layout::identity(&live, app), OpenFlags::SQLITE_OPEN_READ_ONLY)?
+                .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+            "newer"
+        );
+        let sibling = "untouched_sibling";
+        for path in [
+            layout::database(&live, sibling),
+            layout::identity(&live, sibling),
+            layout::usage(&live, sibling),
+            layout::secrets(&live, sibling),
+        ] {
+            fs::create_dir_all(path.parent().unwrap())?;
+            Connection::open(path)?.execute_batch(
+                "CREATE TABLE isolation_marker(value TEXT);
+                 INSERT INTO isolation_marker VALUES('preserved sibling data');",
+            )?;
+        }
+        database::open(&live)?.execute(
+            "INSERT INTO installation_app_catalog(app_id) VALUES('untouched_sibling')",
+            [],
+        )?;
+        assert!(resume(&live, &state.app_recovery, &config).await?);
+        assert_eq!(
+            database::open(&live)?.query_row(
+                "SELECT count(*) FROM installation_app_catalog WHERE app_id='untouched_sibling'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert!(layout::folder(&live, sibling).is_dir());
+        assert_eq!(
+            std::fs::read_dir(layout::apps(&live))?.filter_map(std::result::Result::ok).count(),
+            2,
+            "The per-app restore installed data outside its selected app."
+        );
+        for path in [
+            layout::database(&live, sibling),
+            layout::identity(&live, sibling),
+            layout::usage(&live, sibling),
+            layout::secrets(&live, sibling),
+        ] {
+            assert_eq!(
+                Connection::open(path)?.query_row(
+                    "SELECT value FROM isolation_marker",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?,
+                "preserved sibling data"
+            );
+        }
+        let source_references = {
+            let db = database::open(&live)?;
+            let mut statement = db.prepare(
+                "SELECT kind,reference FROM source_versions WHERE project=?1 ORDER BY kind",
+            )?;
+            statement.query_map([app], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        assert_eq!(
+            source_references,
+            vec![("draft".into(), expected_draft), ("released".into(), expected_released)]
+        );
+        let installed: crate::Installed = serde_json::from_slice(&fs::read(layout::record(&live, app))?)?;
+        let released = installed.released.as_ref().context("Restored app has no released metadata.")?;
+        assert_eq!(
+            crate::folder::version_of(&crate::folder::read_dist(&layout::dist(&live, app))?),
+            released.artifact_digest.as_deref().context("Restored app has no artifact digest.")?
+        );
+        for path in [
+            layout::database(&live, app),
+            layout::identity(&live, app),
+            layout::usage(&live, app),
+            layout::secrets(&live, app),
+        ] {
+            let connection = crate::app_recovery::open_read_only(&path)?;
+            assert_eq!(
+                connection.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+                "historical"
+            );
+        }
+        let restored_identity = crate::app_recovery::open_read_only(&layout::identity(&live, app))?;
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM app_sessions", [], |row| row.get::<_, i64>(0))?, 0);
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM app_users WHERE id=?1", [&owner_id], |row| row.get::<_, i64>(0))?, 1);
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM app_users WHERE id=?1", [&other_id], |row| row.get::<_, i64>(0))?, 1);
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM api_keys WHERE id='key-live' AND revoked_at IS NULL", [], |row| row.get::<_, i64>(0))?, 1);
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM api_keys WHERE id='key-revoked' AND revoked_at=2", [], |row| row.get::<_, i64>(0))?, 1);
+        drop(restored_identity);
+        let mut http_state = AppState::for_test(&live);
+        http_state.files = crate::file_store::Files::open(
+            &live,
+            crate::file_store::FileLimits::default(),
+            Some(config.s3.clone()),
+        ).await?;
+        let deployments = crate::load_deployments(&live, "http://localhost").await?;
+        let mut deployment = deployments
+            .values()
+            .find(|deployment| deployment.id == app)
+            .context("Restored deployment is missing.")?
+            .clone();
+        deployment.modules.entry("files".into()).or_insert_with(|| json!({}))["on"] = json!(true);
+        http_state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+        let request_file = |token: Option<&str>| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(axum::http::header::HOST, deployment.hostname.parse().unwrap());
+            if let Some(token) = token {
+                let cookie = format!("{}={token}", crate::app_cookie_name(&http_state, app, &headers));
+                headers.insert(axum::http::header::COOKIE, cookie.parse().unwrap());
+            }
+            headers
+        };
+        let anonymous = crate::files::serve_file(
+            axum::extract::State(http_state.clone()),
+            axum::extract::Path(private_file.clone()),
+            request_file(None),
+        ).await;
+        assert_eq!(anonymous.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let stale = crate::files::serve_file(
+            axum::extract::State(http_state.clone()),
+            axum::extract::Path(private_file.clone()),
+            request_file(Some(&stale_session)),
+        ).await;
+        assert_eq!(stale.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let auth = crate::auth::AuthService::open(layout::identity(&live, app))?;
+        let owner_session = auth.login("owner@historical.test", "correct horse battery")?;
+        let owner_response = crate::files::serve_file(
+            axum::extract::State(http_state.clone()),
+            axum::extract::Path(private_file.clone()),
+            request_file(Some(&owner_session.token)),
+        ).await;
+        assert_eq!(owner_response.status(), axum::http::StatusCode::OK);
+        let owner_bytes = axum::body::to_bytes(owner_response.into_body(), 1024).await?;
+        assert_eq!(owner_bytes, b"private file from the selected app point"[..]);
+        assert_eq!(
+            hex::encode(sha2::Sha256::digest(&owner_bytes)),
+            hex::encode(sha2::Sha256::digest(b"private file from the selected app point"))
+        );
+        let other_session = auth.login("other@historical.test", "correct horse battery")?;
+        let other_response = crate::files::serve_file(
+            axum::extract::State(http_state.clone()),
+            axum::extract::Path(private_file.clone()),
+            request_file(Some(&other_session.token)),
+        ).await;
+        assert_eq!(other_response.status(), axum::http::StatusCode::NOT_FOUND);
+
+        // Exercise the supported per-app restore route from a signed split
+        // point containing portable database histories, not a hand-built
+        // historical package.
+        let mut environment = ScopedEnvironment::new();
+        environment.set("KONAE_STORAGE_SECRET", "isolated historical restore fixture secret");
+        environment.set("KONAE_STORAGE_S3_BUCKET", &config.s3.bucket);
+        environment.set("KONAE_STORAGE_S3_ENDPOINT", &config.s3.endpoint);
+        environment.set("KONAE_STORAGE_S3_ACCESS_KEY", &config.s3.access_key);
+        environment.set("KONAE_STORAGE_S3_SECRET_KEY", &config.s3.secret_key);
+        environment.set("KONAE_STORAGE_S3_REGION", &config.s3.region);
+        environment.set("KONAE_STORAGE_S3_PATH_STYLE", "1");
+        environment.set("KONAE_COPY_SECRET", "isolated historical v3 copy signing secret");
+        environment.remove("KONAE_STORAGE_BOOTSTRAP");
+
+        let sibling = "untouched_sibling";
+        let sibling_build = root.join("sibling-build");
+        fs::create_dir_all(layout::folder(&sibling_build, sibling).join("app"))?;
+        fs::create_dir_all(layout::dist(&sibling_build, sibling))?;
+        fs::write(layout::folder(&sibling_build, sibling).join("app/index.html"), b"sibling source")?;
+        fs::write(layout::dist(&sibling_build, sibling).join("index.html"), b"sibling build")?;
+        let sibling_repository = config.app_repository(&live, sibling)?;
+        let sibling_permissions = "d".repeat(64);
+        let sibling_cut = sibling_repository.prepare_app_cut(
+            &sibling_build,
+            json!({
+                "appId": sibling,
+                "artifactVersion": "sibling-build-1",
+                "publishedRevision": 1,
+                "permissionsSha256": sibling_permissions,
+            }),
+            1,
+            &sibling_permissions,
+        ).await?;
+        let mut sibling_writers = Vec::new();
+        let mut sibling_identities = vec![sibling.to_owned()];
+        sibling_identities.extend(KINDS.into_iter().map(|kind| auxiliary::identity(sibling, kind)).collect::<Result<Vec<_>>>()?);
+        for identity in sibling_identities {
+            let seed = root.join(format!("{identity}-v3-seed.sqlite"));
+            Connection::open(&seed)?.execute_batch(
+                "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('sibling durable row');
+                 CREATE TABLE payload(value BLOB); INSERT INTO payload VALUES(zeroblob(1048576));",
+            )?;
+            let repository = if identity == sibling {
+                sibling_repository.clone()
+            } else {
+                config.app_repository(&live, &identity)?
+            };
+            let destination = root.join(format!("{identity}-v3-live.sqlite"));
+            let writer = if identity == sibling {
+                Database::create_with_app_cut(repository, seed, destination, sibling_cut.clone()).await?
+            } else {
+                Database::create(repository, seed, destination).await?
+            };
+            sibling_writers.push(writer);
+        }
+
+        state.copy_s3 = Some((crate::file_store::s3_client(&config.s3), config.s3.bucket.clone()));
+        state.files = crate::file_store::Files::open(
+            &live,
+            crate::file_store::FileLimits::default(),
+            Some(config.s3.clone()),
+        ).await?;
+        let target = crate::copies::Target::BlocksS3 {
+            prefix: format!("copies-v3/{}/", uuid::Uuid::new_v4().simple()),
+        };
+        let copy_config = crate::copies::CopyConfig {
+            targets: vec![target.clone()],
+            interval: Duration::from_secs(3600),
+        };
+        state.copies = Arc::new(crate::copies::CopyStatus::open(
+            Some(&copy_config),
+            &root.join("copy-health"),
+            &config.s3.endpoint,
+            &config.s3.bucket,
+        ));
+        let selected_copy = crate::copies::run_copy(&state, std::slice::from_ref(&target)).await?;
+        let source = crate::copies::blocks::source(
+            &target,
+            state.copy_s3.as_ref().map(|(client, _)| client),
+            &config.s3.bucket,
+        )?;
+        let identities = std::iter::once(app.to_owned())
+            .chain(KINDS.into_iter().map(|kind| auxiliary::identity(app, kind)).collect::<Result<Vec<_>>>()?);
+        for identity in identities {
+            let writer = state.app_recovery.database(&identity)
+                .with_context(|| format!("App restore fixture has no writer for {identity}."))?;
+            writer.write(|tx| {
+                tx.execute("UPDATE fixture SET value='latest'", [])?;
+                Ok(())
+            }).await?;
+        }
+        environment.set("KONAE_TEST_HISTORICAL_RESTORE_STOP_AFTER_STORE", "1");
+        let interrupted = crate::copies::restore_app_from_source(
+            &state,
+            &source,
+            Some(&selected_copy),
+            app,
+            state.installation.as_ref(),
+            &config,
+        ).await.unwrap_err();
+        environment.remove("KONAE_TEST_HISTORICAL_RESTORE_STOP_AFTER_STORE");
+        assert!(format!("{interrupted:#}").contains("Injected historical restore interruption"), "{interrupted:#}");
+        assert!(read_pending(&live)?.is_some());
+        assert_eq!(
+            crate::app_recovery::open_read_only(&layout::database(&live, app))?
+                .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+            "historical"
+        );
+        assert_eq!(
+            Connection::open_with_flags(&layout::identity(&live, app), OpenFlags::SQLITE_OPEN_READ_ONLY)?
+                .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+            "latest"
+        );
+        assert!(resume(&live, &state.app_recovery, &config).await?);
+        assert!(read_pending(&live)?.is_none());
+        let health = state.copies.health();
+        let safety_copy = health["targets"][0]["lastCopyId"].as_str()
+            .context("The app restore did not record its pre-restore safety copy.")?;
+        assert_ne!(safety_copy, selected_copy);
+        for path in [
+            layout::database(&live, app),
+            layout::identity(&live, app),
+            layout::usage(&live, app),
+            layout::secrets(&live, app),
+        ] {
+            assert_eq!(
+                crate::app_recovery::open_read_only(&path)?
+                    .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+                "historical"
+            );
+        }
+        let restored_identity = crate::app_recovery::open_read_only(&layout::identity(&live, app))?;
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM app_sessions", [], |row| row.get::<_, i64>(0))?, 0);
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM app_users WHERE id=?1", [&owner_id], |row| row.get::<_, i64>(0))?, 1);
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM api_keys WHERE id='key-live' AND revoked_at IS NULL", [], |row| row.get::<_, i64>(0))?, 1);
+        assert_eq!(restored_identity.query_row("SELECT count(*) FROM api_keys WHERE id='key-revoked' AND revoked_at=2", [], |row| row.get::<_, i64>(0))?, 1);
+        drop(restored_identity);
+        for path in [
+            layout::database(&live, sibling),
+            layout::identity(&live, sibling),
+            layout::usage(&live, sibling),
+            layout::secrets(&live, sibling),
+        ] {
+            assert_eq!(
+                Connection::open(path)?.query_row("SELECT value FROM isolation_marker", [], |row| row.get::<_, String>(0))?,
+                "preserved sibling data"
+            );
+        }
+        let restored_auth = crate::auth::AuthService::open(layout::identity(&live, app))?;
+        let fresh_owner = restored_auth.login("owner@historical.test", "correct horse battery")?;
+        let after_restore = crate::files::serve_file(
+            axum::extract::State(http_state.clone()),
+            axum::extract::Path(private_file.clone()),
+            request_file(Some(&fresh_owner.token)),
+        ).await;
+        assert_eq!(after_restore.status(), axum::http::StatusCode::OK);
+        let after_restore_bytes = axum::body::to_bytes(after_restore.into_body(), 1024).await?;
+        assert_eq!(after_restore_bytes, b"private file from the selected app point"[..]);
+        assert_eq!(hex::encode(sha2::Sha256::digest(&after_restore_bytes)), hex::encode(sha2::Sha256::digest(b"private file from the selected app point")));
+        let old_owner = crate::files::serve_file(
+            axum::extract::State(http_state.clone()),
+            axum::extract::Path(private_file.clone()),
+            request_file(Some(&owner_session.token)),
+        ).await;
+        assert_eq!(old_owner.status(), axum::http::StatusCode::UNAUTHORIZED);
+        drop(sibling_writers);
+
+        assert!(read_pending(&live)?.is_none());
         fs::write(live.join("mcp-app-clients.json"), br#"{"version":1,"clients":["current"]}"#)?;
         super::super::configuration::preserve(&live, &config).await?;
         crate::app_recovery::storage::register_app(&live, "app_created_after_copy")?;
@@ -698,7 +1338,14 @@ mod tests {
 
     #[test]
     fn target_paths_cannot_cross_app_boundaries() {
-        let mut plan = Plan { version: 1, operation: uuid::Uuid::new_v4().to_string(), stores: vec![], };
+        let mut plan = Plan {
+            version: 1,
+            operation: uuid::Uuid::new_v4().to_string(),
+            stores: vec![],
+            app: None,
+            source_draft: None,
+            source_released: None,
+        };
         assert!(validate_plan(&plan).is_ok());
         plan.stores.push(Target {
             identity: auxiliary::identity("first", Kind::Identity).unwrap(),

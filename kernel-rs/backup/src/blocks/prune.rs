@@ -10,9 +10,37 @@ struct Plan {
 
 impl Repository<'_> {
     pub async fn prune(&self, scope: &dyn PathScope, now: u64, current: &str) -> Result<usize> {
+        self.prune_protecting(scope, now, current, &[]).await
+    }
+
+    pub async fn prune_protecting(&self, scope: &dyn PathScope, now: u64, current: &str, protected: &[String]) -> Result<usize> {
+        self.prune_if(scope, now, current, protected, async { Ok(true) }).await
+    }
+
+    /// Check that the caller's external retention roots are still current
+    /// after excluding new readers and publishers in this repository.
+    pub async fn prune_if(
+        &self,
+        scope: &dyn PathScope,
+        now: u64,
+        current: &str,
+        protected: &[String],
+        check_roots: impl std::future::Future<Output = Result<bool>>,
+    ) -> Result<usize> {
         let guard = Reservation::acquire(self.source, Access::Collect).await?;
-        match self.mark(scope, now, current, &guard).await {
-            Ok(plan) => plan.sweep(self.source, guard).await,
+        let plan = async {
+            if check_roots.await? {
+                Ok(Some(self.mark(scope, now, current, protected, &guard).await?))
+            } else {
+                Ok(None)
+            }
+        }.await;
+        match plan {
+            Ok(Some(plan)) => plan.sweep(self.source, guard).await,
+            Ok(None) => {
+                guard.release().await?;
+                Ok(0)
+            }
             Err(error) => {
                 guard.release().await?;
                 Err(error)
@@ -20,11 +48,17 @@ impl Repository<'_> {
         }
     }
 
-    async fn mark(&self, scope: &dyn PathScope, now: u64, current: &str, guard: &Reservation) -> Result<Plan> {
+    async fn mark(&self, scope: &dyn PathScope, now: u64, current: &str, protected: &[String], guard: &Reservation) -> Result<Plan> {
         let store::Roots { points, abandoned } = store::roots(self.source).await?;
         ensure!(points.iter().any(|id| id == current), "The destination omitted the published point.");
+        for id in protected {
+            ensure!(points.iter().any(|point| point == id), "Protected point {id} is missing.");
+        }
         let mut expired: HashSet<_> = crate::expired_copies(&points, now).into_iter().collect();
         expired.remove(current);
+        for id in protected {
+            expired.remove(id);
+        }
         let mut reachable = HashMap::new();
         for id in &points {
             let point = self

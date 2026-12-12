@@ -53,13 +53,25 @@ pub(crate) fn resume_import(database: &Path, app: &str) -> Result<()> {
 
 pub(crate) fn retire_recovered_outcomes(data_root: &Path, app_id: &str) -> Result<()> {
     let path = crate::layout::database(data_root, app_id);
-    let db = crate::app_recovery::open_read_write(&path)?;
-    if crate::table_exists(&db, "__konae_calls")? {
-        db.execute("UPDATE __konae_calls SET state='failed', error='recovery-outcome-unknown', leased_until=NULL,
-            then_state=CASE WHEN then_action IS NULL THEN then_state ELSE 'interrupted' END,
-            then_message='The process stopped before the external outcome was confirmed.', updated_at=?1
-            WHERE state='pending' AND leased_until IS NOT NULL AND execution_mode='live'", [now()])?;
+    let incomplete = {
+        let db = crate::app_recovery::open_read_only(&path)?;
+        let incomplete = crate::table_exists(&db, "__konae_calls")?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM __konae_calls WHERE state='pending'
+                 AND leased_until IS NOT NULL AND execution_mode='live')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?;
+        db.verified_read(incomplete)?
+    };
+    if !incomplete {
+        return Ok(());
     }
+    let db = crate::app_recovery::open_read_write(&path)?;
+    db.execute("UPDATE __konae_calls SET state='failed', error='recovery-outcome-unknown', leased_until=NULL,
+        then_state=CASE WHEN then_action IS NULL THEN then_state ELSE 'interrupted' END,
+        then_message='The process stopped before the external outcome was confirmed.', updated_at=?1
+        WHERE state='pending' AND leased_until IS NOT NULL AND execution_mode='live'", [now()])?;
     db.verify_read()
 }
 

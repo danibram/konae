@@ -1,6 +1,6 @@
 # S3 holds the confirmed SQLite history
 
-Status: accepted. Updated 2026-12-09 (manual startup ownership and local lease read margin).
+Status: accepted. Updated 2026-12-12 for on-demand ownership and verified local recovery.
 
 SQLite runs on the Kernel's local disk, while scheduled copies only capture periodic points in time. Installations that need acknowledged writes to survive local disk loss opt into S3-backed storage (`KONAE_STORAGE_*`) using one private bucket and one encryption secret.
 
@@ -14,9 +14,16 @@ SQLite runs on the Kernel's local disk, while scheduled copies only capture peri
 
 ### Readers, lease renewal, and startup takeover
 
-- **Manual ownership:** ownership changes only by operator action (restarting or moving the Kernel). Process startup (`HeadClaim::Startup`) claims the head immediately by advancing the epoch with `If-Match` even when the previous lease has not expired, logging the prior deadline when active. Internal takeovers and offline commands (`HeadClaim::WhenFree`) still refuse while a lease is valid. Stopping a Kernel does not release the S3 lease.
-- **Local reads:** a shared read guard keeps queries and eligible GET Functions (and POST idempotency prelookups) away from uncommitted local writes. While the local lease is valid and more than **2 seconds** remain before its deadline, reads are served locally without an S3 head GET. The writer renews the lease with a conditional PUT at half-life (~7.5 s remaining), so a mistakenly running old Kernel stops serving at its next renewal or write (~8 s) and can never overwrite the new writer. When the local lease is inside the 2 s margin, lost, or uncertain, reads verify the head in S3 first.
+- **Installation and legacy storage.** The installation writer and legacy `KONAE_DURABILITY_*` writers renew at half-life. Readers use the local lease until the last two seconds. Startup takes over with a conditional write. Offline claims wait for the lease to expire.
+- **App storage.** Under `KONAE_STORAGE_*`, a live app head can be reclaimed on startup only by the same locked volume. A fresh volume waits for an existing lease to expire. App heads have no periodic renewal. The next write claims an expired head if its confirmed state is unchanged. A protected read checks the confirmed image, including its app cut, once the verification window expires (`KONAE_STORAGE_REVALIDATE_SECONDS`, default 5 s). A changed image fences the cached writer and a failed check refuses the read.
+- **Publication confirmation.** A conditional head update includes a unique revision and the renewed deadline. After an ambiguous response, read back the exact proposed head before acknowledging the write. A result that stays unconfirmed fences the local writer.
 - **Snapshots and file blocks:** online snapshots rotate on a soft threshold (32 MiB WAL or 5 minutes of writes) and download in up to 4 concurrent encrypted blocks during recovery. App cuts reuse immutable S3 block references for unchanged files (matching ID, size, and SHA-256).
+
+### What a closed SQLite image proves
+
+A clean close can produce a receipt binding the local image's size and SHA-256 to a bucket, database and confirmed history. Checkpointing on close only consolidates transactions already confirmed in S3. An unresolved commit or failed lease release cannot authorize a reusable image. The receipt grants no ownership and does not extend the read window.
+
+On every wake, read the current authenticated head. A receipt can replace the download of a snapshot and a verified prefix of its WAL. The remote chain must reach the same snapshot and exact tail object at the recorded sequence. Apply any suffix in order on a private staging file. A missing or invalid receipt, divergent chain or changed snapshot requires full reconstruction. Check SQLite integrity and revalidate the head before serving. A missing or unreadable head prevents opening even when the local image looks valid. [ADR-0020](0020-apps-open-on-demand-with-per-database-heads.md) covers idle cleanup and the cache budget.
 
 ### Installation storage (`KONAE_STORAGE_*`)
 
@@ -33,6 +40,6 @@ SQLite runs on the Kernel's local disk, while scheduled copies only capture peri
 
 ## Consequences
 
-- Any acknowledged write survives local volume loss; recovery replays snapshot + segment chain into a temporary file, runs integrity checks, and swaps by rename before opening traffic.
+- After local volume loss, recovery reconstructs acknowledged writes from the confirmed snapshot and segment chain, checks the temporary image and replaces it by rename before admitting traffic.
 - Recovery retires queued external deliveries (SMTP/HTTP calls) whose outcome is unknown; S3 confirmation does not provide exactly-once delivery to external providers.
 - See [Installation storage in S3](../operate.md#installation-storage-in-s3) and [Legacy app recovery](../app-recovery.md) for operator commands.
