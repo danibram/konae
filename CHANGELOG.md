@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-12
+
 ### Added
 
 - Choose Neutral, Linear or Pasaje and an optional accent color when starting an app from a description or a template. The app keeps its stylesheet when exported.
