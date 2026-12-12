@@ -4,21 +4,13 @@ The Validation Gate checks a change in the editor before you apply it. The Kerne
 
 ```mermaid
 flowchart TB
-  CAP["Capsule<br/>schema.sql and actions.json"]
-  CASES[/"Shared case files,<br/>one per rule"/]
-  subgraph editor["In the editor"]
-    GATE{{"Validation Gate<br/>before Apply"}}
-  end
-  subgraph anykernel["In the Kernel"]
-    PLAN{{"Release validation<br/>when planning and applying"}}
-    START{{"Standalone startup<br/>new folder or changed artifact"}}
-  end
-  CAP --> GATE & PLAN & START
-  CASES -.->|"tested on both sides"| GATE & PLAN
-  GATE & PLAN & START -->|"a shared rule is broken"| REF["Refusal<br/>code, message and hint"]
+  C["Query reads rows<br/>without LIMIT"]
+  C --> E["Editor<br/>Before Apply"]
+  C --> K["Kernel<br/>Release or startup"]
+  E & K --> R["Same refusal code<br/>and message"]
 ```
 
-The shared rules must refuse a broken declaration with the same code and sentence. Each check also has inputs of its own. The Gate can inspect preview rows, and release validation checks the Build Artifact and the destination schema. [Shared rules and coverage gaps](./architecture.md#two-doors-one-set-of-refusals)
+Both checks reject a query that reads rows without a top-level `LIMIT`. [The LIMIT rule](#the-limit-rule) shows how to fix it. The Gate can also inspect preview rows. Release validation checks the Build Artifact and the destination schema. See [Shared rules and coverage gaps](./architecture.md#two-doors-one-set-of-refusals).
 
 ## Why two doors
 

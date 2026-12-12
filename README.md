@@ -9,7 +9,7 @@ Describe your app to the build agent in the editor, or work on its files with th
 | To | Do this | You need |
 | --- | --- | --- |
 | Try an app on your computer | [Make a first app from a folder](#make-a-first-app-from-a-folder) with `konae init` and `konae dev` | The CLI from a release. No account, Bun or Rust. |
-| Make apps on konae.es | [Request an invitation](https://konae.app/p/invitation/), create your owner account with its code, then [make a first app in the editor](#make-a-first-app-in-the-editor) at `https://app.konae.es` | An invitation code and an API key to use the build agent |
+| Make apps on konae.es | [Request an invitation](https://konae.app/p/invitation/), create your owner account with its code, then [make a first app in the editor](#make-a-first-app-in-the-editor) at `https://app.konae.es` | An invitation code. Only the build agent needs a model API key. |
 | Run your own installation | [Run it in Docker](#run-it-in-docker) | Docker |
 | Work on Konae itself | [Run it from a checkout](#run-it-locally) | Bun and Rust |
 
@@ -36,30 +36,18 @@ An app that needs administrators keeps a role column in its own table and checks
 
 ## How it fits together
 
-Konae is the platform: the editor, the build agent, owner accounts, the owner's MCP on `/mcp` and the project list. The editor, the CLI and outside agents all publish through that MCP. The Kernel runs the apps. Owners exist only in Konae. App users exist only in their app's folder, so an exported app carries its accounts and leaves its owner behind.
+The editor checks your proposal before **Apply**. The editor and CLI both publish through the owner's MCP endpoint at `/mcp`. External agents can use that endpoint too.
 
 ```mermaid
 flowchart TB
-  NC["A person who does not write code<br/>describes the app"]
-  CO["A person who writes code<br/>edits the app's files"]
-  subgraph konae["Konae, the platform"]
-    ED["Editor and build agent"]
-    GATE{{"Validation Gate"}}
-    CLI["konae CLI on a folder"]
-    MCP["Owner's MCP on /mcp"]
-  end
-  subgraph kernel["Kernel, the server that runs apps"]
-    CHECK{{"The same checks,<br/>refused with the same words"}}
-    APP[("App folder<br/>konae.json, app/, dist/, data/")]
-  end
-  NC --> ED --> GATE --> MCP
-  CO --> CLI --> MCP
-  MCP --> CHECK --> APP
-  APP -->|"pages and Server Actions"| USERS["Visitors and app users"]
-  APP -->|"export"| ELSE["Another machine<br/>the kernel binary alone, or another Konae"]
+  E["Editor<br/>Describe the app"] -->|Deploy| K["The Kernel checks<br/>the app's rules"]
+  C["CLI<br/>Edit the files"] -->|konae publish| K
+  K -->|Checks pass| A["Published app"]
+  A -->|Share the URL| U["People use<br/>the app"]
+  A -->|Export with data| F["Run the folder<br/>on another server"]
 ```
 
-The editor's Validation Gate checks changes before **Apply**. The Kernel enforces app rules when you publish or open the folder elsewhere. Use `konae dev` or a published app to check features that the editor preview cannot run. [Preview and Deployment differences](./docs/divergences.md)
+The Kernel checks the app's rules when you publish and when you open the folder elsewhere. The app's accounts move with the folder. Owner accounts stay on the original installation. See [Preview and Deployment differences](./docs/divergences.md).
 
 ## Make a first app from a folder
 
@@ -70,42 +58,59 @@ konae init --dir /tmp/my-list --name "My list" --template tasks
 konae dev --dir /tmp/my-list
 ```
 
-`init` writes the app settings, template sources and developer files. `dev` builds the pages into `dist/`, downloads the Kernel that matches the CLI and checks it against the release's `SHA256SUMS`, and runs it on the folder with the folder's own `data/`. It prints the app's address, `http://my-list.localhost:8796`. Edits to the files in `app/` rebuild and restart it. `KONAE_KERNEL_BIN` names a local Kernel instead.
+Open the address that `dev` prints, normally `http://my-list.localhost:8796`. Add "Tent" to the list and reload the page. You should still see the item. When you edit a file in `app/`, `dev` rebuilds the app and restarts the server.
 
-The `tasks` template is a public list that anyone with the link can use. Without `--template`, `init` writes `notes`, which is private and takes accounts by invitation only. [Build recipes](./docs/cli.md#build) covers apps that import npm packages or declare their own build.
+The `tasks` template lets anyone with the link edit the list. For private notes with invitation-only accounts, omit `--template tasks`.
 
-When you want to share the app, stop `dev` with Ctrl+C or open a second terminal. Sign in with an owner account on the installation where you want it to run. Use the editor's address for `--url`.
+The CLI downloads the matching Kernel and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary. See [Build recipes](./docs/cli.md#build) for npm packages and custom builds.
+
+### Publish to an installation
+
+Stop `dev` with Ctrl+C or open a second terminal. Sign in with an owner account at your editor's address. This example requests permission to manage app users and export data so you can follow the export steps below.
 
 ```sh
 konae login --browser --dir /tmp/my-list --url https://app.konae.es --manage-users --export-data
 ```
 
-If the installation uses managed builds, [build and review the app before publishing](./docs/cli.md#publish). On installations that accept local builds, run the command below. The first publish creates the project and prints the app's address.
+If your installation uses managed builds, [build and review the app before publishing](./docs/cli.md#publish). Otherwise, run the following command.
 
 ```sh
 konae publish --dir /tmp/my-list
 ```
 
-A token cannot widen itself, so ask for `--manage-users` and `--export-data` now, because `pull`, `export --with-data` and inviting app users need them. Without `--browser`, `login` reads `KONAE_EMAIL` and `KONAE_PASSWORD`. With no owner account on that installation yet, `KONAE_SETUP_KEY` creates the first owner and `KONAE_INVITATION_CODE` a later one.
+Open the address that `publish` prints. Add an item and reload the page. The published list has its own rows. `publish` sends your files and leaves local test rows on your computer. You can now open the same project in the editor.
 
-A folder-published app opens in the same editor as an editor-created app, with the same `app/` files. `hostname --set <name>` moves the app to another generated name, and `secret set <name>` reads a secret's value from stdin, so it stays out of argv.
+### Work with a published app
 
-To debug against what the published app holds, `pull --data-only` downloads a snapshot of the published data, `dev --reset` loads it after a backup, and `rehearse` checks your source change against it. `publish` never sends local rows. `push --yes` is a separate command that replaces the published data with the local `data/` after a backup, and it never merges rows. [Rehearse a source change locally](./docs/guides/rehearse-locally.md) gives the full path, and [schema transformations](./docs/guides/schema-transformations.md) covers renames and backfills.
+Run these commands from the app folder or add `--dir /tmp/my-list`.
 
-[Edit files with the CLI](./docs/guides/edit-files-with-the-cli.md) explains each step, and [the CLI reference](./docs/cli.md) covers `pull`, `sql`, `events`, `contract` and `conform`.
+| Task | Command |
+| --- | --- |
+| Change the generated address | `konae hostname --set <name>` |
+| Store a secret from standard input | `konae secret set <name>` |
+| [Test a change against published rows](./docs/guides/rehearse-locally.md) | Start with `konae pull --data-only`, then follow the guide to reset and rehearse locally. |
+| [Replace published data](./docs/cli.md#push) | Run `konae push` to preview the changes. Only `konae push --yes` backs up and replaces the published data. |
 
-A page imports the SDK from the static build artifact:
+See [CLI login options](./docs/guides/edit-files-with-the-cli.md#more-on-each-step) for password login, setup keys and invitations.
+
+### Calling the Kernel from a page
+
+The `tasks` template declares these actions in `app/actions.json`. Call them from the page with the built-in SDK.
 
 ```js
-const session = await miniapp.auth.session();
+await miniapp.actions.call("tasks.create", { title: "Tent" });
 const rows = await miniapp.actions.call("tasks.list");
-await miniapp.actions.call("tasks.create", { title: "Ship it" });
-const files = await miniapp.files.list();
 ```
 
 ## Make a first app in the editor
 
-Open the editor of an installation and sign in as an owner. Press **New project**, write what the app should do or pick a template. Press **Connect a model** to give the build agent your Anthropic, OpenAI or OpenRouter key, which stays in this browser. The provider account pays for the model calls; the installation does not proxy them or supply a key. Describe a change. Its proposal appears in Preview with test rows before **Apply** keeps it. **Deploy** publishes the app and shows its address. [First app from the editor](./docs/guides/first-app-from-the-editor.md) walks through it.
+1. Sign in as an owner and press **New project**.
+2. Under **What should it do?**, describe your app and press **Create**. You can also choose **Start from a template instead** and try **Shared list** without a model key.
+3. For a written request, press **Connect a model**. Enter an Anthropic, OpenAI or OpenRouter API key. Press **Save**, then **Send**. The key stays in your browser and your provider bills you directly.
+4. Try the app in **Preview**. If the agent proposed a change, press **Apply** to keep it.
+5. Press **Deploy**, choose who can open the app and confirm. Open the published address and try the app there.
+
+[First app from the editor](./docs/guides/first-app-from-the-editor.md) walks through every step.
 
 ## Take the app to another machine
 
@@ -115,13 +120,15 @@ Export carries the app folder with its accounts, data and rules. The editor down
 konae export --dir /tmp/my-list --out /tmp/my-list-export --with-data
 ```
 
-`konae dev` serves the exported folder in place, with its data, at its own address:
+Keep the export private. It contains the app's data and password hashes. Choose how you want to open it.
 
-```sh
-konae dev --dir /tmp/my-list-export
-```
+| Goal | Next step |
+| --- | --- |
+| Test source changes locally | Run `konae dev --dir /tmp/my-list-export` on a working copy. It rebuilds from `app/`. |
+| Run the published build | [Start Docker Compose](./docs/guides/take-the-app-elsewhere.md#in-a-container) or [run the standalone Kernel](./docs/guides/take-the-app-elsewhere.md#on-this-machine). |
+| Manage the app on another installation | [Import the folder into Konae](./docs/guides/take-the-app-elsewhere.md#import-on-the-destination). |
 
-The `kernel` binary also serves a directory of app folders with no Konae around it. Put the folder at `apps/<id>/` of a data directory, where `<id>` is the `id` in its `konae.json`, and start the binary. [Get the binary](./docs/guides/take-the-app-elsewhere.md#get-the-binary) shows the download. From a checkout:
+To run the published build from a Konae checkout, put the exported folder under `apps/<id>/`. The ID comes from `konae.json`.
 
 ```sh
 cargo build --manifest-path kernel-rs/Cargo.toml --bin kernel
@@ -130,7 +137,7 @@ cp -R /tmp/my-list-export "/tmp/kernel-data/apps/$(bun -e 'console.log(require("
 KONAE_DATA_DIR=/tmp/kernel-data KONAE_PUBLIC_ORIGIN=http://localhost:8787 kernel-rs/target/debug/kernel
 ```
 
-Either way the Kernel checks the folder as Konae checks a release, prints `Serving My list at http://my-list.localhost:...`, and serves the app with its rows. App users sign in with the passwords they already have. The exported folder's `.env.example` names the Kernel image, so `cp .env.example .env` and `docker compose up -d` run the same binary in a container. The folder's `AGENTS.md` lists the `kernel` commands that manage users, keys and secrets. [Take the app elsewhere](./docs/guides/take-the-app-elsewhere.md) covers both, and the import into another Konae. Google sign-in and the secrets of connected services stay behind, so the owner sets them again there.
+Open the address the Kernel prints. Check that the item you saved in the published list appears. For an app with accounts, sign in with an existing password. Configure Google sign-in and service secrets again on the destination. The exported folder's `AGENTS.md` lists the commands for managing users, keys and secrets.
 
 ## Run it in Docker
 
@@ -142,7 +149,12 @@ docker run -d --name konae -p 127.0.0.1:8787:8787 -v konae-data:/data \
   ghcr.io/danibram/konae:latest
 ```
 
-Open [http://localhost:8787](http://localhost:8787), press **Create owner account** and give that key. Pin a version tag, such as `0.18.0`, on a server you keep running. The data stays in the `konae-data` volume. The image is built for `linux/amd64` and `linux/arm64`. Without `KONAE_MAIL_TRANSPORT` the container sends no email, so invitations to app users are refused; `KONAE_MAIL_TRANSPORT=development` writes them to `mailbox.jsonl` in the volume instead. Before another machine can reach it, set the domain, a proxy with TLS and email as [Operate an installation](./docs/operate.md#before-a-kernel-is-reachable) describes.
+Open [http://localhost:8787](http://localhost:8787), press **Create owner account** and enter that setup key.
+
+- **Version tag.** Pin a version tag such as `0.18.2` on a long-running server. Images ship for `linux/amd64` and `linux/arm64`.
+- **Persistence.** App data stays in the `konae-data` volume (or an S3 bucket with `KONAE_STORAGE_*`).
+- **Email.** Without `KONAE_MAIL_TRANSPORT`, the container refuses app invitations; set `KONAE_MAIL_TRANSPORT=development` to write links to `mailbox.jsonl` in the volume.
+- **Public access.** Before exposing the installation, configure a domain, a TLS proxy and email as [Operate an installation](./docs/operate.md#before-a-kernel-is-reachable) describes.
 
 ## Run it locally
 
@@ -174,16 +186,15 @@ The [Rust workspace](./kernel-rs/Cargo.toml) disables debug information in devel
 
 ## Documentation
 
-Open **Usage** from a published app's project menu to see daily Function calls and successful Server Actions by name. [Usage and Signals](./docs/reference/usage-and-signals.md) describes what the Kernel counts.
-
-The documentation is markdown under [`docs/`](./docs/README.md). The docs site is itself a Konae app, [`examples/site`](./examples/site/README.md), which publishes those files under `/docs/` beside the home.
+The documentation is markdown under [`docs/`](./docs/README.md). The docs site is itself a Konae app, [`examples/site`](./examples/site/README.md), published under `/docs/` beside the home page.
 
 | To | Read |
 | --- | --- |
-| Learn the words | [Concepts](./docs/concepts.md) |
+| See every capability at a glance | [What Konae offers](./docs/what-konae-offers.md), [Concepts](./docs/concepts.md) |
 | Write an app | [The Capsule](./docs/capsule.md), [Server Actions](./docs/server-actions.md), [Server functions](./docs/functions.md), [the SDK](./docs/sdk.md) |
 | Decide who gets in | [Accounts and access](./docs/accounts-and-access.md) |
 | Do one task | The guides in [`docs/guides/`](./docs/guides/) |
+| Monitor activity and signals | [Usage and Signals](./docs/reference/usage-and-signals.md) |
 | Drive it from an agent or a script | [MCP tools](./docs/mcp-tools.md), [the reference](./docs/reference/README.md), [the walkthrough](./docs/mcp-walkthrough.md), [the CLI](./docs/cli.md) |
 | Know the numbers and the gaps | [Limits](./docs/limits.md), [Named divergences](./docs/divergences.md) |
 | Operate a server | [Operate an installation](./docs/operate.md), [Releasing](./docs/releasing.md), [the architecture](./docs/architecture.md) |
