@@ -1,37 +1,37 @@
-# Historical copies run per app in object storage
+# Historical copies preserve installation and app recovery points
 
-Status: proposed. Amends [ADR-0008](0008-an-app-leaves-by-export-and-returns-by-import.md) and [ADR-0018](0018-s3-holds-the-confirmed-sqlite-history.md).
+Status: proposed for independent scheduling and provider-side copying. The copy and restore contract below already runs on a single node.
 
-[ADR-0008](0008-an-app-leaves-by-export-and-returns-by-import.md) defines scheduled installation copies as one cut of the entire `KONAE_DATA_DIR`. That works cleanly for local-disk installations with a modest number of apps, but creates hard scaling ceilings as the number of apps grows:
+The [live S3 history](0018-s3-holds-the-confirmed-sqlite-history.md) compacts old segments. An operator who needs to undo a deletion must be able to recover an earlier point after compaction. A historical copy preserves the installation's authority. [Export and import](0008-an-app-leaves-by-export-and-returns-by-import.md) transfer an app to a new owner or installation.
 
-- **Reader ceiling around ~127 apps.** Pinning a global cut holds up to four WAL snapshot readers per app against the default `KONAE_COPY_READERS` limit of 512.
-- **Global writer pause and timeout.** Taking one monolithic cut pauses writers across the entire installation (1.85 s staging budget) while walking `apps/*`, and materializes all SQLite files via sequential `VACUUM INTO` under a single 60 s timeout.
-- **Manifest and bandwidth bottlenecks.** The whole installation shares one 4 MiB manifest cap (`MAX_MANIFEST_BYTES`), requires local staging space equal to the entire installation, and re-reads/decrypts referenced objects through the Kernel process on every copy.
+## Current recovery contract
 
-When `KONAE_STORAGE_*` is enabled, confirmed SQLite snapshots, WAL segments, published sources, and file blobs already live as immutable encrypted objects in S3. Re-reading them through the Kernel's local disk just to copy them back into the same bucket duplicates work and turns every app into a failure domain for every other app's backup.
+### Capture a complete point
 
-## Implemented recovery contract
+On local disk, the Kernel captures the installation stores and app folders under a common cut. A directory or bucket can hold the copy. A bucket that holds only uploaded files still requires local SQLite snapshots. Copies retain their own file bytes so deleting a live upload cannot break a restore.
 
-- A copy enumerates enrolled apps from the installation catalog. It captures the four authenticated database heads under an app barrier, then verifies their referenced objects after releasing that barrier. A dormant app needs no running writer or local SQLite image. The copy must also account for the app cut, files and published and draft sources.
-- A configured v3 target publishes a combined point and split streams for apps and the installation. App points remain reserved until the signed installation manifest records their exact IDs in `.konae/copy-v3-app-points.json`. A failed child prevents the split parent from completing. Successful sibling points remain usable. Retention protects child points referenced by retained parents.
-- Full restore validates the selected combined point when present. If it is absent, a split restore requires every named child. Only older manifests without the mapping use the most recent eligible child at or before the installation cut. A corrupt combined point must fail verification.
-- [Single-app restore](../operate.md#restore-one-app-from-a-split-v3-copy) is an offline operation. Select an installation point, verify a safety copy, check the selected app and file inventory, apply revocations and invalidate the affected sessions. The recovery journal allows restart after an interrupted swap. Sibling apps keep their data.
-- The [export boundary and revocation rules](0008-an-app-leaves-by-export-and-returns-by-import.md) still apply. The private SQLite cache is excluded from historical copies.
+With installation storage, the Kernel enumerates enrolled apps from the catalog. It captures each app's four authenticated heads under that app's barrier, then verifies their objects outside the barrier. The point includes the app cut, files and published and draft sources. A dormant app needs neither a writer nor a local image. The private SQLite cache stays out.
 
-## Proposed scaling work
+A configured v3 target writes a combined point and separate installation and app streams. The publisher reserves child points until the signed installation manifest records their exact IDs in `.konae/copy-v3-app-points.json`. A failed child blocks the split parent. Successful siblings remain usable. Retention protects every child that a retained parent names.
 
-The current publisher still stages data, verifies reused objects and writes a combined point. Removing that shared work requires evidence for both restore formats. Measure bytes read through the Kernel and the time writers wait before claiming that copy cost tracks only changed apps.
+### Choose the restore scope
 
-- Compare authenticated content references before transferring unchanged objects. Verify the source, destination and encryption context of any server-side copy before relying on it.
-- Schedule independent app copies with bounded concurrency, retention and retries. Keep a recoverable installation point even when newer child points exist.
-- Measure local snapshot reader limits separately. Disk-only installations still need local snapshots. A file-only S3 bucket does not provide confirmed SQLite histories.
+| Operation | Required checks and effect |
+| --- | --- |
+| [Full restore](../operate.md#restore) | Install into an empty directory. Verify the combined point if present. Corruption fails verification. Only an absent combined point allows split recovery, which requires every named child. Only older manifests without the mapping may select the latest eligible child at or before the cut. |
+| [Historical S3 restore](../operate.md#restore-an-earlier-s3-copy) | Rewind the confirmed state through new head versions. The installation records progress in `konae.sqlite` so an interrupted operation can resume. Apps created after the cut fall outside the selected point. |
+| [One app from split v3](../operate.md#restore-one-app-from-a-split-v3-copy) | Stop the Kernel, select the installation point and verify a safety copy. Check the named child, sources and files, apply revocations and invalidate that app's sessions. Journal the swap of its folder and four stores. Siblings keep their data. |
 
-## Rejected options
+### Preserve revocations
 
-- **Raising `KONAE_COPY_READERS`, the 1.85 s pause, the 60 s timeout, and the 4 MiB manifest limit.** Pushes the failure threshold from ~127 apps to a few hundred while keeping linear latency, local disk amplification, and global blast radius.
-- **Relying solely on the live S3 WAL log without historical copies.** The live WAL log compacts and prunes for fast cold opens and bounded storage; historical copies provide an isolated retention boundary and separate copy prefix/bucket for accidental deletion or operator rewind.
-- **Requiring cross-app transactional consistency across a full installation restore.** Konae apps already have independent confirmation records with no cross-app transactions ([ADR-0018](0018-s3-holds-the-confirmed-sqlite-history.md)). An installation manifest identifies the complete points it captured for its apps.
+The Kernel writes account suspensions and API key revocations to every copy target before reporting success. An unavailable target can therefore make the operation report an error. Restore applies suspensions and revocations only. Replaying a resumption from an incomplete record could reopen access.
+
+`KONAE_COPY_SECRET` encrypts S3 copies and signs manifests and revocation entries. Signatures detect changes to an entry. They cannot detect deletion or rollback of the whole record. If a full restore cannot read the record, the installation stays in maintenance until reconciliation or an explicit operator decision. A single-app rewind requires the signed record.
 
 ## Consequences
 
-A signed installation point identifies the app histories needed to recover it even if the apps have since gone to sleep or lost their local cache. Keep earlier historical formats readable during rollout. The proposed independent scheduler, provider-side copying and capacity targets still need [recovery and performance evidence](../plans/evidencia-apps-durables.md).
+Full restore clears sessions, credentials for agents, open challenges and unfinished transfers. Existing API keys stay usable unless revoked, because external programs still address the same app. Restore retires pending mail and calls whose outcomes may have changed since the cut. It keeps run history and resets schedule cursors. See [What restore clears](../operate.md#what-restore-clears).
+
+## Proposed scaling work
+
+The current publisher still stages data, verifies reused objects and writes a combined point. Raising reader, timeout and manifest limits would leave the cost of a global cut proportional to the installation. Independent scheduling would need bounded concurrency, retention and retries. Server-side copies would need verified source, destination and encryption context. Measure bytes through the Kernel and writer wait time, and test both restore formats before changing the publisher. See the [scaling plan](../plans/escalar-apps-durables.md) and [evidence](../plans/evidencia-apps-durables.md).

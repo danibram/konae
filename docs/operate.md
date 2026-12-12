@@ -170,7 +170,7 @@ before rolling back to a version with unconditional startup takeover.
 4. If an app is waiting for its published build, [rebuild the publication](#rebuild-a-recovered-publication).
 5. Before routing traffic, sign in to each app and check a known row and a private file. On Konae, also inspect projects, saved drafts and conversations.
 
-[ADR-0018](./adr/0018-s3-holds-the-confirmed-sqlite-history.md) records the empty-directory recovery checks on both binaries and their limits.
+[ADR-0018](./adr/0018-s3-holds-the-confirmed-sqlite-history.md) explains how the Kernel verifies a recovered image before serving it.
 
 #### Convert legacy app recovery
 
@@ -217,7 +217,7 @@ Each protected database has one writer. Set `KONAE_STORAGE_LEASE_SECONDS` to a v
 
 With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A write publishes the new S3 head with `If-Match` and extends the lease. Long writes and snapshots can renew it while active. A clean close releases the lease. After a crash, only a Kernel holding the same volume lock and node identity can reclaim a live app lease. A replacement volume must wait for release or expiry.
 
-Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. See [app database ownership](./adr/0020-apps-open-on-demand-with-per-database-heads.md#claim-each-database-head-on-write).
+Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
 
 The installation database and [legacy single-app recovery](./app-recovery.md) use the following lease rules.
 

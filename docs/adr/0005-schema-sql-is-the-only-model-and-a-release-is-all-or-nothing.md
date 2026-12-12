@@ -2,7 +2,7 @@
 
 Status: accepted.
 
-A person who writes SQL edits `schema.sql`. A person who does not write code asks the agent, which edits the same file. Both must see the same database on every machine, and a publish that fails half way must not leave the app's actions running against rows they do not fit.
+The owner and the agent edit the same `schema.sql`. A failed publish must leave the previous actions running against a compatible database.
 
 ## Decision
 
@@ -18,10 +18,10 @@ A person who writes SQL edits `schema.sql`. A person who does not write code ask
 
 A publish uploads and stages first. When it changes the schema, the Kernel prepares a copy of the database. It activates the staged database and artifacts under the publication guards and confirms the release before replacing the live Deployment. A failure before confirmation triggers rollback. Protected storage can require recovery after a failed confirmation. A lost reply or a failure during cleanup can leave a confirmed release in place. [Activation and guards](../architecture.md#one-revision-per-request)
 
-### The database runs in WAL mode with kept connections
+### Local SQLite connections and replacement
 
 - An app database is in WAL mode, and a file that arrives in another mode moves into it the first time a Server Action opens it.
-- A connection runs with `synchronous=NORMAL`. A crash of the Kernel loses no commit. A host that loses power can lose the last commits before a checkpoint, and the file stays consistent.
+- On local disk a connection uses `synchronous=NORMAL`. A Kernel process crash preserves commits. A host that loses power can lose the last commits before a checkpoint, and the file stays consistent.
 - A Server Action borrows a configured connection from a pool in `kernel-rs/kernel/src/app_data/connection.rs`: 8 per database and 64 across the Kernel. Each borrow starts a fresh 2-second deadline and resets the last inserted rowid.
 - Queries share the Deployment's lock and run side by side and beside a write. Mutations also take the write lock, so they reach SQLite one at a time. Work that copies, restores or replaces the whole file holds the lock alone and drops every kept connection.
 - A kept connection is lent only while its path still names the file it opened. Replacing the file removes the old `-wal` and `-shm` before the rename.
@@ -38,5 +38,5 @@ A publish uploads and stages first. When it changes the schema, the Kernel prepa
 ## Consequences
 
 - When actions is on, the editor preview runs `schema.sql` on its own test rows and never changes a table it already has. When its schema lacks a declared table or column, the Gate reports `PREVIEW_BEHIND`, names the difference, and marks preview row checks as skipped. Try such a change on `konae dev` or a published Deployment.
-- An export and a copy read an app database with `VACUUM INTO`, which is consistent in WAL mode and writes a file in rollback mode. Apps with actions off have no app database to copy.
+- A local `VACUUM INTO` snapshot reads a consistent image in WAL mode and writes a file in rollback mode. [S3 storage](0018-s3-holds-the-confirmed-sqlite-history.md) confirms writes and recovers databases independently.
 - A tool that reads a live database from disk opens it read-write, or reads a copy, because bun's SQLite refuses to open a WAL file read-only once its `-shm` is gone.
