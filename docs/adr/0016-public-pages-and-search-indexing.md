@@ -31,5 +31,5 @@ An app can answer on a generated hostname, a custom domain, and a path address, 
 
 ## Consequences
 
-- Crawlers see titles, descriptions, and cards from `<head>` without running JavaScript, and sitemaps cap at 1000 rows per `page` declaration.
+- Crawlers can read page titles, descriptions and cards without running JavaScript.
 - The editor preview is a single `srcDoc` iframe and writes neither SEO tags nor `miniapp.page.params`; test them on `konae dev` or a Deployment ([divergences](../divergences.md)).

@@ -2,13 +2,13 @@
 
 Status: accepted.
 
-A person who does not write SQL and a person who does both produce an app. If only the editor refuses a rule, an exported Kernel publishes the app and it fails later, when a caller asks for rows. The app has to leave with the rules it was built under (job 3), and an agent has to tell which refusals it can fix by editing files and which need the owner.
+An exported app must keep the checks that ran in the editor. A refusal must tell the caller whether an edit can fix the problem or somebody with more authority must act.
 
 ## Decision
 
 ### Two doors, one set of rules
 
-The Validation Gate in the editor (`src/agent/gate.ts`, TypeScript) and the Kernel (Rust) check `actions.json` and `schema.sql` with the same rules, in the same order, with the same sentences. Shared rule cases live under `kernel-rs/kernel/src/`; each side also has one-sided case suites. A Kernel unpacked from an export runs the same checks when it starts an app folder.
+The TypeScript Validation Gate and the Rust Kernel apply shared rules in the same order with the same messages. [Gate and Kernel](../gate-and-kernel.md#what-the-gate-does-not-check) separates declaration checks from preview, build and release checks. Shared rule cases live under `kernel-rs/kernel/src/`; each side also has one-sided case suites. A Kernel unpacked from an export runs the same checks when it starts an app folder.
 
 ### A query names its bound
 
