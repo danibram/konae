@@ -856,7 +856,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_COPY_S3_REGION` | `us-east-1` | Region for the dedicated copy bucket. |
 | `KONAE_COPY_S3_ACCESS_KEY`, `KONAE_COPY_S3_SECRET_KEY` | required with `KONAE_COPY_S3_BUCKET` | Credentials for the dedicated copy bucket. |
 | `KONAE_COPY_S3_PATH_STYLE` | `1` | `1` addresses the copy bucket as `<endpoint>/<bucket>`, `0` as `<bucket>.<endpoint host>`. |
-| `KONAE_COPY_INTERVAL_SECONDS` | `3600` | Seconds between copies when a copy target is set. The first copy runs at startup. |
+| `KONAE_COPY_INTERVAL_SECONDS` | `3600` | Seconds between copies when a copy target is set. Disk-only installations copy at startup. With S3 storage, a new target waits one interval. Restarts reuse the saved schedule and run overdue copies. |
 | `KONAE_COPY_HEALTH_DIR` | `$KONAE_DATA_DIR/.copy-health` | Directory for per-target attempt records and verified restore receipts. |
 | `KONAE_COPY_STAGE_BYTES` | available staging space | Upper bound in bytes for the local staging area of a copy. Available disk space can lower the bound. |
 | `KONAE_COPY_READERS` | `512` | Maximum number of open file readers the Kernel can hold while preparing a copy. |
