@@ -180,6 +180,14 @@ pub async fn capture_configuration(
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(None);
     };
+    capture_configuration_configured(root, id, &config).await.map(Some)
+}
+
+pub(crate) async fn capture_configuration_configured(
+    root: &Path,
+    id: &str,
+    config: &StorageConfig,
+) -> Result<ConfigurationReferences> {
     let draft = capture_version(root, id).await?;
     let released = if draft.installed.is_some() {
         let previous = load_released(root, id).await?;
@@ -189,7 +197,7 @@ pub async fn capture_configuration(
         Some(released) => Some(
             repository.put_source_object(&serde_json::to_vec(&released)?).await?), None => None, };
     let draft = repository.put_source_object(&serde_json::to_vec(&draft)?).await?;
-    Ok(Some(ConfigurationReferences { draft, released }))
+    Ok(ConfigurationReferences { draft, released })
 }
 
 fn configured_release(draft: &Version, previous: Option<Version>) -> Result<Version> {
@@ -281,12 +289,23 @@ fn draft_settings_with_recovered_publication(
     id: &str,
     version: &Version,
     recovered: Option<&Installed>,
-) -> Result<(Settings, bool)> {
+    inspect_database: bool,
+) -> Result<Option<(Settings, bool)>> {
     let mut settings = version.settings.clone();
     let mut mismatch = false;
     if let Some(existing) = recovered {
         let local = Settings::read(root, id)?;
-        let released = sources::capture_released_state(root, id, &local, existing)?;
+        let released = if inspect_database {
+            sources::capture_released_state(root, id, &local, existing)?
+        } else {
+            // Startup may still have the previous process's files. Its release
+            // metadata is a cache, so leave a legacy folder with no snapshot for
+            // an explicit editor or recovery operation to resolve.
+            let Some(released) = existing.released.as_ref().or(local.released.as_ref()) else {
+                return Ok(None);
+            };
+            released.clone()
+        };
         let effective = |released: &crate::ReleasedSettings| -> Result<Value> {
             let mut value = serde_json::to_value(released)?;
             value.as_object_mut().unwrap().remove("artifactDigest");
@@ -304,14 +323,35 @@ fn draft_settings_with_recovered_publication(
         settings.released = Some(released);
         settings.modules = local.modules;
     }
-    Ok((settings, mismatch))
+    Ok(Some((settings, mismatch)))
+}
+
+pub(crate) fn validate_unpublished(id: &str, bytes: &[u8]) -> Result<()> {
+    let version: Version = serde_json::from_slice(bytes)?;
+    validate(&version, id)?;
+    ensure!(version.installed.is_none() && version.settings.released.is_none(),
+        "Source object for unpublished project {id} contains a deployment.");
+    Ok(())
+}
+
+pub(crate) async fn restore_unpublished(root: &Path, id: &str, bytes: &[u8]) -> Result<()> {
+    ensure!(!layout::folder(root, id).try_exists()?, "Duplicate app folder for draft {id}.");
+    restore(root, id, &serde_json::from_slice(bytes)?).await
 }
 
 async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
+    restore_version(root, id, version, true).await
+}
+
+async fn restore_version(root: &Path, id: &str, version: &Version, inspect_database: bool) -> Result<()> {
     validate(version, id)?;
     let existing = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
         .map(|bytes| serde_json::from_slice::<Installed>(&bytes)).transpose()?;
-    let (settings, mismatch) = draft_settings_with_recovered_publication(root, id, version, existing.as_ref())?;
+    let Some((settings, mismatch)) = draft_settings_with_recovered_publication(
+        root, id, version, existing.as_ref(), inspect_database,
+    )? else {
+        return Ok(());
+    };
     let installed = existing.as_ref().or(version.installed.as_ref());
     if mismatch || installed.is_some() && !layout::dist(root, id).is_dir() {
         tokio::fs::create_dir_all(layout::private(root, id)).await?;
@@ -360,7 +400,7 @@ pub async fn materialize(root: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn restore_all(root: &Path) -> Result<()> {
+pub(crate) async fn restore_all(root: &Path, deleted: &std::collections::HashSet<String>) -> Result<()> {
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(());
     };
@@ -368,10 +408,21 @@ pub async fn restore_all(root: &Path) -> Result<()> {
         let db = open_catalogue(root)?;
         crate::query_rows(&db, "SELECT project,kind,reference FROM source_versions ORDER BY project,kind",
             [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))? };
-    for (id, kind, reference) in entries {
+    let pending = crate::app_recovery::storage::pending_app_enrollments(root)?
+        .into_iter().collect::<std::collections::HashSet<_>>();
+    let mut entries = entries.into_iter()
+        .filter(|(id, _, _)| !pending.contains(id) && !deleted.contains(id))
+        .peekable();
+    while let Some((id, kind, reference)) = entries.next() {
         let version = load(&config, &id, &reference).await?;
         if kind == "draft" {
-            restore(root, &id, &version).await?;
+            if entries.peek().is_some_and(|(next_id, next_kind, next_reference)| {
+                *next_id == id && next_kind == "released" && *next_reference == reference
+            }) {
+                released_document(&version)?;
+                entries.next();
+            }
+            restore_version(root, &id, &version, false).await?;
         } else {
             released_document(&version)?;
         }
@@ -617,6 +668,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn installation_draft_restores_sources_without_publishing_a_deployment() -> Result<()> {
+        let original = root();
+        let recovered = root();
+        let id = "unpublished";
+        let expected = seed(&original, id).await;
+        let bytes = serde_json::to_vec(&capture_version(&original, id).await?)?;
+        validate_unpublished(id, &bytes)?;
+        assert!(validate_unpublished("other", &bytes).is_err());
+        published(&original, id).await;
+        assert!(validate_unpublished(id, &serde_json::to_vec(&capture_version(&original, id).await?)?).is_err());
+        tokio::fs::remove_dir_all(&original).await?;
+        restore_unpublished(&recovered, id, &bytes).await?;
+        assert_eq!(sources::read(&recovered, id).await?.unwrap(), expected);
+        assert!(!layout::record(&recovered, id).exists());
+        assert!(!layout::database(&recovered, id).exists());
+        assert!(restore_unpublished(&recovered, id, &bytes).await.is_err());
+        tokio::fs::remove_dir_all(recovered).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn recovered_draft_keeps_binary_empty_files_directories_and_published_rules() {
         let original = root();
         let recovered = root();
@@ -653,6 +725,31 @@ mod tests {
         restore(&recovered, id, &version).await.unwrap();
         assert_eq!(sources::read(&recovered, id).await.unwrap().unwrap(), draft);
         tokio::fs::remove_dir_all(recovered).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_source_materialization_uses_release_metadata_without_opening_sqlite() -> Result<()> {
+        let root = root();
+        let id = "app_dormant_sources";
+        seed(&root, id).await;
+        published(&root, id).await;
+        let mut settings = Settings::read(&root, id)?;
+        settings.released.as_mut().unwrap().schema_sql.clear();
+        settings.write(&root).await?;
+        let mut installed: Installed = serde_json::from_slice(&std::fs::read(layout::record(&root, id))?)?;
+        installed.released = settings.released.clone();
+        std::fs::write(layout::record(&root, id), serde_json::to_vec(&installed)?)?;
+        let version = capture_version(&root, id).await?;
+
+        let database = layout::database(&root, id);
+        std::fs::create_dir_all(database.parent().unwrap())?;
+        std::fs::write(&database, b"not SQLite")?;
+        assert!(restore(&root, id, &version).await.is_err());
+        restore_version(&root, id, &version, false).await?;
+        assert_eq!(std::fs::read(&database)?, b"not SQLite");
+        assert_eq!(sources::read(&root, id).await?, version.source);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]

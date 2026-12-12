@@ -28,6 +28,7 @@ mod boxed_async;
 pub mod actions;
 pub mod app_accounts;
 pub mod app_recovery;
+pub mod app_lifecycle;
 pub mod app_data;
 mod body_file;
 pub mod app_folders;

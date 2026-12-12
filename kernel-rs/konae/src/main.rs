@@ -101,6 +101,9 @@ async fn main() -> Result<()> {
     let service = projects::build_review::route(konae, service);
     axum::serve(listener, axum::ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(service))
 .with_graceful_shutdown(kernel::shutdown_signal()).await?;
+    if !tokio::task::spawn_blocking(kernel::usage::drain).await.unwrap_or(false) {
+        eprintln!("Konae stopped before draining Usage.");
+    }
     running.state.shutdown_exporters().await;
     Ok(())
 }

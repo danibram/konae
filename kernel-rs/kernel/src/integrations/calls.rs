@@ -1090,7 +1090,10 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
                 |exporter| exporter.should_sample(&trace_id),
             );
             crate::functions::trace::normalize_traceparent(value, sampled) }) } else { None };
+    let wake = crate::installation::app_wakes::reserve(state, crate::execution::WorkResource::Calls, &deployment_id)
+        .await.map_err(|error| ActionFailure::Internal(error.to_string()))?;
     let queued = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
+        let _wake = wake;
         let mut db = app_connection(&data_root, &deployment_id)?;
         let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let at = now();
@@ -1310,17 +1313,27 @@ pub fn spawn_worker(state: AppState) {
 
     tokio::spawn(async move {
         let resource = WorkResource::Calls;
-        for app in crate::deployments::deployment_ids(&state).await {
-            state.dispatcher.wake(resource, app);
+        let mut timers = crate::execution::AppTimers::default();
+        if let Err(error) = recover_wakes(&state, &mut timers).await {
+            eprintln!("Could not recover Call deadlines: {error:#}");
+            for app in crate::deployments::deployment_ids(&state).await {
+                state.dispatcher.wake(resource, app);
+            }
         }
-        serve_serial_work(&state, resource, TimerOnWake::Cancel, async |state, app| {
-            if state.app_recovery.allow_store_change(app, "deliver app calls").is_err()
-                || !crate::deployments::deployment_exists(state, app).await { return NextTurn::Disabled;
+        serve_serial_work(&state, resource, TimerOnWake::Cancel, timers, async |state, app| {
+            if !crate::deployments::deployment_exists(state, app).await { return NextTurn::Disabled;
             }
             if let Err(error_value) = run_app_once(state, app).await {
                 eprintln!("Call worker pass failed for {app}: {error_value}");
                 return NextTurn::Retry;
             }
+            let _app_handle = match state.open_app(app).await {
+                Ok(handle) => handle,
+                Err(error) => {
+                    eprintln!("Call worker could not reopen app {app}: {error:#}");
+                    return NextTurn::Retry;
+                }
+            };
             match schedule_next_call(state, app).await {
                 Ok(Some(deadline)) => NextTurn::CheckAt(deadline),
                 Ok(None) => NextTurn::Idle,
@@ -1330,18 +1343,18 @@ pub fn spawn_worker(state: AppState) {
     });
 }
 
-async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::time::Instant>> {
+async fn call_deadline(state: &AppState, app: &str) -> Result<Option<i64>> {
     if crate::maintenance::pause(&state.data_root, app).is_some() {
-        return Ok(Some(std::time::Instant::now() + Duration::from_millis(PAUSE_WAIT_MS as u64)));
+        return Ok(Some(now() + PAUSE_WAIT_MS));
     }
-    let operation = state.copies.operations.clone().read_owned().await;
     let root = state.data_root.clone();
     let query_app = app.to_owned();
     let mode = mode_key(state.execution_mode);
-    let due = tokio::task::spawn_blocking(move || -> Result<Option<i64>> {
-        let _operation = operation;
-        if !crate::layout::database(&root, &query_app).is_file() { return Ok(None); }
-        app_connection(&root, &query_app)?.query_row(
+    tokio::task::spawn_blocking(move || -> Result<Option<i64>> {
+        let path = crate::layout::database(&root, &query_app);
+        let Some(db) = crate::app_db::read_optional(&path)? else { return Ok(None) };
+        if !crate::table_exists(&db, "__konae_calls")? { return db.verified_read(None); }
+        let due = db.query_row(
             "SELECT MIN(due_at) FROM (
                SELECT CASE WHEN leased_until IS NOT NULL AND leased_until >= ?1 THEN leased_until + 1 ELSE next_attempt_at END AS due_at
                  FROM __konae_calls WHERE deployment=?2 AND state='pending' AND execution_mode=?3
@@ -1352,18 +1365,60 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
                    AND state IN ('delivered','failed') AND then_state='processing'
              )",
             rusqlite::params![now(), query_app, mode], |row| row.get::<_, Option<i64>>(0),
-).map_err(Into::into) }).await??;
-    let Some(at) = due else { return Ok(None) };
-    let now = now();
-    if at <= now {
-        state.dispatcher.wake(crate::execution::WorkResource::Calls, app.to_owned());
-        return Ok(None);
+)?;
+        db.verified_read(due)
+    }).await?
+}
+
+async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::time::Instant>> {
+    use crate::{execution::WorkResource, installation::app_wakes};
+    let _operation = state.copies.operations.read().await;
+    let due = app_wakes::reconcile(state, WorkResource::Calls, app, async || call_deadline(state, app).await).await?;
+    match due {
+        Some(at) if at <= now() => {
+            state.dispatcher.wake(WorkResource::Calls, app);
+            Ok(None)
+        }
+        Some(at) => Ok(Some(std::time::Instant::now() + Duration::from_millis(at.saturating_sub(now()).max(0) as u64))),
+        None => Ok(None),
     }
-    let delay = (at - now) as u64;
-    Ok(Some(std::time::Instant::now() + Duration::from_millis(delay)))
+}
+
+async fn recover_wakes(state: &AppState, timers: &mut crate::execution::AppTimers) -> Result<()> {
+    use crate::{execution::WorkResource, installation::app_wakes};
+    let resource = WorkResource::Calls;
+    if !app_wakes::recover_timers(state, resource, timers).await? {
+        for (app, at) in app_wakes::deadlines(state, resource).await? {
+            timers.schedule(app, app_wakes::instant(at));
+        }
+        let mut apps = crate::deployments::deployment_ids(state).await;
+        apps.sort();
+        let mut after = app_wakes::backfill_after(state, resource).await?;
+        loop {
+            let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
+                .take(8).cloned().collect::<Vec<_>>();
+            if batch.is_empty() {
+                app_wakes::finish_migration(state, resource).await?;
+                break;
+            }
+            for app in batch {
+                let _app_handle = state.open_app(&app).await?;
+                state.app_recovery.allow_store_change(&app, "backfill app call deadlines")?;
+                let deadline = call_deadline(state, &app).await?;
+                app_wakes::record_backfill(state, resource, &app, deadline).await?;
+                if let Some(deadline) = deadline {
+                    timers.schedule(app.clone(), app_wakes::instant(deadline));
+                }
+                after = Some(app);
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+    Ok(())
 }
 
 async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
+    let _app_handle = state.open_app(app_id).await?;
     state.app_recovery.allow_store_change(app_id, "deliver app calls")?;
     let Some(deployment) = crate::deployment_by_id(state, app_id).await else { return Ok(0) };
     let operation = state.copies.operations.clone().read_owned().await;
@@ -1767,9 +1822,9 @@ async fn run_then(
                 let receipt_release = identity.release.to_owned();
                 let number = identity.number;
                 let leased_until = identity.leased_until;
+                let wakes = crate::installation::app_wakes::reserve_mutation(state, &deployment.id, &action).await?;
                 tokio::task::spawn_blocking(move || -> anyhow::Result<crate::Ran> {
-                    let _guard = guard;
-                    let _permit = permit;
+                    let (_guard, _permit, _wakes) = (guard, permit, wakes);
                     let mut connection = crate::app_db::open(&path)?;
                     let internal_access = connection.kernel_effect_token();
                     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2015,6 +2070,32 @@ mod tests {
         assert!(claim_recovery(&root, "app", ExecutionMode::Live)?.is_none());
         assert!(claim_recovery(&root, "app", ExecutionMode::Test)?.is_some());
         drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn direct_upgrade_backfill_schedules_an_overdue_legacy_call() -> Result<()> {
+        let (state, root) = editor_apps_state("konae-call-wake-upgrade").await;
+        drop(Connection::open(root.join(crate::installation::database::FILE))?);
+        state.app_recovery.mark_unavailable(crate::app_recovery::storage::INSTALLATION_ID);
+        let app = publish(&state, call_action("https://hooks.invalid/backfill"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let db = app_connection(&root, &app.id)?;
+        let deadline = now() - 10;
+        db.execute(
+            "INSERT INTO __konae_calls(id,deployment,action,input,state,execution_mode,next_attempt_at,created_at,updated_at)
+             VALUES ('legacy-due',?1,'hook.send','{}','pending','live',?2,0,0)",
+            rusqlite::params![app.id, deadline],
+        )?;
+        drop(db);
+
+        let mut timers = crate::execution::AppTimers::default();
+        recover_wakes(&state, &mut timers).await?;
+        assert!(crate::installation::app_wakes::migrated(&state, crate::execution::WorkResource::Calls).await?);
+        assert_eq!(
+            crate::installation::app_wakes::deadlines(&state, crate::execution::WorkResource::Calls).await?,
+            vec![(app.id.clone(), deadline)],
+        );
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

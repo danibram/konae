@@ -230,6 +230,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn idle_sqlite_cache_is_disposable_and_the_point_index_is_external() -> Result<()> {
+        let root = crate::temporary::TemporaryDirectory::create(&std::env::temp_dir(), "konae-inventory-")?;
+        fs::create_dir(root.0.join("apps"))?;
+        fs::File::create(root.0.join("konae.sqlite"))?;
+        crate::app_recovery::AppRecovery::default().configure_cache(&root.0, "0")?;
+        for profile in ["kernel", "konae"] {
+            let rows = policies(profile)?;
+            assert_eq!(inspect(&rows, &root.0)?["root/.s3-sqlite-cache-v1"], 1);
+            assert!(rows.iter().any(|row| row.kind == "external"
+                && row.component == ".konae/copy-v3-app-points.json"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_declared_store_or_module_without_policy_fails_even_on_an_empty_volume() {
         let installation = Installation::kernel();
         let rows = policies("kernel").unwrap();

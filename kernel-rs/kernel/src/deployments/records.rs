@@ -29,7 +29,7 @@ pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &
                 &state.data_root, id, Some(references.draft), references.released, None, Value::Null,
 ) }).transpose()?;
         if protected {
-            state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
+            state.app_recovery.publish_app_cut(state, id).await?;
         }
         if let Some(publication) = publication {
             if let Err(failure) = publication.confirm(state) {
@@ -152,6 +152,36 @@ pub fn write_record_for_test(root: &Path, deployment: &Deployment) {
 
 pub async fn load_deployments(root: &Path, public_origin: &str) -> Result<HashMap<String, Deployment>> {
     load_deployments_after_recovery(root, public_origin, None).await
+}
+
+pub(crate) async fn load_recovered_deployment(root: &Path, public_origin: &str, id: &str) -> Result<Deployment> {
+    let installed = serde_json::from_slice(&tokio::fs::read(layout::record(root, id)).await?)
+        .context("Recovered Installed record is invalid.")?;
+    let settings = Settings::read(root, id)?;
+    anyhow::ensure!(settings.id == id, "Recovered app settings name a different app.");
+    Ok(settings.deployment(installed, public_origin))
+}
+
+pub(crate) async fn load_catalogued_deployments(
+    root: &Path,
+    public_origin: &str,
+    apps: &[String],
+) -> HashMap<String, Deployment> {
+    let mut deployments = HashMap::new();
+    for app in apps {
+        if layout::private(root, app).join(crate::installation::source_objects::REBUILD_PENDING).exists()
+            || !layout::record(root, app).is_file()
+        {
+            continue;
+        }
+        // The local record is only a lookup hint. The lifecycle verifies the
+        // app cut before service. Module inference can inspect SQLite files.
+        match load_recovered_deployment(root, public_origin, app).await {
+            Ok(app) => { deployments.insert(app.hostname.clone(), app); }
+            Err(error) => eprintln!("Could not read the cached deployment for apps/{app}: {error:#}"),
+        }
+    }
+    deployments
 }
 
 pub(crate) async fn load_deployments_after_recovery(

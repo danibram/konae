@@ -1,6 +1,6 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use konae_backup::{
     CopyKey, SqliteSnapshot,
     database_log::{Database, HeadClaim, Recovery, Repository},
@@ -67,6 +67,25 @@ impl StorageConfig {
     pub fn repository(&self, identity: &str) -> Result<Repository> {
         open_repository(&self.s3, &self.key, identity)
     }
+    pub(crate) fn app_repository(&self, root: &Path, identity: &str) -> Result<Repository> {
+        let node = crate::optional_file(fs::read_to_string(root.join(crate::file_store::KERNEL_LOCK_FILE)))?
+            .filter(|value| !value.is_empty())
+            .map(|value| uuid::Uuid::parse_str(&value))
+            .transpose()
+            .context("Durable storage volume has an invalid node identity.")?;
+        let window = app_read_window(&|name| std::env::var(name).ok())?;
+        self.repository(identity)?.for_app_volume(node, window)
+    }
+}
+
+fn app_read_window(get: Vars<'_>) -> Result<Duration> {
+    let seconds = match get("KONAE_STORAGE_REVALIDATE_SECONDS") {
+        Some(value) => value.trim().parse()
+            .context("KONAE_STORAGE_REVALIDATE_SECONDS must be an integer number of seconds.")?,
+        None => 5,
+    };
+    ensure!((1..=300).contains(&seconds), "KONAE_STORAGE_REVALIDATE_SECONDS must be between 1 and 300.");
+    Ok(Duration::from_secs(seconds))
 }
 
 fn lease_duration() -> Result<Duration> {
@@ -257,7 +276,7 @@ async fn seed_with_pending_enrollment(
         .context("Bootstrap did not finish. Retry bootstrap only if no head was created; otherwise unset KONAE_STORAGE_BOOTSTRAP and recover.")
 }
 
-pub(super) fn quarantine_database(root: &Path, folder: &str, database: &Path) -> Result<()> {
+pub(crate) fn quarantine_database(root: &Path, folder: &str, database: &Path) -> Result<()> {
     let quarantine = root.join(folder).join(uuid::Uuid::new_v4().to_string());
     fs::create_dir_all(&quarantine)?;
     ensure!(database.file_name().is_some(), "Auxiliary path has no filename.");
@@ -307,6 +326,63 @@ pub fn list_apps(root: &Path) -> Result<Vec<String>> {
     Ok(apps)
 }
 
+/// One indexed lookup per enrollment table, from the same installation snapshot.
+/// A pending entry takes precedence during a resumed enrollment.
+pub(crate) fn app_enrollment(root: &Path, id: &str) -> Result<Option<bool>> {
+    ensure!(valid_app_identity(id), "Invalid storage app ID.");
+    let mut connection = super::open_read_only(&crate::installation::database::path(root))?;
+    let snapshot = connection.transaction()?;
+    let mut status = None;
+    for (catalog, pending) in [(AppCatalog::Pending, true), (AppCatalog::Confirmed, false)] {
+        let table = catalog.table();
+        if crate::exact_table_exists(&snapshot, table)? && snapshot.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE app_id=?1)"), [id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            status = Some(pending);
+            break;
+        }
+    }
+    snapshot.commit()?;
+    connection.verified_read(status)
+}
+
+/// The durable catalog is authoritative even when the working directory is empty.
+/// An unfinished transition cannot be represented by a complete historical point.
+pub(crate) fn confirmed_apps_for_copy(root: &Path) -> Result<Vec<String>> {
+    let mut connection = super::open_read_only(&crate::installation::database::path(root))?;
+    let snapshot = connection.transaction()?;
+    let apps = confirmed_apps_on(&snapshot)?;
+    snapshot.commit()?;
+    connection.verified_read(apps)
+}
+
+pub(crate) fn confirmed_apps_on(snapshot: &rusqlite::Connection) -> Result<Vec<String>> {
+    if let Some(app) = list_catalog(snapshot, AppCatalog::Pending)?.first() {
+        bail!("App {app} has unfinished enrollment. Resume it before copying.");
+    }
+    let apps = list_catalog(snapshot, AppCatalog::Confirmed)?;
+    if !apps.is_empty() && crate::exact_table_exists(snapshot, "installation_app_catalog")? {
+        let mut pending = Vec::new();
+        for column in ["deleted_at_ms", "pending_cut"] {
+            if crate::table_has_column(snapshot, "installation_app_catalog", column)? {
+                pending.push(format!("c.{column} IS NOT NULL"));
+            }
+        }
+        if !pending.is_empty() {
+            let query = format!(
+                "SELECT c.app_id FROM installation_app_catalog c
+                 JOIN installation_storage_apps s ON s.app_id=c.app_id WHERE {} LIMIT 1",
+                pending.join(" OR ")
+            );
+            if let Some(app) = crate::query_rows(snapshot, &query, [], |row| row.get::<_, String>(0))?.first() {
+                bail!("App {app} has a pending publication or deletion. Finish it before copying.");
+            }
+        }
+    }
+    Ok(apps)
+}
+
 #[derive(Clone, Copy)]
 enum AppCatalog {
     Confirmed,
@@ -339,7 +415,7 @@ fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Resul
     let sql = format!("SELECT app_id FROM {table} ORDER BY app_id");
     let apps = crate::query_rows(connection, &sql, [], |row| row.get::<_, String>(0))?;
     for id in &apps {
-        ensure!(crate::runtime::valid_app_id(id), "Invalid app ID in installation storage catalog.");
+        ensure!(valid_app_identity(id), "Invalid app ID in installation storage catalog.");
     }
     Ok(apps)
 }
@@ -391,6 +467,27 @@ mod tests {
         fs::remove_dir_all(root)?;
         Ok(())
     }
+    #[test]
+    fn copy_inventory_uses_enrollment_and_refuses_incomplete_transitions() -> Result<()> {
+        let root = TemporaryDirectory::create(&std::env::temp_dir(), "konae-copy-catalog-")?;
+        let db = rusqlite::Connection::open(crate::installation::database::path(&root.0))?;
+        assert_eq!(app_enrollment(&root.0, "one")?, None);
+        begin_app_enrollment(&root.0, "one")?;
+        assert_eq!(app_enrollment(&root.0, "one")?, Some(true));
+        assert!(confirmed_apps_for_copy(&root.0).unwrap_err().to_string().contains("one"));
+        register_app(&root.0, "one")?;
+        assert_eq!(app_enrollment(&root.0, "one")?, Some(false));
+        assert_eq!(confirmed_apps_for_copy(&root.0)?, ["one"]);
+        db.execute_batch("CREATE TABLE installation_app_catalog(app_id TEXT PRIMARY KEY, deleted_at_ms INTEGER, pending_cut TEXT);
+                          INSERT INTO installation_app_catalog VALUES ('one',NULL,'pending'),('deleted',1,NULL);")?;
+        assert!(confirmed_apps_for_copy(&root.0).is_err());
+        db.execute_batch("UPDATE installation_app_catalog SET pending_cut=NULL, deleted_at_ms=3 WHERE app_id='one'")?;
+        assert!(confirmed_apps_for_copy(&root.0).is_err());
+        delete_app(&db, "one")?;
+        assert!(confirmed_apps_for_copy(&root.0)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn catalog_snapshot_keeps_an_app_visible_while_its_enrollment_is_confirmed() -> Result<()> {
         let root = std::env::temp_dir().join(format!("konae-storage-catalog-{}", uuid::Uuid::new_v4()));

@@ -40,6 +40,7 @@ pub struct Running {
     pub state: AppState,
     pub _lock: std::fs::File,
     copy_config: Option<copies::CopyConfig>,
+    _idle_closer: Option<tokio_util::sync::DropGuard>,
     _ftps: Option<crate::ftps::Runtime>,
     _smtp: Option<crate::file_intake::SmtpRuntime>,
 }
@@ -65,6 +66,12 @@ impl Running {
     }
 }
 
+fn idle_timeout(value: &str) -> Result<Option<std::time::Duration>> {
+    let seconds = value.trim().parse::<u64>()
+        .context("KONAE_APP_IDLE_SECONDS must be a non-negative integer.")?;
+    Ok((seconds > 0).then(|| std::time::Duration::from_secs(seconds)))
+}
+
 pub async fn start_locked(
     startup: &Startup,
     lock: std::fs::File,
@@ -80,35 +87,19 @@ pub async fn start_locked(
         state.documents.check().await?;
     }
     let deployments = state.deployments.read().await.values()
-        .filter(|deployment| deployment.server.as_ref().is_some_and(|server| !server.manifest.functions.is_empty()))
+        .filter(|deployment| !state.app_recovery.protects(&deployment.id)
+            || !installation::app_catalog::enabled(&state))
         .cloned().collect::<Vec<_>>();
     for deployment in deployments {
-        let id = &deployment.id;
-        let prepared = async {
-            let artifact = functions::read_artifact(&crate::layout::server(&state.data_root, id))?
-                .context("Published Server Artifact is missing")?;
-            functions::prepare_artifact_for(&state.functions, Some(&artifact)).await }.await;
-        match prepared {
-            Ok(pin) => state.functions.retain_prepared(id, pin),
-            Err(error) if error.is::<functions::ConfigurationError>() => return Err(error),
-            Err(error) => {
-                state.functions.block_preparation(id);
-                eprintln!("Not serving functions for apps/{id}: {error:#}");
-            }
-        }
+        prepare_functions(&state, &deployment).await?;
     }
     path::load(&state);
-    let deployed_apps: Vec<_> = state.deployments.read().await.values().cloned().collect();
-    for deployment in deployed_apps {
-        if let Err(error) = crate::files::reconcile_ftps_uploads(&state, &deployment).await {
-            eprintln!("Could not recover FTPS uploads for apps/{}: {error:#}", deployment.id);
-        }
-    }
     let own_hosts = domain::Rules::of(&state).installation_hosts;
     for deployment in state.deployments.read().await.values().filter(|deployment| own_hosts.contains(&deployment.hostname)) {
         eprintln!("Not serving apps/{}: {} is this installation's own host. Move the app with hostname_set.", deployment.id, deployment.hostname);
     }
 
+    let idle = idle_timeout(&env("KONAE_APP_IDLE_SECONDS", "60"))?;
     let ftps = crate::ftps::start(&state).await?;
     let smtp = crate::file_intake::start_email(&mut state).await?;
     schedule::spawn(state.clone(), schedule_clock);
@@ -124,7 +115,30 @@ pub async fn start_locked(
         mail::spawn_worker(queue, state.copies.clone(), state.clone());
     }
     crate::modules::start_durable_work(&state);
-    Ok(Running { state, _lock: lock, copy_config, _ftps: ftps, _smtp: smtp })
+    let idle_closer = idle.map(|timeout| state.start_idle_closer(timeout));
+    Ok(Running { state, _lock: lock, copy_config, _idle_closer: idle_closer, _ftps: ftps, _smtp: smtp })
+}
+
+async fn prepare_functions(state: &AppState, deployment: &crate::Deployment) -> Result<()> {
+    if !deployment.server.as_ref().is_some_and(|server| !server.manifest.functions.is_empty()) {
+        return Ok(());
+    }
+    let id = &deployment.id;
+    let prepared = async {
+        let artifact = functions::read_artifact(&crate::layout::server(&state.data_root, id))?
+            .context("Published Server Artifact is missing")?;
+        functions::prepare_artifact_for(&state.functions, Some(&artifact)).await
+    }.await;
+    match prepared {
+        Ok(pin) => state.functions.retain_prepared(id, pin),
+        Err(error) if error.is::<functions::ConfigurationError>()
+            && !installation::app_catalog::enabled(state) => return Err(error),
+        Err(error) => {
+            state.functions.block_preparation(id);
+            eprintln!("Not serving functions for apps/{id}: {error:#}");
+        }
+    }
+    Ok(())
 }
 
 pub async fn state_from_env(
@@ -162,6 +176,9 @@ async fn state_from_configuration(
         crate::app_recovery::storage::validate_admission(&data_root, storage.as_ref())?;
     }
     let app_recovery = crate::app_recovery::AppRecovery::default();
+    if storage.is_some() && conversion.is_none() {
+        app_recovery.configure_cache(&data_root, &env("KONAE_STORAGE_CACHE_BYTES", "21474836480"))?;
+    }
     if let Some(config) = storage.as_ref().filter(|config| config.bootstrap) {
         copies::CopyConfig::from_env(&data_root, true)?;
         if !startup.execution_mode.is_test() {
@@ -227,6 +244,7 @@ async fn state_from_configuration(
         deployments: Arc::new(RwLock::new(Default::default())),
         db_locks: LockMap::default(),
         app_recovery,
+        app_lifecycle: crate::app_lifecycle::AppLifecycle::default(),
         copy_s3,
         data_root: data_root.clone(),
         files,
@@ -251,6 +269,7 @@ async fn state_from_configuration(
     };
 
     if let Some(config) = storage.as_ref() {
+        installation::app_catalog::initialize(&state).await?;
         if config.bootstrap {
             let deployments = load_deployments(&data_root, &public_origin).await?;
             *state.deployments.write().await = deployments;
@@ -258,41 +277,21 @@ async fn state_from_configuration(
                 enroll_storage_app(&state, &id, HeadClaim::Startup).await?;
             }
         } else {
-            let pending = crate::app_recovery::storage::pending_app_enrollments(&data_root)?;
-            let mut recovered_cuts = std::collections::BTreeSet::new();
-            for id in crate::app_recovery::storage::list_apps(&data_root)? {
-                let app = config.app_config(id.clone())?;
-                let repository = app.repository()?;
-                if pending.contains(&id) && !repository.has_head().await? {
-                    if enrollment_source_matches(&data_root, &id).await? {
-                        enroll_storage_app(&state, &id, HeadClaim::Startup).await?;
-                    } else {
-                        state.app_recovery.mark_unavailable(&id);
-                        eprintln!("App {id} is waiting for its S3 enrollment to finish. Its original database and published sources are needed.");
-                    }
-                    continue;
-                }
-                recover_app(&state, &app, repository, HeadClaim::Startup).await?;
-                recovered_cuts.insert(id.clone());
-                if pending.contains(&id) {
-                    crate::app_recovery::auxiliary::enroll_app(&data_root, &state.app_recovery, config, &id, HeadClaim::Startup).await?;
-                } else {
-                    crate::app_recovery::auxiliary::recover_app(&data_root, &state.app_recovery, config, &id, HeadClaim::Startup).await?;
-                }
-                crate::app_recovery::storage::register_app(&data_root, &id)?;
-            }
-            crate::deployments::publication::retire_without_cut(&data_root, &recovered_cuts)?;
+            let catalog = crate::app_recovery::storage::list_apps(&data_root)?;
+            installation::app_catalog::backfill_legacy(&state, &catalog).await?;
+            let mut catalog = prepare_catalogued_apps(&state).await?;
             installation::database::retire_recovered_work(&data_root, &state.installation)?;
             crate::import::resume_pending(&state).await?;
-            for id in crate::app_recovery::storage::list_apps(&data_root)? {
-                if state.app_recovery.ensure_available(&id).is_ok() { crate::calls::retire_recovered_outcomes(&data_root, &id)?; }
-            }
-            installation::source_objects::restore_all(&data_root).await?;
-            let catalog = crate::app_recovery::storage::list_apps(&data_root)?;
+            let deleted = installation::app_catalog::deleted_apps(&state).await?;
+            installation::source_objects::restore_all(&data_root, &deleted).await?;
             quarantine_unlisted_publications(&data_root, &catalog)?;
             crate::copies::operation::retire_recovered_publications(&data_root)?;
-            let mut deployments = load_deployments(&data_root, &public_origin).await?;
-            deployments.retain(|_, app| catalog.contains(&app.id) && state.app_recovery.ensure_available(&app.id).is_ok());
+            let unreconciled = installation::app_catalog::pending_changes(&state).await?
+                .into_iter().collect::<std::collections::HashSet<_>>();
+            catalog.retain(|app| !deleted.contains(app) && !unreconciled.contains(app));
+            let deployments = crate::deployments::load_catalogued_deployments(
+                &data_root, &public_origin, &catalog,
+            ).await;
             *state.deployments.write().await = deployments;
         }
         return Ok((state, copy_config));
@@ -318,7 +317,7 @@ async fn state_from_configuration(
                 .with_context(|| format!("Recovered app {} has no Installed deployment record.", config.app_id))?;
             if crate::modules::is_on(&deployment.modules, "auth") {
                 crate::open_auth(&state, &deployment).map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
-                state.app_recovery.publish_app_cut(&data_root, &config.app_id, state.files.store.as_ref()).await
+                state.app_recovery.publish_app_cut(&state, &config.app_id).await
                     .context("Could not publish the recovered app identity schema.")?;
             }
         }
@@ -353,10 +352,11 @@ async fn enrollment_source_matches(root: &Path, id: &str) -> Result<bool> {
 }
 
 fn quarantine_unlisted_publications(root: &Path, catalog: &[String]) -> Result<()> {
+    let catalog = catalog.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
     for entry in std::fs::read_dir(crate::layout::apps(root))? {
         let entry = entry?;
         let id = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
-        if catalog.contains(&id) || !crate::layout::record(root, &id).is_file() { continue; }
+        if catalog.contains(id.as_str()) || !crate::layout::record(root, &id).is_file() { continue; }
         let quarantine = root.join(".s3-app-quarantine");
         std::fs::create_dir_all(&quarantine)?;
         std::fs::rename(entry.path(), quarantine.join(format!("{id}-{}", uuid::Uuid::new_v4())))?;
@@ -419,20 +419,120 @@ pub async fn enroll_storage_app(state: &AppState, id: &str, claim: HeadClaim) ->
     if state.app_recovery.protects(id) {
         return state.app_recovery.allow_store_change(id, "finish app enrollment");
     }
-    let app = config.app_config(id.to_owned())?;
     let database = crate::layout::database(&state.data_root, id);
     if !database.is_file() { crate::initialize_database(&database)?; }
     crate::app_recovery::storage::begin_app_enrollment(&state.data_root, id)?;
+    seed_storage_app(state, id, claim, &config).await?;
+    state.app_lifecycle.enrolled(id);
+    Ok(())
+}
+
+async fn seed_storage_app(
+    state: &AppState,
+    id: &str,
+    claim: HeadClaim,
+    config: &crate::app_recovery::StorageConfig,
+) -> Result<()> {
+    let app = config.app_config(id.to_owned())?;
     bootstrap_app(state, &app).await?;
-    crate::app_recovery::auxiliary::enroll_app(&state.data_root, &state.app_recovery, &config, id, claim).await?;
+    let _installing = state.app_lifecycle.install_guard(id).await?;
+    crate::app_recovery::auxiliary::enroll_app(&state.data_root, &state.app_recovery, config, id, claim).await?;
     crate::app_recovery::storage::register_app(&state.data_root, id)?;
+    installation::app_catalog::recover(state, &[id.to_owned()]).await?;
+    Ok(())
+}
+
+async fn prepare_catalogued_apps(state: &AppState) -> Result<Vec<String>> {
+    let catalog = crate::app_recovery::storage::list_apps(&state.data_root)?;
+    let pending = crate::app_recovery::storage::pending_app_enrollments(&state.data_root)?
+        .into_iter().collect::<std::collections::HashSet<_>>();
+    let deleted = installation::app_catalog::deleted_apps(state).await?;
+    for id in &catalog {
+        if pending.contains(id) || deleted.contains(id) {
+            state.app_recovery.mark_unavailable(id);
+        } else {
+            state.app_recovery.mark_dormant(id);
+        }
+    }
+    // A staged route or schedule only becomes visible once verified against the app cut.
+    for id in installation::app_catalog::pending_changes(state).await? {
+        if let Err(error) = state.open_app(&id).await {
+            eprintln!("App {id} could not reconcile its pending catalog change: {error:#}");
+        }
+    }
+    Ok(catalog)
+}
+
+pub(crate) async fn open_storage_app(state: &AppState, id: &str, ordinary_reopen: bool) -> Result<()> {
+    let storage = crate::app_recovery::StorageConfig::from_env()
+        .and_then(|config| config.context("The app is registered for installation storage, but storage configuration is missing."))
+        .map_err(crate::app_lifecycle::PermanentOpenFailure::new)?;
+    let pending = crate::app_recovery::storage::app_enrollment(&state.data_root, id)?
+        .with_context(|| format!("App {id} is not enrolled in installation storage."))?;
+    let ordinary_reopen = ordinary_reopen && !pending;
+    ensure!(!installation::app_catalog::is_deleted(state, id).await?, "App {id} has a deletion tombstone.");
+    let config = storage.app_config(id.to_owned())?;
+    let repository = storage.app_repository(&state.data_root, id)?;
+    if state.app_recovery.database(id).is_some() {
+        // A platform operation may have already recovered the app before the
+        // first routed request acquires its lifecycle slot. Reuse its active
+        // writer instead of installing a second one for the same database.
+        state.app_recovery.verify_available(id).await?;
+        installation::app_catalog::recover(state, &[id.to_owned()]).await?;
+    } else {
+        state.app_lifecycle.record_app_head_read();
+        if pending && !repository.has_head().await? {
+            ensure!(enrollment_source_matches(&state.data_root, id).await?,
+                "App {id} is waiting for its S3 enrollment to finish. Its original database and published sources are needed.");
+            installation::app_catalog::clear_unconfirmed(state, id).await?;
+            seed_storage_app(state, id, HeadClaim::WhenFree, &storage).await?;
+        } else {
+            recover_storage_app(state, &config, repository, HeadClaim::ReadOnly, ordinary_reopen).await?;
+            let _installing = state.app_lifecycle.install_guard(id).await?;
+            if pending {
+                crate::app_recovery::auxiliary::enroll_app(
+                    &state.data_root, &state.app_recovery, &storage, id, HeadClaim::Startup,
+                ).await?;
+            } else {
+                crate::app_recovery::auxiliary::open_app(
+                    &state.data_root, &state.app_recovery, &storage, id, HeadClaim::ReadOnly, ordinary_reopen,
+                ).await?;
+            }
+            if !ordinary_reopen {
+                crate::deployments::publication::retire_without_cut(&state.data_root, id)?;
+            }
+            if pending {
+                crate::app_recovery::storage::register_app(&state.data_root, id)?;
+            }
+            installation::app_catalog::recover(state, &[id.to_owned()]).await?;
+        }
+    }
+    ensure!(!installation::app_catalog::is_deleted(state, id).await?, "App {id} was marked for deletion while opening.");
+    if !ordinary_reopen {
+        crate::calls::retire_recovered_outcomes(&state.data_root, id)?;
+    }
+    state.app_recovery.verify_available(id).await?;
+    let deployment = crate::deployments::load_recovered_deployment(
+        &state.data_root, &state.public_origin, id,
+    ).await?;
+    prepare_functions(state, &deployment).await?;
+    let mut live = state.deployments.write().await;
+    live.retain(|_, current| current.id != id);
+    live.insert(deployment.hostname.clone(), deployment.clone());
+    drop(live);
+    if !ordinary_reopen {
+        crate::files::reconcile_ftps_uploads(state, &deployment).await?;
+    }
     Ok(())
 }
 
 async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::Config) -> Result<()> {
     let database_path = crate::layout::database(&state.data_root, &config.app_id);
     ensure!(database_path.is_file(), "Bootstrap app {} has no local business database to seed.", config.app_id);
-    let repository = config.repository()?;
+    let repository = match crate::app_recovery::StorageConfig::from_env()? {
+        Some(storage) => storage.app_repository(&state.data_root, &config.app_id)?,
+        None => config.repository()?,
+    };
     let cut = crate::app_recovery::repository::prepare(
         &repository,
         &state.data_root,
@@ -446,20 +546,36 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
     let seed_image = staging.join("seed.sqlite");
     let snapshot = konae_backup::SqliteSnapshot::pin(&database_path)?;
     snapshot.materialize(&seed_image, || Ok(()))?;
+    if installation::app_catalog::enabled(state) {
+        installation::app_catalog::prepare(state, &config.app_id, &cut).await?;
+    }
     let recovery = repository.seed_recovery(&seed_image, cut, &replayed_database).await?;
-    finish_recovery(state, config, repository, recovery, staging, false).await
+    finish_recovery(state, config, repository, recovery, staging, false, false).await
 }
 
-async fn recover_app(
+pub(crate) async fn recover_app(
     state: &AppState,
     config: &crate::app_recovery::config::Config,
     repository: konae_backup::database_log::Repository,
     claim: HeadClaim,
 ) -> Result<()> {
+    recover_storage_app(state, config, repository, claim, false).await
+}
+
+async fn recover_storage_app(
+    state: &AppState,
+    config: &crate::app_recovery::config::Config,
+    repository: konae_backup::database_log::Repository,
+    claim: HeadClaim,
+    ordinary_reopen: bool,
+) -> Result<()> {
+    state.app_lifecycle.record_recovery_open();
     let staging = crate::temporary::TemporaryDirectory::create(&state.data_root, ".s3-app-recovery-")?;
     let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
-    let recovery = repository.begin_recovery(&replayed_database, claim).await?;
+    let recovery = state.app_recovery.recover_database(
+        &repository, &config.app_id, &replayed_database, claim,
+    ).await?;
     let reference = recovery.app_cut_ref().context("Durable head has no app cut.")?;
     let manifest: serde_json::Value = serde_json::from_slice(
         recovery.app_cut_manifest().context("Durable head has no authenticated app-cut manifest.")?,
@@ -467,7 +583,7 @@ async fn recover_app(
     ensure!(manifest["metadata"]["appId"].as_str() == Some(config.app_id.as_str()), "Durable head names a different app.");
     ensure!(manifest["metadata"]["publishedRevision"].as_u64() == Some(reference.published_revision), "Durable head and app-cut revision differ.");
     ensure!(manifest["metadata"]["permissionsSha256"].as_str() == Some(reference.permissions_sha256.as_str()), "Durable head and app-cut permissions differ.");
-    finish_recovery(state, config, repository, recovery, staging, true).await
+    finish_recovery(state, config, repository, recovery, staging, true, ordinary_reopen).await
 }
 
 async fn finish_recovery(
@@ -477,14 +593,28 @@ async fn finish_recovery(
     mut recovery: konae_backup::database_log::Recovery,
     staging: &Path,
     recovering: bool,
+    ordinary_reopen: bool,
 ) -> Result<()> {
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
-    let materialized = staging.join("materialized");
-    let package = crate::app_recovery::repository::materialize_validated_cut(
-        &mut recovery, &materialized, &config.app_id,
-    ).await?;
+    let local = if ordinary_reopen {
+        recovery.reuse_app_cut(|package, database| {
+            crate::app_recovery::repository::validate_reopened(
+                &state.data_root, &config.app_id, package, database,
+            ).is_ok()
+        })?
+    } else { None };
+    let reused = local.is_some();
+    let (materialized, package) = if let Some(package) = local {
+        (state.data_root.clone(), package)
+    } else {
+        let target = staging.join("materialized");
+        let package = crate::app_recovery::repository::materialize_validated_cut(
+            &mut recovery, &target, &config.app_id,
+        ).await?;
+        (target, package)
+    };
     let publication = match crate::app_recovery::StorageConfig::from_env()? {
         Some(storage) if recovering => crate::deployments::publication::RecoveredPublication::read(
             &state.data_root, &materialized, &config.app_id, &storage,
@@ -492,18 +622,38 @@ async fn finish_recovery(
         ).await?,
         _ => None,
     };
-    crate::app_recovery::repository::invalidate_ftps_tickets(
-        &crate::layout::secrets(&materialized, &config.app_id),
-    )?;
+    if !ordinary_reopen {
+        crate::app_recovery::repository::invalidate_ftps_tickets(
+            &crate::layout::secrets(&materialized, &config.app_id),
+        )?;
+    }
     if state.files.store.kind() == "s3" {
         let replayed_database = recovery.destination().to_owned();
         crate::app_recovery::repository::publish_file_blobs(
             &materialized, &config.app_id, &replayed_database, &package,
-            state.files.store.as_ref(), Some(&mut recovery),
+            state.files.store.as_ref(), Some(&mut recovery), ordinary_reopen,
         ).await?;
     }
 
+    let _installing = state.app_lifecycle.install_guard(&config.app_id).await?;
     let app_folder = crate::layout::folder(&state.data_root, &config.app_id);
+    let keep_folder = ordinary_reopen && crate::app_recovery::repository::matches_reopened_cut(
+        &state.data_root, &config.app_id, &package,
+    ).unwrap_or(false);
+    ensure!(!reused || keep_folder, "The installed app changed while reopening. Retry recovery.");
+    if keep_folder {
+        // The confirmed folder and build are unchanged. Keep both in place
+        // instead of accumulating a second full app in quarantine per wake.
+        let path = crate::layout::database(&state.data_root, &config.app_id);
+        recovery.verify_lease().await?;
+        crate::app_recovery::storage::quarantine_database(staging, "previous", &path)?;
+        recovery.relocate_database(&path)?;
+        recovery.mark_app_cut_ready().await?;
+        let database = konae_backup::database_log::Database::open_recovered(recovery).await?;
+        state.app_recovery.install(&state.data_root, config.app_id.clone(), repository, database)?;
+        if let Some(publication) = publication { publication.complete(state)?; }
+        return Ok(());
+    }
     let quarantine = state.data_root.join(".s3-app-quarantine");
     std::fs::create_dir_all(&quarantine)?;
     let previous_app = quarantine.join(format!("{}-{}", config.app_id, uuid::Uuid::new_v4()));
@@ -572,6 +722,40 @@ mod bind_tests {
         let startup = Startup { port: 0, bind: "256.0.0.1".into(), hosts: hosts::resolve(|_| None).unwrap(), data_root: PathBuf::new(), execution_mode: execution::ExecutionMode::Live };
         let message = bind(&startup).await.unwrap_err().to_string();
         assert!(message.starts_with("Could not listen on 256.0.0.1:0: "), "{message}");
+    }
+
+    #[test]
+    fn idle_timeout_accepts_a_short_window_or_an_explicit_opt_out() {
+        assert_eq!(super::idle_timeout("60").unwrap().unwrap().as_secs(), 60);
+        assert!(super::idle_timeout("0").unwrap().is_none());
+        assert!(super::idle_timeout("-1").is_err());
+    }
+
+    #[tokio::test]
+    async fn catalog_preparation_leaves_populated_apps_dormant_without_head_reads() {
+        let root = std::env::temp_dir().join(format!("konae-idle-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let installation = rusqlite::Connection::open(root.join("konae.sqlite")).unwrap();
+        installation.execute_batch(
+            "CREATE TABLE installation_storage_apps(app_id TEXT PRIMARY KEY NOT NULL);
+             CREATE TABLE installation_storage_pending_apps(app_id TEXT PRIMARY KEY NOT NULL);
+             CREATE TABLE installation_app_catalog(
+                app_id TEXT PRIMARY KEY NOT NULL, publication_revision INTEGER, publication_cut TEXT,
+                schedules TEXT, hostname TEXT, next_schedule_ms INTEGER, next_cron_ms INTEGER,
+                pending_cut TEXT, deleted_at_ms INTEGER);
+             INSERT INTO installation_storage_apps VALUES('fixture-idle-a'),('fixture-idle-b');
+             INSERT INTO installation_storage_pending_apps VALUES('fixture-pending');
+             INSERT INTO installation_app_catalog(app_id,hostname) VALUES('fixture-idle-a','a.test'),('fixture-idle-b','b.test');"
+        ).unwrap();
+        drop(installation);
+
+        let state = AppState::for_test(&root);
+        let catalog = prepare_catalogued_apps(&state).await.unwrap();
+        assert_eq!(catalog.len(), 3);
+        assert!(crate::installation::app_catalog::timed_apps(&state, crate::now_ms()).await.unwrap().is_empty());
+        assert!(catalog.iter().all(|app| state.app_recovery.protects(app)));
+        assert_eq!(state.app_lifecycle.startup_observation(), (0, 0));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

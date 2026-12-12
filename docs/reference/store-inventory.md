@@ -17,6 +17,8 @@ The command reads directory entries and file types. It starts no workers and tak
 
 Standard output contains the binary name, version, catalogue version and counts by component. The command exits with a nonzero status on an unknown name, an unexpected type, an unreadable directory or a missing required store. The diagnostic names the path on the operator's machine. Keep those paths local.
 
+In an installation using `KONAE_STORAGE_*`, the Kernel classifies `.s3-sqlite-cache-v1/` as a disposable tree. It can contain sensitive SQLite images. A successful inventory does not verify their contents or the remote heads. A sleeping app can legitimately have no SQLite images in its working folder.
+
 ### The policy matrix
 
 `--policy` prints the matrix for the binary even when the volume is unavailable. Each row gives the scope, component name, writer, required or optional presence, capture rule, restore treatment and test group.
@@ -50,7 +52,9 @@ See [Export and import](./export-and-import.md) and the [installation storage an
 
 ## How a copy admits writers
 
-Both servers hold a shared permit through the HTTP handler, including its blocking database work. The mail, scheduled-action and call workers hold the same permit while they commit their outcomes.
+For enrolled apps the Kernel uses the catalog and captures the four confirmed heads under an app barrier. It validates their immutable histories after releasing that barrier. A split v3 installation manifest signs the exact app point mapping in `.konae/copy-v3-app-points.json`. This file belongs to the copy repository. The local SQLite cache is excluded.
+
+For the local snapshot path, both servers hold a shared permit through the HTTP handler, including its blocking database work. The mail, scheduled-action and call workers hold the same permit while they commit their outcomes.
 
 A copy takes the exclusive permit, waits for operator commands and drains queued Usage writes. Its cut time is the time after this drain. Directory and S3 targets receive the same staged files.
 

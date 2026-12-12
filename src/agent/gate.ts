@@ -164,7 +164,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         try { fresh.run(schemaSource); }
         catch (error) { return failure({ stage: "schema", message, detail: describe(error) + remedy }, checked); }
       }
-      const reserved = fresh.exec("SELECT name FROM sqlite_master WHERE lower(name) IN ('__konae_schema_state','__konae_schema_history','__konae_function_receipts') OR lower(name) GLOB '__konae_fts_*' ORDER BY lower(name), name LIMIT 1")[0]?.values[0]?.[0];
+      const reserved = fresh.exec("SELECT name FROM sqlite_master WHERE lower(name) IN ('__konae_schema_state','__konae_schema_history','__konae_function_receipts','__konae_schedule_slots') OR lower(name) GLOB '__konae_fts_*' ORDER BY lower(name), name LIMIT 1")[0]?.values[0]?.[0];
       if (typeof reserved === "string") return failure({
         stage: "schema", code: "schema.statement-refused", hint: hintOf("schema.statement-refused"),
         message: `schema.sql cannot create the reserved name ${reserved}.`,

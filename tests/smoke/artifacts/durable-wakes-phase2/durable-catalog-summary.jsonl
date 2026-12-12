@@ -1,0 +1,5 @@
+{"upgrade":false,"migratedExistingRoute":true}
+{"crash":"before","route":"old-route"}
+{"crash":"after","route":"new-route"}
+{"crash":"before app commit","abandonedWakeRetired":true}
+{"crash":"after app commit","secondCall":["failed",1,"app-not-found"],"appVisits":0,"wakeRetired":true}

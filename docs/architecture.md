@@ -172,10 +172,23 @@ The `<id>` is the project's ID, and it names the Deployment too. An export hands
 | `apps/<id>/.konae/` | The installation | No | Yes |
 | `konae.sqlite` | The installation | No | Yes |
 | `calls.sqlite` | Legacy installation Calls awaiting migration | No | Yes |
+| `.s3-sqlite-cache-v1/` | The Kernel on this volume, for closed S3-backed SQLite images | No | No |
 
 Both binaries open `konae.sqlite`. The standalone Kernel creates no owner accounts. Each app retains its own databases and export boundary. Startup consolidates the legacy internal databases under the installation lock and retains the originals. See [Upgrade the internal database](./operate.md#upgrade-the-internal-database).
 
 `KONAE_STORAGE_*` applies the existing SQLite/S3 recovery engine to the installation database and separate app stores. Stores have independent confirmation records; there is no transaction across all apps. Source objects upload and pass a read-back before the project revision records their reference in `konae.sqlite`. Saved and published sources have separate references. Generated artifacts can be absent after recovery, and a pending build keeps the app out of the served Deployments. See [the verified recovery scope](./operate.md#installation-storage-in-s3).
+
+The portable unit is still the app folder. In a disk-only installation its files are authoritative. With installation storage the working folder can be incomplete while an app sleeps. Export opens the app through the Kernel and uses the same account, row and access rules as a running app. Copying an idle directory by hand can omit databases.
+
+| Event | Work on the Kernel | What remains durable |
+| --- | --- | --- |
+| Ordinary S3 startup | Recover the installation and load routes and deadlines. Migration, pending operations and source recovery can still require work. | `konae.sqlite`, installation configuration and the catalog |
+| Request, owner operation or due job | Concurrent callers share the opening. Check each S3 head and the publication before serving the app. | Four independent histories for business data, identity, Usage and secrets |
+| Protected write | Commit locally and publish the confirmed change to S3 before reporting success. | The corresponding head references its snapshot and WAL history |
+| Last operation finishes | After the idle window, drain Usage, release owned leases and close the databases. Only recoverable images enter the disk cache. | The same confirmed histories, even if the cache is empty |
+| Scheduled copy | Capture the dormant app through its catalog entry and confirmed objects. | A historical recovery point with its own retention policy |
+
+The installation still runs shared services and tracks due work. Idle apps need no periodic lease renewals. Storage settings belong to the operator and do not change the app contract. See [on-demand opening](./adr/0020-apps-open-on-demand-with-per-database-heads.md) and [operating the cache](./operate.md#installation-storage-in-s3).
 
 Export and import hold the app in maintenance for the transfer and synchronize its mail receipts. If a notice has reached the installation mail queue but is still pending there, the transfer refuses with a count and asks the operator to drain that queue first. Handed-off terminal and uncertain outcomes travel with the app and are not retried. Intents that have not reached the mail transport stay portable and resume after import. For a move, keep the source in maintenance until the receiving Kernel takes over.
 
