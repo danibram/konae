@@ -1,12 +1,59 @@
 # Functions performance
 
-Use the [Konae and Next.js reference workload](../../spikes/functions-next/README.md) to compare HTTP reads, writes and uploads against the same app and data. The reference also runs with one Wasm component shared across the same Function declarations.
+Use the [Docker benchmark](../../spikes/functions-performance/next-docker.sh) to compare HTTP reads, writes and uploads against the same app and data. The reference also runs with one Wasm component shared across the same Function declarations.
 
 The [Next.js comparison](functions-next-comparison.md) measures public and authenticated data operations, admission under load, and Files uploads on local storage on macOS.
 
 The [comparison with 0.13.0](functions-release-comparison.md) repeats the reference on Linux and measures grouped writes against MinIO. It also compares preparation for separate and shared Function entries.
 
 A warm StarlingMonkey request for a Kaminando read took 35 to 50 ms, against 11 to 29 ms on deno_core. Almost all of it was Hono rebuilding its router in every request. Building the router at the top level of the module removes that work. Each request still starts in a fresh instance and keeps durable state in SQLite.
+
+## Run the paired HTTP benchmark
+
+The benchmark needs a checkout with Git history, Python 3 and Docker Buildx. Run each profile from the repository root.
+
+```sh
+bash spikes/functions-performance/next-docker.sh smoke
+bash spikes/functions-performance/next-docker.sh reference
+bash spikes/functions-performance/next-docker.sh tuned
+```
+
+The script extracts only the [original fixture at a72833ed](https://github.com/danibram/konae/tree/a72833ed/spikes/functions-next) from local Git history. It builds the Kernel, runner and preparer from the working tree and runs the current CLI. Both apps use Hono 4.13.13 from the Next.js lockfile. The image builds Next.js 16.4.6 on Node 26.0.0. Each layout runs both servers and the client on loopback inside one container with external networking disabled. Konae uses the development worker policy. The build needs network access.
+
+The smoke profile runs one short round. The reference profile runs five paired rounds at concurrency 1 and 8. The tuned profile runs record operations at concurrency 24 with four worker slots and 32 admissions. Pass an output directory as the second argument or use the temporary directory printed by the script. Each profile writes the raw samples for both layouts and a summary with refusal counts, throughput, p50, p95 and p99. Check the binary digests when comparing dirty checkouts.
+
+## Warm StarlingMonkey worker and preparation costs
+
+On macOS arm64, a warm GET returning 20 synthetic rows went from 1.43 ms to 1.31 ms. Rotating through six separately mapped copies of the same handler took 6.32 ms before and 1.56 ms after. These measurements cover the Rust executor, IPC, a fresh Wasm Store and the JS handler. The Action callback returns fixed rows in memory. HTTP, authentication, SQLite, admission and Usage are outside the measurement.
+
+Each cell shows p50 / p95 in milliseconds, taking the median of each percentile over five sessions per build. The run alternated release builds of the runner and preparer from `2d89a12d` and this change, using the same executor and cached, digest-checked engine, adapter and Wizer binaries. It used the local development policy and one request in flight. Each case measured 500 calls after 50 warmups for a single entry, or 120 after six warmups for rotating entries. Every call checked the actor, output and isolation of a mutable global and byte array.
+
+| Case | One entry before | One entry after | Six entries before | Six entries after |
+| --- | ---: | ---: | ---: | ---: |
+| GET returning the actor | 1.22 / 1.44 | 1.08 / 1.21 | 5.73 / 6.95 | 1.28 / 1.45 |
+| GET with one Action | 1.43 / 1.53 | 1.31 / 1.41 | 6.32 / 7.33 | 1.56 / 1.73 |
+| POST reading JSON with one Action | 1.68 / 1.86 | 1.50 / 1.66 | 6.75 / 8.04 | 1.75 / 1.95 |
+
+The fixture's native component shrank from 42.7 to 27.4 MiB by omitting Wasmtime's native address map. Native trap diagnostics lose Wasm instruction offsets. JavaScript exception messages and portable stack frames remain available. Six entries now fit the default 176 MiB mapping budget on this machine, reducing loads from 378 to six per session including warmups. The gain depends on component size, target and access order. Identical bundles that already share one cache object follow the single-entry case.
+
+The preparer combines adjacent writes in the Wizer snapshot across gaps of up to 64 zero bytes. This reduced the main module from 10,000 initializers to about 960 and added about 140 KiB to the portable component. Each request still gets its own Store. Cancellation and EOF interrupt Wasm directly, so the fallback watchdog sleeps until its deadline instead of waking every 2 ms.
+
+For an uncached bundle, median preparation plus native compilation fell from 13.57 s to 5.02 s across three paired trials per build. The Kernel allows Wasmtime up to four compiler threads per job, capped at the available parallelism. Only the preparer's one-time initialization check skips optimization. The serving compiler retains its normal optimizations. This change invalidates the preparation cache on upgrade. These build times are separate from the first request on a prepared worker.
+
+To repeat the probe with a release preparer built from the same checkout, run the following from the repository root. The first timing includes worker startup. Use separate invocations of the preparer's `prepare` and runner's `--compile-component` commands to isolate compilation costs.
+
+```sh
+export KONAE_FUNCTIONS_PREPARER="$PWD/kernel-rs/functions-prepare/target/release/konae-functions-prepare"
+RAYON_NUM_THREADS=4 cargo test --release --locked \
+  --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml \
+  --test worker_isolation warm_worker_latency -- --ignored --nocapture
+```
+
+## Shared Hono component on macOS arm64
+
+A follow-up combined random forwarding, streaming allocation changes and data compaction in one decode and encode pass. The one-time initialization check also skips the native address map. With the shared entry from `functions-reference/v1`, median preparation time fell from 3.284 to 3.127 seconds and median peak preparer RSS from 987.4 to 937.8 MiB. These are five alternating pairs with four compiler threads and cached engine, adapter and Wizer assets. They exclude native compilation and worker startup. The baseline already included snapshot compaction and parallel compilation.
+
+The Wasm imports for digest, sign and verify now borrow input bytes during the synchronous operation. Key import still owns and clears its copy. Five alternating sessions showed little change in warm latency. The public read returned 20 verified rows from 12,544 SQLite records in 1.37 ms p50. Receiving and hashing 2 MiB took 8.89 ms p50, compared with 8.95 ms before borrowing. Each session measured 200 reads after 20 warmups and 30 digests after five warmups at concurrency one. The probe used the Rust executor and a prepared SQLite statement in the Action callback. It excluded the Kernel HTTP server, admission, authentication and Usage. These numbers cannot establish a Next.js HTTP performance ratio.
 
 ## Where a warm request spends its time
 

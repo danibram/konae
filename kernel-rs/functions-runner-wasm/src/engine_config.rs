@@ -35,10 +35,16 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
 pub fn starling() -> wasmtime::Config {
     let mut pool = wasmtime::PoolingAllocationConfig::new();
     pool.total_component_instances(1)
-.total_core_instances(8).total_memories(4).total_tables(8).max_memory_size(256 << 20);
+        .total_core_instances(8)
+        .total_memories(4)
+        .total_tables(8)
+        .max_memory_size(256 << 20);
     let mut config = wasmtime::Config::new();
     config
         .epoch_interruption(true)
+        // JS errors carry their own frames. Omit the native-to-Wasm PC map
+        // so more distinct entries fit in the worker's mapped byte budget.
+        .generate_address_map(false)
         .memory_init_cow(false)
         .with_custom_code_memory(Some(std::sync::Arc::new(MprotectCodeMemory)))
         .allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
