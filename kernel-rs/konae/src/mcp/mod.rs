@@ -939,9 +939,9 @@ async fn admin_call(
     let _app_handle = match target.as_deref() {
         Some(app) if name != "project_delete" => {
             let handle = state.kernel.open_app(app).await?;
-            if handle.is_some() {
+            let recovery = &state.kernel.app_recovery;
+            if recovery.protects(app) {
                 admin_guard(state, name, &a, Some(app))?;
-                let recovery = &state.kernel.app_recovery;
                 match protected_write(name, &a) {
                     Some(ProtectedWrite::Available) => recovery.ensure_available(app)?,
                     Some(ProtectedWrite::Store) => recovery.allow_store_change(app, "change app state")?,
