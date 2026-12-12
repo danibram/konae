@@ -65,7 +65,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Added
 
 - Build pages and Functions in a disposable Linux environment with `konae build` or the installation's managed build service. Stream build output in the editor and CLI, and read it by cursor over MCP. [Build and review](docs/cli.md#build)
-- Review the built pages and Functions together, then publish the same artifacts by reference. Declared v2 recipes can produce both output trees. [Build contract](docs/adr/0019-konae-builds-the-reviewed-capsule.md)
+- Review the built pages and Functions together, then publish the same artifacts by reference. Declared v2 recipes can produce both output trees. [Build contract](docs/adr/0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md#managed-builds)
 
 ### Fixed
 

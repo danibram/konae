@@ -10,7 +10,7 @@ Declarative Server Actions cover most queries and mutations, but some apps need 
 
 - Each Function is a TypeScript entry exporting `handle(request, context) -> Response` (frameworks such as Hono adapt via `app.fetch`). `app/functions.json` declares name, entry, mount, methods (`GET`/`POST`), access (authenticated by default), allowed Server Actions, and module `operations` (Files, Documents, OCR).
 - The published `serverArtifact` uses ABI `konae-functions/1` and lives in `server/` inside the app folder with SHA-256 digests, separate from public `dist/`. The app folder carries portable ESM, accounts, data, and rules; engine snapshots and native caches are built on the destination and never imported as trusted state.
-- Functions follow ADR-0015: when the `functions` module is off or idle, no worker runs. HTTP requests, `crons.json` schedules (`scheduled` access), and File Intake consumers (SMTP, webhook, FTPS) can invoke Functions.
+- Functions follow ADR-0015: when the `functions` module is off or idle, no worker runs. HTTP requests, [cron jobs](0011-the-kernel-runs-a-declared-schedule.md) with `scheduled` access, and File Intake consumers (SMTP, webhook, FTPS) can invoke Functions.
 
 ### Kernel services, transactions, and idempotency
 

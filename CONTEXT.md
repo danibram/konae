@@ -269,7 +269,7 @@ A single-use, expiring code the operator issues with `konae owner-code-create`, 
 _Avoid_: invite link, setup key, invitation (that is an app's)
 
 **Email Job**:
-One email in the installation's queue, `mail.sqlite`: purpose, recipient, scope and state (pending, accepted, delivered or failed). An export does not carry it (ADR-0012).
+One email in the installation's `konae.sqlite` queue with its purpose, recipient, scope and state. A job can be pending, accepted, delivered or failed. An export does not carry it (ADR-0012).
 _Avoid_: notification, message log
 
 **Sender Preflight**:
@@ -277,9 +277,9 @@ The Kernel's check that its mail transport may send as the configured sender. Wh
 _Avoid_: email health
 
 **Copy**:
-A snapshot of every app folder and installation store, sent on a schedule to a directory or an S3 prefix. `restore` installs one into an empty data directory. A copy moves an installation; an export moves one app (ADR-0008).
+A historical recovery point for the installation. A signed split v3 copy also supports offline restore of a single app on that installation. An export moves an app to another installation (ADR-0021, ADR-0008).
 _Avoid_: backup (one app's snapshot before an import or on request), replica, mirror
 
 **Revocation Record**:
-Every suspension of an account and revocation of an API key, written to each copy target before the tool answers, so a restore cannot bring back what was revoked since (ADR-0008).
+Every suspension of an account and revocation of an API key, written to each copy target before the tool answers, so a restore cannot bring back what was revoked since (ADR-0021).
 _Avoid_: audit log

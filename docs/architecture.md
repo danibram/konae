@@ -188,7 +188,7 @@ The portable unit is still the app folder. In a disk-only installation its files
 | Last operation finishes | After the idle window, drain Usage, release owned leases and close the databases. Only recoverable images enter the disk cache. | The same confirmed histories, even if the cache is empty |
 | Scheduled copy | Capture the dormant app through its catalog entry and confirmed objects. | A historical recovery point with its own retention policy |
 
-The installation still runs shared services and tracks due work. Idle apps need no periodic lease renewals. Storage settings belong to the operator and do not change the app contract. See [on-demand opening](./adr/0020-apps-open-on-demand-with-per-database-heads.md) and [operating the cache](./operate.md#installation-storage-in-s3).
+The installation still runs shared services and tracks due work. Idle apps need no periodic lease renewals. Storage settings belong to the operator and do not change the app contract. See [on-demand opening](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#open-apps-on-demand) and [operating the cache](./operate.md#installation-storage-in-s3).
 
 Export and import hold the app in maintenance for the transfer and synchronize its mail receipts. If a notice has reached the installation mail queue but is still pending there, the transfer refuses with a count and asks the operator to drain that queue first. Handed-off terminal and uncertain outcomes travel with the app and are not retried. Intents that have not reached the mail transport stay portable and resume after import. For a move, keep the source in maintenance until the receiving Kernel takes over.
 
