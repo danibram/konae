@@ -1,0 +1,147 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{font:16px/1.5 "Avenir Next","Trebuchet MS",sans-serif}
+body,h1,h2,p{margin:0}
+a,button{font:inherit;text-decoration:none;color:inherit;cursor:pointer}
+a:hover,button:hover{text-decoration:underline;text-underline-offset:.2em}
+button{border:none;background:none;padding:0}
+:focus-visible{outline:3px dashed currentColor;outline-offset:4px}
+svg{display:block;width:100%;height:auto;overflow:visible}
+article{min-height:100svh;padding:0 max(calc(50vw - 624px),6vw) 104px}
+header,nav,.actions,.brand,.route,.topline,.people,aside{display:flex;align-items:center}
+header{height:100px;gap:40px;font-size:16px;font-weight:550}
+.brand{font-weight:750;font-size:36px;letter-spacing:-.06em;gap:9px;line-height:1}
+.brand svg{width:40px}
+nav{gap:36px;margin-left:9%}
+.en{margin-left:auto}
+.login{border:1.5px solid;border-radius:var(--r,0);padding:9px 31px;font-weight:650}
+.actions{gap:32px;font-size:17px;font-weight:650}
+.invite{display:inline-flex;align-items:center;justify-content:center;gap:22px;font:700 18px/1.2 "Avenir Next",sans-serif;letter-spacing:-.025em;border-radius:var(--r,0);background:var(--button);color:var(--on);padding:0 24px;min-height:58px}
+.invite span{font:400 27px/1 sans-serif}
+.eyebrow{text-transform:uppercase;letter-spacing:.11em;font-size:14px;font-weight:650}
+#pasaje{background:#f8f6ee;color:#171a19;--button:#171a19;--on:#fff}
+#pasaje header{border-bottom:1px solid}
+#pasaje .brand,#pasaje h1,.route{font-family:"Helvetica Neue",Helvetica,sans-serif}
+#pasaje .eyebrow{font-family:Menlo,monospace;font-weight:500;letter-spacing:.07em}
+#pasaje .eyebrow:before,.demo .topline:before{content:"";display:inline-block;width:14px;height:14px;border-radius:50%;background:#ff5326;margin-right:13px;vertical-align:-1px}
+.travel{display:grid;grid-template-columns:52% 48%;align-items:center;padding:36px 0}
+.travel h1{font-size:clamp(54px,7.7vw,111px);letter-spacing:-.061em;line-height:.98;margin:38px 0 34px -.05em}
+.travel h1+p{font:400 clamp(18px,1.58vw,23px)/1.44 "Helvetica Neue",sans-serif;letter-spacing:-.02em;max-width:535px}
+.travel .actions{margin-top:37px}
+.tickets{margin-left:1%}
+svg text[font-family=HelveticaNeue-Bold]{font-family:"Helvetica Neue",sans-serif;font-weight:700}
+svg text[font-family=Menlo-Bold]{font-family:Menlo,monospace;font-weight:700}
+.route{justify-content:space-between;border-top:1px solid;font-weight:650;padding:24px 0;font-size:19px;letter-spacing:-.02em;gap:20px}
+.route span{font-size:25px}
+dialog{background:#f8f6ee;max-width:min(90vw,540px);padding:32px;border:2px solid;color:#171a19}
+dialog p{margin:18px 0}
+dialog a{text-decoration:underline}
+dialog button{background:#171a19;color:white;padding:10px 24px;margin-top:24px}
+dialog::backdrop{background:#13170eb5}
+#dialogo{--button:#caff6c;--on:#0c1449;--r:9px;background:#2530bd radial-gradient(#606ae1 1px,transparent 1.5px) 2px 2px/32px 32px;color:#fff}
+.codeIntro{text-align:center;padding:42px 0 32px}
+.codeIntro h1{font-size:clamp(48px,6.1vw,88px);letter-spacing:-.059em;line-height:1.04}
+.codeIntro em{font-style:normal;color:var(--button)}
+.codeIntro p,.middle h1+p{font-size:clamp(18px,1.5vw,22px);font-weight:500;letter-spacing:-.024em;text-wrap:balance;margin:22px auto 28px}
+.codeIntro .actions{justify-content:center}
+.editor{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px;max-width:1184px;margin:0 auto;background:#101862;border:1px solid #7a83ff;border-radius:22px}
+.editor section{padding:24px;min-width:0;border-radius:12px}
+.files{background:#181f89}
+.topline{position:relative;min-height:66px;padding-bottom:21px;border-bottom:1px solid #4951a5;font-weight:600}
+.topline button{padding:11px 22px;line-height:1.25}
+.topline button[aria-pressed=true]{color:var(--on);background:var(--button);border-radius:8px;font-weight:700}
+.files svg{position:absolute;width:60px;left:295px;top:31px;pointer-events:none}
+#prompt{font-size:clamp(20px,1.87vw,27px);line-height:1.46;letter-spacing:-.03em;padding:38px 0 18px;text-wrap:balance}
+#code{padding-top:18px;font-size:15px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5}
+.demo{background:#f3f5ff;color:var(--on)}
+.demo .topline{border-color:#c7cdef}
+.demo .topline:before{background:#178058;width:11px;height:11px}
+small{font:14px Menlo,monospace;margin-left:auto}
+.demo h2{margin:29px 0 6px;font-size:clamp(24px,2.4vw,34px);letter-spacing:-.05em}
+.demo p{font-size:18px}
+progress{display:block;width:100%;height:10px;accent-color:#2530bd;border:0;margin:18px 0 30px;border-radius:8px;overflow:hidden}
+progress::-webkit-progress-bar{background:#d7dcfc}
+progress::-webkit-progress-value{background:#2530bd}
+.people{gap:7px}
+.people b{background:#ffd275;border-radius:50%;display:grid;place-items:center;width:45px;height:45px}
+.people b:nth-child(2){background:#ffa6bc}
+.people b:nth-child(3){background:#b8b5fb}
+.people b:nth-child(4){background:#d9defd}
+#join{background:#2530bd;color:#fff;min-height:50px;border-radius:9px;padding:0 28px;font-weight:650;margin-left:auto}
+#ronda{--button:#43172b;--on:#fff;--r:40px;background:#ffefde;color:#43172b;overflow:hidden}
+#ronda .brand{text-transform:lowercase;font-size:40px}
+#ronda .login{background:#43172b;color:#ffefde}
+.club{text-align:center;position:relative;margin:0 auto;padding-top:74px}
+.middle h1{font:700 clamp(46px,6.4vw,92px)/1.13 Georgia,serif;letter-spacing:-.055em;margin:28px auto 55px}
+.middle h1 span{display:inline-block;position:relative}
+.middle h1 svg{position:absolute;bottom:-.36em;left:7%;width:86%;z-index:0}
+.middle .invite{margin-top:6px}
+.ball,.book{position:absolute;width:25%}
+.ball{left:-5%;top:38%;transform:rotate(-7deg)}
+.book{right:-4%;top:37%;transform:rotate(7deg)}
+.down{display:block;font:32px sans-serif;text-align:center;margin:48px auto;width:48px}
+#ideas{display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
+#ideas a{font-size:17px;border-radius:23px;background:#ffb0bd;padding:28px}
+#ideas a:nth-child(2){background:#a4c4ff}
+#ideas a:nth-child(3){background:#ffd16a}
+#ideas strong{display:block;font-size:clamp(19px,1.8vw,26px);letter-spacing:-.04em;margin-bottom:12px}
+#ideas span{float:right}
+aside{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:#fff;box-shadow:0 4px 20px #0002;border:1px solid #0002;padding:4px;border-radius:31px;z-index:5}
+aside button{border-radius:24px;padding:10px 18px;font:650 14px "Avenir Next",sans-serif}
+aside button[aria-pressed=true]{background:#171a19;color:white}
+@media(max-width:1120px){
+  nav{margin-left:1%;gap:24px}
+  .travel .actions{gap:14px;font-size:15px;flex-wrap:wrap}
+  .invite{font-size:16px;gap:12px;padding:0 18px}
+  small{display:none}
+  .people b{font-size:14px;width:34px;height:34px}
+  #join{padding:0 16px}
+  .editor{gap:12px;padding:12px}
+  .files svg{display:none}
+  .topline button{padding:10px 14px}
+  .middle h1+p{max-width:55%}
+}
+@media(max-width:910px){
+  nav{display:none}
+  header{height:80px;gap:18px}
+  .route{font-size:16px}
+  .editor section{padding:18px}
+  .travel .actions{align-items:flex-start;flex-direction:column}
+  .people{gap:4px}
+  .people b{width:28px;height:28px}
+  #join{font-size:15px}
+  #ideas{gap:14px}
+  #ideas a{padding:18px}
+}
+@media(max-width:759px){
+  article{padding-inline:5.5vw}
+  header{height:70px;font-size:14px;gap:14px}
+  .brand,#ronda .brand{font-size:27px;gap:5px}
+  .brand svg{width:30px}
+  .login{padding:6px 13px}
+  .eyebrow{font-size:11px}
+  .travel,.editor,#ideas{grid-template-columns:1fr}
+  .travel h1{font-size:clamp(48px,13.4vw,80px);margin:24px 0}
+  .travel .actions,.actions{flex-direction:row;gap:17px;flex-wrap:wrap;align-items:center;font-size:15px;margin-top:24px}
+  .invite{min-height:49px}
+  .tickets{max-width:420px;margin:18px auto 0;width:100%}
+  .route{display:grid;gap:14px}
+  .route span{display:none}
+  .codeIntro{padding:34px 0}
+  .codeIntro h1{font-size:clamp(34px,9vw,54px);text-wrap:balance}
+  .codeIntro p,.middle h1+p{font-size:17px;max-width:480px}
+  .editor{padding:8px}
+  .editor section{padding:14px}
+  .topline{min-height:53px;padding-bottom:12px;font-size:14px}
+  #prompt{padding:18px 0 4px}
+  .people{flex-wrap:wrap}
+  .demo h2{margin-top:12px}
+  .demo p{font-size:15px}
+  .club{padding:35px 0 0;display:grid;grid-template-columns:1fr 1fr;justify-items:center}
+  .middle{grid-column:1/3;grid-row:1}
+  .middle h1{font-size:clamp(32px,9.3vw,60px);margin:18px 0 32px}
+  .ball,.book{position:static;width:93%;margin-top:24px;max-width:215px}
+  .down{margin:16px auto}
+  aside button{padding-inline:13px}
+}
