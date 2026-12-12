@@ -22,6 +22,18 @@ pub fn holds_memory(held: &str) -> String {
     )
 }
 
+#[cfg(target_os = "macos")]
+pub fn resident_kib(pid: u32) -> usize {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // Sample the worker directly so measuring an invocation doesn't spawn another process.
+    let result = unsafe {
+        libc::proc_pid_rusage(pid as libc::pid_t, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast())
+    };
+    assert_eq!(result, 0, "worker RSS: {}", std::io::Error::last_os_error());
+    unsafe { usage.assume_init().ri_resident_size as usize / 1024 }
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn resident_kib(pid: u32) -> usize {
     let output = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().unwrap();
     String::from_utf8_lossy(&output.stdout)

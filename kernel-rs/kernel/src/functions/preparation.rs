@@ -908,7 +908,13 @@ fn run_tool<T, C: std::fmt::Display + Send + Sync + 'static>(
 ) -> Result<T> {
     let mut child = check_deadline(deadline).and_then(|()| {
         isolate_preparation_command(&mut command);
-        Ok(command.env_clear().stderr(Stdio::null()).spawn()?) }).with_context(context)?;
+        // Bound Wasmtime's compiler pool per preparation job. Workers never inherit it.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        Ok(command.env_clear()
+            .env("RAYON_NUM_THREADS", threads.to_string())
+            .stderr(Stdio::null())
+            .spawn()?)
+    }).with_context(context)?;
     let result = run(&mut child);
     if result.is_err() {
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
@@ -978,18 +984,21 @@ mod tests {
 
     #[test]
     fn preparation_shell_and_its_child_share_an_isolated_process_group() {
+        use std::io::{BufRead, BufReader};
+
         let mut command = Command::new("/bin/sh");
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
         command.args([
             "-ec",
             r#"
 for fd in /dev/fd/[0-9]*; do test "${fd##*/}" -lt 9; done
-test "$(ps -o pgid= -p "$$" | tr -d ' ')" = "$$"
 if [ -r /proc/$$/status ]; then
     awk '/^Cap(Inh|Prm|Eff|Amb):/ && $2 !~ /^0+$/ { exit 1 }
          /^NoNewPrivs:/ { if ($2 != 1) exit 1; seen = 1 }
          END { if (!seen) exit 1 }' /proc/$$/status
 fi
-/bin/sh -ec 'test "$(ps -o pgid= -p "$$" | tr -d " ")" = "$1"' child "$$"
+/bin/sh -ec 'echo "$$"; read -r done || :'
+:
 "#,
         ]);
         unsafe {
@@ -1006,7 +1015,17 @@ fi
                 Ok(()) });
         }
         isolate_preparation_command(&mut command);
-        assert!(command.status().unwrap().success());
+        // Keep both shells alive until we have observed their process groups.
+        // wait() closes stdin, releasing the inner shell's read.
+        let mut shell = command.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(shell.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let leader = shell.id() as libc::pid_t;
+        let child = line.trim().parse::<libc::pid_t>().expect("child PID");
+        assert_ne!(child, leader);
+        assert_eq!(unsafe { libc::getpgid(leader) }, leader);
+        assert_eq!(unsafe { libc::getpgid(child) }, leader);
+        assert!(shell.wait().unwrap().success());
     }
 
     #[test]
