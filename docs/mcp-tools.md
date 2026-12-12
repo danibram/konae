@@ -54,6 +54,7 @@ From a folder you logged in to, `bun run konae -- tool session_inspect --dir ./m
 | --- | --- |
 | `rules` | The yardstick, the first run, the read-back after every write, and the named divergences between preview and published app. |
 | `pieces` | Which Capsule declaration to use. Read `moduleSetup` for Documents, App MCP, File intake, FTPS and their setup checks. See [Pick the smallest piece](./pieces.md). |
+| `design` | App designs, accent colors, sample markup and arguments for `project_create`. |
 | `credentials` | `konae login` and its flags, `login --browser`, `konae secret set`, OAuth, what each permission allows, and the refusal a missing permission gives. |
 | `development` | The CLI cycle: `init`, `dev`, `build`, `publish`, `pull`, `push`, `sql`, `events`, `secret`, `hostname`, `contract` and `conform`. |
 | `actions` | The `actions.json` format and its rules. |

@@ -10,6 +10,6 @@ console.log(`wrote ${file}`);
 const home = "examples/site/styles.css";
 await writeFile(path.join(root, home), renderBundles().brutal);
 console.log(`wrote ${home}`);
-const sqlDemo = "examples/site/sql-demo.generated.mjs";
+const sqlDemo = "examples/site/public/sql-demo.generated.mjs";
 await writeFile(path.join(root, sqlDemo), await renderSqlDemo());
 console.log(`wrote ${sqlDemo}`);

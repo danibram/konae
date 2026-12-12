@@ -66,10 +66,12 @@ A saved credential is valid only for the installation it was issued for. To use 
 ## init
 
 ```sh
-bun run konae -- init --dir ./my-app [--name 'My app'] [--template <id>]
+bun run konae -- init --dir ./my-app [--name 'My app'] [--template <id>] [--design-system neutral|linear|pasaje] [--accent '#RRGGBB']
 ```
 
 Writes an app folder into an empty folder, without a credential or a Kernel. Its first `publish` registers the project on the installation.
+
+Pick an [app design](./design-system.md#in-published-apps) independently of the template. For example, `konae init --dir bookings --template form --design-system linear --accent '#146c60'` gives the public form compact controls and a green primary button. Quote the color so the shell keeps the hash.
 
 The templates are the editor's: `tasks`, `notes` (the default), `members`, `form`, `webhook`, `digest` and `gallery`.
 

@@ -1,3 +1,4 @@
+import type { DesignChoice } from "../lib/templates/design";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ProjectDashboard } from "./ProjectDashboard";
 import type { ProjectEntry } from "./project-list";
@@ -51,10 +52,10 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
     navigationVersion.current++;
     onOpenProject(projectId, entry);
   };
-  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string) => {
+  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string, design?: DesignChoice) => {
     const version = navigationVersion.current;
     try {
-      const { project, entry } = await createSavedProject(workspaceStorage, sources, projectsRef.current, name, template, description);
+      const { project, entry } = await createSavedProject(workspaceStorage, sources, projectsRef.current, name, template, description, design);
       projectsRef.current = [...projectsRef.current, project];
       onProjectCreated(project, entry);
       if (navigationVersion.current === version && window.location.pathname === "/") openProject(project.id, entry);

@@ -1,3 +1,5 @@
+import { AppDesignPicker } from "./AppDesignPicker";
+import type { DesignChoice } from "../lib/templates/design";
 import { ArrowRight, BarChart3, Check, Code2, Copy, Download, MoreHorizontal, Plus, Search, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Alert, Button, Dialog, EmptyState, Field, Input, Menu, Select, Textarea, ToastRegion, type MenuItem, type ToastItem } from "./ui";
@@ -23,7 +25,7 @@ type Props = {
   notice?: string;
   onDeleteProject: (project: ProjectEntry, name: string) => Promise<void>;
   onOpenProject: (projectId: string, entry?: "preview" | "agent" | "code") => void;
-  onCreateProject: (name: string, template: TemplateId | "scratch", description?: string) => Promise<void>;
+  onCreateProject: (name: string, template: TemplateId | "scratch", description?: string, design?: DesignChoice) => Promise<void>;
   modelConnected?: boolean;
   returnFocusTo?: string;
 };
@@ -170,10 +172,10 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
         modelConnected={modelConnected}
         takenNames={entries.map((entry) => entry.name)}
         onClose={() => setCreating(null)}
-        onCreate={(name, template, description) => {
+        onCreate={(name, template, description, design) => {
           setCreating(null);
           setSavingProject(true);
-          void onCreateProject(name, template, description).finally(() => setSavingProject(false));
+          void onCreateProject(name, template, description, design).finally(() => setSavingProject(false));
         }}
       />}
       <ToastRegion toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((item) => item.id !== id))} />
@@ -228,11 +230,12 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
   modelConnected: boolean | undefined;
   takenNames: readonly string[];
   onClose: () => void;
-  onCreate: (name: string, template: TemplateId | "scratch", description?: string) => void;
+  onCreate: (name: string, template: TemplateId | "scratch", description?: string, design?: DesignChoice) => void;
 }) {
   const describe = useRef<HTMLTextAreaElement>(null);
   const [description, setDescription] = useState("");
   const [name, setName] = useState("");
+  const [design, setDesign] = useState<DesignChoice>({ designSystem: "neutral" });
   const [picked, setPicked] = useState<TemplateId | "scratch" | null>(initialTemplate);
   const [tried, setTried] = useState(false);
   const [showTemplates, setShowTemplates] = useState(initialTemplate !== null);
@@ -245,7 +248,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
   const create = () => {
     setTried(true);
     if (template === null) { setShowTemplates(true); describe.current?.focus(); return; }
-    onCreate(finalName || "Untitled app", template, described || undefined);
+    onCreate(finalName || "Untitled app", template, described || undefined, design);
   };
   const modelNote = template === null ? ""
     : chosen ? `No model is connected, so the app starts from the ${chosen.name} template. What you ${described ? "wrote" : "write"} waits in Describe until you connect one.`
@@ -277,6 +280,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
       <Field label="Project name" help={finalName && finalName !== baseName ? `${baseName} is taken, so this one is ${finalName}.` : "Optional. Left empty, the name comes from the first words above."}>
         <Input value={name} onChange={(event) => setName(event.target.value)} placeholder={finalName} maxLength={80} />
       </Field>
+      <AppDesignPicker value={design} onChange={setDesign} />
       <details className="ui-disclosure new-project-more" open={showTemplates} onToggle={(event) => setShowTemplates(event.currentTarget.open)}>
         <summary>Start from a template instead{chosen && <span className="new-project-chosen">{chosen.name}</span>}</summary>
         <fieldset className="new-project-templates">
@@ -296,14 +300,15 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
           ))}
         </fieldset>
       </details>
-      <FolderStart />
+      <FolderStart {...design} template={chosen?.id} />
     </form>
   </Dialog>;
 }
 
-function FolderStart() {
+function FolderStart({ designSystem, accent, template }: DesignChoice & { template?: TemplateId }) {
   const [copied, setCopied] = useState<"" | "yes" | "no">("");
-  const commands = ["konae init --dir .", `konae login --dir . --url ${window.location.origin} --browser`, "konae publish --dir ."].join("\n");
+  const init = ["konae init --dir .", template && `--template ${template}`, designSystem !== "neutral" && `--design-system ${designSystem}`, accent && `--accent '${accent}'`].filter(Boolean).join(" ");
+  const commands = [init, `konae login --dir . --url ${window.location.origin} --browser`, "konae publish --dir ."].join("\n");
   const copy = () => {
     void navigator.clipboard?.writeText(commands).then(() => setCopied("yes"), () => setCopied("no"));
     window.setTimeout(() => setCopied(""), 2500);

@@ -1,3 +1,4 @@
+import type { DesignChoice } from "./lib/templates/design";
 import { previewSearchSource } from "./kernel/search-index";
 import {
   Activity,
@@ -1910,10 +1911,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     openEditorRoute(next.id);
   };
 
-  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string) => {
+  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string, design?: DesignChoice) => {
     const selection = projectSelectionVersion.current;
     try {
-      const { project: next, entry } = await createSavedProject(workspaceStorage, sources, projects, name, template, description);
+      const { project: next, entry } = await createSavedProject(workspaceStorage, sources, projects, name, template, description, design);
       onWorkspaceNotice("");
       recordSavedSnapshot(next);
       setProjects((current) => [...current, next]);

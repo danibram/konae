@@ -1,3 +1,4 @@
+import { designGuide } from "../lib/templates/design";
 import { boundedTail } from "../lib/size";
 import documentsGuide from "../../docs/documents.md?raw";
 import fileIntakeGuide from "../../docs/file-intake.md?raw";
@@ -25,6 +26,7 @@ import { McpError, readMcpRefusal } from "../mcp/client";
 import type { ProjectBuildRun } from "../mcp/project-build";
 
 const references: Record<string, string> = {
+  "/reference/design.json": JSON.stringify(designGuide, null, 2),
   ...sdkReferences,
   "/reference/schema-transforms.md": schemaTransformsGuide,
   "/reference/documents.md": documentsGuide,
