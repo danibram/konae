@@ -128,4 +128,4 @@ On the same Linux VM, the protected app sent eight S3 requests per successful PO
 
 After the optimization, the protected Functions drill observed three head GETs and two PUTs to commit a new POST. A retry with a confirmed idempotency receipt used one head GET and created no WAL segment. The recovery drill also checked interrupted commits and writer takeover. [S3 change and proof](https://github.com/danibram/konae/pull/67)
 
-The macOS drivers, Linux VM aggregates and native Linux samples are in [spikes/functions-performance](../../spikes/functions-performance/README.md).
+The [Linux driver](../../spikes/functions-performance/linux.py) compares packaged runners on a synthetic Hono app. Git history before v0.18.1 contains the macOS drivers, Linux VM aggregates and native Linux samples.
