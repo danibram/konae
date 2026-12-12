@@ -11,7 +11,7 @@ use std::{
     io,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::Instant,
 };
 
 fn main() -> Result<()> {
@@ -151,11 +151,21 @@ fn worker() -> Result<()> {
         }
     });
 
+    // Cancel and EOF already interrupt Wasm immediately. Each new invocation
+    // moves the fallback deadline later, so the sleeper never needs waking early.
+    let watchdog = Arc::new(Mutex::new(Instant::now() + bridge::RUNNER_WATCHDOG));
+    let deadline = watchdog.clone();
     let engine = compiler.engine.clone();
     thread::spawn(move || {
         loop {
-            thread::sleep(Duration::from_millis(2));
-            engine.increment_epoch();
+            let next = *deadline.lock().unwrap();
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+            let mut deadline = deadline.lock().unwrap();
+            let now = Instant::now();
+            if now >= *deadline {
+                engine.increment_epoch();
+                *deadline = now + bridge::RUNNER_WATCHDOG;
+            }
         }
     });
     let mut prepared = PreparedComponents::open(components, &limits)?;
@@ -178,6 +188,7 @@ fn worker() -> Result<()> {
             limits.operation_limit,
             limits.response_bytes,
         );
+        *watchdog.lock().unwrap() = bridge.watchdog_deadline;
         let mut instance = None;
         let result = (|| {
             bridge.check()?;

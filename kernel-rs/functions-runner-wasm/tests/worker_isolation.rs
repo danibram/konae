@@ -906,16 +906,10 @@ fn response_memory_probe() {
     let sample = sampling.clone();
     let peak = peak_kib.clone();
     let sampler = std::thread::spawn(move || {
+        let interval = if cfg!(target_os = "macos") { 1 } else { 10 };
         while sample.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Ok(output) = std::process::Command::new("ps")
-                .args(["-o", "rss=", "-p", &pid.to_string()])
-                .output()
-            {
-                if let Ok(kib) = String::from_utf8_lossy(&output.stdout)
-.trim().parse::<usize>() { peak.fetch_max(kib, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            peak.fetch_max(fixtures::resident_kib(pid), std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(interval));
         }
     });
     let result = invoke(&mut worker, input("/", "alice"), Duration::from_secs(10));
@@ -1081,4 +1075,117 @@ fn both_runners_follow_the_portable_web_contract() {
 ).unwrap_or_else(|error| panic!("{path}: {error}; {}", bodies.diagnostics()));
         assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), expected, "{path}");
     }
+}
+
+#[test]
+#[ignore = "release-mode latency probe, requires KONAE_FUNCTIONS_PREPARER"]
+fn warm_worker_latency() {
+    let bundle = Bundle::new(
+        r#"
+        let calls = 0;
+        const scratch = new Uint8Array(64 * 1024);
+        export async function handle(request, ctx) {
+          if (++calls !== 1 || scratch[123] !== 0) throw new Error('shared state');
+          scratch[123] = 123;
+          if (request.url.endsWith('/ping')) return new Response(ctx.actor.userId);
+          const args = request.method === 'POST' ? await request.json() : {};
+          const rows = await ctx.actions.call('list', args);
+          return Response.json({ user: ctx.actor.userId, rows });
+        }
+    "#,
+    );
+    let names = [
+        "orders",
+        "customers",
+        "inventory",
+        "shipments",
+        "invoices",
+        "returns",
+    ];
+    let started = std::time::Instant::now();
+    let first = worker(&bundle, Duration::from_secs(5));
+    eprintln!(
+        "Preparation, compilation and spawn: {:?}",
+        started.elapsed()
+    );
+    measure_latency(first, &names[..1], 50, 500);
+
+    // Independent inodes exercise the component cache without varying handler work.
+    for name in &names[1..] {
+        for ext in ["mjs", "cwasm"] {
+            fs::copy(
+                bundle.path().join(format!("orders.{ext}")),
+                bundle.path().join(format!("{name}.{ext}")),
+            )
+            .unwrap();
+        }
+    }
+    measure_latency(worker(&bundle, Duration::from_secs(5)), &names, 6, 120);
+}
+
+fn measure_latency(mut worker: Worker, names: &[&str], warmup: usize, count: usize) {
+    let timeout = Duration::from_secs(5);
+    let rows = Value::Array(
+        (0..20)
+            .map(|id| json!({"id": id, "label": format!("row {id}")}))
+            .collect(),
+    );
+    for (method, path) in [("GET", "/ping"), ("GET", "/list"), ("POST", "/list")] {
+        let mut samples = Vec::new();
+        for i in 0..warmup + count {
+            let actor = if i % 2 == 0 { "alice" } else { "bob" };
+            let mut request = input(path, actor);
+            request.method = method.into();
+            if method == "POST" {
+                request.body = br#"{"page":1}"#.to_vec();
+                request.body_len = request.body.len();
+            }
+            let start = std::time::Instant::now();
+            let response = worker
+                .invoke_with(
+                    names[i % names.len()],
+                    request,
+                    &Budget::new(timeout),
+                    &mut |op, args| {
+                        assert_eq!(op, "action");
+                        assert_eq!(args["name"], "list");
+                        if method == "POST" {
+                            assert_eq!(args["input"]["page"], 1);
+                        }
+                        Ok(rows.clone())
+                    },
+                )
+                .unwrap_or_else(|e| panic!("{e:#} {}", worker.diagnostics()));
+            let elapsed = start.elapsed().as_micros();
+            assert_eq!(response.status, 200);
+            if path == "/ping" {
+                assert_eq!(response.body, actor);
+            } else {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&response.body).unwrap(),
+                    json!({"user": actor, "rows": rows})
+                );
+            }
+            if i >= warmup {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        let percentile = |p: usize| samples[(count * p).div_ceil(100) - 1];
+        eprintln!(
+            "{} entries {method} {path} (µs) p50={} p95={} p99={}",
+            names.len(),
+            percentile(50),
+            percentile(95),
+            percentile(99)
+        );
+    }
+    worker.shutdown().unwrap();
+    eprintln!(
+        "Component loads: {}",
+        worker
+            .diagnostics()
+            .matches("konae-functions-runner-wasm: loaded ")
+            .count()
+    );
 }

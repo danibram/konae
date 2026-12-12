@@ -1,3 +1,4 @@
+mod snapshot;
 mod streaming;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -290,8 +291,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
         None,
         None,
 ).map_err(|error| anyhow::anyhow!("WASI adapter failed: {error}"))?;
-    let core = streaming::forward_random(&core)?;
-    let core = streaming::bound_streaming_allocations(&core)?;
+    let core = streaming::adapt_snapshot(&core)?;
     let component = ComponentEncoder::default()
         .merge_imports_based_on_semver(false)
 .validate(true).module(&core)?.adapter("wasi_snapshot_preview1", ADAPTER)?.encode()?;
@@ -458,13 +458,12 @@ fn core_ty(ty: &CoreTy) -> &'static str {
 
 fn check_init(snapshot: &[u8]) -> Result<i32> {
     let mut config = wasmtime::Config::new();
-    config.epoch_interruption(true);
+    // This module only runs check_init once. The serving compiler still optimizes the component.
+    config
+        .epoch_interruption(true)
+        .generate_address_map(false)
+        .cranelift_opt_level(wasmtime::OptLevel::None);
     let engine = Engine::new(&config)?;
-    let timeout_engine = engine.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs(5));
-        timeout_engine.increment_epoch();
-    });
     let module = Module::new(&engine, snapshot)?;
     let mut linker = Linker::new(&engine);
     linker.func_wrap(
@@ -483,6 +482,10 @@ fn check_init(snapshot: &[u8]) -> Result<i32> {
     linker.define_unknown_imports_as_traps(&module)?;
     let mut store = Store::new(&engine, ());
     store.set_epoch_deadline(1);
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(5));
+        engine.increment_epoch();
+    });
     let guest = linker.instantiate(&mut store, &module)?;
     let status = guest.get_typed_func::<(), i32>(&mut store, "check_init")?.call(&mut store, ())?;
     Ok(if status == 0 { 0 } else { 1 })

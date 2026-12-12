@@ -385,9 +385,12 @@ impl Invocation {
         );
         let mut response: Output =
             serde_json::from_str(&output).map_err(|_| WorkerError::new("invalid_response"))?;
-        let body = self.store.data_mut().take_response();
-        let body = std::str::from_utf8(&body).map_err(|_| WorkerError::new("invalid_response"))?;
-        response.body = body.strip_prefix('\u{feff}').unwrap_or(body).to_owned();
+        let mut body = String::from_utf8(self.store.data_mut().take_response())
+            .map_err(|_| WorkerError::new("invalid_response"))?;
+        if body.starts_with('\u{feff}') {
+            body.remove(0);
+        }
+        response.body = body;
         self.store.data_mut().clear_pollables();
         self.store.data_mut().request = None;
         Ok(response)

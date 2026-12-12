@@ -109,6 +109,7 @@ fn main() -> Result<()> {
         fingerprint(&root, &guest, [&engine, &adapter_bundle, &web_bundle, &wizer, &adapter])?);
     println!("cargo:rerun-if-changed=src/main.rs");
     println!("cargo:rerun-if-changed=src/streaming.rs");
+    println!("cargo:rerun-if-changed=src/snapshot.rs");
     println!("cargo:rerun-if-changed={}", adapter.display());
     Ok(())
 }
@@ -157,6 +158,7 @@ fn fingerprint(
         guest.join("abort.js"),
         root.join("src/main.rs"),
         root.join("src/streaming.rs"),
+        root.join("src/snapshot.rs"),
         root.join("build.rs"),
         root.join("Cargo.toml"),
         root.join("Cargo.lock"),
