@@ -16,7 +16,10 @@ The benchmark needs a checkout with Git history, Python 3 and Docker Buildx. Run
 bash spikes/functions-performance/next-docker.sh smoke
 bash spikes/functions-performance/next-docker.sh reference
 bash spikes/functions-performance/next-docker.sh tuned
+bash spikes/functions-performance/next-docker.sh reference /tmp/konae-eight-workers 8
 ```
+
+The optional third argument sets the number of worker slots per app. The last example runs the reference profile with eight slots instead of the default two. Request concurrency and admission limits stay the same.
 
 The script extracts only the [original fixture at a72833ed](https://github.com/danibram/konae/tree/a72833ed/spikes/functions-next) from local Git history. It builds the Kernel, runner and preparer from the working tree and runs the current CLI. Both apps use Hono 4.13.13 from the Next.js lockfile. The image builds Next.js 16.4.6 on Node 26.0.0. Each layout runs both servers and the client on loopback inside one container with external networking disabled. Konae uses the development worker policy. The build needs network access.
 

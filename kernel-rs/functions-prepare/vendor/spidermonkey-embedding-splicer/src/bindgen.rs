@@ -367,6 +367,16 @@ pub fn componentize_bindgen(
             let [$memory, $realloc{}] = $bindings;
             delete globalThis.$bindings;
 
+            const $encoder = new TextEncoder();
+            function $lowerString(value) {{
+                if (typeof value !== 'string') throw new TypeError('expected a string');
+                if (!value.length) return {{ ptr: 1, len: 0 }};
+                const bytes = $encoder.encode(value);
+                const ptr = $realloc(0, 0, 1, bytes.length);
+                new Uint8Array($memory.buffer).set(bytes, ptr);
+                return {{ ptr, len: bytes.length }};
+            }}
+
             {finalization_registries}
         ",
         import_bindings
@@ -901,7 +911,7 @@ impl JsBindgen<'_> {
         };
 
         let tracing_prefix = String::new();
-        let mut f = FunctionBindgen::builder()
+        let js = FunctionBindgen::builder()
             .is_async(false)
             .tracing_prefix(&tracing_prefix)
             .intrinsics(&mut self.all_intrinsics)
@@ -931,6 +941,10 @@ impl JsBindgen<'_> {
             .maybe_iface_name(iface_name.as_deref())
             .build();
 
+        let direct = matches!(func.kind, FunctionKind::Freestanding)
+            && resource_map.is_empty()
+            && js.err != ErrHandling::ResultCatchHandler;
+        let mut f = WorkerBindings { js, direct };
         abi::call(
             self.resolve,
             abi,
@@ -946,7 +960,7 @@ impl JsBindgen<'_> {
             false,
         );
 
-        self.src.push_str(&f.src);
+        self.src.push_str(&f.js.src);
         self.src.push_str("}");
     }
 
@@ -1066,6 +1080,103 @@ impl JsBindgen<'_> {
                 Some(WasmType::Pointer) => Some(CoreTy::I32),
                 Some(WasmType::Length) => Some(CoreTy::I32),
             },
+        }
+    }
+}
+
+// Each Store runs one JS export. The worker's synchronous WIT calls need no
+// component task scheduler. The export awaits the handler before returning
+// to Wasmtime. Delegate the remaining ABI conversions to FunctionBindgen.
+struct WorkerBindings<'a> {
+    js: FunctionBindgen<'a>,
+    direct: bool,
+}
+
+impl abi::Bindgen for WorkerBindings<'_> {
+    type Operand = String;
+
+    fn sizes(&self) -> &SizeAlign {
+        self.js.sizes()
+    }
+    fn push_block(&mut self) {
+        self.js.push_block()
+    }
+    fn finish_block(&mut self, operands: &mut Vec<String>) {
+        self.js.finish_block(operands)
+    }
+    fn return_pointer(
+        &mut self,
+        size: wit_parser::ArchitectureSize,
+        align: wit_parser::Alignment,
+    ) -> String {
+        self.js.return_pointer(size, align)
+    }
+    fn is_list_canonical(&self, resolve: &Resolve, ty: &Type) -> bool {
+        self.js.is_list_canonical(resolve, ty)
+    }
+
+    fn emit(
+        &mut self,
+        resolve: &Resolve,
+        inst: &abi::Instruction<'_>,
+        operands: &mut Vec<String>,
+        results: &mut Vec<String>,
+    ) {
+        use abi::Instruction::*;
+        let f = &mut self.js;
+        if !self.direct {
+            return f.emit(resolve, inst, operands, results);
+        }
+        match inst {
+            // The synchronous UTF-8 ABI needs the byte length only. The generic
+            // encoder also spreads the string into an array to count code points.
+            StringLower { .. } => {
+                let i = f.tmp;
+                f.tmp += 1;
+                uwriteln!(f.src, "const str{i} = $lowerString({});", operands[0]);
+                results.push(format!("str{i}.ptr"));
+                results.push(format!("str{i}.len"));
+            }
+            CallWasm { sig, .. } => {
+                let prefix = if sig.results.is_empty() {
+                    ""
+                } else {
+                    "const ret = "
+                };
+                uwriteln!(f.src, "{prefix}{}({});", f.callee, operands.join(", "));
+                if !sig.results.is_empty() {
+                    results.push("ret".into());
+                }
+            }
+            CallInterface {
+                func,
+                async_: false,
+            } => {
+                uwriteln!(
+                    f.src,
+                    "const ret = await {}({});",
+                    f.callee,
+                    operands.join(", ")
+                );
+                if func.result.is_some() {
+                    results.push("ret".into());
+                }
+            }
+            Return { .. } => match operands.as_slice() {
+                [] => {}
+                [result] if f.err == ErrHandling::ThrowResultErr => {
+                    f.intrinsics.insert(Intrinsic::ComponentError);
+                    let error = Intrinsic::ComponentError.name();
+                    uwriteln!(
+                        f.src,
+                        "if ({result}.tag === 'err') throw new {error}({result}.val);"
+                    );
+                    uwriteln!(f.src, "return {result}.val;");
+                }
+                [result] => uwriteln!(f.src, "return {result};"),
+                _ => uwriteln!(f.src, "return [{}];", operands.join(", ")),
+            },
+            _ => f.emit(resolve, inst, operands, results),
         }
     }
 }
