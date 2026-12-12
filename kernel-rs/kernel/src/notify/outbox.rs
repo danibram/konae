@@ -134,6 +134,10 @@ pub(crate) struct TransferHold {
 }
 
 impl TransferHold {
+    pub(crate) fn created_marker(&self) -> bool {
+        self.owned
+    }
+
     pub(crate) fn begin(data_root: &Path, app: &str) -> anyhow::Result<Self> {
         let already_held = crate::maintenance::read(data_root, app)["maintenance"] == true;
         if !already_held {

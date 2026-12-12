@@ -213,9 +213,10 @@ pub(super) async fn replace(
     deployment: &Deployment,
     incoming: Incoming,
     replacement: Replacement<'_>,
+    hold: Option<&crate::notify::TransferHold>,
 ) -> Result<Change> {
     let config = StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
-    replace_configured(state, deployment, incoming, replacement, &config).await
+    replace_configured(state, deployment, incoming, replacement, hold, &config).await
 }
 
 async fn replace_configured(
@@ -223,6 +224,7 @@ async fn replace_configured(
     deployment: &Deployment,
     incoming: Incoming,
     replacement: Replacement<'_>,
+    hold: Option<&crate::notify::TransferHold>,
     config: &StorageConfig,
 ) -> Result<Change> {
     let id = &deployment.id;
@@ -234,7 +236,11 @@ async fn replace_configured(
     ensure!(tokio::task::spawn_blocking(usage::flush_status).await?, "Could not drain Usage before import.");
     let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let marker = maintenance_path(&state.data_root, id);
-    let previous = crate::optional_file(fs::read(&marker))?;
+    let previous = if hold.is_some_and(crate::notify::TransferHold::created_marker) {
+        None
+    } else {
+        crate::optional_file(fs::read(&marker))?
+    };
     crate::maintenance::set(&state.data_root, id, true)?;
     let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".durable-import-")?;
     let stage = workspace.0.join("package");
@@ -659,7 +665,7 @@ mod tests {
         }
         auxiliary::enroll_app(&original, &state.app_recovery, &config, id, HeadClaim::WhenFree).await?;
         crate::notify::prepare_transfer(&state, id)?;
-        replace_configured(&state, &deployment, Incoming::default(), Replacement::Data(None), &config).await?;
+        replace_configured(&state, &deployment, Incoming::default(), Replacement::Data(None), None, &config).await?;
         let usage_path = layout::usage(&original, id);
         assert!(usage_path.is_file());
         let summary = crate::usage::read_summary(&original, &deployment, "2026-01-01", "2026-01-01", true)?;
@@ -684,11 +690,13 @@ mod tests {
         let incoming = root.join("incoming.sqlite");
         Connection::open(&incoming)?.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');")?;
         let held = crate::app_recovery::open_read_only(&layout::database(&original, id))?;
+        let hold = crate::notify::TransferHold::begin(&original, id)?;
         let error = replace_configured(
             &state,
             &deployment,
             Incoming { database: Some(incoming), identity: Some(identity), files: None, usage: Some(usage), },
             Replacement::Data(None),
+            Some(&hold),
             &config,
 ).await.err().context("The held main reader allowed image replacement.")?;
         assert!(error.is::<tokio::sync::TryLockError>(), "{error:#}");
