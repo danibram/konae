@@ -1,24 +1,18 @@
 # Accounts and access
 
-Who edits an app, who may open it and who may read a row are three separate settings. The owner edits the app, and the app decides the other two.
-
-The host never overrides what the app decides about who opens it and who reads each row.
+Your owner account lets you edit the app. To use a private app, you also need an account inside that app. The Signup Policy controls who can create one.
 
 ```mermaid
 flowchart TB
-  OWNER["Owner<br/>a Konae account"] -->|"edits and manages, in the editor or over /mcp"| DEP["The app's Deployment"]
-  VIS["Anyone with the address"] --> OPEN{"Public or private<br/>Deployment?"}
-  OPEN -->|"public"| PAGE["The pages load"]
-  OPEN -->|"private"| SIGNIN["App sign-in"]
-  POLICY["Signup Policy<br/>open, allowlist, invitation or closed"] -.->|"who may create an app account"| SIGNIN
-  SIGNIN -->|"an active app account"| PAGE
-  PAGE --> ACCESS{"The Server Action's<br/>access"}
-  ACCESS -->|"anonymous"| RUN["The statement runs"]
-  ACCESS -->|"authenticated, with an app session"| RUN
-  RUN -->|"bound to the actor's ID"| ROWS["Only the rows the statement names"]
+  V["Open the app URL"] -->|Public| P["Load the page"]
+  V -->|Private| S["Sign in to the app"]
+  S --> P
+  P --> A["Call a query"]
+  A -->|Access denied| X["Refusal"]
+  A -->|Access allowed| Q["SQL selects<br/>the rows"]
 ```
 
-The owner manages the Deployment and never opens a row as a Runtime Actor. Visibility decides who may load the pages, the Signup Policy decides who may hold an app account, and each Server Action decides what its caller reads or writes, in its `access` and in the statement that binds the actor's ID.
+A public page can still show private data to a signed-in user. For example, anyone can open a public task list, but an `authenticated` query requires sign-in. Its SQL must filter by user ID to show only that person's tasks.
 
 ## Who is who
 
