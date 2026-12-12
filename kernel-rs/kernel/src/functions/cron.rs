@@ -43,16 +43,50 @@ impl Expression {
     }
 
     pub fn matches(&self, time: OffsetDateTime) -> bool {
-        let [minutes, hours, days, months, weekdays] = self.0.masks;
-        let day = days & (1 << time.day()) != 0;
-        let weekday = weekdays & (1 << time.weekday().number_days_from_sunday()) != 0;
-        let calendar_day = if self.0.both_days_restricted {
-            day || weekday } else { day && weekday };
-        calendar_day
-            && months & (1 << u8::from(time.month())) != 0
+        let [minutes, hours, ..] = self.0.masks;
+        self.matches_date(time.date())
             && hours & (1 << time.hour()) != 0
             && minutes & (1 << time.minute()) != 0
     }
+
+    fn matches_date(&self, date: time::Date) -> bool {
+        let [_, _, days, months, weekdays] = self.0.masks;
+        let day = days & (1 << date.day()) != 0;
+        let weekday = weekdays & (1 << date.weekday().number_days_from_sunday()) != 0;
+        let calendar_day = if self.0.both_days_restricted { day || weekday } else { day && weekday };
+        calendar_day && months & (1 << u8::from(date.month())) != 0
+    }
+
+    pub(crate) fn next_after(&self, time: OffsetDateTime) -> Option<OffsetDateTime> {
+        let time = time.to_offset(time::UtcOffset::UTC);
+        let [minutes, hours, ..] = self.0.masks;
+        let mut date = time.date();
+        // The longest gap between February 29 occurrences crosses a
+        // non-leap century. All other valid day rules recur within a year.
+        for _ in 0..=(8 * 366) {
+            if self.matches_date(date) {
+                let mut eligible_hours = hours;
+                if date == time.date() {
+                    eligible_hours &= u64::MAX << time.hour();
+                }
+                while eligible_hours != 0 {
+                    let hour = eligible_hours.trailing_zeros() as u8;
+                    let mut eligible_minutes = minutes;
+                    if date == time.date() && hour == time.hour() {
+                        eligible_minutes &= u64::MAX << (time.minute() + 1);
+                    }
+                    if eligible_minutes != 0 {
+                        let minute = eligible_minutes.trailing_zeros() as u8;
+                        return date.with_hms(hour, minute, 0).ok().map(|value| value.assume_utc());
+                    }
+                    eligible_hours &= eligible_hours - 1;
+                }
+            }
+            date = date.next_day()?;
+        }
+        None
+    }
+
 }
 
 impl TryFrom<String> for Expression {
@@ -127,22 +161,32 @@ pub(crate) fn declarations(deployment: &Deployment) -> Option<&Declarations> {
         .filter(|crons| !crons.is_empty())
 }
 
+pub(crate) fn next_after(deployment: &Deployment, time: OffsetDateTime) -> Option<u64> {
+    declarations(deployment)?.values().filter_map(|job| job.cron.next_after(time))
+        .filter_map(|next| u64::try_from(next.unix_timestamp()).ok())
+        .map(|seconds| seconds * 1_000)
+        .min()
+}
+
 pub(crate) fn tick(
     state: &AppState,
     deployment: &Deployment,
     running: &Arc<Mutex<HashSet<String>>>,
     at: u64,
     time: OffsetDateTime,
-) {
+) -> bool {
     let Some(crons) = declarations(deployment) else {
-        return;
+        return false;
     };
     if !released_before_slot(deployment, at) {
-        return;
+        return false;
     }
     let due = crons.iter().filter(|(_, job)| job.cron.matches(time)).map(|(id, _)| id.clone()).collect::<Vec<_>>();
-    if due.is_empty()
-        || !running.lock().unwrap_or_else(|error| error.into_inner()).insert(deployment.id.clone()) { return;
+    if due.is_empty() {
+        return false;
+    }
+    if !running.lock().unwrap_or_else(|error| error.into_inner()).insert(deployment.id.clone()) {
+        return true;
     }
     let (state, deployment, running) = (state.clone(), deployment.clone(), running.clone());
     tokio::spawn(async move {
@@ -153,6 +197,7 @@ pub(crate) fn tick(
         }
         running.lock().unwrap_or_else(|error| error.into_inner()).remove(&deployment.id);
     });
+    true
 }
 
 pub(crate) async fn run(
@@ -162,8 +207,11 @@ pub(crate) async fn run(
     at: u64,
     manual: bool,
 ) -> anyhow::Result<Value> {
+    let _app_handle = state.open_app(&deployment.id).await?;
+    state.app_recovery.allow_store_change(&deployment.id, "run cron function")?;
     let cron = declarations(deployment)
 .and_then(|crons| crons.get(id)).ok_or_else(|| anyhow::anyhow!("Cron {id} is not declared."))?;
+    let claimed_slot = (!manual).then(|| slot(at));
     let scheduled_at = if manual { at } else { at - at % MINUTE_MS };
     let key = if manual {
         format!("cron:{id}:test:{}", uuid::Uuid::new_v4()) } else { format!("cron:{id}:{}", slot(at)) };
@@ -209,6 +257,7 @@ pub(crate) async fn run(
                 changes: recorded_error.is_none().then_some(0),
                 error: recorded_error,
             },
+            claimed_slot,
 ) }).await??;
     if let Some(error) = error {
         anyhow::bail!("{error}");

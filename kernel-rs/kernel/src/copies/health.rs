@@ -11,10 +11,13 @@ const GRACE_SECONDS: u64 = 300;
 #[serde(rename_all = "camelCase")]
 pub(super) struct TargetReport {
     pub(super) last_attempt_at: Option<u64>,
+    schedule_started_at: Option<u64>,
     pub(super) last_cut_at: Option<u64>,
     pub(super) last_success_at: Option<u64>,
     pub(super) last_copy_id: Option<String>,
     pub(super) last_error: Option<String>,
+    #[serde(default)]
+    pub(super) failed_apps: Vec<String>,
     pub(super) running: bool,
     #[serde(skip)]
     write_error: Option<String>,
@@ -102,6 +105,39 @@ impl CopyStatus {
         self.key.as_deref()
     }
 
+    pub(super) async fn initialize_schedule(&self, targets: &[Target], schedule_started_at: u64) {
+        for target in targets {
+            let kind = target.kind();
+            let needs_baseline = self.reports.lock().unwrap_or_else(|err| err.into_inner())
+                .get(kind)
+                .is_none_or(|report| report.schedule_started_at.is_none() && report.last_attempt_at.is_none() && report.last_cut_at.is_none());
+            if needs_baseline {
+                self.update(kind, |report| {
+                    report.schedule_started_at.get_or_insert(schedule_started_at);
+                }).await;
+            }
+        }
+    }
+
+    pub(super) fn deadlines(
+        &self,
+        targets: &[Target],
+        interval_ms: u64,
+        now: u64,
+        initial_local_tick: bool,
+    ) -> Vec<u64> {
+        if initial_local_tick {
+            return vec![now; targets.len()];
+        }
+        let reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
+        targets.iter().map(|target| {
+            let baseline = reports.get(target.kind()).and_then(|report| {
+                report.last_cut_at.max(report.last_attempt_at).max(report.schedule_started_at)
+            }).unwrap_or(now);
+            baseline.saturating_add(interval_ms)
+        }).collect()
+    }
+
     pub(super) async fn update(&self, kind: &'static str, change: impl FnOnce(&mut TargetReport)) {
         let report = {
             let mut reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
@@ -155,6 +191,7 @@ impl CopyStatus {
                 "lastSuccessAt": report.last_success_at,
                 "lastCopyId": report.last_copy_id,
                 "lastError": report.last_error,
+                "failedAppCount": report.failed_apps.len(),
                 "inProgress": report.running,
                 "cutAgeMs": age,
                 "stale": stale,
@@ -192,6 +229,49 @@ pub(super) async fn record_restore(source: &Source, directory: &Path, copy_id: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn schedule_deadlines_survive_restarts_and_track_each_target() {
+        let root = std::env::temp_dir().join(format!("copy-deadlines-{}", uuid::Uuid::new_v4()));
+        let config = CopyConfig {
+            targets: vec![Target::Directory(root.join("copies")), Target::S3 { prefix: "backup".into() }],
+            interval: std::time::Duration::from_secs(60),
+        };
+        let open = || CopyStatus::open(Some(&config), &root, "https://s3.test", "backup");
+        let status = open();
+        status.initialize_schedule(&config.targets, 100_000).await;
+        assert_eq!(status.deadlines(&config.targets, 60_000, 100_000, false), [160_000, 160_000]);
+
+        let status = open();
+        status.initialize_schedule(&config.targets, 150_000).await;
+        assert_eq!(status.deadlines(&config.targets, 60_000, 150_000, false), [160_000, 160_000]);
+        status.update("directory", |report| {
+            report.last_cut_at = Some(161_000);
+            report.last_attempt_at = Some(160_000);
+        }).await;
+        status.update("s3", |report| {
+            report.last_attempt_at = Some(160_000);
+            report.running = true;
+        }).await;
+
+        let status = open();
+        status.initialize_schedule(&config.targets, 200_000).await;
+        assert_eq!(status.deadlines(&config.targets, 60_000, 251_000, false), [221_000, 220_000]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_schedule_can_run_immediately_on_startup() {
+        let status = CopyStatus::default();
+        let targets = [Target::Directory("copies".into())];
+        status.initialize_schedule(&targets, 100_000).await;
+        assert_eq!(status.deadlines(&targets, 60_000, 100_000, true), [100_000]);
+        status.update("directory", |report| {
+            report.last_cut_at = Some(101_000);
+        }).await;
+        assert_eq!(status.deadlines(&targets, 60_000, 110_000, true), [110_000]);
+        assert_eq!(status.deadlines(&targets, 60_000, 110_000, false), [161_000]);
+    }
 
     #[test]
     fn a_copy_named_from_its_parent_records_the_same_directory() {

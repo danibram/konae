@@ -665,11 +665,19 @@ pub const KERNEL_LOCK_FILE: &str = "kernel.lock";
 fn lock_kernel_file(data_root: &Path, blocked: impl FnOnce() -> String) -> Result<std::fs::File> {
     std::fs::create_dir_all(data_root)?;
     let path = data_root.join(KERNEL_LOCK_FILE);
-    let file = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
-.truncate(false).write(true).open(&path).with_context(|| format!("Could not open {}.", path.display()))?;
+.truncate(false).read(true).write(true).open(&path).with_context(|| format!("Could not open {}.", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => {
+            if std::env::var_os("KONAE_STORAGE_SECRET").is_some() && file.metadata()?.len() == 0 {
+                use std::io::Write;
+                file.write_all(uuid::Uuid::new_v4().to_string().as_bytes())?;
+                file.sync_all()?;
+                std::fs::File::open(data_root)?.sync_all()?;
+            }
+            Ok(file)
+        }
         Err(std::fs::TryLockError::WouldBlock) => bail!(blocked()),
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }

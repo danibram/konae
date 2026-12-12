@@ -238,7 +238,7 @@ fn open_outbox(
         OutboxAccess::Write => crate::app_recovery::open_read_write(path)?,
     };
     if !crate::table_exists(&connection, "__konae_notify_intents")? {
-        return Ok(None);
+        return connection.verified_read(None);
     }
     if matches!(access, OutboxAccess::Write) {
         ensure_intent_schema(&connection)?;
@@ -420,15 +420,25 @@ pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id:
 }
 
 pub fn spawn_worker(state: AppState) {
-    use crate::execution::{NextTurn, TimerOnWake, WorkResource, serve_serial_work};
+    use crate::{execution::{AppTimers, NextTurn, TimerOnWake, WorkResource, serve_serial_work}, installation::app_wakes};
     use std::time::{Duration, Instant};
 
     if state.accounts.queue.is_none() {
         return;
     }
     tokio::spawn(async move {
-        wake_pending(&state).await;
-        serve_serial_work(&state, WorkResource::Notices, TimerOnWake::Cancel, async |state, app| {
+        let mut timers = AppTimers::default();
+        if !matches!(app_wakes::recover_timers(&state, WorkResource::Notices, &mut timers).await, Ok(true)) {
+            wake_pending(&state).await;
+        }
+        serve_serial_work(&state, WorkResource::Notices, TimerOnWake::Cancel, timers, async |state, app| {
+            let _app_handle = match state.open_app(app).await {
+                Ok(handle) => handle,
+                Err(error) => {
+                    eprintln!("Notice worker could not open app {app}: {error:#}");
+                    return NextTurn::Retry;
+                }
+            };
             if state.app_recovery.allow_store_change(app, "deliver app notices").is_err() {
                 return NextTurn::Disabled;
             }
@@ -436,7 +446,14 @@ pub fn spawn_worker(state: AppState) {
                 return NextTurn::Retry;
             };
             match deliver_turn(state, app, None, publication).await {
-                Ok(Turn::Idle) => NextTurn::Idle,
+                Ok(Turn::Idle) => match notice_deadline(state, app).await {
+                    Ok(Some(_)) => NextTurn::Rescan,
+                    Ok(None) => NextTurn::Idle,
+                    Err(error) => {
+                        eprintln!("Could not reconcile notice deadline for {app}: {error:#}");
+                        NextTurn::Retry
+                    }
+                },
                 Ok(Turn::HandedOff) => NextTurn::Rescan,
                 Ok(Turn::Maintenance) => NextTurn::CheckAt(Instant::now() + Duration::from_secs(60)),
                 Err(failure) => {
@@ -446,29 +463,84 @@ pub fn spawn_worker(state: AppState) {
 }
 
 pub(crate) async fn wake_pending(state: &AppState) {
-    let apps = crate::deployments::deployment_ids(state).await;
-    for app in apps {
-        if state
-.app_recovery.allow_store_change(&app, "deliver app notices").is_err() { continue;
+    let resource = crate::execution::WorkResource::Notices;
+    match crate::installation::app_wakes::deadlines(state, resource).await {
+        Ok(entries) => for (app, _) in entries { wake_for_commit(state, &app); },
+        Err(error) => eprintln!("Could not restore pending notice wakes: {error:#}"),
+    }
+    let mut apps = crate::deployments::deployment_ids(state).await;
+    apps.sort();
+    let mut after = match crate::installation::app_wakes::backfill_after(state, resource).await {
+        Ok(after) => after,
+        Err(error) => {
+            eprintln!("Could not read notice backfill progress: {error:#}");
+            return;
         }
-        let path = crate::layout::database(&state.data_root, &app);
+    };
+    loop {
+        let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
+            .take(8).cloned().collect::<Vec<_>>();
+        if batch.is_empty() {
+            if let Err(error) = crate::installation::app_wakes::finish_migration(state, resource).await {
+                eprintln!("Could not finish migrating notice deadlines: {error:#}");
+            }
+            break;
+        }
+        for app in batch {
+            let _app_handle = match state.open_app(&app).await {
+                Ok(handle) => handle,
+                Err(failure) => {
+                    eprintln!("Notify startup scan could not open {app}: {failure:#}");
+                    wake_for_commit(state, &app);
+                    return;
+                }
+            };
+            if let Err(error) = state.app_recovery.allow_store_change(&app, "deliver app notices") {
+                eprintln!("Notify startup scan for {app} was refused: {error:#}");
+                wake_for_commit(state, &app);
+                return;
+            }
+            match notice_deadline(state, &app).await {
+                Ok(deadline) => {
+                    if let Err(error) = crate::installation::app_wakes::record_backfill(state, resource, &app, deadline).await {
+                        eprintln!("Could not save notice deadline for {app}: {error:#}");
+                        wake_for_commit(state, &app);
+                        return;
+                    }
+                    if deadline.is_some() { wake_for_commit(state, &app); }
+                    after = Some(app);
+                }
+                Err(failure) => {
+                    eprintln!("Notify startup scan for {app} failed: {failure:#}");
+                    wake_for_commit(state, &app);
+                    return;
+                }
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn notice_deadline(state: &AppState, app: &str) -> anyhow::Result<Option<i64>> {
+    let _operation = state.copies.operations.read().await;
+    crate::installation::app_wakes::reconcile(state, crate::execution::WorkResource::Notices, app, async || {
+        let path = crate::layout::database(&state.data_root, app);
         let pending = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
-            let Some(connection) = open_outbox(&path, OutboxAccess::Write)? else {
+            let Some(connection) = open_outbox(&path, OutboxAccess::Inspect)? else {
                 return Ok(false);
             };
-            Ok(connection.query_row(
+            let current_schema = crate::table_has_column(&connection, "__konae_notify_intents", "transfer_state")?;
+            let sql = if current_schema {
                 "SELECT EXISTS(SELECT 1 FROM __konae_notify_intents
-                 WHERE state='pending' AND COALESCE(transfer_state,'')<>'paused')",
-                [],
-                |row| row.get(0),
-)?) }).await.context("Notify startup scan stopped").and_then(|pending| pending);
-        match pending {
-            Ok(false) => continue,
-            Ok(true) => {}
-            Err(failure) => eprintln!("Notify startup scan for {app} failed: {failure:#}"),
-        }
-        wake_for_commit(state, &app);
-    }
+                 WHERE state='pending' AND COALESCE(transfer_state,'')<>'paused')"
+            } else {
+                "SELECT EXISTS(SELECT 1 FROM __konae_notify_intents WHERE state='pending')"
+            };
+            let pending = connection.query_row(sql, [], |row| row.get(0))?;
+            connection.verified_read(pending)
+        }).await??;
+        Ok(pending.then(|| crate::now_ms() as i64))
+    }).await
 }
 
 pub(crate) fn record_delivery_result(

@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::{Map, Value};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
@@ -60,6 +60,7 @@ const QUEUE: usize = 16_384;
 const BATCH: usize = 1_024;
 const QUIET: Duration = Duration::from_millis(20);
 const MAX_DELAY: Duration = Duration::from_millis(250);
+const DURABLE_TELEMETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// None: write the batch now. Some(d): wait up to d for another message.
 fn next_wait(now: Instant, opened: Instant) -> Option<Duration> {
@@ -101,7 +102,12 @@ impl Operation {
 }
 
 enum Message {
-    Record { folder: PathBuf, at: u64, event: Event },
+    Record {
+        folder: PathBuf,
+        generation: Option<uuid::Uuid>,
+        at: u64,
+        event: Event,
+    },
     Flush(SyncSender<()>),
 }
 
@@ -155,7 +161,8 @@ fn sender() -> &'static SyncSender<Message> {
 
 fn enqueue(data_root: &Path, deployment_id: &str, at: u64, event: Event) {
     let folder = crate::layout::data(data_root, deployment_id);
-    if sender().try_send(Message::Record { folder, at, event }).is_err() {
+    let generation = crate::app_recovery::database_generation(&folder.join(USAGE_DATABASE));
+    if sender().try_send(Message::Record { folder, generation, at, event }).is_err() {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -331,8 +338,16 @@ struct Batch {
     function_traces: Vec<(u64, Value)>,
 }
 
+type UsageTarget = (PathBuf, Option<uuid::Uuid>);
+
+struct DeferredBatch {
+    deadline: Instant,
+    entries: usize,
+    batch: Batch,
+}
+
 struct PendingFunctionTrace {
-    folder: PathBuf,
+    target: UsageTarget,
     at: u64,
     version: String,
     trace: crate::functions::trace::TraceBuffer,
@@ -361,35 +376,47 @@ impl Batch {
 fn writer(receiver: Receiver<Message>) {
     let mut reported_drops = 0;
     let mut pending_traces = Vec::new();
+    let mut deferred: HashMap<UsageTarget, DeferredBatch> = HashMap::new();
     loop {
-        let first = match if pending_traces.is_empty() {
-            receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        } else {
-            receiver.recv_timeout(QUIET)
-        } {
+        let trace_wait = (!pending_traces.is_empty()).then_some(QUIET);
+        let batch_wait = deferred.values().map(|batch| batch.deadline).min()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        let wait = trace_wait.into_iter().chain(batch_wait).min();
+        let received = match wait {
+            Some(wait) => receiver.recv_timeout(wait),
+            None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let first = match received {
             Ok(message) => Some(message),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        let mut batches: HashMap<PathBuf, Batch> = HashMap::new();
+        let mut batches: HashMap<UsageTarget, Batch> = HashMap::new();
         let mut flush = None;
         let mut receipt_waiting = false;
         let opened = Instant::now();
         let mut next = first;
         let mut taken = 0;
         while let Some(message) = next.take() {
-            let (folder, at, event) = match message {
-                Message::Record { folder, at, event } => (folder, at, event),
+            let (folder, generation, at, event) = match message {
+                Message::Record { folder, generation, at, event } => (folder, generation, at, event),
                 Message::Flush(done) => {
                     flush = Some(done);
                     break;
                 }
             };
-            let mut entry = match batches.entry(folder) {
-                Entry::Occupied(entry) => entry,
-                Entry::Vacant(entry) => entry.insert_entry(Batch::default()),
+            let target = (folder, generation);
+            let batch = if generation.is_some() && !matches!(event, Event::Signal { .. }) {
+                let deferred_batch = deferred.entry(target.clone()).or_insert_with(|| DeferredBatch {
+                    deadline: Instant::now() + DURABLE_TELEMETRY_DELAY,
+                    entries: 0,
+                    batch: Batch::default(),
+                });
+                deferred_batch.entries += 1;
+                &mut deferred_batch.batch
+            } else {
+                batches.entry(target.clone()).or_default()
             };
-            let batch = entry.get_mut();
             match event {
                 Event::Count { kind, name } => batch.count(at, kind, name),
                 Event::Signal { name, properties, committed } => {
@@ -417,7 +444,7 @@ fn writer(receiver: Receiver<Message>) {
                         record_completed_trace(batch, at, &version, completed, local);
                     } else {
                         pending_traces.push(PendingFunctionTrace {
-                            folder: entry.key().clone(), at, version, trace, local,
+                            target, at, version, trace, local,
                         });
                     }
                 }
@@ -434,7 +461,7 @@ fn writer(receiver: Receiver<Message>) {
         for pending in pending_traces.drain(..) {
             if let Some(completed) = pending.trace.completed() {
                 record_completed_trace(
-                    batches.entry(pending.folder).or_default(),
+                    batches.entry(pending.target).or_default(),
                     pending.at,
                     &pending.version,
                     completed,
@@ -445,9 +472,19 @@ fn writer(receiver: Receiver<Message>) {
             }
         }
         pending_traces = still_pending;
-        for (folder, batch) in batches {
-            write_batch(&folder, batch, super::now_ms());
+        for (target, batch) in batches {
+            write_batch(&target, batch, super::now_ms());
         }
+        let now = Instant::now();
+        let flush_all = flush.is_some() || deferred.values().map(|batch| batch.entries).sum::<usize>() >= QUEUE;
+        deferred.retain(|target, deferred_batch| {
+            if flush_all || deferred_batch.deadline <= now || deferred_batch.entries >= BATCH {
+                write_batch(target, std::mem::take(&mut deferred_batch.batch), super::now_ms());
+                false
+            } else {
+                true
+            }
+        });
         let dropped = DROPPED.load(Ordering::Relaxed);
         if dropped > reported_drops && (reported_drops == 0 || dropped - reported_drops >= 1_000) {
             eprintln!("Usage dropped {dropped} entries since restart.");
@@ -459,7 +496,13 @@ fn writer(receiver: Receiver<Message>) {
     }
 }
 
-fn write_batch(folder: &Path, batch: Batch, now: u64) {
+fn write_batch((folder, generation): &UsageTarget, batch: Batch, now: u64) {
+    if crate::app_recovery::database_generation(&folder.join(USAGE_DATABASE)) != *generation {
+        for receipt in batch.commits {
+            let _ = receipt.send(false);
+        }
+        return;
+    }
     let result = write(folder, &batch, now);
     let committed = matches!(result, Ok(BatchWrite::Committed));
     for receipt in batch.commits {
@@ -553,7 +596,7 @@ mod tests {
         std::fs::write(root.join("app/.konae"), "blocked trace directory")?;
         let now = crate::now_ms();
         let (receipt, mut confirmation) = tokio::sync::oneshot::channel();
-        write_batch(&folder, Batch {
+        write_batch(&(folder.clone(), None), Batch {
             signals: vec![(now, "orders.placed".into(), "{}".into())],
             commits: vec![receipt],
             function_traces: vec![(now, json!({"at":now}))],
@@ -563,12 +606,27 @@ mod tests {
 
         std::fs::remove_dir_all(&root)?;
         let (receipt, mut confirmation) = tokio::sync::oneshot::channel();
-        write_batch(&folder, Batch {
+        write_batch(&(folder.clone(), None), Batch {
             signals: vec![(now, "orders.placed".into(), "{}".into())],
             commits: vec![receipt],
 ..Batch::default() }, now);
         assert!(!confirmation.try_recv()?);
         assert!(!folder.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn telemetry_from_a_previous_generation_does_not_create_a_local_database() -> Result<()> {
+        let folder = scratch("previous-generation");
+        let path = folder.join(USAGE_DATABASE);
+        let now = crate::now_ms();
+        let mut batch = Batch::default();
+        batch.count(now, "action", "orders.place".into());
+
+        write_batch(&(folder.clone(), Some(uuid::Uuid::new_v4())), batch, now);
+
+        assert!(!path.exists());
+        std::fs::remove_dir_all(folder)?;
         Ok(())
     }
 
@@ -687,6 +745,7 @@ mod tests {
         sender
             .send(Message::Record {
                 folder: root.clone(),
+                generation: None,
                 at,
                 event: Event::Count { kind: "action", name: "orders.place".into() },
             }).unwrap();
@@ -715,6 +774,7 @@ mod tests {
                 producer_sender
                     .send(Message::Record {
                         folder: folder.clone(),
+                        generation: None,
                         at,
                         event: Event::Count { kind: "action", name: "orders.place".into() },
                     }).unwrap();
@@ -772,7 +832,7 @@ mod tests {
         let sender = private_writer();
         let at = crate::now_ms();
         for _ in 0..100 {
-            sender.send(Message::Record { folder: root.clone(), at, event: Event::FunctionLatency(sample_timing()), }).unwrap();
+            sender.send(Message::Record { folder: root.clone(), generation: None, at, event: Event::FunctionLatency(sample_timing()), }).unwrap();
             std::thread::sleep(Duration::from_millis(2));
         }
         let (done, wait) = sync_channel(1);

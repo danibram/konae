@@ -252,3 +252,17 @@ async fn real_cron_runs_through_the_worker_once_per_minute_and_rolls_back_on_fai
     crate::usage::flush();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn the_next_deadline_uses_utc_and_crosses_a_non_leap_century() {
+    let leap_day = Expression::try_from("0 8 29 2 *".to_owned()).unwrap();
+    let at = Date::from_calendar_date(2096, Month::February, 29).unwrap()
+        .with_hms(8, 0, 0).unwrap().assume_utc();
+    let next = Date::from_calendar_date(2104, Month::February, 29).unwrap()
+        .with_hms(8, 0, 0).unwrap().assume_utc();
+    assert_eq!(leap_day.next_after(at), Some(next));
+    let impossible = Expression::try_from("0 8 30 2 *".to_owned()).unwrap();
+    assert_eq!(impossible.next_after(at), None);
+    let every_fifteen = Expression::try_from("*/15 * * * *".to_owned()).unwrap();
+    assert_eq!(every_fifteen.next_after(at), Some(at + time::Duration::minutes(15)));
+}

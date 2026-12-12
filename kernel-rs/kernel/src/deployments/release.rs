@@ -330,13 +330,19 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             Some(Publication::prepare(&state.data_root, &id, reference.clone(), reference, project, receipt.clone())?)
         } else {
             None };
+        let mut wakes = Vec::new();
+        if storage && input.initial_package.is_some() {
+            for resource in crate::installation::app_wakes::QUEUES {
+                wakes.extend(crate::installation::app_wakes::reserve(state, resource, &id).await?);
+            }
+        }
         confirming_app_state = true;
         release_step(&id, "confirm_app_cut")?;
         if protected {
             if changes_database {
-                state.app_recovery.replace_app_cut(&state.data_root, &id, state.files.store.as_ref(), &staged_database).await?;
+                state.app_recovery.replace_app_cut(state, &id, &staged_database).await?;
             } else {
-                state.app_recovery.publish_app_cut(&state.data_root, &id, state.files.store.as_ref()).await?;
+                state.app_recovery.publish_app_cut(state, &id).await?;
             }
         } else if storage {
             crate::enroll_storage_app(state, &id, konae_backup::database_log::HeadClaim::WhenFree).await?;

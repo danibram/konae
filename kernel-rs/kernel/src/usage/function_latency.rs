@@ -506,6 +506,7 @@ mod tests {
         for n in 0..MAX_SAMPLES + 5 {
             send.send(Message::Record {
                 folder: fixture.0.clone(),
+                generation: None,
                 at: now + n as u64,
                 event: Event::FunctionLatency(timing(10)),
             }).unwrap();

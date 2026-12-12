@@ -3,7 +3,7 @@ mod email;
 mod worker;
 
 pub use accept::DECLARATION_FILE;
-pub(crate) use accept::accept_legacy_ftps_staged;
+pub(crate) use accept::accept_legacy_ftps_staged_held;
 pub(crate) use accept::accept_declared_staged;
 pub use accept::{
     AcceptOutcome, accept_ftps_staged, accept_staged, validate_consumers, validate_declaration,

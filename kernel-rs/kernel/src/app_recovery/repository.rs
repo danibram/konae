@@ -130,6 +130,19 @@ pub fn validate_restored(
     package: &AppCutPackage,
     replayed_database: &Path,
 ) -> Result<()> {
+    validate_contents(staging_root, app_id, package, replayed_database, false)
+}
+
+pub(crate) fn validate_reopened(
+    root: &Path, app: &str, package: &AppCutPackage, database: &Path,
+) -> Result<()> {
+    ensure!(matches_reopened_cut(root, app, package)?, "Installed folder differs from the app cut.");
+    validate_contents(root, app, package, database, true)
+}
+
+fn validate_contents(
+    staging_root: &Path, app_id: &str, package: &AppCutPackage, replayed_database: &Path, reused: bool,
+) -> Result<()> {
     ensure!(crate::runtime::valid_app_id(app_id), "App ID is invalid.");
     ensure!(package.version == 1, "App-cut package version is not supported.");
     ensure!(package.metadata["appId"].as_str() == Some(app_id), "App-cut manifest names a different app.");
@@ -151,7 +164,7 @@ pub fn validate_restored(
         "App-cut artifact version differs from the Installed record.");
     if package.metadata["buildsOmitted"].as_bool() == Some(true) {
         ensure!(
-            !app_folder.join("dist").exists() && !app_folder.join("server").exists(),
+            reused || (!app_folder.join("dist").exists() && !app_folder.join("server").exists()),
             "A rebuild-only app cut must not include executable artifacts.");
     } else {
         let artifacts = artifact_digests(&app_folder, released)?;
@@ -171,15 +184,19 @@ pub fn validate_restored(
     ensure!(
         package.metadata["publishedSchemaSha256"].as_str() == Some(schema_sha256.as_str()),
         "Published schema digest differs from the app cut.");
-    validate_package_files(staging_root, app_id, package)?;
-    validate_identity(
-        &layout::identity(staging_root, app_id),
-        &layout::files(staging_root, app_id),
-        modules::is_on(&settings.modules, "auth"),
-    )?;
+    // A verified reopen uses the independent auxiliary heads. Their
+    // current accounts and file ownership are checked in auxiliary::start_app.
+    if !reused {
+        validate_package_files(staging_root, app_id, package)?;
+        validate_identity(
+            &layout::identity(staging_root, app_id),
+            &layout::files(staging_root, app_id),
+            modules::is_on(&settings.modules, "auth"),
+        )?;
+    }
     validate_database(replayed_database, &released.schema_sql)?;
     validate_files(staging_root, app_id, replayed_database, package)?;
-    if package.metadata["buildsOmitted"].as_bool() == Some(true) {
+    if !reused && package.metadata["buildsOmitted"].as_bool() == Some(true) {
         fs::create_dir_all(app_folder.join(".konae"))?;
         fs::write(
             app_folder.join(".konae/rebuild-pending.json"),
@@ -190,6 +207,49 @@ pub fn validate_restored(
         )?;
     }
     Ok(())
+}
+
+/// A clean idle close does not invalidate local artifacts. Reuse the folder
+/// only if its non-database contents match the freshly authenticated cut.
+/// Each SQLite image is still replaced from its own independent head.
+pub(crate) fn matches_reopened_cut(root: &Path, app: &str, package: &AppCutPackage) -> Result<bool> {
+    let dir = layout::folder(root, app);
+    if !dir.is_dir() || dir.symlink_metadata()?.file_type().is_symlink() {
+        return Ok(false);
+    }
+    let omitted = package.metadata["buildsOmitted"] == true;
+    let database = |path: &str| path.strip_prefix("data/").is_some_and(|file| {
+        layout::DEPLOYMENT_DATABASES.contains(&konae_backup::sqlite_files::sidecar_base(file).unwrap_or(file))
+    });
+    let prefix = format!("apps/{app}/");
+    let mut expected = HashMap::new();
+    for file in &package.files {
+        let path = file.path.strip_prefix(&prefix).context("App cut names another app.")?;
+        ensure!(crate::safe_relative_path(&file.path), "Invalid path in app cut.");
+        if !database(path) {
+            ensure!(expected.insert(path, file).is_none(), "Repeated file in app cut.");
+        }
+    }
+    for relative in app_files(&dir)? {
+        if database(&relative) || relative.starts_with(".konae/backups/") || relative == ".konae/function-traces.jsonl" {
+            continue;
+        }
+        if omitted && (relative.starts_with("dist/") || relative.starts_with("server/")) {
+            continue;
+        }
+        let Some(file) = expected.remove(relative.as_str()) else { return Ok(false) };
+        let (size, digest) = copies::checksum_file(&dir.join(&relative))?;
+        if file.size != size || file.sha256 != digest {
+            return Ok(false);
+        }
+    }
+    if !expected.is_empty() { return Ok(false); }
+    if omitted {
+        let settings = Settings::read(root, app)?;
+        let installed: Installed = serde_json::from_slice(&fs::read(layout::record(root, app))?)?;
+        artifact_digests(&dir, published_settings(&settings, &installed)?)?;
+    }
+    Ok(true)
 }
 
 pub fn install(stage_app_folder: &Path, app_folder: &Path) -> Result<()> {
@@ -254,7 +314,7 @@ pub async fn publish_verified_file_blobs(
     package: &AppCutPackage,
     files: &dyn FileStore,
 ) -> Result<()> {
-    publish_file_blobs(root, app_id, replayed_database, package, files, None).await
+    publish_file_blobs(root, app_id, replayed_database, package, files, None, false).await
 }
 
 pub(crate) async fn publish_file_blobs(
@@ -264,10 +324,19 @@ pub(crate) async fn publish_file_blobs(
     package: &AppCutPackage,
     files: &dyn FileStore,
     mut recovery: Option<&mut Recovery>,
+    ordinary_reopen: bool,
 ) -> Result<()> {
     for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
         if let Some(recovery) = recovery.as_deref_mut() {
             recovery.renew().await?;
+        }
+        // Waking an unchanged app must not upload every private file again.
+        if ordinary_reopen
+            && let Some(stored) = files.get(app_id, &blob.id, None).await?
+            && stored.length == blob.size
+        {
+            let (size, digest) = crate::file_store::blob_digest(stored).await?;
+            if size == blob.size && digest == blob.sha256 { continue; }
         }
         files.put(app_id, &blob.id, &blob.path).await?;
         let stored = if recovery.is_some() {
@@ -896,6 +965,12 @@ mod tests {
         without_build.metadata["buildsOmitted"] = json!(true);
         without_build.files.retain(|file| {
             !file.path.starts_with(&format!("apps/{app_id}/dist/")) && !file.path.starts_with(&format!("apps/{app_id}/server/")) });
+        validate_reopened(&root.join("installed"), app_id, &without_build, &replayed_database)?;
+        let mut wrong_permissions = without_build.clone();
+        wrong_permissions.metadata["permissionsSha256"] = json!("f".repeat(64));
+        assert!(validate_reopened(&root.join("installed"), app_id, &wrong_permissions, &replayed_database).is_err());
+        fs::write(installed_folder.join("dist/index.html"), b"stale build")?;
+        assert!(!matches_reopened_cut(&root.join("installed"), app_id, &without_build).unwrap_or(false));
         fs::remove_dir_all(installed_folder.join("dist"))?;
         validate_restored(&root.join("installed"), app_id, &without_build, &replayed_database)?;
         ensure!(installed_folder.join(".konae/rebuild-pending.json").is_file());

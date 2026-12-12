@@ -191,3 +191,30 @@ async fn a_reader_holds_the_expiring_point_until_it_closes() -> Result<()> {
 }
 
 pub(super) mod write_fault;
+
+#[tokio::test]
+async fn pruning_keeps_points_referenced_by_a_retained_parent_manifest() -> Result<()> {
+    let scratch = std::env::temp_dir().join(format!("block-prune-pinned-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&scratch)?;
+    let source = Source::Directory(scratch.join("repository"));
+    let key = CopyKey::derive(SECRET);
+    let repository = Repository::new(&source, REPO, &key)?;
+    let scope = |path: &str| path == "asset";
+    let stage = scratch.join("stage");
+    fs::create_dir(&stage)?;
+    fs::write(stage.join("asset"), b"referenced by a retained installation point")?;
+    for i in 0..25 {
+        repository.publish(&stage, &Manifest::capture(&stage, i)?, &scope, 16, &HashMap::new()).await?;
+    }
+
+    let old = copy_id(0);
+    let current = copy_id(24);
+    let now = 31 * crate::DAY_MS;
+    assert_eq!(repository.prune_protecting(&scope, now, &current, std::slice::from_ref(&old)).await?, 0);
+    assert!(repository.points().await?.contains(&old));
+    assert_eq!(repository.prune(&scope, now, &current).await?, 1);
+    assert!(!repository.points().await?.contains(&old));
+
+    fs::remove_dir_all(scratch)?;
+    Ok(())
+}

@@ -1,0 +1,3 @@
+{"businessRows": [[29949896]], "case": "cron-before-claim", "claimBeforeKill": [], "slotAtRestart": 29949896, "usageClaimAfterRestart": [[29949896]]}
+{"businessRowsAfterRestart": [[29949896]], "case": "cron-after-claim", "claimedSlot": [[29949897]], "sameUtcMinute": true, "usageRuns": [["ok", 0]]}
+{"executedByThisScript": false, "reuse": "tests/smoke/durable-catalog.py"}

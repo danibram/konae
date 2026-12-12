@@ -103,6 +103,25 @@ pub(crate) fn retire_local_import(root: &Path, id: &str) -> Result<()> {
     })
 }
 
+pub(crate) const SCHEDULE_RUN: &str = "committing a scheduled action and its run";
+
+pub(crate) fn retire_schedule_run(root: &Path, app: &str, action: &str, slot: i64) -> Result<()> {
+    let prefix = format!("{app}/{action} slot ");
+    retire_matching(root, |path| {
+        if path.extension().and_then(|name| name.to_str()) != Some("json") {
+            return Ok(false);
+        }
+        let Some(bytes) = crate::optional_file(fs::read(path))? else {
+            return Ok(false);
+        };
+        let record: Record = serde_json::from_slice(&bytes)?;
+        Ok(record.phase == SCHEDULE_RUN
+            && record.subject.strip_prefix(&prefix)
+                .and_then(|number| number.parse::<i64>().ok())
+                .is_some_and(|pending| pending <= slot))
+    })
+}
+
 fn retire_phase(root: &Path, phase: &str) -> Result<()> {
     retire_matching(root, |path| {
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") { return Ok(false); }

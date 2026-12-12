@@ -309,21 +309,32 @@ impl Listener {
                 return "550 5.1.1 Recipient unavailable";
             };
             (app, source.id) };
-        if self
-            .state
-            .app_recovery
-            .ensure_available(&deployment.id)
-.is_err() || crate::maintenance::pause(&self.state.data_root, &deployment.id).is_some() { return UNAVAILABLE;
-        }
         let app_id = deployment.id.clone();
         let release_id = deployment.artifact_version.clone();
         drop(apps);
+        let app_handle = match deliveries.iter().find(|delivery| delivery.app_id == app_id) {
+            Some(delivery) => delivery._app_handle.clone(),
+            None => match self.state.open_app(&app_id).await {
+                Ok(handle) => handle,
+                Err(_) => return UNAVAILABLE,
+            },
+        };
+        if self
+            .state
+            .app_recovery
+            .ensure_available(&app_id)
+            .is_err()
+            || crate::maintenance::pause(&self.state.data_root, &app_id).is_some()
+        {
+            return UNAVAILABLE;
+        }
         deliveries.push(Delivery {
             address,
             bound,
             app_id,
             release_id,
             source,
+            _app_handle: app_handle,
         });
         OK
     }
@@ -392,6 +403,7 @@ impl Listener {
                 let prepared = message.prepare_email(&envelope, &self.state.files.limits)?;
                 Ok::<_, anyhow::Error>((delivery, prepared)) }).collect::<Result<Vec<_>>>()?;
         for (delivery, message) in messages {
+            let _app_handle = delivery._app_handle;
             let deployment = self
                 .state
                 .deployments
@@ -418,6 +430,7 @@ struct Delivery<'a> {
     app_id: String,
     release_id: String,
     source: String,
+    _app_handle: Option<crate::app_lifecycle::AppHandle>,
 }
 
 impl Delivery<'_> {

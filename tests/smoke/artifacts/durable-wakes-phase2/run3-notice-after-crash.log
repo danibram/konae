@@ -1,0 +1,6 @@
+Took over installation from a lease still valid for 13.6 s (until 1796993106944 ms). If another Kernel is running against this bucket, stop it.
+FTPS listener disabled. No /private/tmp/konae-durable-wakes-0lb5lmer/live/ftp.json file exists.
+Scheduled work runs every 1 seconds (KONAE_SCHEDULE_MIN_SECONDS).
+Konae listening on 51179
+Copy prepared 0 remote files (0 bytes) in 0 ms.
+Copy 2026-12-11T12-44-54.069Z to the s3 target failed: the snapshot failed: Unfinished operation for durable_wakes/notices.create during writing the action row and its declared effects. Inspect /private/tmp/konae-durable-wakes-0lb5lmer/live/.copy-operations/f10cabed-1733-4e44-8c98-5080490eebfa.json. Recover a complete installation point into an empty volume if the commits cannot be reconciled.

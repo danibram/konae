@@ -481,6 +481,7 @@ pub(crate) async fn serve_page_path(
     let database = crate::action_lock(state, &deployment.id, &definition.kind).await;
     let permit = match state.guards.statement_permit(&deployment.id).await { Ok(v) => v, Err(wait) => return Some(rate_limited(wait)) };
     let result = match database.run_sql(
+        state,
         definition,
         bindings,
         permit,
@@ -883,7 +884,7 @@ async fn run_verified(
                     input: input.clone(), account: authorized.account_id().map(str::to_owned),
                     actor_id: authorized.binding_id().map(str::to_owned), at: crate::now_ms(), documents_rule: None })
         } else { SqlExecution::Standard };
-        let result = guard.run_sql(action, params, permit, execution).await;
+        let result = guard.run_sql(state, action, params, permit, execution).await;
         drop(guard);
         match result {
             Ok(ran) => {

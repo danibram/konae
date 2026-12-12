@@ -7,8 +7,10 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use futures_util::{stream, StreamExt, TryStreamExt};
 use konae_backup::SqliteSnapshot;
+#[cfg(test)]
+use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File, Metadata},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -44,8 +46,7 @@ impl Budget {
 
     fn reserve(&mut self, bytes: u64) -> Result<()> {
         self.check()?;
-        self.bytes = self.bytes.checked_sub(bytes).context("Insufficient staging space for the copy.")?;
-        Ok(())
+        reserve_bytes(&mut self.bytes, bytes)
     }
 
     fn reader(&mut self) -> Result<()> {
@@ -512,8 +513,8 @@ impl Prepared {
     fn install(&mut self, staging: &Path) -> Result<Vec<CheckedFile>> {
         let blobs = std::mem::replace(&mut self.blobs, Ok(Vec::new()))?;
         let apps = layout::apps(staging);
-        fs::remove_dir(&apps)?;
-        fs::rename(layout::apps(&self.scratch.0), apps)?;
+        merge_tree(&layout::apps(&self.scratch.0), &apps)?;
+        fs::remove_dir_all(layout::apps(&self.scratch.0))?;
         Ok(blobs)
     }
 
@@ -527,6 +528,11 @@ impl Prepared {
             Ok(()) })?;
         Ok(matches && count == self.indexes.len())
     }
+}
+
+fn reserve_bytes(remaining: &mut u64, bytes: u64) -> Result<()> {
+    *remaining = remaining.checked_sub(bytes).context("Insufficient staging space for the copy.")?;
+    Ok(())
 }
 
 fn limit(name: &str, default: u64) -> Result<u64> {
@@ -557,6 +563,388 @@ struct Views {
     checked_blobs: Vec<CheckedFile>,
 }
 
+/// Pins the four authenticated app database heads under one app-scoped
+/// admission barrier, then validates their immutable object graphs after the
+/// barrier has been released. No app SQLite file is opened or materialized.
+#[allow(dead_code)]
+pub(super) async fn confirmed_app_histories(
+    state: &AppState,
+    app: &str,
+) -> Result<ConfirmedAppHistorySet> {
+    let storage = crate::app_recovery::StorageConfig::from_env()?
+        .context("Per-app history capture requires installation storage.")?;
+    ensure!(
+        crate::app_recovery::storage::confirmed_apps_for_copy(&state.data_root)?
+            .iter().any(|id| id == app),
+        "App {app} is missing from the confirmed catalog."
+    );
+    confirmed_app_histories_with_storage(state, app, &storage).await
+}
+
+fn ensure_no_pending_import(state: &AppState, app: &str) -> Result<()> {
+    ensure!(
+        !crate::import::has_pending(&state.data_root, app)?,
+        "App {app} has a pending cross-store import. Resume it before copying."
+    );
+    Ok(())
+}
+
+async fn confirmed_app_histories_with_storage(
+    state: &AppState,
+    app: &str,
+    storage: &crate::app_recovery::StorageConfig,
+) -> Result<ConfirmedAppHistorySet> {
+    use konae_backup::database_log::ConfirmedHead;
+
+    let (sources, captured) = tokio::time::timeout(PAUSE, async {
+        let barrier = state.app_lifecycle.copy_barrier(app).await?;
+        let _publication = crate::AppLock::Publication.acquire(state, app, false).await;
+        state.app_recovery.ensure_history_copy_safe(app)?;
+        ensure_no_pending_import(state, app)?;
+        let sources = super::blocks::source_references_for_app(&state.data_root, app)?;
+
+        let mut repositories = vec![(app.to_owned(), storage.app_repository(&state.data_root, app)?)];
+        for kind in [
+            crate::app_recovery::auxiliary::Kind::Identity,
+            crate::app_recovery::auxiliary::Kind::Usage,
+            crate::app_recovery::auxiliary::Kind::Secrets,
+        ] {
+            let identity = crate::app_recovery::auxiliary::identity(app, kind)?;
+            repositories.push((
+                identity.clone(),
+                storage.app_repository(&state.data_root, &identity)?,
+            ));
+        }
+        let captured = stream::iter(repositories)
+            .map(|(identity, repository)| async move {
+                let head: ConfirmedHead = repository.capture_confirmed_head().await?;
+                Ok::<_, anyhow::Error>((identity, repository, head))
+            })
+            .buffer_unordered(4)
+            .try_collect::<Vec<_>>()
+            .await?;
+        drop((_publication, barrier));
+        Ok::<_, anyhow::Error>((sources, captured))
+    })
+    .await
+    .with_context(|| format!("Timed out pinning confirmed database heads for app {app}."))??;
+
+    let databases_with_repositories: Vec<(
+        String,
+        konae_backup::database_log::Repository,
+        konae_backup::database_log::ConfirmedHistory,
+    )> = stream::iter(captured)
+        .map(|(identity, repository, head)| async move {
+            let history = repository.inventory_confirmed_head(&head).await?;
+            Ok::<_, anyhow::Error>((identity, repository, history))
+        })
+        .buffer_unordered(4)
+        .try_collect()
+        .await?;
+    let mut databases = Vec::new();
+    let mut repositories = Vec::new();
+    for (identity, repository, history) in databases_with_repositories {
+        repositories.push((identity.clone(), repository));
+        databases.push((identity, history));
+    }
+    let source_repository = sources
+        .as_ref()
+        .map(|_| storage.repository(crate::app_recovery::storage::INSTALLATION_ID))
+        .transpose()?;
+    // Make the signed metadata independent of S3 completion order.
+    // Read each distinct source once, when writing its verified bytes.
+    databases.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(ConfirmedAppHistorySet { databases, repositories, source_repository, sources })
+}
+
+pub(super) struct ConfirmedAppHistorySet {
+    pub databases: Vec<(String, konae_backup::database_log::ConfirmedHistory)>,
+    repositories: Vec<(String, konae_backup::database_log::Repository)>,
+    source_repository: Option<konae_backup::database_log::Repository>,
+    pub sources: Option<super::blocks::AppSources>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PortableAppHistory {
+    pub version: u8,
+    pub databases: Vec<PortableDatabaseHistory>,
+    pub sources: Option<PortableSources>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PortableDatabaseHistory {
+    pub identity: String,
+    pub history: konae_backup::database_log::ConfirmedHistory,
+    pub objects: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PortableSources {
+    pub references: super::blocks::AppSources,
+    pub objects: BTreeMap<String, String>,
+}
+
+fn checked_cut_files(
+    staging: &Path,
+    app: &str,
+    files: &[konae_backup::database_log::ConfirmedAppCutFile],
+) -> Result<Vec<CheckedFile>> {
+    let directory = format!("apps/{app}/data/files/");
+    let mut blobs = HashMap::new();
+    let mut has_index = false;
+    for file in files {
+        let Some(name) = file.path.strip_prefix(&directory) else { continue; };
+        if name == "index.json" {
+            ensure!(!has_index, "Confirmed app cut repeats its file index.");
+            has_index = true;
+        } else if let Some(id) = name.strip_suffix(".blob") {
+            ensure!(crate::files::valid_file_id(id), "Confirmed app cut has an invalid blob ID.");
+            ensure!(blobs.insert(id, file).is_none(), "Confirmed app cut repeats blob {id}.");
+        }
+    }
+    let index = if has_index {
+        fs::read(layout::files(staging, app).join("index.json"))?
+    } else {
+        b"[]".to_vec()
+    };
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&index)?;
+    let mut indexed = HashMap::new();
+    for entry in &entries {
+        let id = entry["id"].as_str().context("Confirmed file index has an invalid ID.")?;
+        let blob = blobs.get(id).with_context(|| format!("Indexed file {id} is missing from the confirmed app cut."))?;
+        ensure!(entry["size"].as_u64() == Some(blob.size), "Indexed file {id} differs in size from the confirmed app cut.");
+        let digest = entry.get("sha256").map(|value| {
+            value.as_str().context("Confirmed file index has an invalid SHA-256.")
+        }).transpose()?;
+        ensure!(digest.is_none_or(|digest| digest == blob.sha256), "Indexed file {id} differs in SHA-256 from the confirmed app cut.");
+        ensure!(indexed.insert(id, digest).is_none(), "Confirmed file index repeats ID {id}.");
+    }
+    Ok(blobs.into_iter().map(|(id, file)| CheckedFile {
+        path: file.path.clone(),
+        size: file.size,
+        digest: file.sha256.clone(),
+        legacy: indexed.get(id).is_none_or(Option::is_none),
+        version: None,
+    }).collect())
+}
+
+impl ConfirmedAppHistorySet {
+    fn main_cut(&self, app: &str) -> Result<&konae_backup::database_log::ConfirmedAppCut> {
+        self.databases.iter()
+            .find(|(identity, _)| identity == app)
+            .context("App history is missing its business database.")?
+            .1.app_cut.as_ref()
+            .context("App history has no confirmed build cut.")
+    }
+
+    /// Writes verified encrypted history objects and app files after releasing the app barrier.
+    pub(super) async fn persist(
+        &self,
+        staging: &Path,
+        app: &str,
+        remaining: &mut u64,
+    ) -> Result<()> {
+        ensure!(crate::runtime::valid_app_id(app), "Invalid app history identity.");
+        let main = self.databases.iter().find(|(identity, _)| identity == app)
+            .map(|(_, history)| history).context("App history is missing its business database.")?;
+        for file in &self.main_cut(app)?.files {
+            reserve_bytes(remaining, file.size)?;
+        }
+        let materialized = super::Staging(staging.join(format!(".confirmed-app-cut-{}", uuid::Uuid::new_v4())));
+        let main_repository = self.repositories.iter().find(|(identity, _)| identity == app)
+            .map(|(_, repository)| repository).context("App history has no source repository.")?;
+        main_repository.materialize_confirmed_app_cut(main, &materialized.0).await?;
+        let from = layout::folder(&materialized.0, app);
+        ensure!(from.is_dir(), "Confirmed app cut omitted the app folder.");
+        let app_root = layout::folder(staging, app);
+        fs::create_dir_all(layout::apps(staging))?;
+        fs::rename(from, &app_root)?;
+
+        let mut durable = PortableAppHistory { version: 1, databases: Vec::new(), sources: None };
+        for (identity, history) in &self.databases {
+            let repository = self.repositories.iter().find(|(id, _)| id == identity)
+                .map(|(_, repository)| repository).context("Captured app database has no repository.")?;
+            let mut objects = BTreeMap::new();
+            for object in history.objects() {
+                if objects.contains_key(&object.key) {
+                    continue;
+                }
+                let relative = format!(
+                    ".konae/durable/{}/{}/{}.envelope",
+                    identity,
+                    history.fingerprint(),
+                    object.key,
+                );
+                ensure!(crate::safe_relative_path(&relative), "Confirmed durable object path is invalid.");
+                let path = app_root.join(&relative);
+                fs::create_dir_all(path.parent().context("Durable object path has no parent.")?)?;
+                reserve_bytes(remaining, object.ciphertext_size)?;
+                let ciphertext = repository.read_confirmed_ciphertext(object).await?;
+                fs::write(&path, ciphertext)?;
+                objects.insert(object.key.clone(), relative);
+            }
+            durable.databases.push(PortableDatabaseHistory {
+                identity: identity.clone(),
+                history: history.clone(),
+                objects,
+            });
+        }
+        if let Some(references) = &self.sources {
+            let repository = self.source_repository.as_ref().context("Captured sources have no repository.")?;
+            let mut objects = BTreeMap::new();
+            for reference in [&references.draft, &references.released] {
+                if objects.contains_key(reference) {
+                    continue;
+                }
+                let relative = format!(".konae/durable-sources/{reference}.source");
+                let path = app_root.join(&relative);
+                fs::create_dir_all(path.parent().context("Durable source path has no parent.")?)?;
+                let bytes = repository.read_source_object(reference).await?;
+                ensure!(!bytes.is_empty() && crate::digest(&bytes) == *reference, "Confirmed source object is empty or its digest differs.");
+                reserve_bytes(remaining, bytes.len() as u64)?;
+                fs::write(path, bytes)?;
+                objects.insert(reference.clone(), relative);
+            }
+            durable.sources = Some(PortableSources { references: references.clone(), objects });
+        }
+        let metadata = app_root.join(".konae/copy-v3-durable-history.json");
+        fs::create_dir_all(metadata.parent().context("Durable history metadata has no parent.")?)?;
+        let encoded = serde_json::to_vec(&durable)?;
+        reserve_bytes(remaining, encoded.len() as u64)?;
+        fs::write(metadata, encoded)?;
+        Ok(())
+    }
+}
+
+fn merge_tree(source: &Path, target: &Path) -> Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = target.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            merge_tree(&from, &to)?;
+        } else if kind.is_file() {
+            fs::create_dir_all(to.parent().context("App cut file has no parent.")?)?;
+            fs::copy(from, to)?;
+        } else {
+            anyhow::bail!("Confirmed app cut contains a non-regular file.");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+impl ConfirmedAppHistorySet {
+    /// Stable content identity for comparing an app with its last completed
+    /// copy. Store order and mutable database leases do not affect the digest.
+    pub(super) fn fingerprint(&self) -> Result<String> {
+        let histories = self
+            .databases
+            .iter()
+            .map(|(identity, history)| (identity.as_str(), history.fingerprint()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let content = serde_json::to_vec(&serde_json::json!({
+            "histories": histories,
+            "sources": &self.sources,
+        }))?;
+        Ok(hex::encode(Sha256::digest(content)))
+    }
+}
+
+#[derive(Default)]
+struct DurableCut {
+    drafts: BTreeMap<String, String>,
+    apps: BTreeMap<String, DurableBinding>,
+    files: Vec<CheckedFile>,
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+struct DurableBinding {
+    sources: Option<super::blocks::AppSources>,
+    publication: Option<konae_backup::database_log::AppCutRef>,
+}
+
+fn durable_bindings(
+    db: &rusqlite::Connection,
+    apps: Vec<String>,
+) -> Result<BTreeMap<String, DurableBinding>> {
+    use rusqlite::OptionalExtension;
+
+    let mut bindings = BTreeMap::new();
+    let pending = crate::table_exists(db, "installation_app_imports")?;
+    let sources = crate::table_exists(db, "source_versions")?;
+    let publication = crate::table_has_column(db, "installation_app_catalog", "publication_cut")?;
+    for app in apps {
+        if pending {
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM installation_app_imports WHERE app_id=?1)",
+                [&app],
+                |row| row.get(0),
+            )?;
+            ensure!(!exists, "App {app} has a pending cross-store import. Resume it before copying.");
+        }
+        let mut binding = DurableBinding::default();
+        if sources {
+            let read = |kind| {
+                db.query_row(
+                    "SELECT reference FROM source_versions WHERE project=?1 AND kind=?2",
+                    rusqlite::params![app, kind],
+                    |row| row.get::<_, String>(0),
+                ).optional()
+            };
+            binding.sources = match (read("draft")?, read("released")?) {
+                (Some(draft), Some(released)) => {
+                    ensure!(
+                        crate::is_lower_sha256(&draft) && crate::is_lower_sha256(&released),
+                        "App {app} has invalid saved source references."
+                    );
+                    Some(super::blocks::AppSources { draft, released })
+                }
+                (None, None) => None,
+                _ => anyhow::bail!("App {app} has incomplete saved source references."),
+            };
+        }
+        if publication {
+            let stored: Option<String> = db.query_row(
+                "SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1",
+                [&app],
+                |row| row.get(0),
+            ).optional()?.flatten();
+            binding.publication = stored.map(|cut| serde_json::from_str(&cut)).transpose()
+                .with_context(|| format!("App {app} has an invalid publication reference."))?;
+        }
+        bindings.insert(app, binding);
+    }
+    Ok(bindings)
+}
+
+impl DurableCut {
+    fn verify(&self, state: &AppState, deadline: Instant) -> Result<()> {
+        let db = open_read_for_copy(&crate::installation::database::path(&state.data_root))?;
+        let catalog = crate::app_recovery::storage::confirmed_apps_on(&db)?;
+        ensure!(super::portable::drafts(&db)? == self.drafts, "Drafts changed while preparing the copy. Retry the copy.");
+        let current = durable_bindings(&db, catalog)?;
+        ensure!(Instant::now() < deadline, "The copy exceeded its staging pause.");
+        ensure!(
+            current.len() == self.apps.len(),
+            "The confirmed app catalog changed while preparing the copy. Retry the copy."
+        );
+        for (app, binding) in &self.apps {
+            state.app_recovery.ensure_history_copy_safe(app)?;
+            ensure!(
+                current.get(app) == Some(binding),
+                "App {app}'s catalog entry or source references changed while preparing the copy. Retry the copy."
+            );
+        }
+        Ok(())
+    }
+}
+
 async fn pin(
     state: &AppState,
     staging: &Path,
@@ -566,6 +954,7 @@ async fn pin(
     prepared: Option<Prepared>,
     history_root: &Path,
     durable: Vec<crate::import::DurableBackup>,
+    durable_cut: Option<&DurableCut>,
     pause: Duration,
 ) -> Result<Option<Views>> {
     let mut prepared = prepared;
@@ -584,6 +973,12 @@ async fn pin(
     let drained = start.elapsed();
     super::operation::check(&state.data_root)?;
     (state.installation.check_cut)(&state.data_root)?;
+    if let Some(durable_cut) = durable_cut {
+        durable_cut.verify(state, deadline)?;
+        for entry in &durable {
+            ensure!(durable_cut.apps.contains_key(&entry.app), "Backup {} belongs to app {}, which is missing from the confirmed catalog.", entry.record.id, entry.app);
+        }
+    }
     if !crate::import::backup_references_match(state, &durable)? {
         drop((gate, external, imports, generations));
         return Ok(None);
@@ -623,16 +1018,18 @@ async fn pin(
                 cut.database(&source, staging.join(db.file))?;
             }
         }
-        for entry in fs::read_dir(layout::apps(&state.data_root))? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let app = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
-            state.app_recovery.ensure_copy_safe(&app)?;
-            cut.deployment(&entry.path(), &layout::folder(staging, &app), &app)?;
-            if !remote {
-                cut.attachments(state, staging, &app, prior).await?;
+        if durable_cut.is_none() {
+            for entry in fs::read_dir(layout::apps(&state.data_root))? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let app = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+                state.app_recovery.ensure_copy_safe(&app)?;
+                cut.deployment(&entry.path(), &layout::folder(staging, &app), &app)?;
+                if !remote {
+                    cut.attachments(state, staging, &app, prior).await?;
+                }
             }
         }
         install_durable_history(history_root, staging, &cut.durable)?;
@@ -735,10 +1132,74 @@ pub(super) async fn stage(
     prior: &HashMap<&str, &str>,
     cache: &mut SourceCache,
 ) -> Result<(u64, Vec<CheckedFile>)> {
+    let storage = crate::app_recovery::StorageConfig::from_env()?;
+    stage_with_storage(state, staging, prior, cache, storage).await
+}
+
+async fn stage_with_storage(
+    state: &AppState,
+    staging: &Path,
+    prior: &HashMap<&str, &str>,
+    cache: &mut SourceCache,
+    storage: Option<crate::app_recovery::StorageConfig>,
+) -> Result<(u64, Vec<CheckedFile>)> {
+    fs::create_dir_all(layout::apps(staging))?;
     cache.evict_if_space_is_low(crate::package::free_bytes(staging)?);
-    let bytes = limit("KONAE_COPY_STAGE_BYTES", u64::MAX)?.min(crate::package::free_bytes(staging)?);
+    let mut bytes = limit("KONAE_COPY_STAGE_BYTES", u64::MAX)?.min(crate::package::free_bytes(staging)?);
+    let mut durable_cut = None;
+    if let Some(storage) = &storage {
+        let mut cut = DurableCut::default();
+        (cut.apps, cut.drafts) = {
+            let db = open_read_for_response(&crate::installation::database::path(&state.data_root))?;
+            let catalog = crate::app_recovery::storage::confirmed_apps_on(&db)?;
+            let bindings = durable_bindings(&db, catalog)?;
+            let drafts = super::portable::drafts(&db)?;
+            db.verified_read((bindings, drafts))?
+        };
+        if !cut.drafts.is_empty() {
+            let repository = storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?;
+            for (id, reference) in &cut.drafts {
+                let content = repository.read_source_object(reference).await?;
+                super::portable::check_draft(id, reference, &content)?;
+                reserve_bytes(&mut bytes, content.len() as u64)?;
+                let path = staging.join(super::portable::draft_path(reference));
+                fs::create_dir_all(path.parent().unwrap())?;
+                fs::write(path, content)?;
+            }
+        }
+        for (app, binding) in &cut.apps {
+            let history = confirmed_app_histories_with_storage(state, app, storage).await
+                .with_context(|| format!("Cannot capture confirmed history for app {app}."))?;
+            ensure!(
+                history.sources == binding.sources,
+                "App {app}'s source references changed while preparing the copy. Retry the copy."
+            );
+            if let Some(publication) = &binding.publication {
+                let current = &history.main_cut(app)?.reference;
+                ensure!(
+                    current.published_revision == publication.published_revision
+                        && current.permissions_sha256 == publication.permissions_sha256
+                        && current.sequence >= publication.sequence,
+                    "App {app}'s catalog publication does not match the confirmed cut."
+                );
+            }
+            history.persist(staging, app, &mut bytes).await
+                .with_context(|| format!("Cannot stage confirmed history for app {app}."))?;
+            cut.files.extend(checked_cut_files(staging, app, &history.main_cut(app)?.files)?);
+        }
+        durable_cut = Some(cut);
+    } else if layout::apps(&state.data_root).is_dir() {
+        for entry in fs::read_dir(layout::apps(&state.data_root))? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let app = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+            state.app_recovery.verify_available(&app).await?;
+        }
+    }
     let readers = usize::try_from(limit("KONAE_COPY_READERS", 512)?)?;
-    let remote = state.files.store.kind() != "local";
+    let remote = durable_cut.is_none() && state.files.store.kind() != "local";
     let mut pause = PAUSE;
     let mut pinned = None;
     let mut retained_history = None;
@@ -764,6 +1225,7 @@ pub(super) async fn stage(
             prepared,
             &history_scratch.0,
             durable,
+            durable_cut.as_ref(),
             pause,
 ).await?;
         if pinned.is_some() {
@@ -776,8 +1238,11 @@ pub(super) async fn stage(
     let views = pinned.context("The file indexes kept changing while the copy prepared the files.")?;
     let at = views.at;
     let start = Instant::now();
-    let files = tokio::time::timeout(Duration::from_secs(60), views.write(staging))
+    let mut files = tokio::time::timeout(Duration::from_secs(60), views.write(staging))
 .await.context("Timed out materializing the pinned copy.")??;
+    if let Some(durable_cut) = durable_cut {
+        files.extend(durable_cut.files);
+    }
     drop(retained_history);
     println!("Copy materialized the pinned database and file views in {} ms.", start.elapsed().as_millis());
     Ok((at, files))

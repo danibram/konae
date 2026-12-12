@@ -27,6 +27,107 @@ fn cut_uses_private_blob_references_when_files_is_off() {
     assert_eq!(files[0].size, 9);
 }
 
+#[test]
+fn confirmed_file_index_requires_the_blob_from_the_same_cut() -> Result<()> {
+    use konae_backup::database_log::ConfirmedAppCutFile;
+
+    let scratch = crate::temporary::TemporaryDirectory::create(&std::env::temp_dir(), "konae-copy-files-")?;
+    let app = "file_fixture";
+    let id = uuid::Uuid::new_v4().to_string();
+    let digest = "a".repeat(64);
+    let bytes = serde_json::to_vec(&serde_json::json!([{"id":id, "size":9, "sha256":digest}]))?;
+    let directory = layout::files(&scratch.0, app);
+    fs::create_dir_all(&directory)?;
+    fs::write(directory.join("index.json"), &bytes)?;
+    let index = ConfirmedAppCutFile {
+        path: format!("apps/{app}/data/files/index.json"),
+        size: bytes.len() as u64,
+        sha256: hex::encode(Sha256::digest(&bytes)),
+        blocks: Vec::new(),
+    };
+    let mut blob = ConfirmedAppCutFile {
+        path: format!("apps/{app}/data/files/{id}.blob"),
+        size: 9,
+        sha256: "b".repeat(64),
+        blocks: Vec::new(),
+    };
+    assert!(checked_cut_files(&scratch.0, app, &[index.clone()]).err().unwrap().to_string().contains("missing"));
+    assert!(checked_cut_files(&scratch.0, app, &[index.clone(), blob.clone()]).err().unwrap().to_string().contains("SHA-256"));
+    blob.sha256 = digest.clone();
+    let files = checked_cut_files(&scratch.0, app, &[index, blob])?;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].digest, digest);
+    assert!(!files[0].legacy);
+    Ok(())
+}
+
+#[test]
+fn durable_pin_refuses_a_catalog_change_or_import_started_after_preparation() -> Result<()> {
+    let scratch = crate::temporary::TemporaryDirectory::create(&std::env::temp_dir(), "konae-copy-pin-")?;
+    let app = "durable_fixture";
+    let state = AppState::for_test(&scratch.0);
+    state.app_recovery.mark_dormant(app);
+    let db = Connection::open(crate::installation::database::path(&scratch.0))?;
+    db.execute_batch(
+        "CREATE TABLE installation_storage_apps(app_id TEXT PRIMARY KEY NOT NULL);
+         INSERT INTO installation_storage_apps VALUES('durable_fixture');
+         CREATE TABLE installation_app_imports(app_id TEXT PRIMARY KEY, pending TEXT NOT NULL);",
+    )?;
+    let cut = DurableCut {
+        drafts: Default::default(),
+        apps: durable_bindings(&db, vec![app.into()])?,
+        files: Vec::new(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    cut.verify(&state, deadline)?;
+    db.execute("INSERT INTO installation_app_imports VALUES(?1,'{}')", [app])?;
+    assert!(cut.verify(&state, deadline).unwrap_err().to_string().contains("pending cross-store import"));
+    db.execute("DELETE FROM installation_app_imports", [])?;
+    db.execute("INSERT INTO installation_storage_apps VALUES('new_app')", [])?;
+    assert!(cut.verify(&state, deadline).unwrap_err().to_string().contains("confirmed app catalog changed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_app_history_refuses_a_pending_cross_store_import() -> Result<()> {
+    use crate::app_recovery::StorageConfig;
+    use crate::file_store::S3Settings;
+    use konae_backup::CopyKey;
+
+    let scratch = crate::temporary::TemporaryDirectory::create(
+        &std::env::temp_dir(),
+        ".konae-pending-copy-",
+    )?;
+    let root = scratch.0.join("live");
+    fs::create_dir_all(&root)?;
+    let database = Connection::open(root.join("konae.sqlite"))?;
+    database.execute_batch(
+        "CREATE TABLE installation_app_imports(app_id TEXT PRIMARY KEY, pending TEXT NOT NULL);
+         INSERT INTO installation_app_imports VALUES('pending_fixture','{}');",
+    )?;
+    drop(database);
+    let state = AppState::for_test(&root);
+    state.app_recovery.mark_dormant("pending_fixture");
+    let storage = StorageConfig {
+        bootstrap: false,
+        s3: S3Settings {
+            endpoint: "http://127.0.0.1:9000".into(),
+            region: "us-east-1".into(),
+            path_style: true,
+            bucket: "unused".into(),
+            access_key: "unused".into(),
+            secret_key: "unused".into(),
+        },
+        key: Arc::new(CopyKey::derive("pending copy fixture secret")),
+    };
+    let failure = confirmed_app_histories_with_storage(&state, "pending_fixture", &storage)
+        .await
+        .err()
+        .context("The copy accepted a pending cross-store import.")?;
+    assert!(failure.to_string().contains("pending cross-store import"));
+    Ok(())
+}
+
 struct Fixture {
     root: PathBuf,
     state: AppState,
@@ -111,6 +212,7 @@ async fn common_cut_keeps_wal_rollback_journal_and_reused_file_id() {
         None,
         &stage,
         vec![],
+        None,
         PAUSE,
 ).await.unwrap().unwrap();
     assert!(f.state.copies.operations.try_read().is_ok());
@@ -153,6 +255,7 @@ async fn common_cut_releases_partial_inventory_on_space_and_reader_limits() {
             None,
             &f.stage(),
             vec![],
+            None,
             PAUSE,
 ).await.err().unwrap();
         assert!(error.to_string().contains(diagnostic), "{error}");
@@ -208,7 +311,9 @@ async fn slow_durable_head_reads_leave_admission_open() -> Result<()> {
     Connection::open(f.state.data_root.join("calls.sqlite"))?.execute("UPDATE seq SET n=2", [])?;
     drop(permission);
     worker.await??;
-    assert_eq!(seq(f.stage().join("calls.sqlite")), 1);
+    // The write admitted during the slow app-head check lands before the
+    // common cut takes its installation snapshot, so the copy includes it.
+    assert_eq!(seq(f.stage().join("calls.sqlite")), 2);
     assert_eq!(seq(layout::database(&f.stage(), "app")), 1);
     assert_eq!(fs::read(layout::files(&f.stage(), "app").join(blob))?, b"old");
     f.released();
@@ -348,6 +453,7 @@ async fn common_cut_timeout_and_abort_reopen_admission_in_drain() {
                     None,
                     &stage,
                     vec![],
+                    None,
                     PAUSE,
 ).await } });
         while f.state.copies.operations.try_read().is_ok() {
@@ -402,6 +508,7 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
             Some(prepared),
             &stage,
             vec![],
+            None,
             PAUSE,
 ).await.unwrap().unwrap();
         store.delete("app", &f.file).await.unwrap();
@@ -435,6 +542,440 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires an exclusive empty MinIO bucket through with-minio"]
+async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause() -> Result<()> {
+    use crate::app_recovery::{StorageConfig, auxiliary::{self, Kind}};
+    use crate::file_store::{FileStore, S3Settings, S3Store, s3_client};
+    use konae_backup::{CopyKey, database_log::Database};
+
+    let settings = S3Settings::files(&|name| {
+        std::env::var(name.replacen("KONAE_", "KONAE_TEST_", 1)).ok()
+    })?.context("MinIO test credentials are unavailable.")?;
+    let storage = StorageConfig {
+        bootstrap: false,
+        s3: settings,
+        key: Arc::new(CopyKey::derive("per-app confirmed history test secret")),
+    };
+    let scratch = crate::temporary::TemporaryDirectory::create(
+        &std::env::temp_dir(),
+        ".konae-app-history-minio-",
+    )?;
+    let root = scratch.0.clone();
+    let live = root.join("live");
+    fs::create_dir_all(&live)?;
+    let source_repository = storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?;
+    let draft = source_repository.put_source_object(b"draft source fixture").await?;
+    let released = source_repository.put_source_object(b"released build fixture").await?;
+    let installation = Connection::open(live.join("konae.sqlite"))?;
+    installation.execute_batch(
+        "CREATE TABLE source_versions(project TEXT, kind TEXT, reference TEXT, PRIMARY KEY(project,kind));
+         CREATE TABLE installation_storage_apps(app_id TEXT PRIMARY KEY NOT NULL);
+         CREATE TABLE installation_storage_pending_apps(app_id TEXT PRIMARY KEY NOT NULL);
+         INSERT INTO installation_storage_apps VALUES('history_fixture');",
+    )?;
+    installation.execute(
+        "INSERT INTO source_versions VALUES (?1,'draft',?2), (?1,'released',?3)",
+        rusqlite::params!["history_fixture", draft, released],
+    )?;
+    drop(installation);
+    let mut state = AppState::for_test(&live);
+    let file_store = Arc::new(S3Store::new(storage.s3.clone()));
+    state.files.store = file_store.clone();
+    let app = "history_fixture";
+    state.app_recovery.mark_dormant(app);
+    let sibling = "history_sibling";
+    fs::create_dir_all(layout::folder(&live, app))?;
+    let file_id = uuid::Uuid::new_v4().to_string();
+    let file_bytes = b"private FileStore S3 fixture";
+    let file_digest = hex::encode(Sha256::digest(file_bytes));
+    let file_owner = "owner-history-fixture";
+    let file_index = serde_json::to_vec(&[serde_json::json!({
+        "id": file_id,
+        "size": file_bytes.len(),
+        "sha256": file_digest,
+        "visibility": "private",
+        "ownerId": file_owner,
+    })])?;
+    fs::create_dir_all(layout::files(&live, app))?;
+    fs::write(layout::files(&live, app).join("index.json"), &file_index)?;
+    let blob_path = root.join("private-attachment.blob");
+    fs::write(&blob_path, file_bytes)?;
+    file_store.put(app, &file_id, &blob_path).await?;
+    let mut databases = std::collections::HashMap::new();
+    let mut identities = vec![app.to_owned()];
+    identities.extend([
+        auxiliary::identity(app, Kind::Identity)?,
+        auxiliary::identity(app, Kind::Usage)?,
+        auxiliary::identity(app, Kind::Secrets)?,
+    ]);
+    identities.push(sibling.to_owned());
+    for identity in identities {
+        let seed = root.join(format!("{identity}.seed.sqlite"));
+        let connection = Connection::open(&seed)?;
+        connection.execute_batch(
+            "CREATE TABLE writes(id INTEGER PRIMARY KEY); CREATE TABLE payload(value BLOB); INSERT INTO payload VALUES(zeroblob(33554432));",
+        )?;
+        drop(connection);
+        let repository = storage.app_repository(&live, &identity)?;
+        let database_path = root.join(format!("{identity}.sqlite"));
+        let database = if identity == app {
+            let published = root.join("published-cut");
+            let app_folder = layout::folder(&published, app);
+            fs::create_dir_all(app_folder.join("app"))?;
+            fs::create_dir_all(app_folder.join("dist"))?;
+            fs::create_dir_all(layout::files(&published, app))?;
+            fs::write(app_folder.join("app/index.html"), b"published app")?;
+            fs::write(app_folder.join("dist/index.html"), b"verified build")?;
+            fs::write(layout::files(&published, app).join("index.json"), &file_index)?;
+            fs::write(layout::files(&published, app).join(format!("{file_id}.blob")), file_bytes)?;
+            let permissions = "c".repeat(64);
+            let prepared = repository.prepare_app_cut(
+                &published,
+                serde_json::json!({
+                    "appId": app,
+                    "artifactVersion": "fixture-build-1",
+                    "publishedRevision": 1,
+                    "permissionsSha256": permissions,
+                }),
+                1,
+                &permissions,
+            ).await?;
+            Database::create_with_app_cut(repository, seed, database_path, prepared).await?
+        } else {
+            Database::create(repository, seed, database_path).await?
+        };
+        databases.insert(identity, database);
+    }
+    let sibling_database = databases.remove(sibling).context("Sibling writer was not created.")?;
+
+    let selected = state.app_lifecycle.acquire(
+        app,
+        || async { Ok(false) },
+        || async { Ok(()) },
+    ).await?;
+    let capture = tokio::spawn({
+        let state = state.clone();
+        let storage = storage.clone();
+        async move { confirmed_app_histories_with_storage(&state, app, &storage).await }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!capture.is_finished(), "the copy should be waiting for the selected app's active handle");
+
+    let sibling_handle = state.app_lifecycle.acquire(
+        sibling,
+        || async { Ok(false) },
+        || async { Ok(()) },
+    ).await?;
+    tokio::time::timeout(Duration::from_secs(5), sibling_database.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES (1)", [])?;
+        Ok(())
+    })).await??;
+    drop(sibling_handle);
+    assert!(!capture.is_finished(), "a sibling write must not wait for the app copy");
+
+    drop(selected);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(!capture.is_finished(), "the immutable object validation should still be in progress");
+    let sibling_handle = state.app_lifecycle.acquire(
+        sibling,
+        || async { Ok(false) },
+        || async { Ok(()) },
+    ).await?;
+    tokio::time::timeout(Duration::from_secs(5), sibling_database.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES (2)", [])?;
+        Ok(())
+    })).await??;
+    drop(sibling_handle);
+    assert!(!capture.is_finished(), "a sibling commit should finish while history objects are verified");
+    let histories = tokio::time::timeout(Duration::from_secs(10), capture).await??;
+    let histories = histories?;
+    let fingerprint = histories.fingerprint()?;
+    let mut reordered = histories.databases.clone();
+    reordered.reverse();
+    assert_eq!(
+        fingerprint,
+        super::ConfirmedAppHistorySet {
+            databases: reordered,
+            repositories: Vec::new(),
+            source_repository: None,
+            sources: histories.sources.clone(),
+        }
+        .fingerprint()?
+    );
+    assert_eq!(histories.databases.len(), 4);
+    assert_eq!(histories.sources.as_ref().map(|sources| (
+        sources.draft.as_str(), sources.released.as_str(),
+    )), Some((draft.as_str(), released.as_str())));
+    assert_eq!(
+        histories.databases.iter().map(|(_, history)| history.sequence).collect::<Vec<_>>(),
+        vec![0, 0, 0, 0],
+    );
+    let main_history = histories.databases.iter()
+        .find(|(identity, _)| identity == app)
+        .map(|(_, history)| history)
+        .context("Main app history was not captured.")?;
+    let app_cut = main_history.app_cut.as_ref().context("Published app cut was not captured.")?;
+    assert_eq!(app_cut.reference.published_revision, 1);
+    assert!(app_cut.files.iter().any(|file| {
+        file.path == "apps/history_fixture/dist/index.html"
+            && file.size == b"verified build".len() as u64
+    }));
+    assert!(
+        histories.databases.iter().flat_map(|(_, history)| history.objects())
+            .all(|object| object.encryption_scope.starts_with("sqlite-wal/v1/")),
+    );
+    let portable = root.join("portable-stage");
+    let mut budget = 1;
+    let overflow = histories.persist(&portable, app, &mut budget).await.unwrap_err();
+    assert!(overflow.to_string().contains("Insufficient staging space"));
+    assert!(!layout::folder(&portable, app).exists());
+    let mut budget = u64::MAX;
+    histories.persist(&portable, app, &mut budget).await?;
+    assert_eq!(
+        fs::read(layout::folder(&portable, app).join("dist/index.html"))?,
+        b"verified build"
+    );
+    assert!(layout::folder(&portable, app)
+        .join(".konae/copy-v3-durable-history.json")
+        .is_file());
+    let mut restore_storage = storage.clone();
+    restore_storage.s3.bucket = format!("restore-{}", uuid::Uuid::new_v4().simple());
+    let restore_client = s3_client(&restore_storage.s3);
+    restore_client.create_bucket().bucket(&restore_storage.s3.bucket).send().await?;
+    let portable_history: super::PortableAppHistory = serde_json::from_slice(&fs::read(
+        layout::folder(&portable, app).join(".konae/copy-v3-durable-history.json"),
+    )?)?;
+    let partial = portable_history.databases.first().context("Portable history has no databases.")?;
+    let partial_objects = partial.history.objects();
+    let partial_object = partial_objects.first().context("Portable history has no objects.")?;
+    let partial_path = partial.objects.get(&partial_object.key).context("Partial object path is missing.")?;
+    let partial_ciphertext = fs::read(layout::folder(&portable, app).join(partial_path))?;
+    restore_storage
+        .app_repository(&portable, &partial.identity)?
+        .restore_confirmed_ciphertext(partial_object, &partial_ciphertext)
+        .await?;
+    let partial_source = portable_history.sources.as_ref().context("Portable history has no sources.")?;
+    let draft_bytes = fs::read(
+        layout::folder(&portable, app).join(
+            partial_source.objects.get(&draft).context("Portable draft object is missing.")?,
+        ),
+    )?;
+    assert_eq!(
+        restore_storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+            .put_source_object(&draft_bytes).await?,
+        draft
+    );
+    crate::copies::restore_portable_app_history(
+        &portable,
+        app,
+        &restore_storage,
+        &draft,
+        &released,
+    )
+    .await?;
+    assert_eq!(
+        restore_storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+            .read_source_object(&released).await?,
+        b"released build fixture"
+    );
+    let restored = Connection::open(layout::database(&portable, app))?;
+    let payload: i64 = restored.query_row("SELECT length(value) FROM payload", [], |row| row.get(0))?;
+    assert_eq!(payload, 33_554_432);
+    for kind in [Kind::Identity, Kind::Usage, Kind::Secrets] {
+        let path = auxiliary::path(&portable, app, kind)?;
+        assert!(path.is_file(), "durable restore omitted the {:?} database", kind);
+        let auxiliary = Connection::open(path)?;
+        let payload: i64 = auxiliary.query_row("SELECT length(value) FROM payload", [], |row| row.get(0))?;
+        assert_eq!(payload, 33_554_432, "durable restore changed {:?} rows", kind);
+    }
+    assert_eq!(
+        fs::read(layout::folder(&portable, app).join("dist/index.html"))?,
+        b"verified build"
+    );
+    assert!(!layout::folder(&portable, app)
+        .join(".konae/copy-v3-durable-history.json")
+        .exists());
+    fs::remove_dir_all(layout::folder(&live, app))?;
+    file_store.delete(app, &file_id).await?;
+    state.app_recovery.mark_dormant(app);
+    let draft_folder = layout::folder(&live, "draft_fixture");
+    fs::create_dir_all(draft_folder.join("data"))?;
+    fs::write(draft_folder.join("data/database.sqlite"), "broken local draft database")?;
+    let active_stage = root.join("active-run-copy-stage");
+    let (_cut_at, checked_files) = stage_with_storage(
+        &state,
+        &active_stage,
+        &HashMap::new(),
+        &mut SourceCache::default(),
+        Some(storage.clone()),
+    )
+    .await?;
+    assert_eq!(checked_files.len(), 1);
+    assert_eq!(checked_files[0].size, file_bytes.len() as u64);
+    assert_eq!(checked_files[0].digest, file_digest);
+    assert_eq!(
+        fs::read(layout::files(&active_stage, app).join(format!("{file_id}.blob")))?,
+        file_bytes
+    );
+    assert!(layout::folder(&active_stage, app)
+        .join(".konae/copy-v3-durable-history.json")
+        .is_file());
+    assert!(!layout::database(&active_stage, app).exists());
+    assert!(!layout::folder(&live, app).exists(), "copy opened the dormant app");
+    assert!(!layout::folder(&active_stage, "draft_fixture").exists(), "copy picked up an unenrolled local draft");
+    for kind in [Kind::Identity, Kind::Usage, Kind::Secrets] {
+        assert!(
+            !auxiliary::path(&live, app, kind)?.exists(),
+            "copy opened a local {:?} SQLite file",
+            kind,
+        );
+    }
+
+    // Publish the staged portable history through the signed v3 point format,
+    // then resolve and restore the exact app point named by its installation
+    // manifest.
+    let copy_key = Arc::new(crate::copies::CopyKey::derive("per-app confirmed history test secret"));
+    let mut copy_status = crate::copies::CopyStatus::default();
+    copy_status.key = Some(copy_key.clone());
+    state.copies = Arc::new(copy_status);
+    state.copy_s3 = Some((s3_client(&storage.s3), storage.s3.bucket.clone()));
+    let target = crate::copies::Target::BlocksS3 {
+        prefix: format!("copies-v3/{}/", uuid::Uuid::new_v4().simple()),
+    };
+    let manifest = crate::copies::Manifest::capture(&active_stage, crate::now_ms())
+        .context("Could not capture the active signed installation manifest.")?;
+    let copy_id = manifest.copy_id.clone();
+    let signed = crate::copies::StagedCopy {
+        manifest,
+        legacy_blobs: std::collections::HashMap::new(),
+        checked_files,
+    };
+    crate::copies::blocks::interrupt_before_installation_point_once();
+    let interrupted = crate::copies::blocks::publish(&state, &target, &active_stage, &signed)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{interrupted:#}").contains("Injected split publication interruption"),
+        "{interrupted:#}"
+    );
+    let source = crate::copies::blocks::source(
+        &target,
+        state.copy_client(),
+        state.copy_bucket(),
+    )?;
+    let repository_id = crate::copies::blocks::source_identity(&source)
+        .context("Published v3 source has no identity.")?;
+    assert!(
+        crate::copies::blocks::app_point_for_installation(
+            &source,
+            repository_id,
+            copy_key.as_ref(),
+            &copy_id,
+            state.installation.as_ref(),
+            app,
+        )
+        .await
+        .is_err(),
+        "an interrupted publication exposed an unsigned installation point"
+    );
+    crate::copies::blocks::publish(&state, &target, &active_stage, &signed)
+        .await
+        .context("Could not resume and publish the signed split app and installation points.")?;
+    let app_reference = crate::copies::blocks::app_point_for_installation(
+        &source,
+        repository_id,
+        copy_key.as_ref(),
+        &copy_id,
+        state.installation.as_ref(),
+        app,
+    )
+    .await
+    .context("Could not resolve the exact app point from the signed installation point.")?;
+    let complete = root.join("complete-restore");
+    let full = crate::copies::blocks::restore(
+        &source, repository_id, Some(copy_key.as_ref()), Some(&copy_id), &state.installation, &complete,
+    ).await?;
+    crate::copies::validation::check_materialized(&complete, &full.files)?;
+    crate::copies::portable::restore(&complete, &full.files, Some(&storage)).await?;
+    assert!(layout::database(&complete, app).is_file());
+    for kind in [Kind::Identity, Kind::Usage, Kind::Secrets] {
+        assert!(auxiliary::path(&complete, app, kind)?.is_file());
+    }
+    let signed_restore = root.join("signed-point-restore");
+    fs::create_dir(&signed_restore)?;
+    let signed_inventory = crate::copies::blocks::restore_app_point(
+        &source,
+        repository_id,
+        copy_key.as_ref(),
+        app,
+        &app_reference.point,
+        &signed_restore,
+    )
+    .await
+    .context("Could not restore the exact signed app point from MinIO.")?;
+    crate::copies::validation::check_materialized(&signed_restore, &signed_inventory.files)?;
+    crate::copies::restore_portable_app_history(
+        &signed_restore,
+        app,
+        &storage,
+        &app_reference.source_draft,
+        &app_reference.source_released,
+    )
+    .await
+    .context("Could not restore the portable durable histories and sources.")?;
+    assert_eq!(
+        fs::read(layout::folder(&signed_restore, app).join("dist/index.html"))?,
+        b"verified build"
+    );
+    assert_eq!(
+        fs::read(layout::files(&signed_restore, app).join(format!("{file_id}.blob")))?,
+        file_bytes
+    );
+    let restored_index: serde_json::Value = serde_json::from_slice(&fs::read(
+        layout::files(&signed_restore, app).join("index.json"),
+    )?)?;
+    assert_eq!(restored_index[0]["id"], file_id);
+    assert_eq!(restored_index[0]["sha256"], file_digest);
+    assert_eq!(restored_index[0]["size"], file_bytes.len() as u64);
+    assert_eq!(restored_index[0]["visibility"], "private");
+    assert_eq!(restored_index[0]["ownerId"], file_owner);
+    let restored_build = layout::folder(&signed_restore, app).join("dist/index.html");
+    let expected_build = signed_inventory.files.iter().find(|file| {
+        file.path == format!("apps/{app}/dist/index.html")
+    }).context("Signed app point omitted its build file.")?;
+    assert_eq!(crate::copies::checksum_file(&restored_build)?, (expected_build.size, expected_build.sha256.clone()));
+    assert_eq!(
+        storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+            .read_source_object(&app_reference.source_draft).await?,
+        b"draft source fixture"
+    );
+    assert_eq!(
+        storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+            .read_source_object(&app_reference.source_released).await?,
+        b"released build fixture"
+    );
+    let signed_business = Connection::open(layout::database(&signed_restore, app))?;
+    assert_eq!(
+        signed_business.query_row("SELECT length(value) FROM payload", [], |row| row.get::<_, i64>(0))?,
+        33_554_432,
+    );
+    for kind in [Kind::Identity, Kind::Usage, Kind::Secrets] {
+        let signed_auxiliary = Connection::open(auxiliary::path(&signed_restore, app, kind)?)?;
+        assert_eq!(
+            signed_auxiliary.query_row("SELECT length(value) FROM payload", [], |row| row.get::<_, i64>(0))?,
+            33_554_432,
+            "signed app restore changed {:?} rows",
+            kind,
+        );
+    }
+    assert_eq!(fs::read_dir(layout::apps(&signed_restore))?.count(), 1);
+    assert!(!layout::folder(&signed_restore, sibling).exists());
+    drop(databases);
+    drop(sibling_database);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn common_cut_releases_readers_after_os_descriptor_exhaustion() {
@@ -465,6 +1006,7 @@ fn common_cut_releases_readers_after_os_descriptor_exhaustion() {
             None,
             &f.stage(),
             vec![],
+            None,
             PAUSE,
 ).await.err().unwrap();
         assert_eq!(error.downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error()), Some(libc::EMFILE), "{error:?}");

@@ -9,6 +9,28 @@ pub async fn accept_ftps_staged(
     staged_bytes: &Path,
     authorize: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
 ) -> anyhow::Result<String> {
+    let _app_handle = state.open_app(&deployment.id).await?;
+    accept_ftps_staged_held(
+        state,
+        deployment,
+        upload_id,
+        owner_id,
+        relative_path,
+        staged_bytes,
+        authorize,
+    )
+    .await
+}
+
+pub(crate) async fn accept_ftps_staged_held(
+    state: &AppState,
+    deployment: &Deployment,
+    upload_id: &str,
+    owner_id: &str,
+    relative_path: &str,
+    staged_bytes: &Path,
+    authorize: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<String> {
     anyhow::ensure!(valid_file_id(upload_id), "Invalid FTPS upload ID.");
     anyhow::ensure!(modules::is_on(&deployment.modules, "files"), "Files module is off.");
     anyhow::ensure!(crate::accepted_owner_id(owner_id), "FTPS owner is invalid.");
@@ -79,7 +101,7 @@ pub async fn accept_ftps_staged(
             anyhow::ensure!(receipt_owner == owner_id, "FTPS upload receipt belongs to another owner.");
             if status == "pending" {
                 reconcile_ftps_uploads(state, deployment).await?;
-                state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
+                state.app_recovery.publish_app_cut(state, &deployment.id).await?;
             }
             return Ok(file_id);
         }
@@ -100,7 +122,7 @@ pub async fn accept_ftps_staged(
         write_durable_index(&directory, &files).await?;
         let indexed = journal_create(state, deployment)?.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
         anyhow::ensure!(indexed == 1, "FTPS receipt disappeared before indexing.");
-        state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
+        state.app_recovery.publish_app_cut(state, &deployment.id).await?;
         Ok(id.clone()) }.await;
     match result {
         Ok(file_id) => {
@@ -222,7 +244,7 @@ pub async fn reconcile_ftps_uploads(
     for (upload_id, _, _) in pending {
         db.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
     }
-    state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
+    state.app_recovery.publish_app_cut(state, &deployment.id).await?;
     Ok(())
 }
 

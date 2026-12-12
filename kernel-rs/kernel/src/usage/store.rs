@@ -104,8 +104,29 @@ pub(super) fn open(path: &Path) -> Result<UsageConnection> {
            outcome TEXT NOT NULL, changes INTEGER NOT NULL, error TEXT);
          CREATE INDEX IF NOT EXISTS scheduled_runs_by_time ON scheduled_runs(at);
          CREATE TABLE IF NOT EXISTS schedule_state(
-           action TEXT PRIMARY KEY, schedule TEXT NOT NULL, slot INTEGER NOT NULL);",
+           action TEXT PRIMARY KEY, schedule TEXT NOT NULL, slot INTEGER NOT NULL,
+           completed INTEGER NOT NULL DEFAULT 1);",
     )?;
+    let has_completed = {
+        let mut columns = connection.prepare("PRAGMA table_info(schedule_state)")?;
+        columns.query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter().any(|column| column == "completed")
+    };
+    if !has_completed {
+        connection.execute_batch(
+            "ALTER TABLE schedule_state ADD COLUMN completed INTEGER NOT NULL DEFAULT 1;
+             UPDATE schedule_state SET completed = CASE
+               WHEN schedule != 'cron' THEN 1
+               WHEN EXISTS (
+                 SELECT 1 FROM scheduled_runs
+                 WHERE scheduled_runs.action = schedule_state.action
+                   AND scheduled_runs.at >= schedule_state.slot * 60000
+               ) THEN 1
+               ELSE 0
+             END;",
+        )?;
+    }
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS metric_daily(
            day TEXT NOT NULL, feature TEXT NOT NULL, name TEXT NOT NULL, origin TEXT NOT NULL,
@@ -162,7 +183,7 @@ pub(crate) fn prepare_schedule_slot(
     action: &str,
     schedule: &str,
     slot: i64,
-) -> Result<bool> {
+) -> Result<Option<i64>> {
     let db = open(&folder.join(USAGE_DATABASE))?;
     let previous: Option<(String, i64)> = db
         .query_row(
@@ -171,16 +192,16 @@ pub(crate) fn prepare_schedule_slot(
             |row| Ok((row.get(0)?, row.get(1)?)),
 ).optional()?;
     if let Some((stored_schedule, stored_slot)) = previous
-        && stored_schedule == schedule { return Ok(stored_slot < slot);
+        && stored_schedule == schedule { return Ok((stored_slot < slot).then_some(stored_slot));
     }
     write_schedule_slot(&db, action, schedule, slot)?;
-    Ok(false)
+    Ok(None)
 }
 
 fn write_schedule_slot(db: &Connection, action: &str, schedule: &str, slot: i64) -> Result<()> {
     db.execute(
-        "INSERT INTO schedule_state(action, schedule, slot) VALUES(?1, ?2, ?3)
-         ON CONFLICT(action) DO UPDATE SET schedule = excluded.schedule, slot = excluded.slot",
+        "INSERT INTO schedule_state(action, schedule, slot, completed) VALUES(?1, ?2, ?3, 1)
+         ON CONFLICT(action) DO UPDATE SET schedule = excluded.schedule, slot = excluded.slot, completed = 1",
         params![action, schedule, slot],
     )?;
     Ok(())
@@ -195,23 +216,42 @@ pub(crate) fn record_manual_schedule_run(folder: &Path, run: &Run) -> Result<()>
 }
 
 pub(crate) fn claim_cron(folder: &Path, name: &str, slot: i64) -> Result<bool> {
-    let db = open(&folder.join(USAGE_DATABASE))?;
-    Ok(db.execute(
-        "INSERT INTO schedule_state(action, schedule, slot) VALUES(?1, 'cron', ?2)
-         ON CONFLICT(action) DO UPDATE SET slot = excluded.slot
+    let mut db = open(&folder.join(USAGE_DATABASE))?;
+    let transaction = db.transaction()?;
+    let current: Option<(String, i64, bool)> = transaction.query_row(
+        "SELECT schedule, slot, completed FROM schedule_state WHERE action=?1",
+        [name],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional()?;
+    if let Some((schedule, current_slot, completed)) = current {
+        if current_slot > slot {
+            transaction.commit()?;
+            return Ok(false);
+        }
+        if current_slot == slot {
+            transaction.commit()?;
+            return Ok(schedule == "cron" && !completed);
+        }
+    }
+    transaction.execute(
+        "INSERT INTO schedule_state(action, schedule, slot, completed) VALUES(?1, 'cron', ?2, 0)
+         ON CONFLICT(action) DO UPDATE SET schedule = 'cron', slot = excluded.slot, completed = 0
          WHERE schedule_state.slot < excluded.slot",
         params![name, slot],
-    )? == 1)
+    )?;
+    transaction.commit()?;
+    Ok(true)
 }
 
-pub(crate) fn record_cron(folder: &Path, run: &Run) -> Result<()> {
-    record_scheduled_run(folder, run, RunKind::Cron)
+pub(crate) fn record_cron(folder: &Path, run: &Run, slot: Option<i64>) -> Result<()> {
+    record_scheduled_run(folder, run, RunKind::Cron { slot })
 }
 
+#[derive(Clone, Copy)]
 enum RunKind<'a> {
     Timer { schedule: &'a str, slot: i64 },
     Manual,
-    Cron,
+    Cron { slot: Option<i64> },
 }
 
 fn record_scheduled_run(folder: &Path, run: &Run, kind: RunKind<'_>) -> Result<()> {
@@ -228,13 +268,20 @@ fn record_scheduled_run(folder: &Path, run: &Run, kind: RunKind<'_>) -> Result<(
          ON CONFLICT(day, kind, name) DO UPDATE SET count = count + 1",
         params![day(run.at), run.action],
     )?;
+    if let RunKind::Cron { slot: Some(slot) } = kind {
+        let finalized = transaction.execute(
+            "UPDATE schedule_state SET completed=1 WHERE action=?1 AND schedule='cron' AND slot=?2",
+            params![run.action, slot],
+        )?;
+        anyhow::ensure!(finalized == 1, "Cron slot claim could not be finalized.");
+    }
     metric(
         &transaction,
         run.at,
         "execution",
         run.action,
         "schedule",
-        if !matches!(kind, RunKind::Cron) && run.changes == Some(0) {
+        if !matches!(kind, RunKind::Cron { .. }) && run.changes == Some(0) {
             "unchanged" } else { outcome }, 1)?;
     if let RunKind::Timer { schedule, slot } = kind
         && run.changes.is_some() { write_schedule_slot(&transaction, run.action, schedule, slot)?;
@@ -365,4 +412,55 @@ fn prune_daily(db: &Connection, table: &str, limit: i64, cutoff: &str) -> Result
         db.execute(&format!("DELETE FROM {table} WHERE {predicate}"), params![cutoff, limit])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cron_claim_tests {
+    use super::*;
+
+    fn scratch() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("konae-cron-claim-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn cron_claim_retries_without_a_final_run_and_deduplicates_a_completed_slot() {
+        let root = scratch();
+        let action = "cron:tick";
+        let slot = 31_000;
+
+        assert!(claim_cron(&root, action, slot).unwrap());
+        assert!(claim_cron(&root, action, slot).unwrap(), "an unfinished claim is recoverable");
+        record_cron(
+            &root,
+            &Run { action, at: slot as u64 * 60_000 + 1, changes: Some(0), error: None },
+            Some(slot),
+        ).unwrap();
+        assert!(!claim_cron(&root, action, slot).unwrap(), "a completed slot is deduplicated");
+        assert!(claim_cron(&root, action, slot + 1).unwrap(), "the next slot remains claimable");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn old_cron_claims_are_reconciled_from_their_final_run_rows() {
+        let root = scratch();
+        let path = root.join(USAGE_DATABASE);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE scheduled_runs(
+               id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, at INTEGER NOT NULL,
+               outcome TEXT NOT NULL, changes INTEGER NOT NULL, error TEXT);
+             CREATE TABLE schedule_state(action TEXT PRIMARY KEY, schedule TEXT NOT NULL, slot INTEGER NOT NULL);
+             INSERT INTO schedule_state VALUES('cron:done','cron',10);
+             INSERT INTO schedule_state VALUES('cron:pending','cron',11);
+             INSERT INTO scheduled_runs(action,at,outcome,changes) VALUES('cron:done',600123,'ok',0);",
+        ).unwrap();
+        drop(db);
+
+        let _ = open(&path).unwrap();
+        assert!(!claim_cron(&root, "cron:done", 10).unwrap());
+        assert!(claim_cron(&root, "cron:pending", 11).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
