@@ -1,10 +1,35 @@
 # Konae Functions and Next.js HTTP performance
 
-In the original macOS run, Next.js had lower latency for every read, write, and authenticated upload case at one or eight in-flight operations. At 24 concurrent record requests, Konae's default per-app admission limit refused part of the load. Raising admission and worker slots removed the refusals in this test. With that setting, the public read p50 was close on both servers, and Next.js completed more requests per second with a shorter tail.
+With eight requests in flight, one shared entry and eight workers, Konae reached 83.8% of Next.js throughput for authenticated reads and 141.2% for authenticated writes. With the default two workers, it reached 60.6% and 65.5%. Next.js had lower median latency for individual requests.
 
-The [comparison with 0.13.0](functions-release-comparison.md) repeats the reference on Linux with the release and the current Kernel.
+## Linux HTTP comparison on December 12, 2026
 
-## Workload and verification
+The [Docker benchmark](functions-performance.md#run-the-paired-http-benchmark) ran [Konae at 325af549](https://github.com/danibram/konae/commit/325af549619cfc9ca7998a17c3a6740163bf245e) and Next.js 16.4.6 on Node 26.0.0 in the same Linux ARM64 VM with nine virtual CPUs. Both used the same Hono 4.13.13 handlers, session cookies for 48 synthetic accounts and separate copies of the same local SQLite data. A read returned 20 rows. A write committed a row and an idempotency receipt. The client checked the responses and read back the stored rows and files.
+
+The table shows authenticated operations per second in **Konae / Next.js** order. The reference profile admits eight requests per Deployment. With two workers the Kernel lets one mutating Function with Actions run at a time. With eight it allows four. A shared entry routes the same four Function declarations through one Wasm component.
+
+| Concurrent requests | Workers | Entries | Reads/s | Read ratio | Writes/s | Write ratio |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 8 | 2 | One shared | 2,274.5 / 3,750.7 | 60.6% | 1,047.4 / 1,599.0 | 65.5% |
+| 8 | 2 | Four separate | 2,243.9 / 3,975.1 | 56.4% | 1,016.5 / 1,594.8 | 63.7% |
+| 8 | 8 | One shared | 3,142.8 / 3,752.4 | 83.8% | 2,067.0 / 1,463.5 | 141.2% |
+| 8 | 8 | Four separate | 2,964.4 / 3,793.1 | 78.2% | 2,031.0 / 1,379.5 | 147.2% |
+| 24 | 4 | One shared | 3,009.9 / 4,338.7 | 69.4% | 1,765.4 / 1,623.3 | 108.8% |
+| 24 | 4 | Four separate | 2,622.3 / 4,596.2 | 57.1% | 1,775.1 / 1,657.3 | 107.1% |
+
+Each run alternated server order for five rounds of 144 requests per operation and server. The 24-request profile raises admission to 32 and uses four workers. All three configurations completed without capacity refusals.
+
+We ran the eight-worker configuration twice. The table divides each server's median throughput over all ten rounds. For shared reads, the two runs reached 81.4% and 79.0% separately. Konae reached at least 80% of Next.js read throughput in seven rounds with one shared entry and four rounds with separate entries. Writes exceeded Next.js throughput in every round with both layouts.
+
+With one request in flight, a shared entry and eight workers, Konae's median authenticated read took 1.046 ms versus 0.336 ms for Next.js. The corresponding writes took 1.250 ms and 0.768 ms. These medians pool 1,440 samples per operation and server. Timings cover loopback HTTP after warmup and exclude S3, startup and browser rendering.
+
+## Original macOS comparison
+
+In the original macOS run, Next.js had lower latency for every read, write, and authenticated upload case at one or eight in-flight operations. At 24 concurrent record requests, Konae's default per-Deployment admission limit refused part of the load. Raising admission and worker slots removed the refusals in this test. With that setting, the public read p50 was close on both servers, and Next.js completed more requests per second with a shorter tail.
+
+The [December 1 comparison](functions-release-comparison.md) ran the reference on Linux with 0.13.0 and the Kernel at `e2c85f3f`.
+
+### Workload and verification
 
 Both servers ran on the same Apple M3 Pro with 11 logical CPUs, macOS 26.6.1 arm64, and local SQLite and file storage. Konae used release binaries from `3f11cab4`, StarlingMonkey, IPC/4, and the loopback development policy. Next.js 16.4.6 used Node.js 26.0.0, `next build`, and `next start`. The dynamic Route Handler used the same Hono 4.13.13 handler and `TrieRouter` as Konae. [Next.js Route Handlers](https://nextjs.org/docs/app/getting-started/route-handlers)
 
@@ -14,7 +39,7 @@ The driver reused HTTP connections and kept the selected number of operations in
 
 The p50 and p95 values use pooled samples in milliseconds. Refusals have their own counts and timings. Operations per second use the median completed throughput across the five sessions. The archived full summary (`spikes/functions-next/results/summary.json`), raw samples (`default.json`, `tuned.json`), and fixture (`spikes/functions-next/README.md`) live in git history prior to v0.18.1.
 
-## Reads and writes at one or eight in-flight requests
+### Reads and writes at one or eight in-flight requests
 
 Each table cell gives p50 / p95 in milliseconds. Both servers completed all 720 operations in each case.
 
@@ -27,7 +52,7 @@ Each table cell gives p50 / p95 in milliseconds. Both servers completed all 720 
 
 At one in-flight request, Next.js had an 8.0 to 11.6 times lower record p50. The authenticated path added about 0.51 ms to Konae's read p50 and 0.42 ms to its write p50 in this fixture. The Next.js read ranges overlap across sessions for the two access modes.
 
-## Admission at 24 in-flight requests
+### Admission at 24 in-flight requests
 
 Each server received 720 operations per case and profile. The default Kernel had two workers and eight admissions per Deployment. The second profile used four workers and 32 admissions. Both changes were applied together. Next.js ran with the same settings in both profiles.
 
@@ -42,7 +67,7 @@ Entries in the throughput columns count completed operations per second. The cli
 
 The tuned profile completed all 2,880 Konae record operations. Its public read p50 was 5.78 ms against 6.03 ms in Next.js. The same case had a p95 of 110.96 ms against 11.78 ms and completed 796 against 3,414 operations per second.
 
-## File uploads
+### File uploads
 
 Konae Files and the authenticated Next.js route both reserved an upload over HTTP and sent the bytes in a second request. Both verified the SHA-256, synced the bytes, and recorded the file before replying. Konae used the Kernel Files endpoint, which also enforces quotas and records upload metadata, Usage, and audit. Next.js used a SQLite file index. All 60 measured files per server and case were stored and verified. Each cell gives p50 / p95 in milliseconds.
 
@@ -62,6 +87,6 @@ The separately configured public Next.js route accepted a file in one PUT. It st
 | 512 KiB | 8.51 / 10.90 | 34.24 / 41.38 |
 | 2 MiB | 11.21 / 15.35 | 52.73 / 63.24 |
 
-## Scope
+### Scope
 
 The figures apply to this synthetic workload on loopback and local storage. The run covers the HTTP and storage paths after app preparation, including demand for more than one worker. The S3 confirmation path, cold preparation, browser rendering, and network latency are outside this workload. The Kernel's native Linux runner comparison covers a separate workload. [Functions performance](functions-performance.md)
