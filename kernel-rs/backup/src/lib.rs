@@ -97,9 +97,6 @@ pub fn parse_copy_id(id: &str) -> Option<u64> {
     }
     let number = |range: std::ops::Range<usize>| id[range].parse::<u64>().ok();
     let (hour, minute, second, millis) = (number(11..13)?, number(14..16)?, number(17..19)?, number(20..23)?);
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
     let days = u64::try_from(parse_civil_day(&id[..10])?).ok()?;
     let at = days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis;
     (copy_id(at) == id).then_some(at)

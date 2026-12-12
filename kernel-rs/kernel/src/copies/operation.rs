@@ -113,10 +113,8 @@ fn retire_phase(root: &Path, phase: &str) -> Result<()> {
 
 fn retire_matching(root: &Path, matches: impl Fn(&Path) -> Result<bool>) -> Result<()> {
     let directory = root.join(DIRECTORY);
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let Some(entries) = crate::optional_file(fs::read_dir(&directory))? else {
+        return Ok(());
     };
     for entry in entries {
         let path = entry?.path();
@@ -129,10 +127,8 @@ fn retire_matching(root: &Path, matches: impl Fn(&Path) -> Result<bool>) -> Resu
 }
 
 pub(super) fn check(root: &Path) -> Result<()> {
-    let entries = match fs::read_dir(root.join(DIRECTORY)) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
+    let Some(entries) = crate::optional_file(fs::read_dir(root.join(DIRECTORY)))? else {
+        return Ok(());
     };
     for entry in entries {
         let path = entry?.path();

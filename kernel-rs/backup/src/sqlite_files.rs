@@ -24,12 +24,8 @@ pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 const WAL_SUFFIXES: [&str; 2] = ["-wal", "-shm"];
 
-fn sidecar_suffixes() -> impl Iterator<Item = &'static str> {
-    WAL_SUFFIXES.into_iter().chain(["-journal"])
-}
-
 pub fn sidecar_base(path: &str) -> Option<&str> {
-    sidecar_suffixes().find_map(|suffix| path.strip_suffix(suffix))
+    WAL_SUFFIXES.into_iter().chain(["-journal"]).find_map(|suffix| path.strip_suffix(suffix))
 }
 
 pub fn wal_sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
@@ -37,7 +33,7 @@ pub fn wal_sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 pub fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    sidecar_suffixes().map(|suffix| with_suffix(path, suffix))
+    WAL_SUFFIXES.into_iter().chain(["-journal"]).map(|suffix| with_suffix(path, suffix))
 }
 
 pub fn paths(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
@@ -67,11 +63,7 @@ pub(crate) fn check_image(path: &Path) -> rusqlite::Result<bool> {
 
 pub fn close_image(path: &Path, image: &Path) -> anyhow::Result<()> {
     SqliteSnapshot::pin(path)?.materialize(image, || Ok(()))?;
-    for sidecar in sidecars(path) {
-        if sidecar.try_exists()? {
-            fs::remove_file(sidecar)?;
-        }
-    }
+    sidecars(path).try_for_each(|file| remove_if_present(&file))?;
     fs::rename(image, path)?;
     Ok(())
 }

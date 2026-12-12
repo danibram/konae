@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use super::database;
@@ -21,14 +21,6 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 struct Snapshot {
     version: u8,
     files: BTreeMap<String, Vec<u8>>,
-}
-
-fn install(connection: &Connection) -> Result<()> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS installation_configuration (
-        id INTEGER PRIMARY KEY CHECK(id=1), reference TEXT NOT NULL)",
-    )?;
-    Ok(())
 }
 
 fn validate(snapshot: &Snapshot) -> Result<()> {
@@ -58,10 +50,8 @@ fn capture(root: &Path) -> Result<Snapshot> {
     let mut remaining = MAX_BYTES;
     for name in FILES {
         let path = root.join(name);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
+        let Some(metadata) = crate::optional_file(fs::symlink_metadata(&path))? else {
+            continue;
         };
         ensure!(metadata.is_file(), "Installation configuration {name} must be a regular file.");
         let mut bytes = Vec::new();
@@ -80,7 +70,10 @@ pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     let reference = config.repository("installation")?.put_source_object(&serde_json::to_vec(&snapshot)?).await?;
     let mut connection = database::open(root)?;
     let transaction = connection.transaction()?;
-    install(&transaction)?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS installation_configuration (
+        id INTEGER PRIMARY KEY CHECK(id=1), reference TEXT NOT NULL)",
+    )?;
     transaction.execute(
         "INSERT INTO installation_configuration(id,reference) VALUES(1,?1)
         ON CONFLICT(id) DO UPDATE SET reference=excluded.reference",
@@ -158,12 +151,7 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     for name in FILES {
         let destination = root.join(name);
         if !snapshot.files.contains_key(*name) {
-            match fs::remove_file(&destination) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
+            crate::optional_file(fs::remove_file(&destination)).map(|_| ())?;
         }
     }
     for (name, bytes) in &snapshot.files {

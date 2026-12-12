@@ -1,6 +1,5 @@
 use super::*;
 use crate::file_store::Blob;
-use sha2::Digest;
 use std::{io::Cursor, ops::Range};
 use tokio::io::AsyncReadExt;
 
@@ -246,7 +245,7 @@ impl AuthorizedFile<'_> {
         if !complete
             || self.metadata["sha256"]
                 .as_str()
-                .is_some_and(|expected| hex::encode(sha2::Sha256::digest(&bytes)) != expected)
+                .is_some_and(|expected| crate::digest(&bytes) != expected)
         {
             return Err(FileReadError::Unavailable(
                 "Protected file bytes differ from their published digest.".into(),

@@ -30,13 +30,6 @@ pub(super) struct Search {
     input: String,
 }
 
-pub(super) fn declared(action: &ActionDefinition) -> bool {
-    action
-        .extra
-        .get("search")
-        .is_some_and(|value| !value.is_null())
-}
-
 pub(super) fn read(
     action: &ActionDefinition,
     name: &str,

@@ -175,10 +175,6 @@ pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
     RECORDS.read(&state.data_root, id)
 }
 
-async fn write_record(state: &AppState, id: &str, record: Option<&Record>) -> Result<()> {
-    RECORDS.write(state, id, record).await
-}
-
 fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
     let previous_name = previous.and_then(|record| record.name);
     for key in std::iter::once(id).chain(previous_name.as_deref()) {
@@ -197,12 +193,12 @@ fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: O
 #[cfg(any(test, feature = "testing"))]
 pub async fn turn_on_for_test(state: &AppState, id: &str, name: Option<&str>) {
     let record = Record { enabled: true, name: name.map(str::to_owned), accept_shared_origin: true };
-    write_record(state, id, Some(&record)).await.unwrap();
+    RECORDS.write(state, id, Some(&record)).await.unwrap();
 }
 
 pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     let _paths = database_lock(state, "paths").await;
-    write_record(state, id, None).await
+    RECORDS.write(state, id, None).await
 }
 
 pub fn has_accounts(deployment: &Deployment) -> bool {
@@ -282,7 +278,7 @@ async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str,
         }
         "path_clear" => {
             let _paths = database_lock(state, "paths").await;
-            write_record(state, &deployment.id, None).await?;
+            RECORDS.write(state, &deployment.id, None).await?;
             Ok(view(state, &deployment.id, None))
         }
         "path_set" => set(state, deployment, a).await,
@@ -313,7 +309,7 @@ async fn set(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Val
             return Err(shared_origin(&domain_of(origin)).into());
         }
     }
-    write_record(state, &deployment.id, Some(&record)).await?;
+    RECORDS.write(state, &deployment.id, Some(&record)).await?;
     Ok(view(state, &deployment.id, Some(record)))
 }
 
@@ -347,7 +343,7 @@ pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&
     if record.enabled && state.path_origin.is_none() {
         notices.push("This installation has no KONAE_DOMAIN, so the path address does not answer until it is set.".to_owned());
     }
-    write_record(state, &deployment.id, Some(&record)).await?;
+    RECORDS.write(state, &deployment.id, Some(&record)).await?;
     Ok(notices)
 }
 #[cfg(test)]
@@ -412,8 +408,8 @@ mod tests {
         let state = test_state(&root, Some("https://konae.es"));
         folder(&state, "d1").await;
         folder(&state, "d2").await;
-        write_record(&state, "d1", Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: true })).await.unwrap();
-        write_record(&state, "d2", Some(&Record { enabled: false, name: Some("winter-menu".into()), accept_shared_origin: false })).await.unwrap();
+        RECORDS.write(&state, "d1", Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: true })).await.unwrap();
+        RECORDS.write(&state, "d2", Some(&Record { enabled: false, name: Some("winter-menu".into()), accept_shared_origin: false })).await.unwrap();
 
         assert_eq!(deployment_for_segment(&state, "d1").as_deref(), Some("d1"));
         assert_eq!(deployment_for_segment(&state, "spring-menu").as_deref(), Some("d1"));
@@ -421,10 +417,10 @@ mod tests {
         assert_eq!(deployment_for_segment(&state, "winter-menu"), None);
         assert_eq!(deployment_for_segment(&state, "missing"), None);
 
-        write_record(&state, "d1", Some(&Record { enabled: false, name: Some("spring-menu".into()), accept_shared_origin: true })).await.unwrap();
+        RECORDS.write(&state, "d1", Some(&Record { enabled: false, name: Some("spring-menu".into()), accept_shared_origin: true })).await.unwrap();
         assert_eq!(deployment_for_segment(&state, "d1"), None);
         assert_eq!(deployment_for_segment(&state, "spring-menu"), None);
-        write_record(&state, "d2", Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: false })).await.unwrap();
+        RECORDS.write(&state, "d2", Some(&Record { enabled: true, name: Some("spring-menu".into()), accept_shared_origin: false })).await.unwrap();
         assert_eq!(deployment_for_segment(&state, "spring-menu").as_deref(), Some("d2"));
 
         assert_eq!(load_index(&root).get("spring-menu").map(String::as_str), Some("d2"));

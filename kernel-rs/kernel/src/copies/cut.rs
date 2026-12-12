@@ -246,11 +246,7 @@ impl Cut {
         prior: &HashMap<&str, &str>,
     ) -> Result<()> {
         let index = layout::files(staging, app).join("index.json");
-        let index_bytes = match fs::read(index) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"[]".to_vec(),
-            Err(error) => return Err(error.into()),
-        };
+        let index_bytes = crate::optional_file(fs::read(index))?.unwrap_or_else(|| b"[]".to_vec());
         let references = crate::modules::blob_references_for_copy(&state.data_root, app, open_read_for_copy)?;
         if !references.is_empty() {
             fs::create_dir_all(layout::files(staging, app))?;

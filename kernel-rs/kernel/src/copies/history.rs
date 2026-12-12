@@ -81,14 +81,11 @@ fn recorded_payload(record: &DatabaseBackup, id: &str, size: impl Fn(&str) -> Re
 }
 
 fn regular_size(path: &Path) -> Result<Option<u64>> {
-    match fs::symlink_metadata(path) {
-        Ok(m) => {
-            ensure!(m.is_file(), "Expected a regular backup file.");
-            Ok(Some(m.len()))
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let Some(metadata) = crate::optional_file(fs::symlink_metadata(path))? else {
+        return Ok(None);
+    };
+    ensure!(metadata.is_file(), "Expected a regular backup file.");
+    Ok(Some(metadata.len()))
 }
 
 fn disk_record(dir: &Path, id: &str) -> Result<(DatabaseBackup, Vec<String>, Vec<u8>)> {

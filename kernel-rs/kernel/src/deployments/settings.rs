@@ -239,9 +239,7 @@ impl Settings {
     }
 
     pub(super) fn folder_bytes(&self) -> Result<Vec<u8>> {
-        let mut settings = self.clone();
-        settings.sync_auth_options();
-        let mut value = serde_json::to_value(settings)?;
+        let mut value = serde_json::to_value(self)?;
         if let Some(auth) = value.get_mut("modules").and_then(|modules| modules.get_mut("auth")).and_then(Value::as_object_mut) {
             auth.remove("signupPolicy");
             auth.remove("signInMethods");
