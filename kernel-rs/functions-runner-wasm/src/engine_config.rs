@@ -39,6 +39,12 @@ pub fn starling() -> wasmtime::Config {
         .total_memories(4)
         .total_tables(8)
         .max_memory_size(256 << 20);
+    // Wasmtime still zeroes the pages between requests. Keep the current
+    // Starling snapshot's working set mapped and reuse slots across entries.
+    #[cfg(target_os = "linux")]
+    pool.max_unused_warm_slots(0)
+        .linear_memory_keep_resident(10 << 20)
+        .table_keep_resident(256 << 10);
     let mut config = wasmtime::Config::new();
     config
         .epoch_interruption(true)
