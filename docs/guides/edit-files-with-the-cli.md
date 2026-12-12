@@ -1,6 +1,6 @@
 # Edit the app's files with the CLI
 
-Create an app folder with `init`, run it on your machine with `dev`, then `login` and `publish` it to a Konae installation.
+Run a shared list on your computer without an account. When you want to share it, sign in as an owner and publish it.
 
 ## Before you start
 
@@ -37,7 +37,11 @@ From a repository checkout, write `bun run konae --` instead of `konae`. `bun ru
     konae dev --dir /tmp/my-app
     ```
 
-3. **Edit the files in `app/`.** `dev` rebuilds and restarts when a file changes, so reload the page after each change. Email never leaves your machine. `konae events --dir /tmp/my-app` lists it, along with calls, scheduled runs and Signals.
+3. **Try the list.** Open the app address. On the **Tiny Tasks** page, enter "Tent", press **Add** and reload the page. The item should still be there. You can stop here to keep the list local.
+
+    The public list works as a guest. If `dev` reports `Could not invite the test account`, you can still try the list. See [the test account instructions](#more-on-each-step) for features that require sign-in.
+
+    To change the page, edit the files in `app/`. `dev` rebuilds and restarts when a file changes, so reload the page after each change. Email never leaves your machine. `konae events --dir /tmp/my-app` lists it, along with calls, scheduled runs and Signals.
 4. **Log in when you're ready to publish.** Stop `dev` with Ctrl+C or open a second terminal. Use the editor's address for `--url`. For the Docker quickstart it is `http://localhost:8787`. For `bun run dev:local` it is `http://localhost:4173`. Request the permissions you will need when you sign in.
 
     ```sh
@@ -51,17 +55,19 @@ From a repository checkout, write `bun run konae --` instead of `konae`. `bun ru
     konae publish --dir /tmp/my-app
     ```
 
-6. **Open the Deployment URL** and use one feature that reads or writes a row.
+6. **Open the published address** that `publish` prints. The published app has its own database. Your local "Tent" entry stays on your computer.
 
 The project now opens in the editor too, with the same `app/` files.
 
 ## Check it worked
 
-The URL `publish` prints is not proof. Read the Deployment back through MCP, the same door the CLI wrote through.
+Add "Sleeping bag" at the published address. Reload the page and check that the item remains. Open that address in another browser to confirm that someone with the link can see the same list.
 
-- `release_read` reads the receipt of `release_apply` by project and plan ID. `project_inspect` reads back `project_create` and shows the live Deployment and its URL.
-- Open the Deployment URL and call one Server Action. `actions_invoke` is its own read-back, so call a query to see a row you wrote.
-- Decide what your credential may do from `session_inspect`'s `can` map, not from memory of which flags `login` took.
+### Verify with MCP
+
+- Check `session_inspect` and its `can` map for the permissions your credential has.
+- Read the receipt with `release_read` using the project and plan IDs. Compare the live address in `project_inspect` with the one the CLI printed.
+- On the [app's runtime endpoint](../mcp-tools.md), call `tasks.list` through `actions_invoke` to check the item you added.
 
 ## Optional: check the Action Contract
 

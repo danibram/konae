@@ -126,24 +126,23 @@ The Kernel stores small files for one Deployment, in its file store. A file is p
 
 ```mermaid
 sequenceDiagram
-  participant P as Page in the browser
-  participant K as Kernel on the app's host
+  participant P as Page
+  participant K as Kernel
   participant S as File store
-  P->>K: Request an upload URL with transfer_begin
-  K-->>P: Temporary URL on the app's origin
-  P->>K: PUT the whole file to the temporary URL
-  K->>K: Check the app session, the size, the SHA-256 and the quota
-  K->>S: Write the bytes
-  Note over K,S: data/files/index.json in the app folder records the file and who may read it.
-  K-->>P: id, name, size and url
-  P->>K: miniapp.actions.call("attachments.add", { fileId })
-  P->>K: GET the url, /_konae/files/#lt;id#gt;
-  K->>K: May this caller read the file?
-  K->>S: Read the bytes, unless the browser already holds them
-  K-->>P: The bytes with an ETag, or 304
+  P->>K: transfer_begin
+  K-->>P: Upload URL
+  P->>K: PUT file
+  K->>S: Save bytes
+  K-->>P: File ID and URL
+  P->>K: GET file
+  K->>S: Read if allowed
+  S-->>K: File bytes
+  K-->>P: File and ETag
 ```
 
-The SDK opens an upload and sends the bytes in a second request. The Kernel checks and stores the bytes on disk or in a bucket, then records the file in the index. If S3 app recovery is on, the Kernel waits for S3 to confirm the new recovery point before it returns the file ID. The Kernel checks access on every file read. The browser uses the app's origin for both uploads and reads. [S3 app recovery](../app-recovery.md) explains the recovery point.
+The SDK requests a temporary URL on the app's origin and uploads the file in a second request. The Kernel checks the session, size, SHA-256 and quota. It stores the bytes on disk or in a bucket and records access in `data/files/index.json`. With [S3 app recovery](../app-recovery.md), S3 must confirm the new recovery point before the Kernel returns the file ID.
+
+Save the ID in a row with `attachments.add`. When the page requests the file URL, the Kernel checks access again. If the browser already has the current version, the Kernel can return HTTP 304 without sending the bytes.
 
 - 1 byte to 2 MiB per file, and 20 MiB of files per Deployment. An operator can change both with `KONAE_FILE_MAX_BYTES` and `KONAE_FILES_QUOTA_BYTES`, and each refusal names the number in force.
 - An upload needs an app session. A signed-out visitor on a public Deployment can list and read public files only.
