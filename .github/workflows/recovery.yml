@@ -81,7 +81,9 @@ jobs:
           cargo test --release --locked -p konae-backup --features s3 --lib publication_after_a_short_write_or_failed_sync
           cargo test --release --locked -p konae-backup --features s3 --lib database_log::
           cargo test --release --locked -p kernel --lib copies::tests::activation
-          cargo test --release --locked -p kernel --lib common_cut_timeout_and_abort_reopen_admission_in_drain_and_staging
+          cargo test --release --locked -p kernel --lib -- \
+            common_cut_timeout_and_abort_reopen_admission_in_drain \
+            abort_while_preparing_remote_files_leaves_admission_open
       - name: Recover confirmed SQLite WAL after a writer is killed
         run: >-
           python3 tests/smoke/with-minio.py cargo test --release --locked
