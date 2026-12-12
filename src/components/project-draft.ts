@@ -1,3 +1,4 @@
+import { styleTemplate, type DesignChoice } from "../lib/templates/design";
 import { cachedSourceDigest } from "../deployments/source-digest";
 import type { MiniAppProject } from "../lib/types";
 import { ProjectCreationUnconfirmed, type ProjectSources } from "../lib/project-sources";
@@ -45,10 +46,14 @@ export async function createSavedProject(
   sources: Pick<ProjectSources, "save">,
   projects: MiniAppProject[],
   name: string,
-  template: TemplateId | "scratch", description?: string) { const base = createWorkspaceProject(name, projects);
+  template: TemplateId | "scratch", description?: string,
+  design?: DesignChoice,
+) {
+  const base = createWorkspaceProject(name, projects);
   const described = description?.trim() ?? "";
   const project = template === "scratch"
     ? plainListProject(base, described) : (await import("../lib/templates")).applyTemplate(base, template);
+  project.files = { ...project.files, "styles.css": styleTemplate(project.files["styles.css"]!, design) };
   if (described) writeDescribeDraft(storage, project.id, described);
   rememberCreatedDigest(storage, project);
   try {

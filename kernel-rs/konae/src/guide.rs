@@ -5,9 +5,10 @@ use anyhow::{bail, Result};
 use kernel::modules::{ConfigurationAccess, configuration_access};
 use serde_json::{json, Value};
 
-pub(super) const TOPICS: [&str; 10] = [
+pub(super) const TOPICS: [&str; 11] = [
     "rules",
     "pieces",
+    "design",
     "credentials",
     "development",
     "actions",
@@ -130,7 +131,9 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 {"where": "konae dev vs Deployment", "fact": "konae dev uses test mode and sends no email. Account email and notices land in .konae/kernel/mail-testbox.jsonl. It captures calls, pauses schedule timers, refuses Google sign-in and blocks browser connections to other origins; npm scripts and shell commands are not sandboxed. konae events lists local effects."}
             ]
         }),
+        "design" => serde_json::from_str::<Value>(include_str!("project-templates.json"))?["designGuide"].take(),
         "pieces" => json!({
+            "design": "Read the design topic for app styles, accent colors and starter markup.",
             "rule": "Pick the smallest piece that does the job. Prefer a declaration inside the Capsule over a new platform resource, a second process or a second database door.",
             "choose": [
                 {"need": "Page and rows the app owns", "use": "Capsule + Server Actions", "not": "Raw SQL from the browser"},
@@ -220,7 +223,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
         }),
         "development" => json!({
             "commands": [
-                "bun run konae -- init --dir /tmp/my-app --name 'My app' [--template tasks|notes|members|form|webhook|digest|gallery]",
+                "bun run konae -- init --dir /tmp/my-app --name 'My app' [--template tasks|notes|members|form|webhook|digest|gallery] [--design-system neutral|linear|pasaje] [--accent '#RRGGBB']",
                 "bun run konae -- dev --dir /tmp/my-app [--reset]",
                 "bun run konae -- build --dir /tmp/my-app",
                 "bun run konae -- test --dir /tmp/my-app schedule cron:<id>",
@@ -243,7 +246,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
             "credentials": "init, dev, build and contract, and sql and events without --prod, need no credential. login saves the credential and the installation's address in the folder, and every other command but conform and export without --with-data reads it from there or from KONAE_MCP_TOKEN. tool <name> calls any owner tool by name and prints its answer, and --stdin <key> reads one argument from standard input, for a secret's value. domain and tool talk to --url or the installation login saved, as publish does. The first publish registers the project with project_create. The credentials topic lists the permissions. Never put a token in app source.",
             "liveData": "pull needs export_data and downloads app/, dist/, konae.json and published data into .konae/pull. pull --data-only refreshes the data snapshot while preserving local sources, settings and their recorded source baseline. dev --reset imports that snapshot after backing up data/ and local queues; it retires unfinished local effects and reports execution and snapshot IDs, backup path and counts. Stop dev before reset. Then run dev without --reset to keep the local data. rehearse builds current sources and checks import against the snapshot in scratch, ignoring hand-fixed local rows. It does not change the Deployment. publish --plan reviews current sources against current production rows; publish sends sources and dist/ but never local data. push is a separate data replacement after a backup and needs --yes.",
             "events": "events lists local email (saved in .konae/kernel/mail-testbox.jsonl), captured calls, scheduled runs, routes and Signals. The page dev serves on the next port shows the same list. Test mode captures call actions without network access, pauses schedule timers, refuses Google sign-in and blocks browser connections to other origins. npm scripts and shell commands are not sandboxed. Use test status, calls, reply, schedule and scenario for operator controls. Calls show response numbers and nextAttemptAt; submit one synthetic HTTP response or transport error for each attempt. An interrupted then continuation has unknown outcome and is not replayed; reset local data and retest.",
-            "start": "In an empty folder, either run init, or call project_create with a name and an optional template and write the files it returns into app/ plus konae.json {id, name, slug, visibility, signupPolicy, signInMethods, kernel, manifest}. Both give the same files. init also writes AGENTS.md, action-contract.md, compose.yaml, .env.example and a package.json whose npm run build writes dist/. Then dev runs it locally and publish sends it to the installation.",
+            "start": "In an empty folder, either run init, or call project_create with a name and optional template, designSystem and accent (see the design topic) and write the files it returns into app/ plus konae.json {id, name, slug, visibility, signupPolicy, signInMethods, kernel, manifest}. Both give the same files. init also writes AGENTS.md, action-contract.md, compose.yaml, .env.example and a package.json whose npm run build writes dist/. Then dev runs it locally and publish sends it to the installation.",
             "isolation": "dev runs the kernel binary on the folder with its own data/, no owner and no MCP, and does not proxy production. It keeps the Signup Policy konae.json names; on an app that is not Open and holds no account, dev invites test@example.com and prints the link that opens the invitation. For another address, use the kernel binary's invite command, as dev prints it.",
             "sources": "publish sends every file of app/, text or binary, without dot entries or node_modules, and the built dist/. app/ holds at most 1000 files and 20 MiB once base64 is decoded, each path at most 240 bytes. Every publish writes that app/ beside dist/. Existing apps require observedSourcesRevision from project_inspect or project_sources_read; a disagreement refuses with sources.revision-conflict and says to run konae pull --dir <folder>. release_apply checks again after the plan. Successful releases increment the source revision. The editor waits for saves and names the revision they wrote.",
             "functionPreparation": "When the Capsule declares functions, the editor builds the candidate Server Artifact, uploads its exact JSON as a completed transfer scoped to the project, reads transfer_status back, then calls function_candidate_check. The tool needs write and prepares only the uploaded bytes. Its answer names the scratch revision and upload digest. A disconnected check leaves Apply pending; reconnect and validate the current candidate again.",

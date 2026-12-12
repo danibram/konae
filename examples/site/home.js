@@ -1,4 +1,3 @@
-import { limitIndex, sqlTokens, unboundedQueryReason } from "./sql-demo.generated.mjs";
 import { words } from "./i18n.js";
 
 const { protocol, hostname, port, pathname } = location;
@@ -173,16 +172,7 @@ if (studio) {
     draw();
     announce.textContent = w.saidJoined(name, `${w.slug}.${here}`);
   });
-  if (reduced || !("IntersectionObserver" in window)) finish();
-  else {
-    step(0);
-    const seen = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      seen.disconnect();
-      setTimeout(play, 500);
-    }, { threshold: 0.25 });
-    seen.observe(studio);
-  }
+  finish();
 }
 
 const stage = document.querySelector("[data-stage]");
@@ -330,7 +320,10 @@ doors.addEventListener("mouseover", light(true));
 doors.addEventListener("mouseout", light(false));
 
 const check = document.querySelector("[data-check]");
-if (check) {
+async function enableSqlDemo() {
+  // A public module stays separate when Konae bundles the page script.
+  const source = new URL("sql-demo.generated.mjs", document.querySelector('script[src*="home.js"]').src);
+  const { limitIndex, sqlTokens, unboundedQueryReason } = await import(source.href);
   const toggle = check.querySelector("[data-toggle]");
   const input = check.querySelector("textarea");
   const verdict = check.querySelector("[data-verdict]");
@@ -380,7 +373,19 @@ if (check) {
     input.value = [bare === statement ? `${statement} LIMIT 14` : bare, ...comment].join(" ");
     judge();
   });
-  redraw.push(judge);
+  judge();
+}
+
+if (check) {
+  const load = () => enableSqlDemo().catch(console.warn);
+  if ("IntersectionObserver" in window) {
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      load();
+    }, { rootMargin: "600px" });
+    observer.observe(check);
+  } else load();
 }
 
 const rising = [...document.querySelectorAll("[data-reveal]")];

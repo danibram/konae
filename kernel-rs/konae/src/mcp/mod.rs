@@ -6,6 +6,7 @@ use kernel::{CookieSameSite, http_only_cookie};
 
 mod audit;
 mod builds;
+mod design;
 pub(super) use audit::runtime_sink as runtime_audit;
 #[cfg(test)]
 use audit::{AUDIT_MAX_ROWS, AUDIT_PRUNE_INTERVAL, audit_partition};
@@ -440,7 +441,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         ),
         tool(
             "platform_guide",
-            "Read a guide topic. Start with rules (yardstick, first run, read-back, divergences), then pieces (app declarations and setup for Documents, App MCP, File intake and FTPS). Also credentials, development, actions, sdk, publishing, users, portability and refusals.",
+            "Read a guide topic. Start with rules (yardstick, first run, read-back, divergences), then pieces (app declarations and setup for Documents, App MCP, File intake and FTPS). Also design (app styles and accent), credentials, development, actions, sdk, publishing, users, portability and refusals.",
             json!({"topic":{"type":"string","enum":super::guide::TOPICS}}),
             &["topic"],
             true,
@@ -477,7 +478,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     ])];
     groups.push((Scope("write"), vec![
         tool("function_candidate_check", "Check a completed candidate Server Artifact before Apply. The upload must belong to projectId, fit its write grant and match buildFingerprint, the SHA-256 of the exact uploaded bytes. This changes no project or Deployment.", json!({"projectId":text,"transferId":text,"scratchRevision":text,"buildFingerprint":{"type":"string","pattern":"^[0-9a-f]{64}$"}}), &["projectId","transferId","scratchRevision","buildFingerprint"], false),
-        tool("project_create", "Register a project and return a template's files, the ones konae init writes: template is tasks, notes (the default), members, form, webhook, digest or gallery, and without a manifest the project takes the template's visibility. Write the files into the folder and keep id, slug and manifest in konae.json. To save the editor's files with it, upload the project JSON without a projectId and pass sourcesTransferId to create the project and its files atomically. Repeating the same initial files is safe; existing saved files cannot be replaced here.", json!({"projectId":text,"name":text,"slug":text,"manifest":{"type":"object"},"sourcesTransferId":text,"template":{"type":"string","enum":["tasks","notes","members","form","webhook","digest","gallery"]}}), &["name"], false),
+        tool("project_create", "Register a project and return a template's files, the ones konae init writes: template is tasks, notes (the default), members, form, webhook, digest or gallery, and without a manifest the project takes the template's visibility. Choose designSystem and optional #RRGGBB accent for template files (platform_guide design). Write the files into the folder and keep id, slug and manifest in konae.json. To save the editor's files with it, upload the project JSON without a projectId and pass sourcesTransferId to create the project and its files atomically. Repeating the same initial files is safe; existing saved files cannot be replaced here.", json!({"projectId":text,"name":text,"slug":text,"manifest":{"type":"object"},"sourcesTransferId":text,"designSystem":{"type":"string","enum":["neutral","linear","pasaje"]},"accent":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},"template":{"type":"string","enum":["tasks","notes","members","form","webhook","digest","gallery"]}}), &["name"], false),
         tool("project_sources_save", "Save project sources if expectedRevision still matches. Upload the full document for compatibility, or { format: \"delta\", metadata: { name, slug, directories, manifest, updatedAt }, files: { changedPath: contents }, encodings, removedPaths } to send changed files only. Base64 files use encodings: { path: \"base64\" }.", json!({"projectId":text,"transferId":text,"expectedRevision":{"type":"integer","minimum":0}}), &["projectId","transferId","expectedRevision"], false),
         tool("project_delete", "Delete a project for good: its registry entry, saved editor files and secrets, and, when it is published, its Deployment with the database, app accounts, uploaded files, backups and custom domain. The address stops answering at once. name must equal the project's name. Read back with projects_list.", json!({"projectId":text,"name":text}), &["projectId","name"], false),
     ]));
@@ -996,6 +997,7 @@ async fn admin_call(
             list_projects(state, owner, a["includeMetadata"] == true).await
         }
         "project_create" => {
+            let template = design::project_template(&a)?;
             let id = a["projectId"]
 .as_str().map(str::to_owned).unwrap_or_else(|| format!("app_{}", Uuid::new_v4()));
             if kernel::app_recovery::StorageConfig::from_env()?.is_some() {
@@ -1048,7 +1050,6 @@ async fn admin_call(
             anyhow::ensure!(
                 !crate::layout::folder(&state.data_root, &id).exists(),
                 "An app folder with this ID already exists on this installation. Choose another project ID.");
-            let template = project_template(a["template"].as_str())?;
             let mut project = json!({"id":id,"name":a["name"],"slug":a["slug"].as_str().map(str::to_owned).unwrap_or_else(||safe_slug(a["name"].as_str().unwrap())),"manifest":a.get("manifest").map(super::sources::manifest_without_runtime).unwrap_or(json!({"version":1,"visibility":template["visibility"]}))});
 
 
@@ -1448,14 +1449,6 @@ const GOOGLE_CLIENT_MISSING: &str = "This app asks for Google sign-in, but its G
 
 
 
-
-fn project_template(id: Option<&str>) -> Result<Value> {
-    let all: Value = serde_json::from_str(include_str!("../project-templates.json"))?;
-    let id = id.or(all["default"].as_str()).unwrap_or_default();
-    let template = &all["templates"][id];
-    anyhow::ensure!(template.is_object(), "Unknown template {id}.");
-    Ok(template.clone())
-}
 
 async fn owner_config(State(state): State<Konae>, headers: HeaderMap) -> Response {
     if !super::owners::oauth::valid_owner_host(&state, &headers).await { return StatusCode::FORBIDDEN.into_response(); }

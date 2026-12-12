@@ -11,7 +11,12 @@ describe("the Konae home", () => {
     const spanish = readFileSync(path.join(home, "pages/es/index.html"), "utf8");
     expect(spanish).toBe(spanishHome(english));
     expect(spanish).toContain('<html lang="es"');
-    expect(spanish).toContain("Describe una app.");
+    expect(spanish).toContain("Tu app, lista<br>para llevar.");
+    expect(spanish).toContain(">Permisos</text>");
+    expect(spanish).toContain(">Fútbol del</text>");
+    expect(spanish).toContain('aria-label="Recorrido de la app"');
+    expect(english).toContain('id="demo"');
+    expect(english).not.toContain("fonts.googleapis.com");
     expect(spanish).toContain('hreflang="en" href="../"');
     expect(english).toContain('hreflang="es" href="es/"');
     expect(spanish).not.toContain("data-lang");

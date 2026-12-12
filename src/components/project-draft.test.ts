@@ -19,3 +19,17 @@ test("a new Project becomes available only after the source save confirms", asyn
   expect(result.project.name).toBe("First app");
   expect(readDescribeDraft(storage, result.project.id)).toBe("Keep a list");
 });
+
+test("the editor saves the chosen app design with both a description and a template", async () => {
+  const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  for (const template of ["scratch", "notes", "form"] as const) {
+    let saved = "";
+    const { project } = await createSavedProject(storage, {
+      save: async (project) => { saved = project.files["styles.css"]!; return 1; },
+    }, [], "Bookings", template, "Reserve a room", { designSystem: "linear", accent: "#146c60" });
+    expect(saved).toBe(project.files["styles.css"]!);
+    expect(saved.startsWith("/* Konae design: linear #146c60 */")).toBe(true);
+    expect(saved).toContain("--ds-accent: #146c60;");
+    if (template === "notes") expect(saved).toContain(".landing {");
+  }
+});

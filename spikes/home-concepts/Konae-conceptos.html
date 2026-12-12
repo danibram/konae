@@ -1,0 +1,224 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Konae · Tres portadas</title><style>*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{font:16px/1.5 "Avenir Next","Trebuchet MS",sans-serif}
+body,h1,h2,p{margin:0}
+a,button{font:inherit;text-decoration:none;color:inherit;cursor:pointer}
+a:hover,button:hover{text-decoration:underline;text-underline-offset:.2em}
+button{border:none;background:none;padding:0}
+:focus-visible{outline:3px dashed currentColor;outline-offset:4px}
+svg{display:block;width:100%;height:auto;overflow:visible}
+article{min-height:100svh;padding:0 max(calc(50vw - 624px),6vw) 104px}
+header,nav,.actions,.brand,.route,.topline,.people,aside{display:flex;align-items:center}
+header{height:100px;gap:40px;font-size:16px;font-weight:550}
+.brand{font-weight:750;font-size:36px;letter-spacing:-.06em;gap:9px;line-height:1}
+.brand svg{width:40px}
+nav{gap:36px;margin-left:9%}
+.en{margin-left:auto}
+.login{border:1.5px solid;border-radius:var(--r,0);padding:9px 31px;font-weight:650}
+.actions{gap:32px;font-size:17px;font-weight:650}
+.invite{display:inline-flex;align-items:center;justify-content:center;gap:22px;font:700 18px/1.2 "Avenir Next",sans-serif;letter-spacing:-.025em;border-radius:var(--r,0);background:var(--button);color:var(--on);padding:0 24px;min-height:58px}
+.invite span{font:400 27px/1 sans-serif}
+.eyebrow{text-transform:uppercase;letter-spacing:.11em;font-size:14px;font-weight:650}
+#pasaje{background:#f8f6ee;color:#171a19;--button:#171a19;--on:#fff}
+#pasaje header{border-bottom:1px solid}
+#pasaje .brand,#pasaje h1,.route{font-family:"Helvetica Neue",Helvetica,sans-serif}
+#pasaje .eyebrow{font-family:Menlo,monospace;font-weight:500;letter-spacing:.07em}
+#pasaje .eyebrow:before,.demo .topline:before{content:"";display:inline-block;width:14px;height:14px;border-radius:50%;background:#ff5326;margin-right:13px;vertical-align:-1px}
+.travel{display:grid;grid-template-columns:52% 48%;align-items:center;padding:36px 0}
+.travel h1{font-size:clamp(54px,7.7vw,111px);letter-spacing:-.061em;line-height:.98;margin:38px 0 34px -.05em}
+.travel h1+p{font:400 clamp(18px,1.58vw,23px)/1.44 "Helvetica Neue",sans-serif;letter-spacing:-.02em;max-width:535px}
+.travel .actions{margin-top:37px}
+.tickets{margin-left:1%}
+svg text[font-family=HelveticaNeue-Bold]{font-family:"Helvetica Neue",sans-serif;font-weight:700}
+svg text[font-family=Menlo-Bold]{font-family:Menlo,monospace;font-weight:700}
+.route{justify-content:space-between;border-top:1px solid;font-weight:650;padding:24px 0;font-size:19px;letter-spacing:-.02em;gap:20px}
+.route span{font-size:25px}
+dialog{background:#f8f6ee;max-width:min(90vw,540px);padding:32px;border:2px solid;color:#171a19}
+dialog p{margin:18px 0}
+dialog a{text-decoration:underline}
+dialog button{background:#171a19;color:white;padding:10px 24px;margin-top:24px}
+dialog::backdrop{background:#13170eb5}
+#dialogo{--button:#caff6c;--on:#0c1449;--r:9px;background:#2530bd radial-gradient(#606ae1 1px,transparent 1.5px) 2px 2px/32px 32px;color:#fff}
+.codeIntro{text-align:center;padding:42px 0 32px}
+.codeIntro h1{font-size:clamp(48px,6.1vw,88px);letter-spacing:-.059em;line-height:1.04}
+.codeIntro em{font-style:normal;color:var(--button)}
+.codeIntro p,.middle h1+p{font-size:clamp(18px,1.5vw,22px);font-weight:500;letter-spacing:-.024em;text-wrap:balance;margin:22px auto 28px}
+.codeIntro .actions{justify-content:center}
+.editor{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px;max-width:1184px;margin:0 auto;background:#101862;border:1px solid #7a83ff;border-radius:22px}
+.editor section{padding:24px;min-width:0;border-radius:12px}
+.files{background:#181f89}
+.topline{position:relative;min-height:66px;padding-bottom:21px;border-bottom:1px solid #4951a5;font-weight:600}
+.topline button{padding:11px 22px;line-height:1.25}
+.topline button[aria-pressed=true]{color:var(--on);background:var(--button);border-radius:8px;font-weight:700}
+.files svg{position:absolute;width:60px;left:295px;top:31px;pointer-events:none}
+#prompt{font-size:clamp(20px,1.87vw,27px);line-height:1.46;letter-spacing:-.03em;padding:38px 0 18px;text-wrap:balance}
+#code{padding-top:18px;font-size:15px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5}
+.demo{background:#f3f5ff;color:var(--on)}
+.demo .topline{border-color:#c7cdef}
+.demo .topline:before{background:#178058;width:11px;height:11px}
+small{font:14px Menlo,monospace;margin-left:auto}
+.demo h2{margin:29px 0 6px;font-size:clamp(24px,2.4vw,34px);letter-spacing:-.05em}
+.demo p{font-size:18px}
+progress{display:block;width:100%;height:10px;accent-color:#2530bd;border:0;margin:18px 0 30px;border-radius:8px;overflow:hidden}
+progress::-webkit-progress-bar{background:#d7dcfc}
+progress::-webkit-progress-value{background:#2530bd}
+.people{gap:7px}
+.people b{background:#ffd275;border-radius:50%;display:grid;place-items:center;width:45px;height:45px}
+.people b:nth-child(2){background:#ffa6bc}
+.people b:nth-child(3){background:#b8b5fb}
+.people b:nth-child(4){background:#d9defd}
+#join{background:#2530bd;color:#fff;min-height:50px;border-radius:9px;padding:0 28px;font-weight:650;margin-left:auto}
+#ronda{--button:#43172b;--on:#fff;--r:40px;background:#ffefde;color:#43172b;overflow:hidden}
+#ronda .brand{text-transform:lowercase;font-size:40px}
+#ronda .login{background:#43172b;color:#ffefde}
+.club{text-align:center;position:relative;margin:0 auto;padding-top:74px}
+.middle h1{font:700 clamp(46px,6.4vw,92px)/1.13 Georgia,serif;letter-spacing:-.055em;margin:28px auto 55px}
+.middle h1 span{display:inline-block;position:relative}
+.middle h1 svg{position:absolute;bottom:-.36em;left:7%;width:86%;z-index:0}
+.middle .invite{margin-top:6px}
+.ball,.book{position:absolute;width:25%}
+.ball{left:-5%;top:38%;transform:rotate(-7deg)}
+.book{right:-4%;top:37%;transform:rotate(7deg)}
+.down{display:block;font:32px sans-serif;text-align:center;margin:48px auto;width:48px}
+#ideas{display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
+#ideas a{font-size:17px;border-radius:23px;background:#ffb0bd;padding:28px}
+#ideas a:nth-child(2){background:#a4c4ff}
+#ideas a:nth-child(3){background:#ffd16a}
+#ideas strong{display:block;font-size:clamp(19px,1.8vw,26px);letter-spacing:-.04em;margin-bottom:12px}
+#ideas span{float:right}
+aside{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:#fff;box-shadow:0 4px 20px #0002;border:1px solid #0002;padding:4px;border-radius:31px;z-index:5}
+aside button{border-radius:24px;padding:10px 18px;font:650 14px "Avenir Next",sans-serif}
+aside button[aria-pressed=true]{background:#171a19;color:white}
+@media(max-width:1120px){
+  nav{margin-left:1%;gap:24px}
+  .travel .actions{gap:14px;font-size:15px;flex-wrap:wrap}
+  .invite{font-size:16px;gap:12px;padding:0 18px}
+  small{display:none}
+  .people b{font-size:14px;width:34px;height:34px}
+  #join{padding:0 16px}
+  .editor{gap:12px;padding:12px}
+  .files svg{display:none}
+  .topline button{padding:10px 14px}
+  .middle h1+p{max-width:55%}
+}
+@media(max-width:910px){
+  nav{display:none}
+  header{height:80px;gap:18px}
+  .route{font-size:16px}
+  .editor section{padding:18px}
+  .travel .actions{align-items:flex-start;flex-direction:column}
+  .people{gap:4px}
+  .people b{width:28px;height:28px}
+  #join{font-size:15px}
+  #ideas{gap:14px}
+  #ideas a{padding:18px}
+}
+@media(max-width:759px){
+  article{padding-inline:5.5vw}
+  header{height:70px;font-size:14px;gap:14px}
+  .brand,#ronda .brand{font-size:27px;gap:5px}
+  .brand svg{width:30px}
+  .login{padding:6px 13px}
+  .eyebrow{font-size:11px}
+  .travel,.editor,#ideas{grid-template-columns:1fr}
+  .travel h1{font-size:clamp(48px,13.4vw,80px);margin:24px 0}
+  .travel .actions,.actions{flex-direction:row;gap:17px;flex-wrap:wrap;align-items:center;font-size:15px;margin-top:24px}
+  .invite{min-height:49px}
+  .tickets{max-width:420px;margin:18px auto 0;width:100%}
+  .route{display:grid;gap:14px}
+  .route span{display:none}
+  .codeIntro{padding:34px 0}
+  .codeIntro h1{font-size:clamp(34px,9vw,54px);text-wrap:balance}
+  .codeIntro p,.middle h1+p{font-size:17px;max-width:480px}
+  .editor{padding:8px}
+  .editor section{padding:14px}
+  .topline{min-height:53px;padding-bottom:12px;font-size:14px}
+  #prompt{padding:18px 0 4px}
+  .people{flex-wrap:wrap}
+  .demo h2{margin-top:12px}
+  .demo p{font-size:15px}
+  .club{padding:35px 0 0;display:grid;grid-template-columns:1fr 1fr;justify-items:center}
+  .middle{grid-column:1/3;grid-row:1}
+  .middle h1{font-size:clamp(32px,9.3vw,60px);margin:18px 0 32px}
+  .ball,.book{position:static;width:93%;margin-top:24px;max-width:215px}
+  .down{margin:16px auto}
+  aside button{padding-inline:13px}
+}
+</style><body>
+<main><article id="pasaje"><header>
+<a class="brand" href="https://konae.es/es/"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="38" viewBox="0 0 40 38" aria-hidden="true"><path d="M0 3H25L40 18 25 33H14L29 18 22 11H8ZM0 14H20L24 18 9 33H0L14 18H4Z" fill="#ff5326" stroke="none" stroke-width="1"/></svg>Konae</a>
+<nav><a href="https://konae.es/es/#examples">Ejemplos</a><a href="https://konae.es/docs/">Documentación</a><a href="https://github.com/danibram/konae">GitHub ↗</a></nav>
+<a class="en" href="https://konae.es/" lang="en">English</a><a class="login" href="https://app.konae.es/">Entrar</a>
+</header>
+<div class="travel"><div><p class="eyebrow">Apps web de código abierto</p>
+<h1>Tu app, lista<br>para llevar.</h1>
+<p>Descríbela o escribe el código. Si cambias de servidor, las cuentas, los datos y los permisos viajan juntos en una carpeta.</p>
+<div class="actions"><a class="invite" href="https://konae.app/p/invitation/?lang=es">Pide una invitación <span aria-hidden="true">→</span></a><button data-open="move">Ver cómo se mueve ↓</button></div></div>
+<div class="tickets"><svg xmlns="http://www.w3.org/2000/svg" width="560" height="570" viewBox="0 0 560 570" aria-hidden="true"><g transform="translate(25 123) rotate(-14) scale(1)"><rect x="0" y="0" width="410" height="296" rx="15" fill="#afa2ff" stroke="#171a19" stroke-width="2.4"/><text x="24" y="36" font-family="Menlo-Bold" font-size="13" text-anchor="start" fill="#171a19" letter-spacing="0.2">03</text><text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" text-anchor="start" fill="#171a19" letter-spacing="-0.7">Permisos</text><path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/><path d="M356 22h25v21h-25zm5 0v-6a7.5 7.5 0 0 1 15 0v6h-4v-6a3.5 3.5 0 1 0 -7 0v6Z" fill="#171a19" stroke="none" stroke-width="1"/></g><g transform="translate(68 177) rotate(-6) scale(1)"><rect x="0" y="0" width="410" height="296" rx="15" fill="#e0fa68" stroke="#171a19" stroke-width="2.4"/><text x="24" y="36" font-family="Menlo-Bold" font-size="13" text-anchor="start" fill="#171a19" letter-spacing="0.2">02</text><text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" text-anchor="start" fill="#171a19" letter-spacing="-0.7">Cuentas</text><path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/><path d="M361 31a9 9 0 1 1 13 0q11 4 11 14h-35q0 -10 11 -14Z" fill="#171a19" stroke="none" stroke-width="1"/></g><g transform="translate(117 216) rotate(7) scale(1)"><path d="M15 0H395Q410 0 410 15V209A12 12 0 0 0 410 233V281Q410 296 395 296H15Q0 296 0 281V233A12 12 0 0 0 0 209V15Q0 0 15 0Z" fill="#ff5326" stroke="#171a19" stroke-width="2.4"/><text x="24" y="36" font-family="Menlo-Bold" font-size="13" text-anchor="start" fill="#171a19" letter-spacing="0.2">01</text><text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" text-anchor="start" fill="#171a19" letter-spacing="-0.7">Datos</text><g transform="translate(345 9) rotate(0) scale(1.22)"><path d="M0 3H25L40 18 25 33H14L29 18 22 11H8ZM0 14H20L24 18 9 33H0L14 18H4Z" fill="#171a19" stroke="none" stroke-width="1"/></g><path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/><g transform="translate(318 140) rotate(-14) scale(1)"><g stroke="#171a19" stroke-width="2.4" fill="none"><circle r="63"/><ellipse rx="32" ry="63"/><path d="M0 -63V63M-63 0H63M-54 -32H54M-54 32H54"/></g></g><text x="20" y="133" font-family="HelveticaNeue-Bold" font-size="53" text-anchor="start" fill="#171a19" letter-spacing="-3">Club de</text><text x="20" y="184" font-family="HelveticaNeue-Bold" font-size="53" text-anchor="start" fill="#171a19" letter-spacing="-3">lectura</text><path stroke="#171a19" stroke-width="2" stroke-dasharray="6 6" d="M12 221H398"/><rect x="23" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="26.4" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="29.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="33.2" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="36.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="40" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="43.4" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="46.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="50.2" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="53.599999999999994" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="57" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="60.4" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="63.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="67.19999999999999" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="70.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="74" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="77.4" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="80.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="84.19999999999999" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="87.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="91" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="94.39999999999999" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="97.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="101.2" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="104.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="108" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="111.39999999999999" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="114.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="118.2" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="121.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="125" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="128.39999999999998" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="131.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="135.2" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="138.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="142" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="145.39999999999998" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="148.8" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="152.2" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="155.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="159" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="162.4" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="165.79999999999998" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="169.2" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="172.6" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="176" y="245" width="1" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="179.4" y="245" width="1.49" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><rect x="182.79999999999998" y="245" width="2.96" height="28" rx="0" fill="#171a19" stroke="none" stroke-width="1"/><text x="247" y="264" font-family="Menlo-Bold" font-size="13" text-anchor="start" fill="#171a19" letter-spacing="0.2">club-de-lectura/</text></g><g transform="translate(477 158) rotate(13) scale(1)"><circle cx="0" cy="0" r="53" fill="#fffdfa"/><circle r="48" stroke="#171a19" fill="none" stroke-width="2"/><g transform="translate(0 0) rotate(0) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(11.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(22.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(33.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(45) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(56.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(67.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(78.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(90) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(101.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(112.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(123.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(135) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(146.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(157.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(168.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(180) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(191.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(202.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(213.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(225) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(236.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(247.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(258.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(270) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(281.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(292.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(303.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(315) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(326.25) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(337.5) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><g transform="translate(0 0) rotate(348.75) scale(1)"><path d="M0 -38V-44" fill="none" stroke="#171a19" stroke-width="1.4"/></g><path d="M-25 0 -8 17 24 -17" fill="none" stroke="#171a19" stroke-width="10"/></g></svg></div></div>
+<div class="route"><a href="https://konae.es/docs/guides/first-app-from-the-editor">01　Crea la app</a><span>→</span><a href="https://konae.es/es/#how">02　Comparte el enlace</a><span>→</span><a href="https://konae.es/docs/guides/take-the-app-elsewhere">03　Elige dónde alojarla</a></div>
+<dialog id="move"><h2>Una carpeta por app</h2><p>Exporta la app con sus datos. La carpeta incluye las páginas, las cuentas, los archivos y los permisos.</p><p>Ábrela con el Kernel en otro servidor. Los usuarios vuelven a entrar con sus contraseñas. Tendrás que configurar de nuevo los secretos y el acceso con Google si los usabas.</p><a href="https://konae.es/docs/guides/take-the-app-elsewhere">Ver la guía de exportación ↗</a><form method="dialog"><button>Cerrar</button></form></dialog></article><article id="dialogo" hidden><header>
+<a class="brand" href="https://konae.es/es/"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="38" viewBox="0 0 40 38" aria-hidden="true"><path d="M1 4H24V11H8V20H12V27H8L1 34ZM14 14H20V20H14ZM24 14H30V20H24ZM16 24H32V4L39 11V31H16Z" fill="#caff6c" stroke="none" stroke-width="1"/></svg>Konae</a>
+<nav><a href="https://konae.es/es/#examples">Ejemplos</a><a href="https://konae.es/docs/">Documentación</a><a href="https://github.com/danibram/konae">GitHub ↗</a></nav>
+<a class="en" href="https://konae.es/" lang="en">English</a><a class="login" href="https://app.konae.es/">Entrar</a>
+</header>
+<div class="codeIntro"><h1>Una app. Dos formas<br><em>de crearla.</em></h1>
+<p>Descríbela o edita sus archivos. Konae aplica las mismas reglas en ambos casos.</p>
+<div class="actions"><a class="invite" href="https://konae.app/p/invitation/?lang=es">Pide una invitación <span aria-hidden="true">→</span></a><a href="https://konae.es/docs/guides/edit-files-with-the-cli">Probar en mi ordenador ↗</a></div></div>
+<div class="editor"><section class="files"><div class="topline"><button aria-pressed="true" aria-controls="prompt">Con palabras</button><button aria-pressed="false" aria-controls="code">En el archivo</button><svg xmlns="http://www.w3.org/2000/svg" width="76" height="84" viewBox="0 0 76 84" aria-hidden="true"><g transform="translate(6 4) rotate(-8) scale(1)"><path d="M0 0V60L14 47 25 71 38 65 26 41H48Z" fill="#111758" stroke="none" stroke-width="1"/><g transform="translate(-4 -5) rotate(0) scale(1)"><path d="M0 0V60L14 47 25 71 38 65 26 41H48Z" fill="#caff6c" stroke="#101557" stroke-width="3"/></g></g></svg></div>
+<p id="prompt">«Quiero una lista para el fútbol del sábado. Hay 14 plazas y cualquiera puede ver quién va».</p>
+<div hidden id="code"><strong>actions.json · Consulta de la lista</strong><pre>"players.list": {
+  "kind": "query",
+  "access": "anonymous",
+  "statement":
+    "SELECT name FROM players LIMIT 14"
+}</pre></div></section>
+<section class="demo"><div class="topline">Vista previa <small>futbol.konae.example.com</small></div>
+<h2>Fútbol del sábado</h2><p role="status" id="status">10 de 14 plazas ocupadas</p>
+<progress max="14" value="10" aria-label="Plazas ocupadas"></progress>
+<div class="people"><b>A</b><b>B</b><b>D</b><b>+7</b><button id="join" aria-pressed="false">Apuntarme</button></div>
+</section></div></article><article id="ronda" hidden><header>
+<a class="brand" href="https://konae.es/es/"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="38" viewBox="0 0 40 38" aria-hidden="true"><g transform="translate(20 19) rotate(0) scale(1)"><circle cx="0" cy="-15.5" r="3.5" fill="#fe583d"/><path d="M-9 -15Q0 -7 9 -15L13 -10Q0 3 -13 -10Z" fill="#fe583d" stroke="none" stroke-width="1"/></g><g transform="translate(20 19) rotate(90) scale(1)"><circle cx="0" cy="-15.5" r="3.5" fill="#fe583d"/><path d="M-9 -15Q0 -7 9 -15L13 -10Q0 3 -13 -10Z" fill="#fe583d" stroke="none" stroke-width="1"/></g><g transform="translate(20 19) rotate(180) scale(1)"><circle cx="0" cy="-15.5" r="3.5" fill="#fe583d"/><path d="M-9 -15Q0 -7 9 -15L13 -10Q0 3 -13 -10Z" fill="#fe583d" stroke="none" stroke-width="1"/></g><g transform="translate(20 19) rotate(270) scale(1)"><circle cx="0" cy="-15.5" r="3.5" fill="#fe583d"/><path d="M-9 -15Q0 -7 9 -15L13 -10Q0 3 -13 -10Z" fill="#fe583d" stroke="none" stroke-width="1"/></g></svg>Konae</a>
+<nav><a href="https://konae.es/es/#examples">Ejemplos</a><a href="https://konae.es/docs/">Documentación</a><a href="https://github.com/danibram/konae">GitHub ↗</a></nav>
+<a class="en" href="https://konae.es/" lang="en">English</a><a class="login" href="https://app.konae.es/">Entrar</a>
+</header>
+<div class="club"><div class="ball"><svg xmlns="http://www.w3.org/2000/svg" width="280" height="300" viewBox="0 0 280 300" aria-hidden="true"><g stroke-linecap="round" stroke-linejoin="round"><path d="M100 178Q99 236 52 231M148 178Q182 190 185 260" fill="none" stroke="#43172b" stroke-width="13"/><g transform="translate(49 232) rotate(115) scale(0.95)"><path d="M-14 -7Q-2 0 12 -9Q15 1 27 3C43 5 49 19 39 23Q12 28 -12 23Q-18 17 -14 -7Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.3"/><path d="M-14 17Q18 22 43 15M14 -1L8 5M21 2L15 9" fill="none" stroke="#43172b" stroke-width="2.4"/></g><g transform="translate(185 260) rotate(-7) scale(1)"><path d="M-14 -7Q-2 0 12 -9Q15 1 27 3C43 5 49 19 39 23Q12 28 -12 23Q-18 17 -14 -7Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.3"/><path d="M-14 17Q18 22 43 15M14 -1L8 5M21 2L15 9" fill="none" stroke="#43172b" stroke-width="2.4"/></g><path d="M66 142Q24 141 26 91M176 136Q221 155 246 111" fill="none" stroke="#43172b" stroke-width="10"/><g transform="translate(25 87) rotate(-23) scale(0.95)"><path d="M-7 6Q-25 1 -22 -8Q-21 -12 -10 -10C-19 -25 -8 -29 -3 -20C-4 -37 8 -35 9 -20C15 -33 25 -25 19 -13C32 -19 33 -5 19 4Q13 11 7 11Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.2"/></g><g transform="translate(246 108) rotate(38) scale(0.9)"><path d="M-7 6Q-25 1 -22 -8Q-21 -12 -10 -10C-19 -25 -8 -29 -3 -20C-4 -37 8 -35 9 -20C15 -33 25 -25 19 -13C32 -19 33 -5 19 4Q13 11 7 11Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.2"/></g><g transform="translate(120 126) rotate(-9) scale(1)"><circle cx="0" cy="0" r="82" fill="#fff8e2"/><circle fill="none" stroke="#43172b" stroke-width="4" r="82"/><path d="M-81 -9L-66 -41L-42 -34L-47 -4L-74 7ZM-14 -80L18 -80L34 -64L8 -48L-20 -58ZM61 -53L80 -24L67 -9L49 -31ZM19 81L-19 80L-28 56L3 45L27 58ZM-71 41L-52 40L-50 64ZM71 42L49 48L52 22L79 12Z" fill="#43172b" stroke="none" stroke-width="1"/><path d="M-60 -34L-16 -65M15 -72L60 -39M67 -20L72 22M60 35L17 68M-7 65L-61 49M-59 46L-66 -1" fill="none" stroke="#43172b" stroke-width="2.7"/><g transform="translate(1 -2) rotate(0) scale(1.25)"><ellipse cx="-13" cy="-3" rx="3.8" ry="8.2" fill="#43172b" stroke="none"/><ellipse cx="12" cy="-5" rx="3.8" ry="8.2" fill="#43172b" stroke="none"/><path d="M-14 11Q1 28 16 8" fill="none" stroke="#43172b" stroke-width="3"/></g></g><g transform="translate(42 19) rotate(0) scale(1)"><path d="M0 -22Q3 -3 18 0Q3 3 0 22Q-3 3 -18 0Q-3 -3 0 -22Z" fill="#fe583d" stroke="none" stroke-width="1"/></g><g transform="translate(216 55) rotate(0) scale(0.7)"><path d="M0 -22Q3 -3 18 0Q3 3 0 22Q-3 3 -18 0Q-3 -3 0 -22Z" fill="#43172b" stroke="none" stroke-width="1"/></g><path d="M31 178L8 186M37 188L22 198M39 201L33 208" fill="none" stroke="#43172b" stroke-width="3"/></g></svg></div><div class="book"><svg xmlns="http://www.w3.org/2000/svg" width="280" height="300" viewBox="0 0 280 300" aria-hidden="true"><g stroke-linecap="round" stroke-linejoin="round"><g transform="translate(134 294) rotate(0) scale(1)"><g transform="scale(-1 1)"><g transform="translate(-131 -282) rotate(0) scale(1)"><path d="M100 178Q99 236 52 231M148 178Q182 190 185 260" fill="none" stroke="#43172b" stroke-width="13"/><g transform="translate(49 232) rotate(115) scale(0.95)"><path d="M-14 -7Q-2 0 12 -9Q15 1 27 3C43 5 49 19 39 23Q12 28 -12 23Q-18 17 -14 -7Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.3"/><path d="M-14 17Q18 22 43 15M14 -1L8 5M21 2L15 9" fill="none" stroke="#43172b" stroke-width="2.4"/></g><g transform="translate(185 260) rotate(-7) scale(1)"><path d="M-14 -7Q-2 0 12 -9Q15 1 27 3C43 5 49 19 39 23Q12 28 -12 23Q-18 17 -14 -7Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.3"/><path d="M-14 17Q18 22 43 15M14 -1L8 5M21 2L15 9" fill="none" stroke="#43172b" stroke-width="2.4"/></g></g></g></g><path d="M66 142Q24 141 26 91M176 136Q221 155 246 111" fill="none" stroke="#43172b" stroke-width="10"/><g transform="translate(25 87) rotate(-23) scale(0.95)"><path d="M-7 6Q-25 1 -22 -8Q-21 -12 -10 -10C-19 -25 -8 -29 -3 -20C-4 -37 8 -35 9 -20C15 -33 25 -25 19 -13C32 -19 33 -5 19 4Q13 11 7 11Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.2"/></g><g transform="translate(246 108) rotate(38) scale(0.9)"><path d="M-7 6Q-25 1 -22 -8Q-21 -12 -10 -10C-19 -25 -8 -29 -3 -20C-4 -37 8 -35 9 -20C15 -33 25 -25 19 -13C32 -19 33 -5 19 4Q13 11 7 11Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.2"/></g><g transform="translate(14 -6) rotate(7) scale(1)"><path d="M49 73L79 49H195L172 78Z" fill="#fff8e2" stroke="#43172b" stroke-width="3.5"/><path d="M172 77L195 49V194L172 217Z" fill="#ffb3bb" stroke="#43172b" stroke-width="3.5"/><path d="M49 73H172V217H49Q37 217 37 202V88Q37 73 49 73Z" fill="#9dbeff" stroke="#43172b" stroke-width="4"/><path d="M54 74V216M60 73V216M51 67L77 46H197M50 72L76 51M75 62H178" fill="none" stroke="#43172b" stroke-width="2.5"/><path d="M127 60L113 72V106L124 98L137 106V73L149 60Z" fill="#fe583d" stroke="#43172b" stroke-width="3"/><g transform="translate(111 146) rotate(0) scale(1.16)"><ellipse cx="-13" cy="-3" rx="3.8" ry="8.2" fill="#43172b" stroke="none"/><ellipse cx="12" cy="-5" rx="3.8" ry="8.2" fill="#43172b" stroke="none"/><path d="M-14 11Q1 28 16 8" fill="none" stroke="#43172b" stroke-width="3"/></g><path d="M83 187H143M94 195H133" fill="none" stroke="#43172b" stroke-width="3"/></g><g transform="translate(202 29) rotate(0) scale(1.2)"><path d="M0 -22Q3 -3 18 0Q3 3 0 22Q-3 3 -18 0Q-3 -3 0 -22Z" fill="#ffbc34" stroke="none" stroke-width="1"/></g><g transform="translate(242 176) rotate(0) scale(0.65)"><path d="M0 -22Q3 -3 18 0Q3 3 0 22Q-3 3 -18 0Q-3 -3 0 -22Z" fill="#fe583d" stroke="none" stroke-width="1"/></g><path d="M51 47L36 24M63 41L59 19M74 36L79 22" fill="none" stroke="#43172b" stroke-width="3.5"/></g></svg></div><div class="middle">
+<p class="eyebrow">Para clubes, equipos y amigos</p><h1>Tu grupo merece<br><span>su propia app.<svg xmlns="http://www.w3.org/2000/svg" width="580" height="38" viewBox="0 0 580 38" aria-hidden="true"><path d="M4 20Q128 -4 354 8T567 8Q262 3 51 24" fill="#fe583d" stroke="#fe583d" stroke-width="3.5"/></svg></span></h1>
+<p>Cuéntale a Konae qué necesitas y comparte el enlace.<br>Tú decides quién entra y qué puede hacer.</p>
+<a class="invite" href="https://konae.app/p/invitation/?lang=es">Pide una invitación <span aria-hidden="true">→</span></a></div></div>
+<a class="down" href="#ideas" aria-label="Ver ejemplos">↓</a>
+<div id="ideas"><a href="#dialogo"><strong>Fútbol del sábado <span>↗</span></strong>Una lista con 14 plazas. Cualquiera puede ver quién juega. Prueba a apuntarte en la demo.</a><a href="https://konae.es/docs/examples"><strong>Club de lectura <span>↗</span></strong>Solo entran los lectores invitados. Pueden compartir archivos con el club y guardar otros en privado.</a><a href="https://konae.es/docs/examples"><strong>Reserva de salas <span>↗</span></strong>Los horarios se ven en un tablero. El personal puede reservar una sala si la franja sigue libre.</a></div></article></main>
+<aside aria-label="Comparar portadas"><button aria-pressed="true" aria-controls="pasaje">Pasaje</button><button aria-pressed="false" aria-controls="dialogo">Diálogo</button><button aria-pressed="false" aria-controls="ronda">Ronda</button></aside>
+<script>const designButtons=document.querySelectorAll('aside button')
+function showPage(){
+  const target=location.hash.slice(1)
+  const id=target==='ideas'?'ronda':target
+  const page=[...designButtons].find(b=>b.getAttribute('aria-controls')===id) || designButtons[0]
+  for(const button of designButtons) {
+    button.setAttribute('aria-pressed',String(page===button))
+    document.getElementById(button.getAttribute('aria-controls')).hidden=page!==button
+  }
+  if(target==='ideas') document.getElementById('ideas').scrollIntoView()
+  else window.scrollTo(0,0)
+}
+for (const b of designButtons) b.onclick=()=>{location.hash=b.getAttribute('aria-controls');showPage()}
+window.addEventListener('hashchange',showPage)
+showPage()
+document.querySelector('[data-open]').onclick=()=>document.getElementById('move').showModal()
+const modes=document.querySelectorAll('.files button')
+for(const mode of modes) mode.onclick=()=>{
+  for(const b of modes){
+    b.setAttribute('aria-pressed',String(b===mode))
+    document.getElementById(b.getAttribute('aria-controls')).hidden=b!==mode
+  }
+}
+const join=document.getElementById('join')
+join.onclick=()=>{
+  const on=join.getAttribute('aria-pressed')!=='true'
+  join.setAttribute('aria-pressed',String(on))
+  join.textContent=on?'Borrarme':'Apuntarme'
+  document.querySelector('progress').value=on?11:10
+  document.getElementById('status').textContent=on?'11 de 14 plazas ocupadas · Estás en la lista':'10 de 14 plazas ocupadas'
+  document.querySelector('.people b:last-of-type').textContent=on?'+8':'+7'
+}
+</script></body></html>

@@ -25,7 +25,9 @@ Owner tools use `projectId` for the app identifier.
 
 ### Create a project
 
-`project_create { name, projectId?, slug?, manifest?, template?, sourcesTransferId? }` needs `write`. It registers a project and returns a template's files. They are the files `konae init` writes, because both read the same template list.
+`project_create { name, projectId?, slug?, manifest?, template?, designSystem?, accent?, sourcesTransferId? }` needs `write`. It registers a project and returns a template's files. They are the files `konae init` writes, because both read the same template list.
+
+Read `platform_guide` with `{"topic":"design"}` for component markup and design choices. For example, `project_create` with `{"name":"Bookings","template":"form","designSystem":"linear","accent":"#146c60"}` returns the styled template. Choose `neutral` (default), `linear` or `pasaje`. The optional accent takes six hex digits after a hash. When supplying `sourcesTransferId`, put the design directly in the uploaded stylesheet and omit both design arguments.
 
 The template is `tasks`, `notes` (the default), `members`, `form`, `webhook`, `digest` or `gallery`. Without a `manifest` the project takes the template's visibility.
 

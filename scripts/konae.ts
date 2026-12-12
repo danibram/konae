@@ -14,6 +14,7 @@ import {
 } from "../src/lib/app-folder";
 import { describeSchemaChange, planProject, publishProject, readRelease, ReleaseOutcomeUnknown, type ConfirmSchema, type ReleasePlan } from "../src/deployments/release";
 import { publishManagedLocal, type ManagedReleaseSelection } from "./managed-release";
+import { styleTemplate } from "../src/lib/templates/design";
 import { type ProjectTemplates } from "./project-templates";
 import { errorMessage, type AppEvent, type ReadRecord } from "./events";
 import { localResetSummary, readReplyFile, readReplyInput, resolveScenarioPath, runScenario, ScenarioRefusal, testCalls, testControls, testReply, testSchedule } from "./local-test";
@@ -130,7 +131,7 @@ login     --dir <folder> --url <installation URL> [--browser [--no-open]] [--man
           Each flag adds that permission: inviting app users and exporting live data.
           On a Kernel that verifies email, creating the account sends a link; --verify-from reads it from
           a development mailbox on this machine and sets KONAE_PASSWORD, for loopback Kernels only.
-init      --dir <empty folder> [--name <name>] [--template <id>]
+init      --dir <empty folder> [--name <name>] [--template <id>] [--design-system neutral|linear|pasaje] [--accent '#RRGGBB']
           Writes konae.json, app/, compose.yaml, .env.example, .gitignore, AGENTS.md, action-contract.md,
           actions.d.ts, package.json, tsconfig.json and scripts/build.mjs, scripts/static-artifact.mjs,
           scripts/local-builder.mjs and scripts/runtime.js. Build writes dist/. It needs no
@@ -754,11 +755,12 @@ function slugOf(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
 }
 
-export async function initLocal(root: string, options: { name?: string; template?: string } = {}) {
+export async function initLocal(root: string, options: { name?: string; template?: string; designSystem?: string; accent?: string } = {}) {
   const templates = embeddedResources?.templates ?? await readFile(path.join(toolRoot!, templatesAsset), "utf8");
   const all = JSON.parse(templates) as ProjectTemplates;
   const born = all.templates[options.template ?? all.default];
   if (!born) throw Error(`Unknown template ${options.template}. Choose one of: ${INIT_TEMPLATES.join(", ")}.`);
+  born.files["styles.css"] = styleTemplate(born.files["styles.css"], options);
   await assertEmptyFolder(root);
   const name = options.name ?? "My app";
   for (const [filename, source] of Object.entries(born.files)) {
@@ -1225,7 +1227,7 @@ export async function main() {
     return;
   }
   if (command === "init") {
-    const settings = await initLocal(root, { name: option("name"), template: option("template") });
+    const settings = await initLocal(root, { name: option("name"), template: option("template"), designSystem: option("design-system"), accent: option("accent") });
     console.log(`Created ${settings.name} in ${root}. Run it with: konae dev --dir ${root}`);
     return;
   }

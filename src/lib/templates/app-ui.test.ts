@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { cloneStarter } from "../starter";
 import { renderAppUi, renderBundles, renderSqlDemo } from "../../../scripts/app-ui-render";
+import { accentForeground, styleTemplate, designGuide } from "./design";
 import { appUiStyles } from "./app-ui.generated";
 import { applyTemplate, templateChoices } from "./index";
 
@@ -10,7 +11,7 @@ describe("the design system a published app carries", () => {
   test("the published styles and SQL demo match the renderer (run `bun run ui:render`)", async () => {
     expect(readFileSync(path.resolve(import.meta.dir, "app-ui.generated.ts"), "utf8")).toBe(renderAppUi());
     expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/site/styles.css"), "utf8")).toBe(renderBundles().brutal);
-    expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/site/sql-demo.generated.mjs"), "utf8")).toBe(await renderSqlDemo());
+    expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/site/public/sql-demo.generated.mjs"), "utf8")).toBe(await renderSqlDemo());
   });
 
   test("each variant is self-contained and keeps the editor's chrome out", () => {
@@ -24,6 +25,28 @@ describe("the design system a published app carries", () => {
     expect(appUiStyles.clean).toContain("--ds-bw: 1px");
     expect(appUiStyles.brutal).not.toContain("--ds-bw: 1px");
     expect(appUiStyles.clean.length).toBeLessThan(40_000);
+  });
+
+  test("styles are local and each design keeps the app-specific rules", () => {
+    const base = appUiStyles.clean + ".app { display: grid; }";
+    for (const { designSystem, accent } of designGuide.choices) {
+      const css = styleTemplate(base, { designSystem });
+      expect(css).toStartWith(`/* Konae design: ${designSystem} `);
+      expect(css).toContain(`--ds-accent: ${accent};`);
+      expect(css).toContain(".app { display: grid; }");
+      expect(css).toContain(".ui-button {\n  display: inline-flex;");
+      expect(css).toContain(".ui-input, .ui-select, .ui-textarea {");
+      expect(css).not.toContain("@import");
+    }
+  });
+
+  test("validates accent and chooses a readable foreground", () => {
+    expect(accentForeground("#ff5326")).toBe("#000");
+    expect(accentForeground("#5e56cf")).toBe("#fff");
+    expect(accentForeground("#757575")).toBe("#fff");
+    expect(accentForeground("#767676")).toBe("#000");
+    expect(() => styleTemplate("", { accent: "#123;}" })).toThrow("#RRGGBB");
+    expect(() => styleTemplate("", { designSystem: "constructor" })).toThrow("design system");
   });
 
   test("every template ships the design system and speaks its classes", () => {

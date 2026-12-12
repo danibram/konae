@@ -1,0 +1,16 @@
+.picker {position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:60;padding:5px;max-width:98vw;display:flex;background:#fffef9;box-shadow:0 4px 24px #05151430;border-radius:26px;border:1px solid #c1ccc4}
+.picker button {background:none;border:none;color:#214038;border-radius:24px;padding:10px 17px;font:650 13px/1.3 var(--ds-font);cursor:pointer}
+.picker button[aria-pressed=true] {background:#143931;color:#fff}
+.picker button:hover {text-decoration:underline}
+body {padding-bottom:76px}
+.picker {align-items:center;color-scheme:light}
+.themes {display:flex}
+.picker label {display:flex;align-items:center;gap:8px;margin:0 3px 0 8px;padding-left:14px;border-left:1px solid #c1ccc4;font:600 13px var(--ds-font);color:#365546}
+.picker select {font:inherit;padding:7px 8px;border:0;border-radius:20px;background:#e4eedf;color:#123c32;cursor:pointer}
+@media (max-width:500px) {
+  .picker {flex-direction:column;bottom:6px;border-radius:20px}
+  .picker button {padding:8px 13px}
+  .picker label {border:0;padding:4px 0 0;margin:0}
+  .picker select {padding:4px}
+  body {padding-bottom:100px}
+}
