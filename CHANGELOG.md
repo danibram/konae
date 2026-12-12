@@ -6,24 +6,26 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
-### Changed
-
-- The English and Spanish home pages use the Pasaje logo and layout. The sample app is ready to try immediately, and the SQL demo loads as you approach it.
-- StarlingMonkey Functions prepare faster and use smaller native components, so workers can keep more entries loaded within the same memory budget. Each request still gets a fresh Wasm instance. The Kernel uses up to four compiler threads per preparation job and rebuilds cached components after upgrade. Native traps lose Wasm instruction offsets. JavaScript errors retain their messages and portable stack frames. [Measurements](docs/architecture/functions-performance.md)
-- Wasm workers avoid extra copies of response bodies and WebCrypto inputs for hashing, signing and verification. Idle workers no longer wake every two milliseconds to check the watchdog.
-- StarlingMonkey Functions spend less time calling Server Actions and encoding responses. On Linux, workers can keep more memory resident between requests. Wasmtime clears the pages before the next request uses them.
-- With `KONAE_STORAGE_*`, the Kernel routes requests from the installation catalog and opens each app's four SQLite stores on demand. Idle apps stop renewing leases. The first request after sleep needs S3 to verify the confirmed state. Stop older Kernels before upgrading and keep the volume's `kernel.lock`. See [upgrade instructions](./docs/operate.md#upgrade-app-head-ownership).
-- After 60 seconds without work, the Kernel releases idle SQLite connections and Function resources. Set `KONAE_APP_IDLE_SECONDS=0` to disable the sweep. Disk-only installations keep their app folders intact.
-- S3 installations can reuse verified SQLite images and download just the missing WAL segments. `KONAE_STORAGE_CACHE_BYTES` defaults to 20 GiB across closed databases. Set it to `0` to keep no idle images. Active databases, uploads, builds and quarantine need additional space.
-
 ### Added
 
-- Choose Neutral, Linear or Pasaje and an optional accent color when starting an app from a description or any template. Preview the designs in the editor’s component gallery. The app keeps its stylesheet when exported.
-- Use `konae init --dir my-app --design-system linear --accent '#146c60'` or pass `designSystem` and `accent` to MCP `project_create`. The build agent and MCP clients can read the same design guide and markup examples.
-- Signed v3 copies record the exact app points required by an installation point. Operators can [restore one app](./docs/operate.md#restore-one-app-from-a-split-v3-copy) while the Kernel is stopped. A copy can capture a dormant app from its confirmed histories without opening its SQLite stores.
+- Choose Neutral, Linear or Pasaje and an optional accent color when starting an app from a description or a template. The app keeps its stylesheet when exported.
+- Use `konae init --dir my-app --design-system linear --accent '#146c60'` or pass `designSystem` and `accent` to MCP `project_create`. The editor, build agent and MCP clients share the [app design guide](https://github.com/danibram/konae/blob/main/docs/design-system.md#in-published-apps).
+- Signed v3 copies record the exact app points required by an installation point. Operators can [restore one app](https://github.com/danibram/konae/blob/main/docs/operate.md#restore-one-app-from-a-split-v3-copy) while the Kernel is stopped. A copy can capture a dormant app without opening its SQLite stores.
+
+### Changed
+
+- **Upgrading S3 installations.** Stop older Kernels before upgrading and keep the volume's `kernel.lock`. A replacement volume must wait for active app leases to expire or be released before it can write. See [upgrade instructions](https://github.com/danibram/konae/blob/main/docs/operate.md#upgrade-app-head-ownership).
+- With `KONAE_STORAGE_*`, the Kernel routes requests from the installation catalog and opens each app's four SQLite stores on demand. The first request after sleep needs S3 to verify the confirmed state. Protected reads reuse that verification for five seconds by default. Set `KONAE_STORAGE_REVALIDATE_SECONDS` to change this window.
+- After 60 seconds without work, the Kernel releases idle SQLite connections and Function resources. Set `KONAE_APP_IDLE_SECONDS=0` to disable the sweep. Disk-only installations keep their app folders intact.
+- S3 installations can reuse verified SQLite images and download just the missing WAL segments. `KONAE_STORAGE_CACHE_BYTES` defaults to 20 GiB across closed databases. Set it to `0` to keep no idle images. Active databases, uploads, builds and quarantine need additional space.
+- StarlingMonkey Functions prepare faster and produce smaller native components. The Kernel rebuilds cached components after upgrade and uses up to four compiler threads per job. Native traps lose Wasm instruction offsets. JavaScript errors retain their messages and portable stack frames.
+- Functions spend less time calling Server Actions and encoding responses. Wasm workers avoid extra copies of response bodies and WebCrypto inputs. Idle watchdogs sleep until needed. Linux workers can keep more memory resident between requests. Wasmtime clears the pages before reuse and each request gets a fresh instance. See the [HTTP comparison with Next.js](https://github.com/danibram/konae/blob/main/docs/architecture/functions-next-comparison.md).
+- The English and Spanish home pages use the Pasaje logo and layout. The sample app is ready to try immediately, and the SQL demo loads as you approach it.
 
 ### Fixed
 
+- With [single-app S3 recovery](https://github.com/danibram/konae/blob/main/docs/app-recovery.md), owner MCP checks write restrictions even when the installation catalog is off. Scheduled Actions and crons only update catalog deadlines on installations that use the catalog.
+- A restored app no longer inherits the temporary maintenance hold from an import. Interrupted cache eviction no longer prevents the Kernel from reopening an app.
 - New apps include the base styles for buttons, fields and cards. Their stylesheets use system fonts and work offline.
 - A normal wake preserves app sessions. Historical recovery invalidates credentials in the restored scope. Owner tools resolve the authorized app before opening it, and deletion drains admitted work before removing its stores.
 - Scheduled SQL mutations record the slot with the business change so recovery can reconcile Usage without repeating that mutation. The Gate and Kernel reserve `__konae_schedule_slots` for these receipts.

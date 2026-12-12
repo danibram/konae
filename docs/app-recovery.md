@@ -54,7 +54,7 @@ After enrollment, and after recovery and reconstruction on a replacement, an exi
 
 ## How writes are confirmed
 
-The Kernel confirms a Server Action, Function or Files write only after S3 records it. The legacy and installation modes use the same [grouping and confirmation rules for Server Actions](./operate.md#how-protected-writes-are-confirmed).
+The Kernel confirms a Server Action, Function or Files write only after S3 records it. A Function can reuse a valid writer lease. S3 still checks the previous head's ETag when the Kernel publishes the commit with `If-Match`. The legacy and installation modes use the same [grouping and confirmation rules for Server Actions](./operate.md#how-protected-writes-are-confirmed).
 
 When the Kernel prepares a new recovery point, it reuses encrypted blocks from the last confirmed point. An indexed file with the same ID, size and SHA-256 keeps its block references. So the Kernel can confirm the change without reading that file again from active storage.
 
@@ -74,6 +74,7 @@ The single-app configuration refuses these operations:
 
 - new publications and imports
 - Owner SQL writes
+- changes to secrets and API keys through owner MCP
 - permanent account changes
 - changes to applied settings
 - signed HTTP deliveries
