@@ -164,9 +164,9 @@ before rolling back to a version with unconditional startup takeover.
 
 #### Recover the latest confirmed state
 
-1. Stop the original server. It can still answer reads until its next lease renewal or write.
+1. Stop the original server before starting the replacement. It can still serve reads from a recently verified local database.
 2. On the replacement, point `KONAE_DATA_DIR` at an empty directory. Use the same bucket, credentials and encryption secret. Leave `KONAE_STORAGE_BOOTSTRAP` unset.
-3. Start the server normally. It claims the writer lease immediately. [Offline commands](#writer-leases-in-s3) must wait for an active lease to expire.
+3. Start the server normally. It claims the installation database lease immediately. A replacement volume can read a verified app database before it can write to it. If the previous volume still holds an app lease, wait for release or expiry before retrying that write. See [Writer leases in S3](#writer-leases-in-s3).
 4. If an app is waiting for its published build, [rebuild the publication](#rebuild-a-recovered-publication).
 5. Before routing traffic, sign in to each app and check a known row and a private file. On Konae, also inspect projects, saved drafts and conversations.
 
@@ -213,7 +213,13 @@ Recovery retires queued deliveries whose outcome is unknown. Check the recipient
 
 #### Writer leases in S3
 
-Each protected database has one writer. Its lease records how long that Kernel holds the right to write. Set `KONAE_STORAGE_LEASE_SECONDS` to a value from 15 to 300 seconds. The default is 15 seconds. Stopping a Kernel leaves its lease in place until the deadline.
+Each protected database has one writer. Set `KONAE_STORAGE_LEASE_SECONDS` to a value from 15 to 300 seconds. The default is 15 seconds.
+
+With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A write publishes the new S3 head with `If-Match` and extends the lease. Long writes and snapshots can renew it while active. A clean close releases the lease. After a crash, only a Kernel holding the same volume lock and node identity can reclaim a live app lease. A replacement volume must wait for release or expiry.
+
+Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. See [app database ownership](./adr/0020-apps-open-on-demand-with-per-database-heads.md#claim-each-database-head-on-write).
+
+The installation database and [legacy single-app recovery](./app-recovery.md) use the following lease rules.
 
 | Situation | What happens |
 | --- | --- |
@@ -224,7 +230,7 @@ Each protected database has one writer. Its lease records how long that Kernel h
 | S3 recovers with the same head | The Kernel automatically reclaims the lease with `If-Match` and resumes serving the database. |
 | Another Kernel has replaced the head | The old Kernel permanently stops serving that database. It cannot reclaim the new writer's lease. |
 
-Four workers share lease renewals. They stagger requests around the midpoint of each lease and share an S3 client for each bucket configuration.
+Four workers handle periodic renewals for these databases. They stagger requests around the midpoint of each lease and share an S3 client for each bucket configuration.
 
 ### Scheduled copies
 
@@ -856,10 +862,9 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_STORAGE_S3_PATH_STYLE` | `1` | Set to `0` to address the bucket by hostname. |
 | `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to disable this sweep. The Functions worker timeout and legacy single-app writer policy remain independent. |
 | `KONAE_STORAGE_CACHE_BYTES` | `21474836480` | Maximum total bytes of closed SQLite images and receipts for [installation storage](#installation-storage-in-s3). Set `0` to retain none. |
-| `KONAE_STORAGE_LEASE_SECONDS` | `15` | Lease duration in seconds, from 15 to 300. App writers claim on demand. The installation writer still renews its lease. |
+| `KONAE_STORAGE_LEASE_SECONDS` | `15` | [Writer lease duration](#writer-leases-in-s3) in seconds, from 15 to 300. App databases under `KONAE_STORAGE_*` claim on demand. The installation database and legacy `KONAE_DURABILITY_*` writer renew periodically. |
 | `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long an app can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
 | `KONAE_STORAGE_BOOTSTRAP` | `0` | Set to `1` for first adoption, then remove it. Recovery uses the existing confirmed state. |
-| `KONAE_STORAGE_LEASE_SECONDS` | `15` | Lease duration in seconds (15 to 300) for S3-backed SQLite databases (`KONAE_STORAGE_*` and legacy `KONAE_DURABILITY_*`). Leases renew at half-life. |
 | `KONAE_DURABILITY_APP_ID` | unset | Published app whose confirmed state the Kernel records in S3. See [Recover a published app](app-recovery.md). |
 | `KONAE_DURABILITY_BOOTSTRAP` | unset | Set to `1` on the first start that enrolls an existing app. Remove it for later starts and recovery. |
 | `KONAE_DURABILITY_SECRET` | required for app recovery | Encryption secret of at least 32 bytes. The replacement Kernel needs the same secret. |

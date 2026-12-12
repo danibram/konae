@@ -2,7 +2,7 @@
 
 Use the [Docker benchmark](../../spikes/functions-performance/next-docker.sh) to compare HTTP reads, writes and uploads against the same app and data. The reference also runs with one Wasm component shared across the same Function declarations.
 
-The [Next.js comparison](functions-next-comparison.md) measures public and authenticated data operations, admission under load, and Files uploads on local storage on macOS.
+The [Next.js comparison](functions-next-comparison.md) covers local SQLite reads and writes with two and eight worker slots on Linux. It also preserves the original macOS measurements for admission under load and Files uploads.
 
 The [comparison with 0.13.0](functions-release-comparison.md) repeats the reference on Linux and measures grouped writes against MinIO. It also compares preparation for separate and shared Function entries.
 
@@ -19,7 +19,7 @@ bash spikes/functions-performance/next-docker.sh tuned
 bash spikes/functions-performance/next-docker.sh reference /tmp/konae-eight-workers 8
 ```
 
-The optional third argument sets the number of worker slots per app. The last example runs the reference profile with eight slots instead of the default two. Request concurrency and admission limits stay the same.
+The optional third argument overrides `KONAE_FUNCTIONS_APP_SLOTS` for the benchmark Deployment. The last example raises the limit from two workers to eight. The reference profile still admits eight requests per Deployment. The [limit on concurrent mutations](../functions.md#separate-limits) rises from one to four. The installation shares its eight workers across Deployments by default.
 
 The script extracts only the [original fixture at a72833ed](https://github.com/danibram/konae/tree/a72833ed/spikes/functions-next) from local Git history. It builds the Kernel, runner and preparer from the working tree and runs the current CLI. Both apps use Hono 4.13.13 from the Next.js lockfile. The image builds Next.js 16.4.6 on Node 26.0.0. Each layout runs both servers and the client on loopback inside one container with external networking disabled. Konae uses the development worker policy. The build needs network access.
 
@@ -123,6 +123,8 @@ On Ubuntu 24.04 with kernel 7.0.0-1020-azure, each architecture completed 1,300 
 Both architectures met the 1.5× warm limit and the 250 ms cold limit. [CI run and sample artifacts](https://github.com/danibram/konae/actions/runs/46317943189)
 
 ## S3 recovery
+
+The MinIO counts below describe the earlier recovery drill. With a fresh lease, a Function can now skip the head GET before a write. The recovery test checks that S3 accepted a conditional PUT against the previous head and that a replay creates no new WAL segment. See [how app reads check S3](../operate.md#writer-leases-in-s3). The Docker comparison with Next.js uses local storage throughout.
 
 On the same Linux VM, the protected app sent eight S3 requests per successful POST before receipt prelookup and dispatch checks were consolidated. The MinIO run added about 7 ms to the POST p50. One GET was enough to verify a completed read response. MinIO was local to the VM. These timings describe the local MinIO endpoint.
 
