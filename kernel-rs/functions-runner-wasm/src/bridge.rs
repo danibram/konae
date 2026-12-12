@@ -16,7 +16,7 @@ use std::{
 };
 use wasmtime::StoreLimits;
 
-const RUNNER_WATCHDOG: Duration = Duration::from_secs(300);
+pub(crate) const RUNNER_WATCHDOG: Duration = Duration::from_secs(300);
 
 pub struct Request {
     pub capability: Capability,
@@ -38,7 +38,7 @@ impl Request {
 
 pub struct Bridge {
     pub limits: StoreLimits,
-    watchdog_deadline: Instant,
+    pub(crate) watchdog_deadline: Instant,
     clock_origin: Instant,
     wall_origin: SystemTime,
     next_pollable: u32,
@@ -232,7 +232,11 @@ impl Bridge {
             self.failure("response_too_large");
             return Ok(false);
         }
-        self.response_bytes.extend_from_slice(&bytes);
+        if self.response_bytes.is_empty() {
+            self.response_bytes = bytes;
+        } else {
+            self.response_bytes.extend_from_slice(&bytes);
+        }
         Ok(true)
     }
 

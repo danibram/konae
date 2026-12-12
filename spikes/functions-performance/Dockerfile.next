@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+FROM oven/bun:1.3.11 AS bun
+FROM node:26.0.0-bookworm AS next
+ENV NEXT_TELEMETRY_DISABLED=1
+WORKDIR /next
+COPY --from=workload next/ ./
+COPY --from=workload records.mjs ./
+RUN npm ci --no-audit --no-fund && npm run build
+
+FROM node:22-bookworm-slim AS tools
+WORKDIR /tools
+RUN npm install --no-audit --no-fund --save-exact \
+    @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
+    @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0 web-streams-polyfill@4.5.1
+
+FROM rust:1.91-bookworm AS rust
+WORKDIR /src
+COPY --from=tools /tools /tools
+COPY kernel-rs ./kernel-rs
+ENV KONAE_STARLING_TOOLS=/tools CARGO_TARGET_DIR=/target CARGO_BUILD_JOBS=4
+RUN --mount=type=cache,target=/target --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --bin kernel && \
+    cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml && \
+    cargo build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml && \
+    mkdir /out && cp /target/release/kernel /target/release/konae-functions-runner-wasm \
+    /target/release/konae-functions-prepare /out/
+
+FROM next
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+WORKDIR /src
+COPY package.json bun.lock ./
+RUN python3 -c 'import sqlite3' && bun install --frozen-lockfile
+COPY scripts ./scripts
+COPY src ./src
+COPY kernel-rs/Cargo.toml ./kernel-rs/
+COPY kernel-rs/kernel/src ./kernel-rs/kernel/src
+COPY kernel-rs/konae/src/project-templates.json ./kernel-rs/konae/src/
+COPY --from=workload . ./spikes/functions-next/
+COPY --from=rust /out/ /opt/bench/
+ENV HOME=/tmp
+ENTRYPOINT ["python3", "spikes/functions-next/run.py", "--next-build", "/next", "--kernel", "/opt/bench/kernel", "--runner", "/opt/bench/konae-functions-runner-wasm", "--preparer", "/opt/bench/konae-functions-prepare"]

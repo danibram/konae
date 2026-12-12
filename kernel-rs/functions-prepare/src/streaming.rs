@@ -15,8 +15,16 @@ const CHUNK_BYTES: i32 = 64 * 1024;
 const BODY_RETURN_BYTES: i32 = 12;
 const STACK: GlobalID = GlobalID(0);
 
-pub fn forward_random(core: &[u8]) -> Result<Vec<u8>> {
+pub fn adapt_snapshot(core: &[u8]) -> Result<Vec<u8>> {
+    // All three edits use the same function indices. Decode the snapshot just once.
     let mut module = Module::parse(core, false, false)?;
+    forward_random(&mut module)?;
+    bound_streaming_allocations(&mut module)?;
+    crate::snapshot::compact(&mut module);
+    Ok(module.encode()?)
+}
+
+fn forward_random(module: &mut Module<'_>) -> Result<()> {
     let random = module
         .imports
         .get_func(
@@ -71,21 +79,20 @@ pub fn forward_random(core: &[u8]) -> Result<Vec<u8>> {
 .local_get(LocalID(2)).i32_const(8).i32_const(4).i32_const(0).call(realloc).drop().i32_const(0);
     function.end();
     module.functions.get_mut(random_get).unwrap_local_mut()?.body = function.body;
-    Ok(module.encode()?)
+    Ok(())
 }
 
-pub fn bound_streaming_allocations(core: &[u8]) -> Result<Vec<u8>> {
-    let mut module = Module::parse(core, false, false)?;
-    let (read, read_call) = trampoline(&module, "op-worker-body-read")?;
-    let (write, _) = trampoline(&module, "op-worker-response-chunk")?;
+fn bound_streaming_allocations(module: &mut Module<'_>) -> Result<()> {
+    let (read, read_call) = trampoline(module, "op-worker-body-read")?;
+    let (write, _) = trampoline(module, "op-worker-response-chunk")?;
     let realloc = module
 .exports.get_func_by_name("cabi_realloc".into()).context("StarlingMonkey allocator changed")?;
-    let lowering_body_read = i32_global(&mut module);
-    let chunk_payload = i32_global(&mut module);
-    let pointer_length_record = i32_global(&mut module);
-    let checkpoints = i32_global(&mut module);
-    let collect = pinned_full_gc_instructions(&module)?;
-    let checkpoint = gc_checkpoint(checkpoints, collect).finish_module(&mut module);
+    let lowering_body_read = i32_global(module);
+    let chunk_payload = i32_global(module);
+    let pointer_length_record = i32_global(module);
+    let checkpoints = i32_global(module);
+    let collect = pinned_full_gc_instructions(module)?;
+    let checkpoint = gc_checkpoint(checkpoints, collect).finish_module(module);
 
     let mut allocate = FunctionBuilder::new(&[DataType::I32; 4], &[DataType::I32]);
     allocate.global_get(lowering_body_read).if_stmt(BlockType::Empty);
@@ -104,7 +111,7 @@ pub fn bound_streaming_allocations(core: &[u8]) -> Result<Vec<u8>> {
         allocate.local_get(LocalID(parameter));
     }
     allocate.call(realloc);
-    let allocate = allocate.finish_module(&mut module);
+    let allocate = allocate.finish_module(module);
     module.exports.add_export_func("cabi_import_realloc".into(), *allocate);
 
     let read_function = module.functions.get_mut(read).unwrap_local_mut()?;
@@ -142,8 +149,7 @@ pub fn bound_streaming_allocations(core: &[u8]) -> Result<Vec<u8>> {
     let instructions = write_function.body.instructions.get_ops_mut()?;
     instructions.insert(0, checkpoint_call);
     write_function.body.num_instructions = instructions.len();
-
-    Ok(module.encode()?)
+    Ok(())
 }
 
 fn i32_global(module: &mut Module<'_>) -> GlobalID {
