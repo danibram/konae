@@ -584,11 +584,12 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         pointer = last_confirmed_pointer(write_events)
         if function_writes:
             head = urlsplit(pointer).path
-            head_reads = [event for event in write_events
-                          if event["method"] == "GET" and urlsplit(event["path"]).path == head]
-            assert len(head_reads) >= 1, [
-                (event["method"], event["path"]) for event in write_events
-            ]
+            assert any(
+                event["method"] == "PUT" and urlsplit(event["path"]).path == head
+                and "if-match" in {name.lower() for name in event["headers"]}
+                and event.get("status", 0) in range(200, 300)
+                for event in write_events
+            ), "The Function did not confirm the write against the previous S3 head."
             replay_start = len(gate.observe())
             write(port, host, first_cookie, confirmed_entry, replay=True)
             replay_objects = [(event["method"], urlsplit(event["path"]).path)
