@@ -3,10 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 profile=${1:-reference}
+slots=${3:-}
 case "$profile" in
   reference|smoke|tuned) ;;
-  *) echo "Usage: $0 [reference|smoke|tuned] [output-directory]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [reference|smoke|tuned] [output-directory] [worker-slots]" >&2; exit 2 ;;
 esac
+if [[ -n "$slots" && ! "$slots" =~ ^[1-9][0-9]*$ ]]; then
+  echo "worker-slots must be a positive integer" >&2
+  exit 2
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The historical workload was removed in 363b65e1. Only the fixture comes
@@ -42,11 +47,15 @@ image=$(cat "$work/image")
 out=${2:-$(mktemp -d /tmp/konae-next.XXXXXX)}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+set --
+if [[ -n "$slots" ]]; then
+  set -- --worker-slots "$slots"
+fi
 echo "Writing $profile results to $out"
 for layout in separate shared; do
   docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e "CHECKOUT_COMMIT=$revision" --mount "type=bind,src=$out,dst=/results" \
-    "$image" --profile "$profile" --layout "$layout" --out "/results/$profile-$layout.json"
+    "$image" --profile "$profile" --layout "$layout" --out "/results/$profile-$layout.json" "$@"
 done
 python3 "$work/workload/summarize.py" "$out/$profile-separate.json" "$out/$profile-shared.json" \
   > "$out/$profile-summary.json"

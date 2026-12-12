@@ -305,6 +305,65 @@ fn globals_and_context_capabilities_do_not_cross_requests() {
 }
 
 #[test]
+fn async_actions_preserve_replies_and_discard_failed_request_state() {
+    let bundle = Bundle::new(
+        r#"
+        const bytes = new Uint8Array(128 * 1024);
+        export async function handle(request, ctx) {
+          if (bytes[65537]) throw new Error("state from another request");
+          bytes[65537] = 1;
+          const first = await ctx.actions.call("first", { actor: ctx.actor.userId });
+          await Promise.resolve();
+          const second = await ctx.actions.call("second", { first });
+          if (ctx.actor.userId === "bob") throw new Error("after both actions");
+          return Response.json(second);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for actor in ["alice", "bob", "carol", "dave"] {
+        let mut calls = 0;
+        let reply = worker.invoke_with(
+            "orders",
+            input("/", actor),
+            &Budget::new(timeout),
+            &mut |op, args| {
+                assert_eq!(op, "action");
+                calls += 1;
+                let value = json!([actor, "é", 42]);
+                if calls == 1 {
+                    assert_eq!(args, json!({"name":"first", "input":{"actor":actor}}));
+                    return Ok(value);
+                }
+                assert_eq!(args, json!({"name":"second", "input":{"first":value}}));
+                if actor == "dave" {
+                    Err("forbidden".into())
+                } else {
+                    Ok(value)
+                }
+            },
+        );
+        assert_eq!(calls, 2);
+        if actor == "dave" {
+            let err = reply.unwrap_err();
+            assert_eq!(konae_functions_executor::error_code(&err), "forbidden");
+            assert_eq!(worker.pid(), None);
+            continue;
+        }
+        if actor == "bob" {
+            let err = reply.unwrap_err();
+            assert_eq!(konae_functions_executor::error_code(&err), "handler_error");
+        } else {
+            let body: Value = serde_json::from_str(&reply.unwrap().body).unwrap();
+            assert_eq!(body, json!([actor, "é", 42]));
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn snapshot_clock_uses_one_build_time_and_live_handler_time() {
     let bundle = Bundle::new(
         r#"
