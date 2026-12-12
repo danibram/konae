@@ -60,6 +60,15 @@ describe("the docs site", () => {
     }
   });
 
+  test("SDK placeholders stay visible as text throughout the reference", () => {
+    const sdk = site.pages.find((page) => page.source === "sdk.md")!;
+    const html = renderMarkdown(sdk.markdown);
+    expect(html).toContain("&lt;template&gt;");
+    expect(html).toContain("&lt;issue-key&gt;");
+    expect(html).toContain("__konae_fts_&lt;index&gt;.rowid");
+    expect(html).not.toContain("<template>");
+  });
+
   test("each docs app card image exists and stays under the size limit", () => {
     const image = readFileSync(path.join(repo, "examples/site/public/docs/card.png"));
     expect(image.byteLength).toBeLessThan(600 * 1024);

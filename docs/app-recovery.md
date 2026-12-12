@@ -42,10 +42,11 @@ The bucket must be private and support conditional writes with ETags. The Kernel
 
 ## Replace the Kernel after volume loss
 
-1. **Stop the old Kernel.** Stop it if it is still reachable. Prepare an empty data directory on the replacement.
-2. **Start the replacement.** Configure the same app ID, S3 repository and encryption secret. Leave `KONAE_DURABILITY_BOOTSTRAP` unset. Start the replacement in its normal server mode. The replacement claims the writer lease and checks the code, database, permissions and files before loading the app. A point without build artifacts leaves it pending reconstruction.
-3. **Wait out an old lease.** If startup reports an existing writer, wait for its lease to expire and retry. The old Kernel must stop renewing the lease.
-4. **Check before you route traffic.** Once the published build is available and the Kernel serves the app, open it on the replacement. Sign in again and check a known row and a private file. Recovery invalidates app sessions.
+1. Stop the old Kernel if it is still reachable. It can still serve reads until its next lease renewal or write.
+2. Prepare an empty data directory. Configure the same app ID, S3 repository and encryption secret. Leave `KONAE_DURABILITY_BOOTSTRAP` unset.
+3. Start the replacement normally. It claims the writer lease immediately and checks the code, database, permissions and files.
+4. If the recovery point lacks build artifacts, [rebuild the publication](./operate.md#rebuild-a-recovered-publication). Stop the server before running offline commands. If `rebuild` or `storage-convert` reports an active lease, wait for it to expire before retrying.
+5. Check the recovered app before routing traffic. Recovery invalidates previous sessions.
 
 ## Check it worked
 
@@ -57,7 +58,9 @@ The Kernel confirms a Server Action, Function or Files write only after S3 recor
 
 When the Kernel prepares a new recovery point, it reuses encrypted blocks from the last confirmed point. An indexed file with the same ID, size and SHA-256 keeps its block references. So the Kernel can confirm the change without reading that file again from active storage.
 
-Server Action queries and GET Functions with database access read confirmed data from local SQLite. The Kernel serves the reply while its local lease has more than two seconds left. It reads the S3 head when that margin has passed, or when the lease is lost or uncertain. If that check fails, or another Kernel has taken the head, the Kernel returns HTTP 503.
+Server Action queries and GET Functions read confirmed rows from local SQLite. With two seconds or less on the lease, or if ownership is uncertain, the Kernel checks S3 first.
+
+The lease lasts 15 seconds by default. Set `KONAE_STORAGE_LEASE_SECONDS` to change it, even in this legacy mode. If an S3 outage outlasts the lease, the database returns HTTP 503. The Kernel resumes automatically only if the S3 head has stayed unchanged. See [Writer leases in S3](./operate.md#writer-leases-in-s3) for the limits and recovery cases.
 
 ## Supported operations
 
