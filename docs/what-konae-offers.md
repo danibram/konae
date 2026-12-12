@@ -1,46 +1,33 @@
 # What Konae offers
 
-Every Konae app starts as pages, a database and accounts. Everything else is a piece you add when the app needs it. This page shows each piece, what it is for and when to pick it.
+Start with the task you want the app to perform. A packing list can save one item with a Server Action. To import a pasted list in one transaction, add a Function.
 
 ## The map
 
 ```mermaid
-flowchart LR
-  subgraph who["Who reaches the app"]
-    B["A browser<br/>visitor or app user"]
-    S["Another service<br/>a webhook, a script"]
-    D["A device<br/>camera, meter, scanner"]
-    M["An MCP client<br/>an app user's agent"]
-  end
-  subgraph app["The app, on the Kernel"]
-    SA["Server Actions<br/>named SQL"]
-    FN["Functions<br/>JavaScript or TypeScript"]
-    DB[("Database, accounts, files")]
-  end
-  subgraph out["What the app sends out"]
-    E["Email notices"]
-    C["Calls to other services"]
-    P["PDF documents"]
-  end
-  B -->|"miniapp.actions.call"| SA
-  B -->|"miniapp.files"| DB
-  B -->|"/api/..."| FN
-  S -->|"HTTP route on an action"| SA
-  S -->|"/api/..."| FN
-  D -->|"FTP / FTPS"| DB
-  M -->|"App MCP, read-only"| SA
-  FN -->|"allowlisted actions"| SA
-  SA --> DB
-  SA -.->|"notify"| E
-  SA -.->|"kind: call"| C
-  SA -.->|"issue"| P
+flowchart TB
+  P["App page"] -->|Add one item| A["Server Action<br/>tasks.add"]
+  P -->|Paste a list| F["Function<br/>Split the lines"]
+  F -->|Once per item| A
+  A -->|Insert a row| D[("Tasks table")]
 ```
 
-The Kernel checks the rules in `actions.json` whenever it runs a Server Action. Those checks apply to Action calls from pages, HTTP routes, Functions and App MCP. The file store checks upload credentials and file access separately.
+Both paths use the same Server Action. The Kernel checks who called it and binds the caller's ID to each new row. The example below uses an account for each person.
+
+| I need to | Start with |
+| --- | --- |
+| Save one item or import a list | [Server Actions or Functions](#server-actions-or-functions) |
+| Repeat a task | [Schedules and cron](#run-work-on-a-timer-schedule-or-cron) |
+| Accept uploads from a page, device or mailbox | [File uploads](#get-files-into-the-app) |
+| Find a row or read a scanned file | [Search and OCR](#search-rows-and-read-text-from-files) |
+| Receive a webhook | [HTTP routes](./guides/receive-a-webhook.md) |
+| Send email, call a service, issue a PDF or share a query | [Outgoing requests and results](#send-things-out-of-the-app) |
 
 ## The base: Server Actions
 
-A Server Action is one SQL statement with a name. The page sends the name and an input, and the Kernel checks who is calling before it runs the statement. Most apps need nothing else.
+A page calls a Server Action by name. For a query or mutation, the Kernel checks access and runs one SQL statement.
+
+For this example, define a `tasks` table with `user_id`, `title` and `created_at` columns in `app/schema.sql`. Add the following entry to the `actions` object in `app/actions.json`.
 
 ```json
 "tasks.add": {
@@ -55,15 +42,17 @@ A Server Action is one SQL statement with a name. The page sends the name and an
 }
 ```
 
+After the user signs in, call the action from the page.
+
 ```js
-await miniapp.actions.call("tasks.add", { title: "Buy bread" });
+await miniapp.actions.call("tasks.add", { title: "Tent" });
 ```
 
 The `actor` binding fills `?1` with the signed-in user's ID, so a user can only write their own rows. The Validation Gate checks the statement against `schema.sql` before you apply it, and the editor preview runs it. See [Server Actions](./server-actions.md).
 
-Small additions to an action cover the common needs, with no code:
+For other tasks, choose the action kind or setting that matches the work.
 
-| You need | Add to the action | Example |
+| You need | Declaration | Example |
 | --- | --- | --- |
 | A clear refusal when a write changes nothing | `guard` | "That address is already on the list." |
 | An email when a row changes | `notify` | Tell the owner about each new signup |
@@ -74,20 +63,20 @@ Small additions to an action cover the common needs, with no code:
 
 ## Server Actions or Functions
 
-A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request, a cron job or a File intake delivery. Use one when you need to parse input, use an npm package or run several Actions in one transaction. The Kernel applies each Action's rules to the caller the Function represents.
+The Kernel runs a Function written in JavaScript or TypeScript for an HTTP request, a cron job or a File intake delivery. It checks each allowed Action against the identity the Function represents.
 
 ```mermaid
 flowchart TB
-  Q1{"Is the work one SQL statement<br/>per call?"}
-  Q1 -->|"yes"| SA["Server Action"]
-  Q1 -->|"no"| Q2{"Do you need to parse a payload,<br/>loop, branch or use an npm package<br/>between the request and the rows?"}
-  Q2 -->|"yes"| FN["Function that calls<br/>Server Actions"]
-  Q2 -->|"no"| Q3{"Must several writes<br/>commit together?"}
-  Q3 -->|"yes"| FN
-  Q3 -->|"no"| SA2["Two Server Actions"]
+  Q["Does the server need code<br/>to process the input?"]
+  Q -->|Yes| F["Function"]
+  Q -->|No| T["Must several writes<br/>commit together?"]
+  T -->|Yes| F
+  T -->|No| A["Server Actions"]
 ```
 
-A device upload or incoming email can trigger a [File intake Function](./file-intake.md#process-a-version-with-a-function). The Function can scan the accepted file and record the result through an Action. In an HTTP Function, a successful `files.save` persists independently of later SQL changes. Use its idempotency key if the handler may retry.
+Use a Server Action for each independent query or mutation. Use a Function if the server must parse the request, branch, use an npm package or commit several writes together.
+
+A device upload or incoming email can trigger a [File intake Function](./file-intake.md#process-a-version-with-a-function). In an HTTP Function, a successful `files.save` persists independently of later SQL changes. Use its idempotency key if the handler may retry.
 
 | | Server Action | Function |
 | --- | --- | --- |
@@ -168,17 +157,17 @@ Prefer `schedule`. It needs no runner and the Gate checks its statement. See [Ru
 
 ## Get files into the app
 
-Three pieces accept files. They differ in who sends them.
+Choose how the file will arrive.
 
 ```mermaid
 flowchart TB
-  Q1{"Who sends the file?"}
-  Q1 -->|"a person, from the app's page"| F["Files<br/>miniapp.files"]
-  Q1 -->|"a person or a device,<br/>with an FTP or FTPS client"| T["FTP / FTPS<br/>app/ftp.json"]
-  Q1 -->|"a source that sends new versions<br/>of the same path, and the app<br/>records each one in a row"| I["File intake<br/>app/file-intake.json"]
+  P["App page"] --> F["Files"]
+  D["FTP client"] --> T["FTP / FTPS"]
+  M["New versions"] --> I["File intake"]
+  F & T & I --> S[("App file store")]
 ```
 
-The three store bytes in the same app file store, so an export carries them all.
+Use Files on an app page, an FTP or FTPS destination for a transfer client, and File intake to process each new version. All three save files in the app's file store. An export with data carries those files.
 
 | Piece | Who sends | What the app gets | Example |
 | --- | --- | --- | --- |
@@ -186,7 +175,7 @@ The three store bytes in the same app file store, so an export carries them all.
 | [FTP / FTPS](./ftps.md) | A signed-in app user with a 10-minute credential, or a device with a permanent credential the owner issues | The upload, kept in the app's file store | A meter that uploads a reading file every hour |
 | [File intake](./file-intake.md) | A declared source such as an IMAP mailbox | Each new version can run a mutation or a Function | Read the text of each PDF attached to an email |
 
-Use Files for uploads from an app page. FTP / FTPS destinations receive files from devices and tools. The destination requires TLS by default. A sender can use plain FTP when both its destination and the installation allow it. Use File intake when the app needs to keep and process each new version. To receive mail directly, [set up SMTP](./guides/receive-email-smtp.md). To read attachments from an existing mailbox, [connect it over IMAP](./file-intake.md#receive-email-attachments).
+FTP destinations require TLS by default. A sender can use plain FTP when both its destination and the installation allow it. To receive mail directly, [set up SMTP](./guides/receive-email-smtp.md). To read attachments from an existing mailbox, [connect it over IMAP](./file-intake.md#receive-email-attachments).
 
 ## Search rows and read text from files
 
@@ -202,7 +191,7 @@ Use Files for uploads from an app page. FTP / FTPS destinations receive files fr
 | --- | --- | --- |
 | An email when a row changes | `notify` on the mutation | "New on the waitlist" to the owner |
 | A request to another service | An action of `kind: call` | Post an incident to another app's webhook |
-| A PDF that a row freezes | [Documents](./documents.md), an `issue` on a mutation | An invoice the customer downloads, and nobody else can |
+| A PDF that preserves the values at issue time | [Documents](./documents.md), an `issue` on a mutation | An invoice the customer downloads, and nobody else can |
 | An app user's agent reads their rows | [App MCP](./mcp-app-tools.md), an `mcp` declaration on an authenticated query | A user asks their assistant "what are my open tasks?" |
 
 App MCP is read-only and works per app user. The agent signs in as that user and sees only the rows the query's `actor` binding allows. The owner's MCP on `/mcp` is a different door. It manages the app and is never for the app's users.

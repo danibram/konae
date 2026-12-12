@@ -120,25 +120,23 @@ bun run konae -- publish --dir /tmp/my-app
 
 ```mermaid
 sequenceDiagram
-  participant C as Editor or konae publish
-  participant M as Owner's MCP on Konae
+  participant C as Editor or CLI
+  participant M as Owner's MCP
   participant K as Kernel
-  C->>C: Build dist/ from app/
-  C->>M: transfer_begin, transfer_write, transfer_complete
-  C->>M: release_plan with the transferId
-  M->>K: Check the release and derive the schema change
-  K-->>C: planId, and schema with statements, losses and confirmation
-  opt the schema change loses data
-    C->>C: The owner reads each loss and agrees
-  end
-  C->>M: release_apply with the planId, and confirmSchema when asked
-  M->>K: Apply the schema change and replace dist/
-  Note over M,K: The Deployment keeps its hostname and its data.
-  C->>M: release_read with the projectId and planId
-  M-->>C: The Deployment and its URL
+  C->>M: Upload files
+  C->>M: release_plan
+  M->>K: Check schema
+  K-->>M: Changes
+  M-->>C: Plan and losses
+  C->>M: release_apply
+  M->>K: Apply plan
+  C->>M: release_read
+  M-->>C: Receipt and URL
 ```
 
-`publish` sends the Build Artifact and the sources in separate uploads. [The CLI](../cli.md#publish) has the flags, and the `publishing` topic of `platform_guide` the same steps as tool calls.
+The editor or CLI builds `dist/` from `app/` and uploads sources and artifacts separately. For each upload, use `transfer_begin`, `transfer_write` and `transfer_complete`. Pass both transfer IDs and the observed source revision to `release_plan`.
+
+Review the proposed schema changes before calling `release_apply` with the plan ID. If the change loses data, ask the owner to confirm each loss before sending `confirmSchema`. See [CLI publish options](../cli.md#publish) or the `publishing` topic of `platform_guide`.
 
 Use `release_read { projectId, planId }` with a current `read` grant for that project. The tool returns the stored receipt and the source revision the plan confirmed. An unconfirmed plan returns `receipt: null`. Reading either result changes nothing and uses no transfers.
 

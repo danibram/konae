@@ -1,109 +1,88 @@
 # Konae overview
 
-Konae helps you build a small web app, such as a sign-up sheet, a room booking app or a members' area. You can describe it in the editor or edit the app's files with the CLI. After publishing, the app has a web address you can share. You can export the app folder with its accounts, data and access rules and run it elsewhere.
-
-## What you get
-
-A Konae app keeps its pages, database, accounts and uploaded files in one folder. Both ways to build it use that same folder.
-
-- **In the editor.** Describe the app in plain words. A build agent writes the files. Try the result in Preview, press **Apply** to keep the change, then **Deploy** to publish it.
-- **In a folder.** Write the files yourself with the `konae` CLI, run them on your machine, and publish them.
-
-An agent uses the owner's MCP at `/mcp` to do the same work. With `write` it creates the project and saves the files. With `publish` it deploys. [MCP tools and guide topics](./mcp-tools.md) lists the calls, and the read-back for each one.
-
-The published app uses its own database and access rules. You can add file uploads, email, scheduled work or webhooks as the app needs them. [What Konae offers](./what-konae-offers.md) explains when to use each feature.
+Konae lets you build a small web app in the editor or by editing files on your computer. Both ways give you the same app folder.
 
 ## Start
 
-Pick where you want the app to run first:
-
-| Where | Start here | You need |
+| I want to | First step | What I need |
 | --- | --- | --- |
-| On your computer (no account) | Download the CLI, run `konae init` and `konae dev` ([CLI guide](./guides/edit-files-with-the-cli.md)) | The `konae` binary. No account, Bun or Rust. |
-| On konae.es | [Request an invitation](https://konae.app/p/invitation/), then [build in the editor](./guides/first-app-from-the-editor.md) at `https://app.konae.es` | An invitation code and an Anthropic, OpenAI or OpenRouter API key. |
-| On your own server | Start the container with `docker run` ([Docker quickstart](../README.md#run-it-in-docker), [Operate an installation](./operate.md)) | Docker. |
-| Contributing to Konae | Clone and run `bun run dev:local` ([Run it locally](../README.md#run-it-locally)) | Bun and Rust. |
+| Describe an app in the browser | [Request an invitation](https://konae.app/p/invitation/), then [follow the editor guide](./guides/first-app-from-the-editor.md) | An owner account on konae.es. The build agent also needs a model API key. |
+| Try an app on my computer | [Run a shared list with the CLI](./guides/edit-files-with-the-cli.md) | The `konae` command. You can run the app without an account. |
+| Host Konae on my server | [Start the Docker container](../README.md#run-it-in-docker) | Docker |
+| Change Konae itself | [Run the source code locally](../README.md#run-it-locally) | Bun and Rust |
+
+## What you get
+
+Suppose you want a list for a weekend trip. In the editor, ask for "a shared packing list where anyone with the link can add items and tick them off". Try it in **Preview**. Press **Apply** to keep the change in your project.
+
+On your computer, use the `tasks` template with `konae init`. Run `konae dev` to try the list locally. Publishing is a separate step.
 
 ```mermaid
 flowchart TB
-  NC["A person who does not write code<br/>describes the app"]
-  CO["A person who writes code<br/>edits the app's files"]
-  subgraph konae["Konae, the platform"]
-    ED["Editor and build agent"]
-    GATE{{"Validation Gate"}}
-    CLI["konae CLI on a folder"]
-    MCP["Owner's MCP on /mcp"]
-  end
-  subgraph kernel["Kernel, the server that runs apps"]
-    CHECK{{"The same checks,<br/>refused with the same words"}}
-    APP[("App folder<br/>konae.json, app/, dist/, data/")]
-  end
-  NC --> ED --> GATE --> MCP
-  CO --> CLI --> MCP
-  MCP --> CHECK --> APP
-  APP -->|"pages and Server Actions"| USERS["Visitors and app users"]
-  APP -->|"export"| ELSE["Another machine<br/>the kernel binary alone, or another Konae"]
+  E["Editor<br/>Describe the app"] -->|Deploy| K["The Kernel checks<br/>the app's rules"]
+  C["CLI<br/>Edit the files"] -->|konae publish| K
+  K -->|Checks pass| A["Published app"]
+  A -->|Share the URL| U["People use<br/>the app"]
+  A -->|Export with data| F["Run the folder<br/>on another server"]
 ```
 
-The editor and the CLI both publish through that MCP. An outside agent can call it directly. The editor's Validation Gate checks a change before you apply it. The Kernel enforces the same app rules when you publish and when you run the folder elsewhere. [Preview and Deployment differences](./divergences.md) names what the editor preview cannot run.
+Press **Deploy** in the editor or run `konae publish` to give the app a web address. The Kernel checks the app's rules before it goes live. Share the address for people to use the app. To run it elsewhere, export the folder with its data.
+
+## Check that it works
+
+1. Open the published address. For a private app, sign in with an app account.
+2. Add an item such as "Tent" and reload the page. The item should still be there.
+3. Open the published address in another browser. For a public shared list, you should see "Tent" there too.
+
+The published app starts with its own database. Items you added in Preview or with `konae dev` stay in those test databases. See [Preview and Deployment differences](./divergences.md).
+
+## Take it elsewhere
+
+[Export the app with its data](./guides/take-the-app-elsewhere.md). The folder carries the pages, app accounts, rows, uploaded files and access rules. You can run it on a standalone Kernel or import it into another Konae installation. Your owner account stays on the original installation.
 
 ## Words to know
 
 | Term | Meaning |
 | --- | --- |
-| **Konae** | The platform: editor, build agent, owner accounts, owner MCP (`/mcp`) and project list. |
-| **Installation** | One running Konae and its data. konae.es is one; your own server is another. |
-| **Editor** | The web app where an owner describes or edits apps and deploys them. |
-| **CLI** | The `konae` command for creating, running locally, rehearsing and publishing an app folder. |
-| **Kernel** | The server that runs apps. Konae embeds one; the standalone `kernel` binary runs app folders without Konae. |
-| **Owner** | A person with a Konae account on an installation who creates, publishes and exports apps. |
-| **App user** | A person with an account inside one app. The account lives in the app folder and moves with it. |
-| **[App folder](./architecture.md#the-app-folder)** | Everything an app is: `konae.json`, sources in `app/`, built pages in `dist/` and data in `data/`. |
-| **[Capsule](./capsule.md)** | The editable `app/` folder: pages, scripts, `schema.sql`, `actions.json` and optional Functions. |
-| **[Server Action](./server-actions.md)** | A named SQL statement in `actions.json`. Pages send the name and input; SQL stays on the server. |
-| **Validation Gate** | The editor check before **Apply**. The Kernel enforces the same rules with the same words at publish. |
+| Konae | The platform you use to create, publish and manage apps. |
+| Installation | One running copy of Konae and its data. You can use konae.es or host your own. |
+| Editor | The web app where you describe an app, edit files and try changes. |
+| CLI | The `konae` command you run in a terminal. |
+| Kernel | The server that runs apps. The standalone `kernel` binary can run exported folders. |
+| Owner | A person with a Konae account who manages projects on an installation. |
+| App user | A person with an account inside one app. |
+| [App folder](./architecture.md#the-app-folder) | The app's settings, source files, built pages and data. |
+| [Capsule](./capsule.md) | The editable files in the app folder's `app/` directory. |
+| [Server Action](./server-actions.md) | An operation the page calls by name. Queries and mutations each run one SQL statement on the server. |
+| [Validation Gate](./gate-and-kernel.md) | The editor checks your changes before **Apply**. The Kernel enforces the shared rules when you publish. |
 
 ## Where the data and the permissions come from
 
-The app's own files state them, and the Kernel enforces them on every installation the app runs on.
+| File | What it controls |
+| --- | --- |
+| `konae.json` | Visibility determines who can open the app. The Signup Policy determines who can create an app account. |
+| `app/schema.sql` | The tables in the app's SQLite database. Konae asks for confirmation before a release drops a table or column. |
+| `app/actions.json` | Who can call each Server Action and which rows its SQL reads or changes. |
 
-- `app/schema.sql` declares the tables. A publish changes the app's SQLite database to match, and asks before it deletes a table or a column.
-- `app/actions.json` lists every Server Action and who may call it. On a public app, an `anonymous` action can accept calls from a signed-out visitor. An `authenticated` action requires an app account. To restrict an action to app administrators, store the role in the app's own table and have the action's SQL check it.
-- `konae.json` holds the visibility, public or private, and the Signup Policy, which says who may create an app account: Open, Allowlist, Invitation only or Closed.
-
-[Accounts and access](./accounts-and-access.md) has the details.
-
-## Check that it works
-
-A green button is not proof. Check the app the way a user meets it:
-
-1. Open the Deployment URL.
-2. Use one feature that reads or writes a row. That calls a Server Action on the Kernel.
-3. Over MCP, read the project back with `project_inspect`.
-
-After any write through MCP or the editor, read the result back through the same door before you retry or tell anyone it worked. The `rules` topic of `platform_guide` lists the read-back for each write tool. When you are checking a contract, run `konae conform` against `action-contract.json`.
-
-## Take it elsewhere
-
-Export the app folder with its data. Run it on the `kernel` binary, or import it into another Konae. The export carries the app's accounts, data and rules, and leaves the owner behind. [Take the app elsewhere](./guides/take-the-app-elsewhere.md) shows both.
+For a private packing list, require sign-in and filter each query by the caller's ID. Sign-in alone lets the app identify the caller. The SQL decides which items that person sees. See [Accounts and access](./accounts-and-access.md#who-may-read-a-row).
 
 ## For agents
 
-An agent calls `platform_describe` and `projects_list` first, then the `rules` and `pieces` topics of `platform_guide`. Creating a project and saving files needs `write`. Deploying needs `publish`. Call `release_plan`, then `release_apply`, then `release_read` with that plan ID to read its receipt. [MCP tools and guide topics](./mcp-tools.md) lists every topic. The docs site publishes `llms.txt`, which links to the markdown of each page.
+The editor, CLI and external agents publish through the owner's MCP endpoint at `/mcp`.
+
+1. Call `platform_describe` and `projects_list`. Read the `rules` and `pieces` topics of `platform_guide`.
+2. Check `session_inspect` and its `can` map. Creating a project and saving files require `write`. Deployment requires `publish`.
+3. Call `release_plan`, review the plan, then call `release_apply`. Read the receipt with `release_read` using the project and plan IDs. Check the live address with `project_inspect`.
+
+After each write, follow the read-back in `rules` before retrying or reporting success. To check an Action Contract, run `konae conform` against `action-contract.json` on a test deployment. See [MCP tools and guide topics](./mcp-tools.md) and the site's `llms.txt`.
 
 ## What Konae is for
 
-Konae has five jobs. Every feature has to serve them.
-
-1. A person who does not write code describes an app and gets one that runs.
-2. A person who writes code edits the same app's files.
-3. Both of them hit the same checks. A query that reads rows names a LIMIT, in the editor and on the Kernel that leaves with the app.
-4. Either person can take the app to another machine with its accounts, its data and its rules.
-5. Who may open the app, and who may read a row, stay decisions of the app. The host does not replace them.
+You can start in the editor, change the files in a terminal and take the app to another machine. The same rules still apply. For example, a query that reads rows needs a [LIMIT](./gate-and-kernel.md#the-limit-rule) in the editor and on the destination Kernel. The app controls who can open it and which rows each user can read.
 
 ## Read next
 
-- [What Konae offers](./what-konae-offers.md), every piece with a diagram and an example
+- [What Konae offers](./what-konae-offers.md), how to choose a feature for your app
 - [Concepts](./concepts.md), the words the rest of the docs use
 - [The Capsule](./capsule.md), the files of an app
 - [Pick the smallest piece](./pieces.md), which declaration fits a need

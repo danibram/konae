@@ -1,14 +1,20 @@
 # The architecture map
 
-This static Konae app shows the running architecture. Its `kernel-architecture.svg` comes from [Complete architecture](../../docs/architecture.md#complete-architecture). Regenerate it when that Mermaid diagram changes. Blue boxes mark shared Kernel services.
+The [architecture guide](../../docs/architecture.md#complete-architecture) traces a release and a request. This app shows all the modules together. Regenerate `kernel-architecture.svg` when you edit the [full Mermaid source](../../docs/architecture/kernel-architecture.mmd). Blue boxes mark shared Kernel services. After regenerating the SVG, match the image dimensions in `index.html` to its viewBox. Update the `data-point` coordinates in `index.html` to center each button on its group of nodes.
 
-Publish it from the repository root, with an owner account on the installation:
+To publish from a checkout, start in the repository root. Use a new folder for the map and replace the example URL with your editor address.
 
 ```sh
-KONAE_EMAIL=you@example.com KONAE_PASSWORD=... bun run konae -- login --dir /tmp/konae-map --url http://localhost:4173
 bun run konae -- init --dir /tmp/konae-map --name "Konae architecture"
-rm -rf /tmp/konae-map/app && cp -R examples/architecture-map /tmp/konae-map/app
+mv /tmp/konae-map/app /tmp/konae-map/starter
+cp -R examples/architecture-map /tmp/konae-map/app
+bun run konae -- login --browser --dir /tmp/konae-map --url http://localhost:4173
+```
+
+To let anyone open the map without signing in, set `visibility` to `"public"` and `signupPolicy` to `{ "mode": "closed" }` in `/tmp/konae-map/konae.json` before publishing.
+
+```sh
 bun run konae -- publish --dir /tmp/konae-map
 ```
 
-`init` writes an app folder, and the second line puts this app's sources in its `app/`. To let anyone open the map without an account, set `visibility` to `"public"` and `signupPolicy` to `{ "mode": "closed" }` in `/tmp/konae-map/konae.json` before the first publish.
+Open the published address and select **App modules**. The map should move to the Auth and Actions nodes.

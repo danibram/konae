@@ -9,14 +9,16 @@ An installation runs as one of two binaries, both built from `kernel-rs`:
 
 ```mermaid
 flowchart TB
-  NET["Browsers, agents<br/>and other services"] --> PX["Your proxy<br/>TLS for the domain, its subdomains<br/>and every custom domain"]
-  PX -->|"Host unchanged"| KN["konae or kernel<br/>one process"]
-  KN --> DD[("KONAE_DATA_DIR<br/>one app folder per app,<br/>konae.sqlite for internal records")]
-  KN -.->|"KONAE_STORAGE_S3_BUCKET"| ST[("Private bucket<br/>confirmed data, files and copies")]
-  KN -.->|"KONAE_MAIL_TRANSPORT"| ML["Resend, SMTP<br/>or mailbox.jsonl"]
+  C["Browser or service"] -->|HTTPS| P["TLS proxy"]
+  P -->|Keep the Host header| K["konae or kernel"]
+  K --> L[("Local data")]
+  K -.-> S[("S3 bucket")]
+  K -.-> M["Mail service"]
 ```
 
-One process answers every host of the installation. In local mode, the data directory holds the authoritative state. With [installation storage in S3](#installation-storage-in-s3), one private bucket holds confirmed data, sources, uploaded files and scheduled copies. The local directory runs SQLite and holds generated builds. Existing file-only and copy-only configurations remain documented below for upgrades.
+The proxy terminates TLS for the domain, subdomains and custom domains. It forwards the original host to one server process. The solid line leads to `KONAE_DATA_DIR`. The dotted lines show optional S3 storage and mail delivery.
+
+In local mode the data directory holds the authoritative state. With [installation storage in S3](#installation-storage-in-s3), one private bucket holds confirmed data, sources, uploaded files and scheduled copies. The local directory runs SQLite and holds generated builds.
 
 ## Set up an installation
 
@@ -145,9 +147,11 @@ An enrolled directory requires its original bucket settings. `KONAE_S3_*` and `K
 
 #### Recover the latest confirmed state
 
-1. Stop the original server if it is still running. On the replacement, set `KONAE_DATA_DIR` to an empty directory and supply the same `KONAE_STORAGE_*` settings, with bootstrap unset.
-2. Start the server. Normal server startup claims the S3 head immediately by advancing its fencing epoch with `If-Match`, without waiting out the previous lease. Always stop the original server first so it does not keep serving until its next renewal or write. Offline commands (`restore`, `rebuild`, `storage-config-save`, `storage-convert`) still refuse while an active lease holds the head; wait out the lease before retrying those.
-3. If any app is waiting for its published build, follow [Rebuild a recovered publication](#rebuild-a-recovered-publication). Before routing traffic, sign in to each app and check a known row and a private file. On Konae, also inspect projects, saved drafts and conversations.
+1. Stop the original server. It can still answer reads until its next lease renewal or write.
+2. On the replacement, point `KONAE_DATA_DIR` at an empty directory. Use the same bucket, credentials and encryption secret. Leave `KONAE_STORAGE_BOOTSTRAP` unset.
+3. Start the server normally. It claims the writer lease immediately. [Offline commands](#writer-leases-in-s3) must wait for an active lease to expire.
+4. If an app is waiting for its published build, [rebuild the publication](#rebuild-a-recovered-publication).
+5. Before routing traffic, sign in to each app and check a known row and a private file. On Konae, also inspect projects, saved drafts and conversations.
 
 [ADR-0018](./adr/0018-s3-holds-the-confirmed-sqlite-history.md) records the empty-directory recovery checks on both binaries and their limits.
 
@@ -188,10 +192,22 @@ The Kernel acknowledges protected app writes after S3 confirms them. When severa
 
 The Kernel splits the write-ahead log at transaction boundaries to fit the 64 MiB segment limit. After a lost response, check the app before retrying. Any commit already recorded in S3 can reappear after recovery. For a retriable mutation, design its SQL around a unique operation ID supplied by the caller.
 
-Each protected database holds a timed writer lease in S3 (15 seconds by default; configurable from 15 to 300 seconds with `KONAE_STORAGE_LEASE_SECONDS`). A shared 4-worker pool renews leases at half-life with staggered heartbeats and a shared S3 client per bucket configuration. Reads run locally from SQLite while more than two seconds remain on the lease; inside that margin, or when the lease is uncertain, reads verify the S3 head first. Transient S3 errors retry instead of permanently stopping the database. If S3 stays unreachable past lease expiry, the Kernel suspends traffic for that database (returning HTTP 503) and automatically reclaims its unchanged S3 head with `If-Match` once S3 recovers. If another Kernel replaces the head in S3, the old Kernel stops permanently for that database.
+Recovery retires queued deliveries whose outcome is unknown. Check the recipient service before replacing an uncertain delivery. See [Recovery verification and limits](./adr/0018-s3-holds-the-confirmed-sqlite-history.md).
 
-Recovery retires queued deliveries whose outcome is unknown. Check the recipient service before replacing an uncertain delivery. [Recovery verification and limits](./adr/0018-s3-holds-the-confirmed-sqlite-history.md)
+#### Writer leases in S3
 
+Each protected database has one writer. Its lease records how long that Kernel holds the right to write. Set `KONAE_STORAGE_LEASE_SECONDS` to a value from 15 to 300 seconds. The default is 15 seconds. Stopping a Kernel leaves its lease in place until the deadline.
+
+| Situation | What happens |
+| --- | --- |
+| Normal server startup | The new Kernel claims the lease immediately. It uses `If-Match` to advance the writer epoch on the current S3 record, also called the head. |
+| Offline maintenance | Stop the server first. If `restore`, `rebuild`, `storage-config-save` or `storage-convert` reports an active lease, wait for it to expire before retrying. |
+| Read request | The Kernel reads local SQLite while more than two seconds remain. With two seconds or less, or if ownership is uncertain, it checks the S3 head first. |
+| S3 outage | The Kernel retries transient errors. If the lease expires, requests to that database return HTTP 503. |
+| S3 recovers with the same head | The Kernel automatically reclaims the lease with `If-Match` and resumes serving the database. |
+| Another Kernel has replaced the head | The old Kernel permanently stops serving that database. It cannot reclaim the new writer's lease. |
+
+Four workers share lease renewals. They stagger requests around the midpoint of each lease and share an S3 client for each bucket configuration.
 
 ### Scheduled copies
 

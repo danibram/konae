@@ -77,7 +77,7 @@ a { color: inherit; }
 .sidebar a[aria-current="page"] { font-weight: 700; background: var(--ds-accent-soft, #e4f6a8); border-left-color: var(--ds-orange, #f45d35); }
 
 .main { min-width: 0; padding: 32px 40px 80px; outline: none; }
-.content { max-width: 760px; }
+.content { max-width: 760px; font-size: 16px; overflow-wrap: anywhere; }
 .content h1 { font-size: 34px; line-height: 1.15; letter-spacing: -.02em; margin: 0 0 12px; font-weight: 800; }
 .content h2 { font-size: 22px; line-height: 1.25; margin: 40px 0 10px; font-weight: 750; letter-spacing: -.01em; }
 .content h3 { font-size: 16px; margin: 26px 0 6px; font-weight: 700; }
@@ -105,7 +105,7 @@ a { color: inherit; }
 }
 .content pre:hover .copy, .content pre .copy:focus-visible { opacity: 1; }
 .table-wrap { margin: 14px 0; overflow-x: auto; border: 1px solid var(--ds-border); }
-.content table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.content table { border-collapse: collapse; width: 100%; font-size: 15px; }
 .content .table-wrap th, .content .table-wrap td { border-width: 0 1px 1px 0; }
 .content .table-wrap tr:last-child td { border-bottom: 0; }
 .content .table-wrap th:last-child, .content .table-wrap td:last-child { border-right: 0; }
@@ -119,26 +119,27 @@ a { color: inherit; }
 }
 .content .note p { margin: 4px 0; }
 .content .diagram {
-  margin: 18px 0; padding: 18px 14px; overflow-x: auto; text-align: center;
+  margin: 20px 0; padding: 10px; text-align: center;
   background: var(--ds-canvas); border: var(--ds-bw) solid var(--ds-line); box-shadow: var(--ds-shadow-sm);
 }
-.content .diagram { position: relative; }
 .content .diagram:empty { min-height: 160px; }
+.diagram-scroll { clear: both; overflow: auto; overscroll-behavior-x: contain; }
+.diagram-scroll:focus-visible { outline: 2px solid var(--ds-text); }
+.diagram-scroll svg { display: block; margin: auto; height: auto; }
+.diagram .scroll-hint:not([hidden]) { display: block; text-align: left; font-size: 13px; padding: 4px 0; }
 .diagram .enlarge, .diagram-zoom .enlarge {
-  position: absolute; top: 6px; right: 6px; padding: 2px 8px; cursor: pointer;
-  font: 600 11px var(--ds-mono, monospace); color: var(--ds-text); background: var(--ds-surface); border: 1px solid var(--ds-stroke);
+  float: right; padding: 6px 12px; margin: 0 0 6px 10px; cursor: pointer;
+  font: 600 13px var(--ds-font); color: var(--ds-text); background: var(--ds-surface); border: 1px solid var(--ds-stroke);
 }
-.diagram .enlarge { opacity: 0; }
-.diagram:hover .enlarge, .diagram .enlarge:focus-visible { opacity: 1; }
-@media (hover: none) { .diagram .enlarge { opacity: 1; } }
+.diagram .enlarge:hover, .diagram-zoom .enlarge:hover { background: var(--ds-accent-soft); }
 .diagram-zoom {
-  max-width: 96vw; max-height: 94vh; padding: 34px 20px 20px; overflow: auto;
+  max-width: 96vw; max-height: 94dvh; padding: 10px;
   color: var(--ds-text); background: var(--ds-canvas); border: var(--ds-bw) solid var(--ds-line); box-shadow: var(--ds-shadow-dialog);
 }
+.diagram-zoom[open] { display: flex; flex-direction: column; align-items: flex-end; }
+.diagram-zoom .diagram-scroll { max-width: 100%; }
 .diagram-zoom::backdrop { background: rgba(0, 0, 0, .55); }
-.diagram-zoom svg { display: block; height: auto; }
 .diagram-zoom svg p { margin: 0; }
-.content .diagram svg { max-width: 100%; height: auto; }
 .content .diagram svg p { margin: 0; max-width: none; }
 .content .diagram pre { text-align: left; border: 0; margin: 0; }
 .content .diagram figcaption { margin-top: 8px; color: var(--ds-muted); font-size: 13px; text-align: left; }
@@ -184,6 +185,7 @@ a { color: inherit; }
 }
 @media (max-width: 600px) {
   .content pre, .content pre code { white-space: pre-wrap; overflow-wrap: normal; }
+  .content code.short { white-space: normal; overflow-wrap: anywhere; }
   .table-wrap { overflow: visible; border: 0; }
   .content table, .content tbody, .content tr, .content td { display: block; width: 100%; }
   .content thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
