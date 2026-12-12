@@ -1,30 +1,24 @@
 # Server Actions
 
-A Server Action is a named SQL statement declared in `actions.json`, and the only way a published app reaches its database. The page sends the name and an input. The SQL stays on the Kernel.
+A Server Action is an operation you declare in `actions.json`. The page sends its name and input. For queries and mutations, the Kernel runs the SQL on the server.
 
-Start here for any read or write. Small declarations on an action add a guard, an email, a timer, a webhook route or an outgoing call. Use a [server function](./functions.md) when you need code between the request and the rows, or when several Actions must commit together. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose. A function can call the Server Actions its allowlist names. The Kernel still checks each action's access and bindings, and the function cannot run SQL of its own.
+Start with a query to read rows or a mutation to change them. A mutation can also request an email or run on a timer. The [other action kinds](#kinds) record Signals or call external services without running SQL.
+
+Use a [Function](./functions.md) to process a request in code or commit several actions together. It can call only the Server Actions on its allowlist. See [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions).
 
 ## What happens on a call
 
 ```mermaid
-sequenceDiagram
-  participant P as Page in the browser
-  participant K as Kernel on the app's host
-  participant D as The app's database
-  P->>K: miniapp.actions.call("items.create", { title })
-  Note over P,K: The host names the Deployment.<br/>The session cookie or API key names the Runtime Actor.
-  K->>K: Check the input types, the action's access and the rate limits
-  alt a check fails
-    K-->>P: Refusal with a code and a sentence
-  else every check passes
-    K->>D: Run the action's one prepared statement with its bindings
-    D-->>K: Rows, or changes and lastInsertId
-    Note over P,D: A mutation that changed a row queues its notice and records its Signal.<br/>A mutation that changed no row answers its guard as a refusal.
-    K-->>P: The result
-  end
+flowchart TB
+  P["Page calls items.create"] --> K["Kernel checks access,<br/>input and rate limits"]
+  K -->|Fail| R["Return a refusal"]
+  K -->|Pass| D["Insert the item"]
+  D --> A["Return the result"]
 ```
 
-The page sends a name and an input, never SQL. The Kernel decides which app and which actor from the request itself, checks the input against the bindings and the actor against the action's access, and only then runs the statement `actions.json` declares. What a mutation declares besides its statement, `guard`, `notify` and `signal`, runs on the Kernel after the statement.
+The page calls `miniapp.actions.call("items.create", { title })`. The Kernel identifies the app from the host and the caller from the session or API key. It checks access, input types and rate limits. If a check fails, the page gets a refusal code and message. Otherwise, the Kernel binds the title and caller's ID to the statement below.
+
+A mutation returns `changes` and `lastInsertId`. If it changes no rows, a declared [guard](#guard) can return a refusal. A change can trigger [notify](#notify) or [signal](#signal) when the mutation declares them.
 
 ## Shape
 
@@ -53,7 +47,7 @@ This file declares one query and one mutation. It is the example the `actions` t
 }
 ```
 
-Bindings fill `?1`, `?2` and so on, in order. A binding takes its value from one of three sources.
+Bindings fill `?1`, `?2` and so on, in order. Each binding names a source for its value.
 
 | Source | Fields | Value |
 | --- | --- | --- |

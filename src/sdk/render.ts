@@ -130,8 +130,12 @@ export function renderPlatformGuide(contract: SdkContract = sdkContract): string
   return `${JSON.stringify(guide, null, 2)}\n`;
 }
 
+function escapeProse(text: string) {
+  return text.replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("__", "\\_\\_");
+}
+
 function cell(text: string) {
-  return text.replaceAll("|", "\\|").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  return escapeProse(text).replaceAll("|", "\\|");
 }
 
 function previewCell(error: SdkError) {
@@ -154,7 +158,7 @@ export function renderDocs(contract: SdkContract = sdkContract): string {
     "",
     `<!-- ${generatedNotice} -->`,
     "",
-    contract.summary,
+    escapeProse(contract.summary),
     "",
     "To expose named Actions to an MCP client, see [MCP tools for app users](mcp-app-tools.md).",
     "",
@@ -167,30 +171,31 @@ export function renderDocs(contract: SdkContract = sdkContract): string {
     "Error messages below are the exact text a published app receives as `error.message`. The Editor preview column says where the preview in the editor answers differently.",
     "", "## Refusals on every call", "",...errorTable(contract.errors)];
   for (const module of contract.modules) {
-    lines.push("", `### ${docsModuleHeading(module)}`, "", module.summary);
+    lines.push("", `## ${docsModuleHeading(module)}`, "", escapeProse(module.summary));
     lines.push("", `Owner control: ${module.switch ? "the owner can change this module with module_set" : "on and not switchable yet"}. Permission: \`${module.permission}\`. Build agent: ${module.agentRule === "after-owner-confirms" ? "waits for owner confirmation" : "cannot change it"}.`);
     if (module.options.length) {
       lines.push("", "| Option | Type | Default | Help |", "| --- | --- | --- | --- |");
       for (const option of module.options) lines.push(`| \`${option.key}\` (${cell(option.label)}) | \`${option.type}\`${option.values ? `: ${option.values.map((value) => `\`${value}\` (${cell(option.valueLabels?.[value] ?? value)})`).join(", ")}` : ""} | ${option.default === null ? cell(option.defaultLabel ?? "Default") : `\`${String(option.default)}\``} | ${cell(option.help)} |`);
     }
-    if (module.notes.length) lines.push("", ...module.notes.map((note) => `- ${note}`));
+    if (module.notes.length) lines.push("", ...module.notes.map((note) => `- ${escapeProse(note)}`));
     for (const declaration of module.declarations) {
-      lines.push("", `Declared with \`${declaration.key}\` in \`${declaration.file}\`. ${declaration.summary}`);
+      lines.push("", `Declared with \`${declaration.key}\` in \`${declaration.file}\`. ${escapeProse(declaration.summary)}`);
       if (declaration.errors?.length) lines.push("", ...errorTable(declaration.errors));
-      if (declaration.limits?.length) lines.push("", "Limits:", "", ...declaration.limits.map((limit) => `- ${limit}`));
+      if (declaration.limits?.length) lines.push("", "Limits:", "", ...declaration.limits.map((limit) => `- ${escapeProse(limit)}`));
     }
     for (const call of module.calls) {
-      lines.push("", `### ${call.signature}`, "", call.summary, "");
+      lines.push("", `### ${call.signature}`, "", escapeProse(call.summary), "");
       lines.push(`Signed-out visitors on a public Deployment: ${call.signedOut ? "allowed" : "refused"}.`, "");
       lines.push(`Runtime MCP tools: ${call.tools.length ? call.tools.map((tool) => `\`${tool}\``).join(", ") : "none"}.`);
       if (call.args.length) {
         lines.push("", "| Argument | Type | Required | Description |", "| --- | --- | --- | --- |");
         for (const arg of call.args) lines.push(`| \`${arg.name}\` | \`${cell(arg.type)}\` | ${arg.required ? "Yes" : "No"} | ${cell(arg.description)} |`);
       }
-      lines.push("", `Returns ${call.returns}.`);
+      const result = call.returns.replace(/^(An?|The) /, (article) => article.toLowerCase()).replace(/\.$/, "");
+      lines.push("", `Returns ${escapeProse(result)}.`);
       if (call.errors.length) lines.push("", ...errorTable(call.errors));
-      if (call.limits.length) lines.push("", "Limits:", "", ...call.limits.map((limit) => `- ${limit}`));
-      if (call.preview) lines.push("", `Editor preview: ${call.preview}`);
+      if (call.limits.length) lines.push("", "Limits:", "", ...call.limits.map((limit) => `- ${escapeProse(limit)}`));
+      if (call.preview) lines.push("", `Editor preview: ${escapeProse(call.preview)}`);
     }
   }
   return `${lines.join("\n")}\n`;

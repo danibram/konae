@@ -14,10 +14,31 @@ SQLite runs on the Kernel's local disk, while scheduled copies only capture peri
 
 ### Readers, lease renewal, and startup takeover
 
-- **Installation and legacy storage.** The installation writer and legacy `KONAE_DURABILITY_*` writers renew at half-life. Readers use the local lease until the last two seconds. Startup takes over with a conditional write. Offline claims wait for the lease to expire.
+#### Installation and legacy storage
+
+The operator transfers ownership by restarting or moving the Kernel. Stopping it leaves its lease in place.
+
+| Claim | When the Kernel uses it | If the lease is active |
+| --- | --- | --- |
+| `HeadClaim::Startup` | Normal server startup | The new process logs the old deadline and advances the epoch immediately with `If-Match`. |
+| `HeadClaim::WhenFree` | Internal transfers and offline commands | The operation refuses the claim. Retry after the deadline. |
+
+The old Kernel cannot overwrite the new writer. If left running, it stops serving the database at the next renewal or write.
+
+A shared read guard keeps queries, eligible GET Functions and POST idempotency checks from seeing uncommitted local writes. With more than two seconds left on a valid lease, reads skip the S3 head request. External write guards also reuse fresh leases. The mail worker checks for pending jobs and notice receipts before opening a write connection.
+
+Four workers stagger conditional PUT requests around the midpoint of each lease. They share one S3 client per bucket configuration. The default lease lasts 15 seconds. `KONAE_STORAGE_LEASE_SECONDS` accepts 15 to 300 seconds.
+
+The Kernel retries transient errors with bounded head checks and reconciliation. If S3 remains unavailable when the lease expires, the database enters `Suspended` and requests return HTTP 503. When S3 recovers, the Kernel uses `If-Match` to reclaim an unchanged head. If another Kernel has replaced the head, the old writer enters `Stopped` permanently. See [Writer leases in S3](../operate.md#writer-leases-in-s3).
+
+#### App storage and publication
+
 - **App storage.** Under `KONAE_STORAGE_*`, a live app head can be reclaimed on startup only by the same locked volume. A fresh volume waits for an existing lease to expire. App heads have no periodic renewal. The next write claims an expired head if its confirmed state is unchanged. A protected read checks the confirmed image, including its app cut, once the verification window expires (`KONAE_STORAGE_REVALIDATE_SECONDS`, default 5 s). A changed image fences the cached writer and a failed check refuses the read.
 - **Publication confirmation.** A conditional head update includes a unique revision and the renewed deadline. After an ambiguous response, read back the exact proposed head before acknowledging the write. A result that stays unconfirmed fences the local writer.
-- **Snapshots and file blocks:** online snapshots rotate on a soft threshold (32 MiB WAL or 5 minutes of writes) and download in up to 4 concurrent encrypted blocks during recovery. App cuts reuse immutable S3 block references for unchanged files (matching ID, size, and SHA-256).
+
+#### Snapshots and file blocks
+
+Online snapshots rotate at a soft threshold of 32 MiB of WAL or five minutes of writes. Recovery downloads up to four encrypted blocks at a time. The Kernel reuses immutable S3 blocks for files with the same ID, size and SHA-256.
 
 ### What a closed SQLite image proves
 

@@ -11,18 +11,12 @@ Export the app folder to move one app's accounts, data and rules to another mach
 
 ```mermaid
 flowchart TB
-  subgraph here["This installation"]
-    ONE[("apps/#lt;id#gt;/<br/>one app")]
-    ALL[("The whole data directory")]
-  end
-  ONE -->|"export"| FOLDER["App folder<br/>konae.json, app/, dist/, data/"]
-  FOLDER -->|"the kernel binary serves it"| ALONE["A Kernel alone,<br/>on a laptop or a server"]
-  FOLDER -->|"import"| OTHER["Another Konae,<br/>maybe another owner"]
-  ALL -->|"scheduled copy"| COPY[("A copy on another disk<br/>or under copies/ in the bucket")]
-  COPY -->|"restore into an empty data directory"| SAME["The same installation<br/>on a new machine"]
+  A["One app"] -->|Export with data| F["App folder"]
+  F -->|Run| K["Standalone<br/>Kernel"]
+  F -->|Import| O["Another Konae<br/>installation"]
 ```
 
-An export moves one app, and the folder runs on a Kernel alone or enters another Konae by import. A copy moves every app of an installation with its owners, and only a restore reads it.
+Export one app to run it on a standalone Kernel or import it into another Konae installation. To move every app and the owner accounts together, ask the operator to [restore an installation copy](../operate.md#data-directory-and-copies).
 
 An export never moves sessions, email links, live API keys or signing secrets. People sign in again with their passwords. Each API key arrives revoked, so you issue new ones. You set each secret again on the destination.
 

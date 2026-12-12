@@ -1,37 +1,40 @@
 # Make your first app from the editor
 
-Describe an app in plain words, apply the change the Validation Gate lets through, deploy it and open its address. You write no code.
+Build a shared packing list, publish it and check that another person can see the items you add.
 
 ## Before you start
 
-You need two things.
+[Sign in as an owner](#sign-in-to-the-editor) at your installation's editor.
 
-- **The editor, signed in.** The editor belongs to an installation, and the steps are the same on each. [Sign in to the editor](#sign-in-to-the-editor) covers the first visit.
-    - On konae.es it is `https://app.konae.es`. [Request an invitation](https://konae.app/p/invitation/) first, because a new owner account there needs its code.
-    - On your own installation started with the README's [`docker run`](../../README.md#run-it-in-docker), it is `http://localhost:8787`, and the setup key you chose creates the first owner.
-    - From a checkout, it is `http://localhost:4173` after `bun run dev:local` and `http://app.localhost:8080` under `scripts/dev-compose.sh up --build`.
-    - On another installation with `KONAE_DOMAIN` set, it is `https://app.<domain>`.
-- **A model key.** The build agent needs an API key from Anthropic, OpenAI or OpenRouter. The provider bills the key's account. Step 2 says where to get one.
+| Installation | Editor | First visit |
+| --- | --- | --- |
+| konae.es | [app.konae.es](https://app.konae.es) | [Request an invitation](https://konae.app/p/invitation/) and use its code to create your account. |
+| [Docker quickstart](../../README.md#run-it-in-docker) | `http://localhost:8787` | Use your setup key to create the first owner. |
+| Local checkout | `http://localhost:4173` | Run `bun run dev:local`. |
+| Local Compose setup | `http://app.localhost:8080` | Run `scripts/dev-compose.sh up --build`. |
+| Another installation with `KONAE_DOMAIN` | `https://app.<domain>` | Ask the operator for an invitation. |
+
+To describe the app to the build agent, bring an Anthropic, OpenAI or OpenRouter API key. The provider bills your account. To try the app without a key, use the template in step 1.
 
 ## Steps
 
-1. **Create a project.** On the project list, press **New project**. Under **What should it do?**, write a sentence about the app, or open **Start from a template instead** and pick one. The name is optional.
-2. **Connect a model.** In the conversation panel, press **Connect a model** and paste your key. The dialog links to the provider's page where you create one. Save, then press **Send** to send your sentence to the build agent.
-3. **Read the proposal.** The agent proposes a change. Preview shows it with test rows. Read the Gate result before you apply. If the Gate refuses, it shows what is wrong and how to fix it. [What the Gate refuses](#what-the-gate-refuses) lists the rules.
-4. **Apply it.** Press **Apply**, then try the app in the preview. Ask for more changes in the same panel and apply each one. **Discard** drops a proposal and leaves the preview as it was.
-5. **Deploy.** Press **Deploy** in the top bar. Choose **Public** (anyone can open the app) or **Private** (only people with an app account). Then choose who can create an account. Confirm with **Deploy public** or **Deploy private**.
-6. **Open the app.** The dialog shows the Deployment URL and **Open the app**. Open it and use one feature that saves or shows a row.
+1. Press **New project** and choose how to start.
+    - To describe the app, enter "Make a shared packing list where anyone with the link can add items and tick them off" under **What should it do?** Press **Create**.
+    - To use a template, choose **Start from a template instead** > **Shared list**. Press **Create** and skip to step 4.
 
-A private app asks for an app account first. If the app has none yet, the dialog offers **Invite yourself**, which invites your owner email in one press.
+2. In **Describe**, press **Connect a model**. Follow the provider link to get a key if needed. Paste the key and press **Save**, then **Send**.
+3. Review the proposal. If the Validation Gate refuses it, ask the agent to fix the problem the message describes. [What the Gate refuses](#what-the-gate-refuses) explains the checks.
+4. In **Preview**, add "Tent" and tick it off. If you're reviewing a proposal, press **Apply** to keep the change or **Discard** to drop it. Publishing leaves test items out of the live list.
+5. Press **Deploy**. For this shared list, choose **Public** only if anyone with the link may edit it. Choose who can create an account and confirm the deployment.
+6. Press **Open the app** to visit the published address. If you chose **Private**, sign in with an app account. Use **Invite yourself** if the dialog offers it.
 
 ## Check it worked
 
-Check the app through the same door you used to change it, before you tell anyone it works.
+Add "Sleeping bag" at the published address. Reload the page and check that the item remains. For a public list, open the link in a second browser and tick it off there. Reload the first browser to see the change.
 
-- On the project list, the card moves under **Published** and shows the app's address. Open it and use one feature that reads or writes a row.
-- In the editor's top bar, **Changes not deployed** appears while your files, a rule in Access, or who can open the app differ from the published app. A deploy clears it.
-- Over MCP, `release_read` returns the receipt for the `projectId` and `planId` you applied. Use `project_inspect` for the live Deployment and its URL.
-- `project_sources_read` reads back what `project_sources_save` did to the files.
+On the project list, look under **Published** for the same address. In the editor, **Changes not deployed** means the draft differs from the published app. Deploy again when you want people to see those changes.
+
+If you also use MCP, check the release receipt with `release_read` and the live address with `project_inspect`. Use `project_sources_read` to verify a `project_sources_save` call.
 
 ## Sign in to the editor
 
