@@ -302,12 +302,11 @@ def last_confirmed_pointer(events):
     return candidates[-1]["path"]
 
 
-def verify_read_checks(gate, pointer, read, expected):
+def verify_read_checks(gate, read, expected):
     start = len(gate.observe())
     assert read() == expected
     calls = [event["path"] for event in gate.observe()[start:] if event["method"] == "GET"]
     assert calls == [], calls
-    return pointer
 
 
 def durability_settings(env, app_id=APP_ID, bootstrap=False, endpoint=None):
@@ -492,7 +491,7 @@ def expect_fenced(label, operation):
             f"{label} failed without a fencing reason: {detail}"
         )
         return
-    raise AssertionError(f"The paused old writer accepted a {label} after takeover.")
+    raise AssertionError(f"Expected fencing, but the operation succeeded: {label}.")
 
 
 def check_protected_admission(port, host, owner):
@@ -510,7 +509,7 @@ def check_protected_admission(port, host, owner):
     before = call(port, "localhost", "secrets_list", scope, owner, owner=True)
     try:
         call(port, "localhost", "secret_set", {
-            **scope, "name": "blocked-secret", "value": "synthetic-secret-for-admission",
+            **scope, "name": "blocked_secret", "value": "synthetic-secret-for-admission",
         }, owner, owner=True)
     except AssertionError as error:
         assert "publish the matching app cut" in str(error), error
@@ -585,11 +584,12 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         pointer = last_confirmed_pointer(write_events)
         if function_writes:
             head = urlsplit(pointer).path
-            head_reads = [event for event in write_events
-                          if event["method"] == "GET" and urlsplit(event["path"]).path == head]
-            assert len(head_reads) >= 1, [
-                (event["method"], event["path"]) for event in write_events
-            ]
+            assert any(
+                event["method"] == "PUT" and urlsplit(event["path"]).path == head
+                and "if-match" in {name.lower() for name in event["headers"]}
+                and event.get("status", 0) in range(200, 300)
+                for event in write_events
+            ), "The Function did not confirm the write against the previous S3 head."
             replay_start = len(gate.observe())
             write(port, host, first_cookie, confirmed_entry, replay=True)
             replay_objects = [(event["method"], urlsplit(event["path"]).path)
@@ -598,7 +598,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
             assert not any("/segments/" in path for _, path in replay_objects), replay_objects
         check_installation_copy(port, Path(copy_root))
         expected_rows = runtime_call(port, host, first_cookie, "entries.mine", {})
-        head_get = verify_read_checks(gate, pointer, lambda: read(port, host, first_cookie), expected_rows)
+        verify_read_checks(gate, lambda: read(port, host, first_cookie), expected_rows)
 
         before_start = len(gate.observe())
         gate.arm(pointer, "before", require_other_put=True)
@@ -709,26 +709,27 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                 os.kill(final_process.pid, signal.SIGCONT)
                 time.sleep(0.3)
                 assert final_process.poll() is None, "The resumed old writer exited before fencing checks."
-                expect_fenced("write", lambda: write(port, host, old_cookie, {
+                expect_fenced("write by the old writer after takeover", lambda: write(port, host, old_cookie, {
                     "key": "stale-writer-write", "fileId": file_id, "body": "must be refused",
                 }))
-                expect_fenced("read", lambda: read(port, host, old_cookie))
+                expect_fenced("read by the old writer after takeover", lambda: read(port, host, old_cookie))
                 rows = runtime_call(takeover_port, host, takeover_cookie, "entries.mine", {})
                 keys = {row["idempotency_key"] for row in rows}
                 assert "stale-writer-write" not in keys, rows
                 assert "takeover-writer" in keys, rows
                 start = len(gate.observe())
-                pointer_path = urlsplit(head_get).path
-                gate.arm(lambda path: urlsplit(path).path == pointer_path, "unavailable", method="GET")
+                pointer_path = urlsplit(pointer).path
+                # A fresh lease can skip a head GET. Each commit still needs a conditional PUT.
+                gate.arm(lambda path: urlsplit(path).path == pointer_path, "unavailable", method="PUT")
                 try:
-                    expect_fenced("write during S3 failure", lambda: write(takeover_port, host, takeover_cookie, {
+                    expect_fenced("commit by the new writer during an S3 outage", lambda: write(takeover_port, host, takeover_cookie, {
                         "key": "s3-failure-write", "fileId": file_id, "body": "must fail during outage",
                     }))
                 finally:
                     gate.open()
-                assert any(event.get("status") == 503 and event["method"] == "GET"
+                assert any(event.get("status") == 503 and conditional_put(event)
                            and urlsplit(event["path"]).path == pointer_path for event in gate.observe()[start:])
-                expect_fenced("read after S3 recovered",
+                expect_fenced("read by the new writer after S3 recovered",
                               lambda: read(takeover_port, host, takeover_cookie))
                 fetched = [event for event in gate.observe()[final_start:]
                            if event["method"] == "GET" and event.get("status", 0) in range(200, 300)]
@@ -773,8 +774,8 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         "staleDiskRefused": True, "pausedWriterReadFenced": True,
         "pausedWriterWriteFenced": True, "missingReferenceRefused": True,
         "readPath": "function" if function_writes else "action",
-        "oneHeadGetPerRead": True, "lateReadRevalidated": True, "pendingWalReadBlocked": True,
-        "runningReaderClosedAfterS3Failure": True,
+        "freshReadSkippedHeadGet": True, "pendingWalReadBlocked": True,
+        "conditionalHeadPutRefused": True, "readerFencedAfterFailedCommit": True,
         "s3UnavailableRefused": True,
     }), flush=True)
 

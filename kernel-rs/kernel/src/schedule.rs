@@ -227,7 +227,7 @@ async fn tick(
         if !schedule_due && !cron_due { continue; }
         if cron_due && let Some((at, time)) = cron_time {
             let running = cron::tick(state, &deployment, running_crons, at, time);
-            if !running && let Err(error) = app_catalog::set_cron_deadline(
+            if catalogued && !running && let Err(error) = app_catalog::set_cron_deadline(
                 state, &deployment.id, cut.as_deref(), cron::next_after(&deployment, time),
             ).await
             {
@@ -249,7 +249,7 @@ async fn tick(
         tokio::spawn(async move {
             match run_due(&state, clock, &batch, &super::now_ms).await {
                 Ok(Some(at)) => {
-                    if let Err(error) = app_catalog::set_schedule_deadline(&state, id.clone(), cut, at).await
+                    if catalogued && let Err(error) = app_catalog::set_schedule_deadline(&state, id.clone(), cut, at).await
                     {
                         eprintln!("Could not confirm the next schedule deadline for {id}: {error:#}");
                     }

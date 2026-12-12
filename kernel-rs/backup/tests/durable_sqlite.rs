@@ -989,9 +989,9 @@ async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<(
         .await
         .err()
         .context("A missing WAL segment was accepted.")?;
-    assert!(
-        format!("{error:#}").contains("object is missing"),
-        "{error:#}"
+    assert_eq!(
+        error.root_cause().to_string(),
+        format!("Durable database object {} is missing.", segment.object.key)
     );
     Ok(())
 }
