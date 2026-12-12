@@ -1,0 +1,100 @@
+flowchart TB
+  subgraph AUTHORING["Authoring on the owner's machine"]
+    EDITOR["Editor and agent"]
+    GATE["Validation Gate in the editor"]
+    CLI["konae CLI"]
+    BUILD["Build Artifact and optional Functions bundles"]
+    EDITOR --> GATE --> BUILD
+    CLI --> BUILD
+  end
+  USERS["Browser SDK · external clients"]
+  DEVICE["Devices"]
+  subgraph PLATFORM["Konae · owner operations"]
+    OWNER["Owner accounts + OAuth + MCP"]
+    PROJECT["Projects and source revisions"]
+    CHAT["Conversations"]
+    OWNER --> PROJECT
+    OWNER --> CHAT
+  end
+  EDITOR --> OWNER
+  CLI --> OWNER
+  BUILD -->|"candidate for release"| OWNER
+  subgraph KERNEL["Kernel · shared by all apps"]
+    subgraph LIFE["Publication and app lifecycle"]
+      REG["Module registry + contracts + data inventory"]
+      RELEASE["Deployments + compatibility + coherent activation"]
+      PORT["App Folders<br/>startup, export and import"]
+      REG --> RELEASE
+      RELEASE --> PORT
+    end
+    subgraph OPS["Installation storage and recovery"]
+      RECOVERY["App Recovery<br/>protected app stores"]
+      COPIES["Copies<br/>installation backup and restore"]
+    end
+    ENTRY["HTTP, MCP, Functions, cron, schedules<br/>resolve app + release + actor/job · admit authority and limits"]
+    subgraph MODS["App modules · each owns its operations and permissions"]
+      AUTH["auth<br/>accounts, sessions, invitations"]
+      ACTIONS["actions<br/>named SQL, guards, actor bindings"]
+      PAGE["page<br/>declared paths and parameters"]
+      HTTP["http<br/>routes, keys and signatures"]
+      MCP["mcp<br/>published query tools and app OAuth"]
+      CALLS["calls<br/>outbound requests and completions"]
+      FILES["files<br/>upload, access, list and delete"]
+      FUNCTIONS["functions<br/>JavaScript and allowed operations"]
+      SEO["seo<br/>canonical, cards, robots and sitemap"]
+      DOCUMENTS["documents<br/>issue and download"]
+      INTAKE["file intake<br/>versions and change events"]
+    end
+    subgraph COMMON["Shared Kernel services"]
+      TX["App transactions + idempotency<br/>commit rows, receipts and effect intentions together"]
+      BLOBS["Blob storage + quotas<br/>module-owned references"]
+      JOBS["Tokio dispatcher<br/>turns by app, wake-up and recovery"]
+      HANDLERS["Module handlers<br/>Calls, Notify, Documents and File intake"]
+      INVENTORY["Registered data inventory<br/>reserved tables + versions + migrations + export components"]
+      TIMER["Schedule + cron<br/>produce declared work"]
+      MAIL["Notify + account mail<br/>recipient verification and delivery"]
+      OBS["Usage + Signals + execution status<br/>operation counts and outcomes · Function latency"]
+      ROUTING["Routing + static serving<br/>hosts, domains, paths and CSP"]
+      RUNNER["Worker supervision<br/>timeouts, memory and bounded IPC"]
+    end
+    RELEASE --> ENTRY
+    ENTRY --> MODS
+    ENTRY --> ROUTING
+    MODS --> COMMON
+    REG --> INVENTORY
+    INVENTORY --> RELEASE
+    INVENTORY --> PORT
+    INVENTORY --> COPIES
+    TIMER --> ENTRY
+    JOBS --> HANDLERS
+    FUNCTIONS --> RUNNER
+    TX -->|"after commit"| JOBS
+  end
+  PROJECT --> RELEASE
+  USERS --> ENTRY
+  subgraph ADAPTERS["Runtime and installation adapters"]
+    JS["JavaScript runners<br/>StarlingMonkey and deno_core"]
+    TYPST["Local Typst process"]
+    FTP["Multi-app FTPS listener"]
+    PROVIDERS["SMTP / Resend · HTTP services"]
+    STORAGE["Local disk / S3"]
+  end
+  DEVICE --> FTP -->|"device destination credential"| INTAKE
+  RUNNER --> JS
+  DOCUMENTS --> TYPST
+  MAIL --> PROVIDERS
+  HANDLERS --> PROVIDERS
+  BLOBS --> STORAGE
+  subgraph DATA["Persistent state"]
+    APPDATA["Per app<br/>sources + release + accounts + rows<br/>module state + pending work + blob references"]
+    HOSTDATA["Per installation<br/>owners + projects + credentials<br/>bindings + delivery bookkeeping"]
+  end
+  TX --> APPDATA
+  PORT --> APPDATA
+  RECOVERY --> APPDATA
+  COPIES --> APPDATA
+  COPIES --> HOSTDATA
+  OWNER --> HOSTDATA
+  PROJECT --> HOSTDATA
+  classDef evolved fill:#d9e6ff,stroke:#3159a3,color:#172b4d
+  class REG,RELEASE,PORT,TX,JOBS,HANDLERS,INVENTORY evolved

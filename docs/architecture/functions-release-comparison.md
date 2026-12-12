@@ -1,6 +1,6 @@
 # Functions and S3 after 0.13.0
 
-Measured on December 1, 2026. [Aggregates and trial ranges](../../spikes/functions-performance/release-comparison-2026-12-01/summary.json) · [Raw S3 samples](../../spikes/functions-performance/release-comparison-2026-12-01/legacy-s3.jsonl)
+Measured on December 1, 2026. The raw aggregates (`spikes/functions-performance/release-comparison-2026-12-01/summary.json`) and S3 samples (`legacy-s3.jsonl`) are archived in git history prior to v0.18.1.
 
 This comparison uses the published 0.13.0 Kernel at `5081f49a` and the Kernel release build from `e2c85f3f`. The Kernel and benchmark driver sources match the integrated `main` at `5baf8174`. Both ran in the same Docker Desktop ARM64 Linux VM with nine CPUs and LinuxKit 7.0.14. Both used the same packaged StarlingMonkey runner and preparer. Their source and dependencies matched between revisions.
 
@@ -26,7 +26,7 @@ The concurrent p95 fell by 41% with no added delay and by 44% with 15 ms added. 
 
 ## Functions and Next.js on local storage
 
-The [functions-reference/v1 workload](../../spikes/functions-next/README.md) ran five paired rounds per layout and revision with two Function worker slots. The driver alternated Konae and Next.js requests within each scenario. It ran the separate layouts in four blocks, with two rounds on 0.13.0, two on the current Kernel, three more on the current Kernel and three on 0.13.0. Next.js 16.4.6 ran on Node.js 26.0.0. Konae used its development worker policy inside the VM.
+The `functions-reference/v1` workload (archived under `spikes/functions-next/README.md` prior to v0.18.1) ran five paired rounds per layout and revision with two Function worker slots. The driver alternated Konae and Next.js requests within each scenario. It ran the separate layouts in four blocks, with two rounds on 0.13.0, two on the current Kernel, three more on the current Kernel and three on 0.13.0. Next.js 16.4.6 ran on Node.js 26.0.0. Konae used its development worker policy inside the VM.
 
 Each server verified 2,906 rows and 362 files in each separate layout. The current shared layout verified 2,893 rows and 361 files per server. The extra rows and file in the separate layouts came from starting the verification probes twice. The cases below used concurrency eight. Each row for SQL requests has 720 successful samples per server, layout and Kernel revision. The 512 KiB upload case has 60. The driver verified every response and read back the persisted rows and files.
 
@@ -60,4 +60,4 @@ The workflow also ran the synthetic Hono fixture on native Ubuntu 24.04. Each ar
 | amd64 | 0.458 | 0.556 | 0.447 | 20.67 |
 | arm64 | 0.526 | 0.621 | 0.534 | 20.87 |
 
-Both architectures met the ADR's 1.5× warm limit and 250 ms cold limit. The samples identify the CI merge checkout `a2cbf08d`, which uses the same Kernel source as `e2c85f3f`. [CI run](https://github.com/danibram/konae/actions/runs/46653266442) · [amd64 samples](../../spikes/functions-performance/native-linux-2026-12-01/amd64.json) · [arm64 samples](../../spikes/functions-performance/native-linux-2026-12-01/arm64.json)
+Both architectures met the ADR's 1.5× warm limit and 250 ms cold limit. The samples identify the CI merge checkout `a2cbf08d`, which uses the same Kernel source as `e2c85f3f`. [CI run](https://github.com/danibram/konae/actions/runs/46653266442) (raw `amd64.json` and `arm64.json` archived under `spikes/functions-performance/native-linux-2026-12-01/` prior to v0.18.1).
