@@ -333,7 +333,7 @@ pub async fn import_publication(
     };
     let switch = crate::app_data::lock_release_switch(state, &deployment.id).await;
     let protected = state.app_recovery.protects(&deployment.id);
-    let _hold = protected
+    let hold = protected
 .then(|| crate::notify::TransferHold::begin(&state.data_root, &deployment.id)).transpose()?;
     let preparation = (!protected)
 .then(|| local::Preparation::begin(&state.data_root, &deployment.id)).transpose()?;
@@ -371,7 +371,7 @@ pub async fn import_publication(
         }
         if let Some(failure) = result { return Ok(ImportPublication::RestoredAfterRefusal(failure)); }
     } else {
-        durable::replace(state, deployment, incoming, durable::Replacement::Publication(release)).await?;
+        durable::replace(state, deployment, incoming, durable::Replacement::Publication(release), hold.as_ref()).await?;
     }
     let published = crate::deployment_by_id(state, &deployment.id).await.context("Imported deployment is missing.")?;
     crate::modules::wake_durable_work(state, &deployment.id);
@@ -464,7 +464,12 @@ async fn import_incoming(
     crate::files::reconcile_ftps_uploads(state, deployment).await?;
     crate::modules::prepare_transfer(state, &deployment.id)?;
     let backup = backup_held(state, deployment, "Before import", holds).await?;
-    let applied = replace_held(state, deployment, incoming, Some((target, confirmation))).await;
+    let schema = Some((target, confirmation));
+    let applied = if state.app_recovery.protects(&deployment.id) {
+        durable::replace(state, deployment, incoming, durable::Replacement::Data(schema), Some(&transfer_hold)).await
+    } else {
+        replace_held(state, deployment, incoming, schema).await
+    };
     drop(transfer_hold);
     match applied {
         Ok(change) => {
@@ -780,7 +785,7 @@ async fn replace_held_with_access(
     local_identity: Option<&local::Identity>,
 ) -> Result<Change> {
     if state.app_recovery.protects(&deployment.id) {
-        return durable::replace(state, deployment, incoming, durable::Replacement::Data(schema)).await;
+        return durable::replace(state, deployment, incoming, durable::Replacement::Data(schema), None).await;
     }
     let _generation = state.copies.generations.read().await;
     let stage = state.data_root.join("transfers").join(format!(".import-{}", Uuid::new_v4()));

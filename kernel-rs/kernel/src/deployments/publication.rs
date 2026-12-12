@@ -167,22 +167,12 @@ impl RecoveredPublication {
     }
 }
 
-pub(crate) fn retire_without_cut(
-    root: &Path,
-    recovered: &std::collections::BTreeSet<String>,
-) -> Result<()> {
-    let mut db = database::open(root)?;
+pub(crate) fn retire_without_cut(root: &Path, app: &str) -> Result<()> {
+    let db = database::open(root)?;
     if !crate::table_exists(&db, "installation_app_publications")? {
         return Ok(());
     }
-    let tx = db.transaction()?;
-    let apps = crate::query_rows(&tx, "SELECT app_id FROM installation_app_publications",
-        [], |row| row.get::<_, String>(0))?;
-    for app in apps {
-        ensure!(!recovered.contains(&app), "Recovered app {app} has an unresolved publication.");
-        tx.execute("DELETE FROM installation_app_publications WHERE app_id=?1", [&app])?;
-    }
-    tx.commit()?;
+    db.execute("DELETE FROM installation_app_publications WHERE app_id=?1", [app])?;
     db.verify_read()
 }
 

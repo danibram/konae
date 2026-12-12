@@ -1,11 +1,12 @@
 pub mod auxiliary;
+mod cache;
 pub(crate) mod config;
 pub mod repository;
 pub mod storage;
 pub use storage::{StorageConfig, start_installation};
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     future::Future,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
@@ -23,17 +24,27 @@ use tokio::sync::OwnedRwLockReadGuard;
 #[derive(Clone, Default)]
 pub struct AppRecovery {
     registry: Arc<Mutex<RecoveryRegistry>>,
+    cache: Arc<OnceLock<Arc<cache::DiskCache>>>,
 }
 
 #[derive(Default)]
 struct RecoveryRegistry {
     protected: HashMap<String, Arc<ProtectedApp>>,
-    blocked: HashSet<String>,
+    offline: HashMap<String, Offline>,
     auxiliaries: HashMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Offline {
+    Dormant,
+    Evicted,
+    Unavailable,
+    ReopenFailed,
 }
 
 struct ProtectedApp {
     id: String,
+    path: PathBuf,
     repository: konae_backup::database_log::Repository,
     database: Database,
     runtime: tokio::runtime::Handle,
@@ -292,6 +303,7 @@ impl Drop for ProtectedConnection {
     }
 }
 
+#[derive(Clone, Copy)]
 enum ReadVerification {
     Connection,
     Response,
@@ -369,12 +381,12 @@ impl ProtectedApp {
 
 impl RecoveryRegistry {
     fn protects(&self, app_id: &str) -> bool {
-        self.blocked.contains(app_id) || self.protected.contains_key(app_id)
+        self.offline.contains_key(app_id) || self.protected.contains_key(app_id)
     }
 
     fn ensure_available(&self, app_id: &str) -> Result<()> {
         ensure!(
-            !self.blocked.contains(app_id),
+            !self.offline.contains_key(app_id),
             "App {app_id} has no confirmed available S3 database. Complete or recover its enrollment before serving it."
         );
         let auxiliaries = self.auxiliaries.get(app_id).map(Vec::as_slice).unwrap_or_default();
@@ -441,41 +453,44 @@ impl AppRecovery {
         Ok(registry.protected.get(app_id).cloned())
     }
 
-    pub async fn publish_app_cut(
-        &self,
-        root: &Path,
-        app_id: &str,
-        files: &dyn crate::file_store::FileStore,
-    ) -> Result<()> {
-        let Some(app) = self.cut_writer(app_id)? else { return Ok(()) };
-        ensure!(app.is_ready(), "App {app_id} has no valid S3 writer lease.");
-        let prepared = app.prepare_next_cut(root, files, repository::BlobChange::default()).await;
-        let cut = match prepared {
-            Ok(cut) => cut,
-            Err(failure) => {
-                app.unavailable.store(true, Ordering::Release);
-                return Err(failure).with_context(|| {
-                    format!("App {app_id} could not prepare its updated app cut.") });
-            }
-        };
-        if let Err(failure) = app.database.publish_app_cut(cut).await {
-            app.unavailable.store(true, Ordering::Release);
-            return Err(failure).with_context(|| format!("App {app_id} could not publish its updated app cut."));
-        }
-        Ok(())
+    pub async fn publish_app_cut(&self, state: &crate::AppState, app_id: &str) -> Result<()> {
+        self.change_publication(state, app_id, None).await
     }
 
-    pub async fn replace_app_cut(
-        &self,
-        root: &Path,
-        app_id: &str,
-        files: &dyn crate::file_store::FileStore,
-        image: &Path,
-    ) -> Result<()> {
-        let app = self.cut_writer(app_id)?.context("App has no S3 recovery writer.")?;
-        let cut = app.prepare_next_cut(root, files, repository::BlobChange::default()).await?;
-        let result = app.database.replace_with_app_cut(image.to_owned(), cut).await;
-        app.verify_after_write_error(result).await
+    pub async fn replace_app_cut(&self, state: &crate::AppState, app_id: &str, image: &Path) -> Result<()> {
+        self.change_publication(state, app_id, Some(image)).await
+    }
+
+    async fn change_publication(&self, state: &crate::AppState, app_id: &str, image: Option<&Path>) -> Result<()> {
+        use crate::installation::app_catalog;
+
+        let Some(app) = self.cut_writer(app_id)? else {
+            ensure!(image.is_none(), "App has no S3 recovery writer.");
+            return Ok(());
+        };
+        ensure!(app.is_ready(), "App {app_id} has no valid S3 writer lease.");
+        let result = async {
+            let cut = app.prepare_next_cut(&state.data_root, state.files.store.as_ref(), repository::BlobChange::default()).await?;
+            let catalogued = app_catalog::enabled(state);
+            if catalogued {
+                app_catalog::prepare(state, app_id, &cut).await?;
+            }
+            let confirmed = match image {
+                Some(image) => {
+                    app.database.replace_with_app_cut(image.to_owned(), cut).await?;
+                    app.database.app_cut_ref().await?.context("Replacement confirmed without an app cut.")?
+                }
+                None => app.database.publish_app_cut(cut).await?,
+            };
+            if catalogued {
+                app_catalog::confirm(state, app_id, confirmed).await?;
+            }
+            Ok(())
+        }.await;
+        if result.is_err() {
+            app.unavailable.store(true, Ordering::Release);
+        }
+        result
     }
 
     pub(crate) async fn commit_blob_change<T: Send + 'static>(
@@ -506,16 +521,21 @@ impl AppRecovery {
             registry.ensure_available(app_id)?;
             let auxiliary = registry.auxiliaries.get(app_id).into_iter().flatten().map(String::as_str);
             std::iter::once(app_id).chain(auxiliary).map(str::to_owned).collect::<Vec<_>>() };
-        for identity in identities {
-            let Some(database) = self.database(&identity) else {
-                continue;
-            };
-            if let Err(failure) = verification.check(&database).await {
-                if database.is_stopped() {
-                    self.mark_unavailable(&identity);
+        // Each database has its own freshness window. Wait for every check, even
+        // on failure, so each stopped writer is fenced before returning.
+        let results = futures_util::future::join_all(identities.into_iter().map(|identity| async move {
+            if let Some(database) = self.database(&identity) {
+                if let Err(failure) = verification.check(&database).await {
+                    if database.is_stopped() {
+                        self.mark_unavailable(&identity);
+                    }
+                    return Err(failure).with_context(|| format!("App {app_id} cannot verify database {identity}."));
                 }
-                return Err(failure).with_context(|| format!("App {app_id} cannot verify database {identity}."));
             }
+            Ok(())
+        })).await;
+        for result in results {
+            result?;
         }
         self.ensure_available(app_id)
     }
@@ -523,6 +543,27 @@ impl AppRecovery {
     pub fn ensure_copy_safe(&self, app_id: &str) -> Result<()> {
         self.ensure_available(app_id)
             .with_context(|| format!("Cannot copy local SQLite data for app {app_id}."))
+    }
+
+    /// Only the authenticated remote history can be read while SQLite is closed.
+    pub(crate) fn ensure_history_copy_safe(&self, app_id: &str) -> Result<()> {
+        let registry = self.registry();
+        if matches!(registry.offline.get(app_id), Some(Offline::Dormant | Offline::Evicted)) {
+            return Ok(());
+        }
+        ensure!(registry.protected.contains_key(app_id), "App {app_id} is not registered for history capture.");
+        registry.ensure_available(app_id)
+    }
+
+    pub(crate) fn mark_dormant(&self, app_id: &str) {
+        let mut registry = self.registry();
+        if !registry.protected.contains_key(app_id) {
+            registry.offline.entry(app_id.to_owned()).or_insert(Offline::Dormant);
+        }
+    }
+
+    pub(crate) fn ordinary_reopen(&self, app_id: &str) -> bool {
+        matches!(self.registry().offline.get(app_id), Some(Offline::Evicted | Offline::ReopenFailed))
     }
 
     pub(crate) fn install(
@@ -547,7 +588,9 @@ impl AppRecovery {
         ensure!(
             !stores.protected.contains_key(&identity),
             "Database {identity} already has an S3 recovery writer.");
+        let database_path = normalized_path(&database_path)?;
         let app = Arc::new(ProtectedApp {
+            path: database_path.clone(),
             id: identity.clone(),
             repository,
             database,
@@ -557,12 +600,10 @@ impl AppRecovery {
             store_group: Mutex::new(None),
             reader_generation: uuid::Uuid::new_v4(),
         });
-        let database_path = normalized_path(&database_path)?;
         let mut registry = protected_databases();
-        registry.retain(|_, entry| entry.strong_count() > 0);
-        ensure!(!registry.contains_key(&database_path), "An app database already has an S3 recovery writer.");
+        ensure!(registry.get(&database_path).and_then(Weak::upgrade).is_none(), "An app database already has an S3 recovery writer.");
         registry.insert(database_path, Arc::downgrade(&app));
-        stores.blocked.remove(&identity);
+        stores.offline.remove(&identity);
         stores.protected.insert(identity, app);
         Ok(())
     }
@@ -585,10 +626,76 @@ impl AppRecovery {
 
     pub fn mark_unavailable(&self, app_id: &str) {
         let mut registry = self.registry();
-        registry.blocked.insert(app_id.to_owned());
+        registry.offline.insert(app_id.to_owned(), Offline::Unavailable);
         if let Some(app) = registry.protected.get(app_id) {
             app.unavailable.store(true, Ordering::Release);
         }
+    }
+
+    pub(crate) fn resident_apps(&self) -> Vec<String> {
+        self.registry().protected.keys().filter(|id| storage::valid_app_identity(id)).cloned().collect()
+    }
+
+    pub async fn uninstall_app(&self, app_id: &str) -> Result<()> {
+        self.close_app(app_id, Offline::Unavailable).await?;
+        if let Some(cache) = self.cache.get() {
+            cache.forget_app(app_id)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn evict_app(&self, app_id: &str) -> Result<()> {
+        self.close_app(app_id, Offline::Evicted).await
+    }
+
+    pub(crate) async fn abort_open(&self, app_id: &str, ordinary_reopen: bool) -> Result<()> {
+        self.close_app(app_id, if ordinary_reopen { Offline::ReopenFailed } else { Offline::Unavailable }).await
+    }
+
+    async fn close_app(&self, app_id: &str, next: Offline) -> Result<()> {
+        let databases = {
+            let mut registry = self.registry();
+            if next == Offline::Evicted {
+                registry.ensure_available(app_id)?;
+                ensure!(registry.protected.contains_key(app_id), "App {app_id} has no open database to evict.");
+            }
+            let mut identities = vec![app_id.to_owned()];
+            identities.extend(registry.auxiliaries.remove(app_id).unwrap_or_default());
+            let databases = identities.iter()
+                .filter_map(|identity| registry.protected.remove(identity))
+                .collect::<Vec<_>>();
+            let closing = if next == Offline::Evicted { Offline::ReopenFailed } else { Offline::Unavailable };
+            registry.offline.insert(app_id.to_owned(), closing);
+            let mut paths = protected_databases();
+            for app in &databases {
+                if paths.get(&app.path).is_some_and(|entry| entry.ptr_eq(&Arc::downgrade(app))) {
+                    paths.remove(&app.path);
+                }
+            }
+            databases
+        };
+        let cache = self.cache.get().filter(|_| next == Offline::Evicted
+            && databases.len() == 1 + auxiliary::KINDS.len());
+        let closed = futures_util::future::join_all(databases.into_iter().map(|app| async move {
+            if cache.is_some() {
+                let image = app.database.clone().close_for_cache().await?;
+                Ok(image.map(|image| (app.id.clone(), image)))
+            } else {
+                app.database.clone().close().await?;
+                Ok(None)
+            }
+        })).await.into_iter().collect::<Result<Vec<_>>>()?;
+        if let Some(cache) = cache.cloned() {
+            tokio::task::spawn_blocking(move || {
+                for (id, image) in closed.into_iter().flatten() {
+                    if let Err(error) = cache.put(&id, image) {
+                        eprintln!("Could not cache closed database {id}: {error:#}");
+                    }
+                }
+            }).await?;
+        }
+        self.registry().offline.insert(app_id.to_owned(), next);
+        Ok(())
     }
 }
 
@@ -616,6 +723,22 @@ mod tests {
         let other = super::ProtectedConnection::open_in_memory()?;
         assert_eq!(other.query_row("SELECT count(*) FROM sqlite_schema WHERE name='fixture'", [], |row| row.get::<_, i64>(0))?, 0);
         Ok(())
+    }
+
+    #[test]
+    fn dormant_registration_only_admits_authenticated_history() {
+        let stores = super::AppRecovery::default();
+        let id = "app_dormant";
+        assert!(stores.ensure_history_copy_safe(id).is_err());
+        stores.mark_dormant(id);
+        assert!(stores.protects(id));
+        assert!(stores.ensure_history_copy_safe(id).is_ok());
+        assert!(stores.ensure_copy_safe(id).is_err());
+        assert!(stores.allow_store_change(id, "write").is_err());
+        assert!(!stores.ordinary_reopen(id));
+        stores.mark_unavailable(id);
+        stores.mark_dormant(id);
+        assert!(stores.ensure_history_copy_safe(id).is_err());
     }
 
     #[test]
@@ -733,9 +856,9 @@ fn blocking_runtime<T: Send + 'static>(
     work: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
     let run = move || {
-        std::thread::Builder::new()
-            .name("konae-s3-database-request".into())
-.spawn(move || runtime.block_on(work))?.join().map_err(|_| anyhow::anyhow!("Durable database request thread failed."))? };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(work)))
+            .map_err(|_| anyhow::anyhow!("Durable database request panicked."))?
+    };
     match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
         Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(run),
         Ok(_) => bail!(
@@ -752,6 +875,11 @@ pub(crate) fn open_read_write(path: &Path) -> Result<ProtectedConnection> {
 
 pub(crate) fn open_read_only(path: &Path) -> Result<ProtectedConnection> {
     open_database(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+}
+
+pub(crate) fn database_generation(path: &Path) -> Option<uuid::Uuid> {
+    let key = normalized_path(path).ok()?;
+    protected_databases().get(&key)?.upgrade().map(|app| app.reader_generation)
 }
 
 pub(crate) fn protects_path(path: &Path) -> bool {

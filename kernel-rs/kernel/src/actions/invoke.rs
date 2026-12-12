@@ -148,6 +148,7 @@ async fn invoke(
                 answer: json!({"recorded": true}),
                 rows: Vec::new(),
                 notify_intent: None,
+                recovered_slot: None,
                 sqlite: std::time::Duration::ZERO,
             })
         } else if let Some(request) = invocation
@@ -176,7 +177,7 @@ async fn invoke(
                         serde_json::to_string(program.raw["actions"].get(&issue.download)?).ok()
                     }),
                 }) } else { SqlExecution::Standard };
-            lock.run_sql(action, params, permit, execution).await };
+            lock.run_sql(state, action, params, permit, execution).await };
         let actor_id = authorized.binding_id();
 
         let counted = !enter::entered(actor.as_ref());

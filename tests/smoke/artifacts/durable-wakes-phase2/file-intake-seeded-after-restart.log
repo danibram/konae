@@ -1,0 +1,8 @@
+Took over installation from a lease still valid for 14.8 s (until 1796994855292 ms). If another Kernel is running against this bucket, stop it.
+FTPS listener disabled. No /private/tmp/konae-durable-wakes-63jx8zsr/live/ftp.json file exists.
+Scheduled work runs every 1 seconds (KONAE_SCHEDULE_MIN_SECONDS).
+Konae listening on 64213
+Copy prepared 2 remote files (68 bytes) in 17 ms.
+Copy cut admitted writers after 168 ms (drain 162 ms, 5 databases, 3 open readers).
+Copy materialized the pinned database and file views in 15 ms.
+Copy 2026-12-11T13-14-01.174Z sent to the s3 target; pruned 0 old copies.

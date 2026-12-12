@@ -86,7 +86,7 @@ pub(super) fn database_read_operation(operation: &str) -> bool {
     matches!(operation, "inspect" | "browse" | "list-backups")
 }
 
-async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
+fn admin_guard(state: &Konae, name: &str, a: &Value, app: Option<&str>) -> Result<()> {
     if TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES.contains(&name)
         || READ_TOOLS_SUFFIX.iter().any(|suffix| name.ends_with(suffix))
         || (name == "database_execute" && database_read_operation(a["operation"].as_str().unwrap_or("")))
@@ -99,35 +99,11 @@ async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
     if TOOLS_ALLOWED_DURING_MAINTENANCE.contains(&name) {
         return Ok(());
     }
-    let deployment = {
-        let project = match (a["projectId"].as_str(), a["planId"].as_str()) {
-            (Some(project), _) => Some(project.to_owned()),
-            (None, Some(plan)) if name == "release_apply" => {
-                let row: Option<(String, Option<String>)> = store(state)?
-.query_row("SELECT project,receipt FROM plans WHERE id=?1", [plan], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-                match row {
-
-                    Some((_, Some(_))) => return Ok(()),
-                    Some((project, None)) => Some(project),
-                    None => None,
-                }
-            }
-            _ => None,
-        };
-        match project {
-            Some(project) => find_project_deployment(&*state.deployments.read().await, &project).map(|d| d.id),
-            None => None,
-        }
-    };
-    if let Some(message) = deployment.and_then(|id| super::maintenance::pause(&state.data_root, &id)) {
+    if let Some(message) = app.and_then(|id| super::maintenance::pause(&state.data_root, id)) {
         anyhow::bail!(message);
     }
     Ok(())
 }
-
-
-
-
 
 #[derive(Clone)]
 pub(super) struct Owner {
@@ -270,19 +246,40 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
     owner.require("write", Some(id))?;
     let _project_effects = super::conversations::guard_project_deletion(state, &owner.id, id)
 .await.map_err(|message| anyhow::anyhow!(message))?;
-    let _guard = kernel::AppLock::Project.acquire(state, id, true).await;
+    let mut project_lock = kernel::AppLock::Project.acquire(state, id, true).await;
     let (project, _) = owned_project(state, owner, id, "write")?;
     anyhow::ensure!(&project["name"] == expected_name, "{}", DELETE_NAME_MISMATCH);
-    let _publication = kernel::AppLock::Publication.acquire(state, id, true).await;
-    let _serve = kernel::AppLock::Serving.acquire(state, id, true).await;
+    let deployment = find_project_deployment(&*state.deployments.read().await, id);
+    let app = deployment.as_ref().map_or(id, |app| app.id.as_str());
+    let protected = state.kernel.app_recovery.protects(app);
+    if protected {
+        {
+            let _generation = state.copies.generations.read().await;
+            state.kernel.mark_app_deleted(app).await?;
+        }
+        drop(project_lock);
+        // Existing handles can still need the project, publication, or serving lock.
+        state.kernel.drain_deleted_app(app).await?;
+        project_lock = kernel::AppLock::Project.acquire(state, id, true).await;
+    }
+    let _project_lock = project_lock;
     let _generation = state.copies.generations.read().await;
+    // The durable tombstone already excludes this app from a complete cut.
+    // Create a local operation record only once cleanup can actually start.
     let pending = crate::copies::Pending::begin(&state.data_root, id, "removing the project folder and catalogue entry")?;
+    let _publication = kernel::AppLock::Publication.acquire(state, app, true).await;
+    let _serve = kernel::AppLock::Serving.acquire(state, app, true).await;
     let published = {
         let mut deployments = state.deployments.write().await;
-        let hosts: Vec<String> = deployments.iter().filter(|(_, d)| d.id == id).map(|(host, _)| host.clone()).collect();
-        hosts.into_iter().filter_map(|host| deployments.remove(&host)).count() > 0 };
-
-    let ids: Vec<String> = if published || tokio::fs::try_exists(crate::layout::record(&state.data_root, id)).await? { vec![id.to_owned()] } else { Vec::new() };
+        let previous_count = deployments.len();
+        deployments.retain(|_, deployment| deployment.id != app);
+        deployments.len() != previous_count
+    };
+    let ids = if published || protected || tokio::fs::try_exists(crate::layout::record(&state.data_root, app)).await? {
+        vec![app.to_owned()]
+    } else {
+        Vec::new()
+    };
     let trash = state.data_root.join("deleted");
     tokio::fs::create_dir_all(&trash).await?;
     let folder = crate::layout::folder(&state.data_root, id);
@@ -292,7 +289,7 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
         super::domain::forget(state, deployment).await?;
         super::path::forget(state, deployment).await?;
         super::hostname::forget(state, deployment).await?;
-        park(&folder, &trash, deployment).await?;
+        park(&crate::layout::folder(&state.data_root, deployment), &trash, deployment).await?;
 
 
         super::file_store::forget_deployment(state.files.store.as_ref(), deployment).await;
@@ -309,12 +306,15 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
             tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [id])?;
         }
     }
-    kernel::installation::delete_app_records(&tx, id)?;
+    kernel::installation::delete_app_records(&tx, app)?;
+    if app != id {
+        kernel::installation::delete_app_records(&tx, id)?;
+    }
     tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
     tx.commit()?;
     pending.finish()?;
-    if state.kernel.app_recovery.protects(id) {
-        state.kernel.app_recovery.mark_unavailable(id);
+    if protected {
+        state.kernel.app_recovery.mark_unavailable(app);
     }
     Ok(ids)
 }
@@ -780,9 +780,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
     let (mut result, transfer) = if name.starts_with("transfer_") {
         owner_transfer(&state, &owner, &principal, name, &arguments).await
     } else {
-        let result = async {
-            admin_guard(&state, name, &arguments).await?;
-            admin_call(&state, &owner, &principal, name, arguments.clone()).await }.await;
+        let result = admin_call(&state, &owner, &principal, name, arguments.clone()).await;
         (result, None) };
     if let Some(admitted) = execution {
         let definitive_refusal = result.as_ref().err().is_some_and(|error| {
@@ -935,7 +933,25 @@ async fn admin_call(
     name: &str,
     a: Value,
 ) -> Result<Value> {
-    reject_protected_app_write(state, owner, name, &a).await?;
+    let target = admin_app(state, owner, principal, name, &a).await?;
+    admin_guard(state, name, &a, target.as_deref())?;
+    let _app_handle = match target.as_deref() {
+        Some(app) if name != "project_delete" => {
+            let handle = state.kernel.open_app(app).await?;
+            if handle.is_some() {
+                admin_guard(state, name, &a, Some(app))?;
+                let recovery = &state.kernel.app_recovery;
+                match protected_write(name, &a) {
+                    Some(ProtectedWrite::Available) => recovery.ensure_available(app)?,
+                    Some(ProtectedWrite::Store) => recovery.allow_store_change(app, "change app state")?,
+                    Some(ProtectedWrite::Cut) => recovery.reject_cut_change(app, "change app state")?,
+                    None => {}
+                }
+            }
+            handle
+        }
+        _ => None,
+    };
     match name {
         "platform_guide" => super::guide::topic(a["topic"].as_str().unwrap()),
         "platform_describe" => Ok(
@@ -1158,24 +1174,35 @@ async fn admin_call(
                 let deployment = find_project_deployment(&deployments, &id);
                 Ok((id, project["name"].clone(), deployment)) }).collect::<Result<Vec<_>>>()?;
             drop(deployments);
-            let root = state.data_root.clone();
             let from = a["from"].as_str().unwrap_or("").to_owned();
             let to = a["to"].as_str().unwrap_or("").to_owned();
-            tokio::task::spawn_blocking(move || {
-
-                super::usage::validate_range(&from, &to)?;
-                let flushed = super::usage::flush_status();
-                let apps: Vec<Value> = items.into_iter().map(|(id, name, deployment)| {
-                    match deployment {
-                        None => json!({"projectId": id, "name": name, "summary": null}),
-                        Some(d) => match super::usage::read_summary(&root, &d, &from, &to, flushed) {
-                            Ok(summary) => json!({"projectId": id, "name": name, "summary": super::usage::compact_overview(summary)}),
-                            Err(_) => json!({"projectId": id, "name": name, "summary": null, "error": "Usage could not be read. Try again."}),
-                        }
+            super::usage::validate_range(&from, &to)?;
+            let flushed = tokio::task::spawn_blocking(super::usage::flush_status).await?;
+            let mut apps = Vec::with_capacity(items.len());
+            for (id, name, deployment) in items {
+                let Some(deployment) = deployment else {
+                    apps.push(json!({"projectId": id, "name": name, "summary": null}));
+                    continue;
+                };
+                let result = match state.kernel.open_app(&deployment.id).await {
+                    Ok(handle) => {
+                        let deployment = kernel::deployment_by_id(&state.kernel, &deployment.id).await.unwrap_or(deployment);
+                        let root = state.data_root.clone();
+                        let from = from.clone();
+                        let to = to.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let _handle = handle;
+                            super::usage::read_summary(&root, &deployment, &from, &to, flushed)
+                        }).await?
                     }
-                }).collect();
-                Ok(json!({"apps": apps, "nextCursor": next, "from": from, "to": to}))
-            }).await?
+                    Err(error) => Err(error),
+                };
+                apps.push(match result {
+                    Ok(summary) => json!({"projectId": id, "name": name, "summary": super::usage::compact_overview(summary)}),
+                    Err(_) => json!({"projectId": id, "name": name, "summary": null, "error": "Usage could not be read. Try again."}),
+                });
+            }
+            Ok(json!({"apps": apps, "nextCursor": next, "from": from, "to": to}))
         }
         "signals_read" | "usage_summary" => {
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap(), "read").await?;
@@ -1285,74 +1312,110 @@ async fn admin_call(
     }
 }
 
-async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a: &Value) -> Result<()> {
-    let Some((scope, check)) = protected_write(name, a) else { return Ok(()) };
-    let project = if name == "release_apply" {
-        let plan = a["planId"].as_str().unwrap_or_default();
-        let row: Option<String> = store(state)?.query_row(
-            "SELECT project FROM plans WHERE id=?1 AND owner=?2",
-            params![plan, owner.id],
-            |row| row.get(0),
-        ).optional()?;
-        let Some(project) = row else { return Ok(()) };
-        project } else { a["projectId"].as_str().unwrap_or_default().to_owned() };
-    let deployment = find_project_deployment(&*state.deployments.read().await, &project);
-    if let Some(deployment) = deployment
-        && state.kernel.app_recovery.protects(&deployment.id) { owned_project(state, owner, &project, scope)?;
-        let recovery = &state.kernel.app_recovery;
-        match check {
-            ProtectedWrite::Available => recovery.ensure_available(&deployment.id)?,
-            ProtectedWrite::Store => recovery.allow_store_change(&deployment.id, "change app state")?,
-            ProtectedWrite::Cut => recovery.reject_cut_change(&deployment.id, "change app state")?,
-        }
+async fn admin_app(
+    state: &Konae,
+    owner: &Owner,
+    principal: &str,
+    name: &str,
+    a: &Value,
+) -> Result<Option<String>> {
+    let Some((access, _)) = owner_tool(name) else { return Ok(None) };
+    if name == "app_user_enter" {
+        anyhow::ensure!(owner.session, "app_user_enter signs a browser in to the app, so it takes the owner's own browser session. A delegated token cannot call it.");
     }
-    Ok(())
+    let scope = match (name, access) {
+        ("database_execute", _) => {
+            if database_read_operation(a["operation"].as_str().unwrap_or_default()) { "read" } else { "write" }
+        }
+        (_, OwnerToolAccess::Scope(scope) | OwnerToolAccess::BrowserSessionWithScope(scope)) => scope,
+        (_, OwnerToolAccess::Any(scopes)) => first_granted_scope(owner, scopes),
+        (_, OwnerToolAccess::ModuleConfiguration) => {
+            let module = a["module"].as_str().unwrap_or_default();
+            kernel::modules::configuration_permission(module).ok_or_else(|| {
+                kernel::refusal::refuse("module.unknown", format!("Unknown module {module}."))
+            })?
+        }
+        _ => "read",
+    };
+    let project = match name {
+        "release_apply" => {
+            let (project, applied): (String, bool) = store(state)?.query_row(
+                "SELECT project, receipt IS NOT NULL FROM plans WHERE id=?1 AND owner=?2",
+                params![a["planId"].as_str().unwrap_or_default(), owner.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            owned_project(state, owner, &project, scope)?;
+            if applied { return Ok(None); }
+            project
+        }
+        "release_plan" if a.get("buildRef").is_none() => {
+            let Some(id) = a["transferId"].as_str() else { return Ok(None) };
+            let upload = transfer(state, principal, &json!({"transferId":id}))?;
+            let Some(project) = upload["projectId"].as_str() else { return Ok(None) };
+            project.to_owned()
+        }
+        _ => {
+            let Some(project) = a["projectId"].as_str() else { return Ok(None) };
+            project.to_owned()
+        }
+    };
+    let by_project = matches!(name, "release_apply" | "release_plan" | "release_read" | "secrets_list" | "secret_set" | "secret_delete")
+        || (name.starts_with("project_") && !matches!(name, "project_import" | "project_export"))
+        || name == "function_candidate_check";
+    let deployment = if by_project {
+        find_project_deployment(&*state.deployments.read().await, &project)
+    } else {
+        kernel::deployment_by_id(&state.kernel, &project).await
+    };
+    if let Some(app) = deployment {
+        owned_project(state, owner, &app.project_id, scope)?;
+        return Ok(Some(app.id));
+    }
+    if by_project && state.app_recovery.protects(&project) {
+        owned_project(state, owner, &project, scope)?;
+        return Ok(Some(project));
+    }
+    Ok(None)
 }
 
 enum ProtectedWrite { Available, Store, Cut }
 
-fn protected_write(name: &str, a: &Value) -> Option<(&'static str, ProtectedWrite)> {
+fn protected_write(name: &str, a: &Value) -> Option<ProtectedWrite> {
     use ProtectedWrite::*;
-    let (scope, check) = match name {
-        "module_set" => (kernel::modules::configuration_permission(a["module"].as_str().unwrap_or("")).unwrap_or("publish"), Available),
-        "release_apply" | "project_import" | "contact_email_set" | "maintenance_set"
-        | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set" | "hostname_clear" => ("publish", Available),
-        "secret_set" | "secret_delete" | "api_keys_create" | "api_keys_revoke" => ("publish", Store),
-        "project_sources_save" | "project_delete" => ("write", Available),
-        "project_create" => ("write", if a["sourcesTransferId"].is_null() { Available } else { Cut }),
+    Some(match name {
+        "module_set" | "release_apply" | "project_import" | "contact_email_set" | "maintenance_set"
+        | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set" | "hostname_clear"
+        | "project_sources_save" => Available,
+        "project_create" => if a["sourcesTransferId"].is_null() { Available } else { Cut },
         "database_execute" => match a["operation"].as_str() {
             Some(operation) if database_read_operation(operation) => return None,
-            Some("sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup") => ("write", Store),
-            _ => ("write", Cut),
+            Some("sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup") => Store,
+            _ => Cut,
         },
-        "app_user_enter" | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
-        | "app_invitation_resend" | "app_invitation_revoke" => ("manage_users", Store),
+        "secret_set" | "secret_delete" | "api_keys_create" | "api_keys_revoke"
+        | "app_user_enter" | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
+        | "app_invitation_resend" | "app_invitation_revoke" => Store,
         _ => return None,
-    };
-    Some((scope, check))
+    })
 }
 
 #[cfg(test)]
-fn recovery_write_scope(name: &str, operation: Option<&str>) -> Option<&'static str> {
-    protected_write(name, &json!({ "operation": operation })).map(|(scope, _)| scope)
-}
-#[cfg(test)]
 mod recovery_write_tests {
-    use super::recovery_write_scope;
+    use super::{ProtectedWrite, protected_write};
+    use serde_json::json;
 
     #[test]
     fn protected_apps_reject_unpublished_owner_writes_and_keep_reads_open() {
-        for tool in ["release_apply", "project_import", "module_set", "secret_set", "app_user_suspend"] {
-            assert!(recovery_write_scope(tool, None).is_some(), "{tool}");
+        for tool in ["release_apply", "project_import", "module_set", "project_sources_save"] {
+            assert!(matches!(protected_write(tool, &json!({})), Some(ProtectedWrite::Available)), "{tool}");
         }
-        assert_eq!(recovery_write_scope("project_sources_save", None), Some("write"));
-        assert_eq!(recovery_write_scope("project_delete", None), Some("write"));
-        assert_eq!(recovery_write_scope("database_execute", Some("sql")), Some("write"));
-        assert_eq!(recovery_write_scope("database_execute", Some("inspect")), None);
-        assert_eq!(recovery_write_scope("project_inspect", None), None);
-        assert_eq!(recovery_write_scope("release_plan", None), None);
-        for tool in ["ftps_device_create", "ftps_device_rotate", "ftps_credential_revoke"] {
-            assert_eq!(recovery_write_scope(tool, None), None, "{tool}");
+        for tool in ["secret_set", "app_user_suspend"] {
+            assert!(matches!(protected_write(tool, &json!({})), Some(ProtectedWrite::Store)), "{tool}");
+        }
+        assert!(matches!(protected_write("database_execute", &json!({"operation":"sql"})), Some(ProtectedWrite::Store)));
+        assert!(protected_write("database_execute", &json!({"operation":"inspect"})).is_none());
+        for tool in ["project_delete", "project_inspect", "release_plan", "ftps_device_create", "ftps_device_rotate", "ftps_credential_revoke"] {
+            assert!(protected_write(tool, &json!({})).is_none(), "{tool}");
         }
     }
 }
@@ -2331,6 +2394,93 @@ mod tests {
         let again = call("project_delete", json!({"projectId": draft, "name": "Draft"})).await.unwrap_err();
         assert_eq!(again.to_string(), "Project not found or access denied.");
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn owner_tools_resolve_deployments_and_plans_before_opening_durable_apps() {
+        let root = std::env::temp_dir().join(format!("konae-admin-app-{}", Uuid::new_v4()));
+        let (kernel, _) = kernel::tests::login_test_state(&root, "public").await;
+        let state = Konae::for_test(kernel);
+        let mut deployments = state.deployments.write().await;
+        let deployment = deployments.values_mut().next().unwrap();
+        deployment.project_id = "owned_project".into();
+        let app = deployment.id.clone();
+        drop(deployments);
+        let owner = Owner {
+            id: "owner".into(), display: None,
+            scopes: vec!["read".into(), "publish".into()],
+            projects: vec!["owned_project".into()], session: false,
+        };
+        let db = store(&state).unwrap();
+        db.execute("INSERT INTO projects(id,owner,body) VALUES('owned_project','owner','{}')", []).unwrap();
+        db.execute(
+            "INSERT INTO plans(id,owner,project,revision,transfer,expires) VALUES('plan','owner','owned_project',0,'',1)",
+            [],
+        ).unwrap();
+        drop(db);
+
+        state.app_recovery.mark_unavailable(&app);
+        let foreign = Owner { id: "foreign".into(), ..owner.clone() };
+        let ungranted = Owner { projects: vec!["another_project".into()], ..owner.clone() };
+        for (name, args) in [
+            ("project_inspect", json!({"projectId":"owned_project"})),
+            ("modules_read", json!({"projectId":app})),
+            ("release_apply", json!({"planId":"plan"})),
+        ] {
+            let refused = admin_call(&state, &foreign, "owner:foreign", name, args.clone()).await.unwrap_err();
+            assert!(!refused.to_string().contains("storage configuration"), "{name}: {refused}");
+            let refused = admin_call(&state, &ungranted, "owner:owner", name, args.clone()).await.unwrap_err();
+            assert_eq!(refused.to_string(), "Project is outside this token's grants.", "{name}");
+
+            let resolved = admin_app(&state, &owner, "owner:owner", name, &args).await.unwrap().unwrap();
+            assert_eq!(resolved, app, "{name}");
+        }
+        let refused = admin_call(&state, &owner, "owner:owner", "release_apply", json!({"planId":"plan"})).await.unwrap_err();
+        assert!(refused.to_string().contains("storage"), "{refused:#}");
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn durable_delete_releases_app_locks_while_draining() {
+        let root = std::env::temp_dir().join(format!("konae-durable-delete-{}", Uuid::new_v4()));
+        let (kernel, _) = kernel::tests::login_test_state(&root, "public").await;
+        let state = Konae::for_test(kernel);
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
+        let id = deployment.id;
+        let project = deployment.project_id;
+        store(&state).unwrap().execute(
+            "INSERT INTO projects(id,owner,body) VALUES(?1,'o',?2)",
+            params![project, json!({"name":"Notes"}).to_string()],
+        ).unwrap();
+        let owner = Owner { id: "o".into(), display: None, scopes: vec!["write".into()], projects: vec![], session: false };
+
+        state.app_recovery.mark_unavailable(&id);
+        let handle = state.app_lifecycle.acquire(&id, || async { Ok(false) }, || async { Ok(()) }).await.unwrap();
+        let deleting = tokio::spawn({
+            let state = state.clone();
+            async move { admin_call(&state, &owner, "owner:o", "project_delete", json!({"projectId":project,"name":"Notes"})).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let db = store(&state).unwrap();
+                if kernel::exact_table_exists(&db, "installation_app_catalog").unwrap() {
+                    let tombstoned: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM installation_app_catalog WHERE app_id=?1 AND deleted_at_ms IS NOT NULL)",
+                        [&id], |row| row.get(0),
+                    ).unwrap();
+                    if tombstoned { break; }
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(!deleting.is_finished(), "deletion must wait for the app handle");
+            let _project = kernel::AppLock::Project.acquire(&state, &id, true).await;
+            let _publication = kernel::AppLock::Publication.acquire(&state, &id, true).await;
+            let _serving = kernel::AppLock::Serving.acquire(&state, &id, true).await;
+            drop(handle);
+            drop((_serving, _publication, _project));
+            assert_eq!(deleting.await.unwrap().unwrap()["deleted"], true);
+        }).await.expect("deletion must drain without taking locks needed by active work");
+        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
     #[test]

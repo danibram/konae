@@ -23,7 +23,7 @@ In local mode the data directory holds the authoritative state. With [installati
 ## Set up an installation
 
 1. **Pick the binary.** Run `konae` when owners make and manage apps on this installation. Run `kernel` to serve exported app folders with no owners. Each release publishes both as images. See [Use a published image](./releasing.md#use-a-published-image).
-2. **Set the data directory.** Set `KONAE_DATA_DIR`. Every app has a folder there. Choose local storage or review the verified scope of [installation storage in S3](#installation-storage-in-s3). See [Data directory and copies](#data-directory-and-copies).
+2. **Set the data directory.** Set `KONAE_DATA_DIR`. A sleeping S3-backed app may have only part of its folder there. Choose local storage or review the verified scope of [installation storage in S3](#installation-storage-in-s3). See [Data directory and copies](#data-directory-and-copies).
 3. **Make it reachable.** Set the setup key, the domain, the proxy and the trusted proxies. See [Before a Kernel is reachable](#before-a-kernel-is-reachable).
 4. **Set up email.** Pick a mail transport and require verified accounts. [The first email](#the-first-email) gives the order.
 5. **Turn on copies.** Installation storage enables copies in its bucket. In local mode, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both. See [Data directory and copies](#data-directory-and-copies).
@@ -133,9 +133,17 @@ Rollback checks every backup checksum before it restores databases and sidecars.
 
 Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports conditional writes with ETags. The bucket holds confirmed installation and app state, saved drafts, published sources, uploaded files and scheduled copies. SQLite still runs on local disk. Each protected database has its own S3 confirmation record.
 
+The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
+
+After a clean idle close or shutdown, the Kernel can reuse closed SQLite images in `$KONAE_DATA_DIR/.s3-sqlite-cache-v1/`. Protect that directory like the app data. The images contain local SQLite data, including accounts and secrets. The Kernel authenticates each receipt, verifies the image hash and checks the current S3 head before opening. If only new WAL segments are needed it fetches those segments. A missing or invalid image, different snapshot or divergent history triggers recovery from S3. Without a verified remote head the app stays unavailable.
+
+`KONAE_STORAGE_CACHE_BYTES` limits the sum of idle SQLite images and receipts across the installation. The default is 20 GiB. Set it to `0` to discard closed images and recover from S3 on every wake. The least recently closed databases go first. Allow additional space for running apps, WAL files, builds, uploads, recovery staging and quarantine. This limit has no effect on a disk-only installation or a bucket used only for files or backups.
+
 Keep the bucket credentials and encryption secret outside the local directory. The configuration snapshot includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`. Supply the server's environment settings, provider credentials and the TLS certificate and key files separately on the replacement.
 
 Choose the operation by the state you need. To recover the latest confirmed state after disk loss, start the server with the same bucket and secret. To rewind to a named scheduled copy, run [Restore an earlier S3 copy](#restore-an-earlier-s3-copy).
+
+A normal wake preserves sessions. Recovery after a process restart and historical restore have separate sign-out rules. Use the export command to move an app. Copying its sleeping folder directly may leave out its databases.
 
 #### Enable installation storage
 
@@ -144,6 +152,15 @@ Choose the operation by the state you need. To recover the latest confirmed stat
 3. Check that the server starts, then remove `KONAE_STORAGE_BOOTSTRAP` from its configuration. If startup reports an ambiguous result, try recovery with bootstrap unset and the same bucket and secret before retrying bootstrap.
 
 An enrolled directory requires its original bucket settings. `KONAE_S3_*` and `KONAE_COPY_S3_*` configure the file and copy stores for installations that keep their authoritative state on disk.
+
+#### Upgrade app head ownership
+
+Stop older Kernels before starting the updated version against the same
+bucket. During the first start, an older head may still have a live lease.
+Retry after that lease expires. Keep the data directory's `kernel.lock`
+on the original volume so a restart retains its node identity. A replacement
+volume receives its own identity. Stop the current version completely
+before rolling back to a version with unconditional startup takeover.
 
 #### Recover the latest confirmed state
 
@@ -211,7 +228,11 @@ Four workers share lease renewals. They stagger requests around the midpoint of 
 
 ### Scheduled copies
 
-Installation storage schedules copies in its bucket. For local storage, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default.
+Installation storage schedules copies in its bucket. A copy captures an enrolled app's four confirmed S3 heads under a short app lock, then verifies their referenced objects after releasing that lock. The app can remain asleep. The cache is disposable and is excluded from copies.
+
+A configured v3 target publishes both a combined point and split points. The signed split installation point names the exact app points it requires. A failed app prevents completion of that split installation point even if other apps completed. Older split manifests without this mapping use the latest eligible app point at or before the cut.
+
+For local storage, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default.
 
 1. The Kernel pauses writers while it opens SQLite snapshot readers and stages files that can change in place.
 2. It lets writers resume, then copies and compacts the SQLite images from that point.
@@ -308,6 +329,29 @@ Run `kernel restore` the same way on an installation of the `kernel` binary.
 - Restoring from `s3://` reads the dedicated `KONAE_COPY_S3_*` connection settings when present. Otherwise it reads the legacy `KONAE_S3_*` settings.
 - Supply `KONAE_COPY_SECRET` when the copies are encrypted.
 - Without `--copy`, restore takes the newest complete copy.
+
+#### Restore one app from a split v3 copy
+
+Stop the Kernel first. Keep the installation storage settings and the signed
+copy source configured, with bootstrap unset. The selected installation point
+contains the exact app point and released/draft source references. The command
+checks that point, takes and verifies a complete safety copy, validates the
+staged app and its file blobs, applies the signed revocation record, invalidates
+that app's sessions, then replaces only its four durable stores and folder.
+The other apps remain in the installation catalog. An interrupted store swap
+keeps a durable restore record; start the Kernel again to resume it.
+
+```sh
+KONAE_DATA_DIR=/data konae restore \
+  --from "s3://${KONAE_COPY_S3_BUCKET}/copies-v3/${REPOSITORY_ID}/" \
+  --copy "$INSTALLATION_POINT" --app "$APP_ID"
+```
+
+`--copy` names the installation point, not the child app point. Omitting it
+selects a just-completed safety copy, so name a point to restore older app data.
+The source repository must also be configured as a signed safety-copy target.
+Start the Kernel after success; sign in again and check the selected app's rows,
+private files, published build and revoked credentials.
 
 From S3 with `KONAE_COPY_SECRET` set, restore takes the newest complete copy whose manifest is encrypted and carries a signature that verifies under the secret. It prints a line for each copy it skips and why. It stops after 50 skipped copies, or at the first copy it cannot read. So with a secret set and no `--copy`, a copy someone else planted in the bucket neither restores nor hides the genuine ones. A manifest over 4 MiB is refused.
 
@@ -665,7 +709,7 @@ Requests reach only the app's own origin and the origins its `connects` lists. N
 
 ## The kernel binary on its own
 
-`kernel` serves every folder under `<KONAE_DATA_DIR>/apps/<id>/`. At startup it checks each folder as Konae checks a release: `konae.json`, `app/` and `dist/`. It applies the schema change that `app/schema.sql` asks of `data/database.sqlite`, writes the folder's `.konae/`, and prints `Serving <name> at <url>`.
+With local storage, `kernel` serves every eligible folder under `<KONAE_DATA_DIR>/apps/<id>/`. At startup it checks each folder as Konae checks a release: `konae.json`, `app/` and `dist/`. It applies the schema change that `app/schema.sql` asks of `data/database.sqlite`, writes the folder's `.konae/`, and prints `Serving <name> at <url>`.
 
 - A folder that fails a check is not served. The Kernel prints why as `Not serving apps/<id>: ...` and serves the others.
 - A schema change that loses data needs `KONAE_CONFIRM_SCHEMA` set to the confirmation it prints.
@@ -810,6 +854,10 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_STORAGE_S3_ACCESS_KEY`, `KONAE_STORAGE_S3_SECRET_KEY` | required for installation storage | Credentials for that bucket. |
 | `KONAE_STORAGE_S3_REGION` | `us-east-1` | Region of the storage bucket. |
 | `KONAE_STORAGE_S3_PATH_STYLE` | `1` | Set to `0` to address the bucket by hostname. |
+| `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to disable this sweep. The Functions worker timeout and legacy single-app writer policy remain independent. |
+| `KONAE_STORAGE_CACHE_BYTES` | `21474836480` | Maximum total bytes of closed SQLite images and receipts for [installation storage](#installation-storage-in-s3). Set `0` to retain none. |
+| `KONAE_STORAGE_LEASE_SECONDS` | `15` | Lease duration in seconds, from 15 to 300. App writers claim on demand. The installation writer still renews its lease. |
+| `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long an app can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
 | `KONAE_STORAGE_BOOTSTRAP` | `0` | Set to `1` for first adoption, then remove it. Recovery uses the existing confirmed state. |
 | `KONAE_STORAGE_LEASE_SECONDS` | `15` | Lease duration in seconds (15 to 300) for S3-backed SQLite databases (`KONAE_STORAGE_*` and legacy `KONAE_DURABILITY_*`). Leases renew at half-life. |
 | `KONAE_DURABILITY_APP_ID` | unset | Published app whose confirmed state the Kernel records in S3. See [Recover a published app](app-recovery.md). |
@@ -826,7 +874,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_COPY_S3_REGION` | `us-east-1` | Region for the dedicated copy bucket. |
 | `KONAE_COPY_S3_ACCESS_KEY`, `KONAE_COPY_S3_SECRET_KEY` | required with `KONAE_COPY_S3_BUCKET` | Credentials for the dedicated copy bucket. |
 | `KONAE_COPY_S3_PATH_STYLE` | `1` | `1` addresses the copy bucket as `<endpoint>/<bucket>`, `0` as `<bucket>.<endpoint host>`. |
-| `KONAE_COPY_INTERVAL_SECONDS` | `3600` | Seconds between copies when a copy target is set. The first copy runs at startup. |
+| `KONAE_COPY_INTERVAL_SECONDS` | `3600` | Seconds between copies when a copy target is set. Disk-only installations copy at startup. With S3 storage, a new target waits one interval. Restarts reuse the saved schedule and run overdue copies. |
 | `KONAE_COPY_HEALTH_DIR` | `$KONAE_DATA_DIR/.copy-health` | Directory for per-target attempt records and verified restore receipts. |
 | `KONAE_COPY_STAGE_BYTES` | available staging space | Upper bound in bytes for the local staging area of a copy. Available disk space can lower the bound. |
 | `KONAE_COPY_READERS` | `512` | Maximum number of open file readers the Kernel can hold while preparing a copy. |

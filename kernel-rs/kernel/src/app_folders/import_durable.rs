@@ -77,13 +77,16 @@ pub fn has_pending(root: &Path, id: &str) -> Result<bool> {
 struct ConfirmedImport(Pending);
 
 impl ConfirmedImport {
-    fn register(state: &AppState, pending: Pending) -> Result<Self> {
+    fn register(state: &AppState, stage: &Path, pending: Pending) -> Result<Self> {
         let result = (|| {
-            let connection = import_control_db(&state.data_root)?;
-            connection.execute(
+            let mut connection = import_control_db(&state.data_root)?;
+            let tx = connection.transaction()?;
+            crate::installation::app_catalog::stage_import(&tx, stage, &pending.app, &pending.cut)?;
+            tx.execute(
                 "INSERT INTO installation_app_imports(app_id,pending) VALUES(?1,?2)",
                 params![pending.app, serde_json::to_string(&pending)?],
             )?;
+            tx.commit()?;
             connection.verify_read() })();
         if result.is_err() {
             state.app_recovery.mark_unavailable(&pending.app);
@@ -210,9 +213,10 @@ pub(super) async fn replace(
     deployment: &Deployment,
     incoming: Incoming,
     replacement: Replacement<'_>,
+    hold: Option<&crate::notify::TransferHold>,
 ) -> Result<Change> {
     let config = StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
-    replace_configured(state, deployment, incoming, replacement, &config).await
+    replace_configured(state, deployment, incoming, replacement, hold, &config).await
 }
 
 async fn replace_configured(
@@ -220,6 +224,7 @@ async fn replace_configured(
     deployment: &Deployment,
     incoming: Incoming,
     replacement: Replacement<'_>,
+    hold: Option<&crate::notify::TransferHold>,
     config: &StorageConfig,
 ) -> Result<Change> {
     let id = &deployment.id;
@@ -231,7 +236,11 @@ async fn replace_configured(
     ensure!(tokio::task::spawn_blocking(usage::flush_status).await?, "Could not drain Usage before import.");
     let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let marker = maintenance_path(&state.data_root, id);
-    let previous = crate::optional_file(fs::read(&marker))?;
+    let previous = if hold.is_some_and(crate::notify::TransferHold::created_marker) {
+        None
+    } else {
+        crate::optional_file(fs::read(&marker))?
+    };
     crate::maintenance::set(&state.data_root, id, true)?;
     let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".durable-import-")?;
     let stage = workspace.0.join("package");
@@ -309,7 +318,7 @@ async fn replace_configured(
             return Err(error);
         }
     };
-    let confirmed = ConfirmedImport::register(state, pending)?;
+    let confirmed = ConfirmedImport::register(state, &stage, pending)?;
     apply(state, &config, &confirmed).await?;
     if let Some(prepared) = prepared_functions {
         let activated = async {
@@ -343,6 +352,10 @@ async fn apply(
             && uuid::Uuid::parse_str(&pending.operation).is_ok(),
         "Invalid durable import control.");
     let id = &pending.app;
+    let mut wakes = Vec::new();
+    for resource in crate::installation::app_wakes::QUEUES {
+        wakes.push(crate::installation::app_wakes::lock(state, resource, id).await);
+    }
     crate::maintenance::set(&state.data_root, id, true)?;
     let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".resume-import-")?;
     let stage = &workspace.0;
@@ -373,9 +386,10 @@ async fn apply(
 .app_recovery.database(&auxiliary::identity(id, kind)?).context("Import auxiliary writer is missing.")?;
             database.replace_image(auxiliary::path(&root, id, kind)?).await?;
         }
-        state
-            .app_recovery
-.database(id).context("Import main writer is missing.")?.replace_with_app_cut(main, pending.cut.clone()).await?;
+        let database = state.app_recovery.database(id).context("Import main writer is missing.")?;
+        database.replace_with_app_cut(main, pending.cut.clone()).await?;
+        let cut_ref = database.app_cut_ref().await?.context("Confirmed import has no app cut.")?;
+        ensure!(cut_ref.sha256 == pending.cut.sha256(), "The confirmed app cut differs from the import.");
         let live_files = layout::files(&state.data_root, id);
         fs::create_dir_all(&live_files)?;
         write_atomic(
@@ -404,6 +418,8 @@ async fn apply(
             let reference = Some(release.reference.as_str());
             crate::installation::source_objects::record_versions(&tx, id, reference, reference)?;
         }
+        crate::installation::app_catalog::confirm_import(&tx, &cut_root, id, &cut_ref)?;
+        crate::installation::app_wakes::confirm_import(&tx, id)?;
         ensure!(tx.execute(
             "DELETE FROM installation_app_imports WHERE app_id=?1 AND pending=?2",
             params![id, serde_json::to_string(pending)?],
@@ -649,7 +665,7 @@ mod tests {
         }
         auxiliary::enroll_app(&original, &state.app_recovery, &config, id, HeadClaim::WhenFree).await?;
         crate::notify::prepare_transfer(&state, id)?;
-        replace_configured(&state, &deployment, Incoming::default(), Replacement::Data(None), &config).await?;
+        replace_configured(&state, &deployment, Incoming::default(), Replacement::Data(None), None, &config).await?;
         let usage_path = layout::usage(&original, id);
         assert!(usage_path.is_file());
         let summary = crate::usage::read_summary(&original, &deployment, "2026-01-01", "2026-01-01", true)?;
@@ -674,11 +690,13 @@ mod tests {
         let incoming = root.join("incoming.sqlite");
         Connection::open(&incoming)?.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');")?;
         let held = crate::app_recovery::open_read_only(&layout::database(&original, id))?;
+        let hold = crate::notify::TransferHold::begin(&original, id)?;
         let error = replace_configured(
             &state,
             &deployment,
             Incoming { database: Some(incoming), identity: Some(identity), files: None, usage: Some(usage), },
             Replacement::Data(None),
+            Some(&hold),
             &config,
 ).await.err().context("The held main reader allowed image replacement.")?;
         assert!(error.is::<tokio::sync::TryLockError>(), "{error:#}");

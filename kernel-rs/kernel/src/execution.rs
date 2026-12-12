@@ -159,9 +159,9 @@ pub(crate) async fn serve_serial_work(
     state: &crate::AppState,
     resource: WorkResource,
     timer_on_wake: TimerOnWake,
+    mut timers: AppTimers,
     process: impl AsyncFn(&crate::AppState, &str) -> NextTurn,
 ) {
-    let mut timers = AppTimers::default();
     loop {
         let turn = state.dispatcher.next_due_turn(resource, &mut timers).await;
         let app = turn.app();

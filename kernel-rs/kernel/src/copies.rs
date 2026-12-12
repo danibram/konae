@@ -7,6 +7,7 @@ pub(crate) mod operation;
 pub use operation::Pending;
 pub(crate) mod history;
 mod validation;
+mod portable;
 #[cfg(test)]
 mod history_tests;
 
@@ -29,7 +30,7 @@ use serde_json::Value;
 use serde_json::json;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
-use crate::{AppState, list_s3_keys, now_ms, read_s3_bytes, recovery};
+use crate::{AppState, layout, list_s3_keys, now_ms, read_s3_bytes, recovery};
 pub use konae_backup::{checksum_file, civil_from_days};
 
 pub fn vacuum_into(source: &Path, destination: &Path) -> Result<()> {
@@ -46,7 +47,7 @@ use konae_backup::{
 use konae_backup::{DAY_MS, MAX_MANIFEST_BYTES, manifest_cache_key, encode_manifest, expired_copies, list_files, sealed_manifest};
 
 impl PathScope for Installation {
-    fn allows(&self, path: &str) -> bool { self.holds(path) || path.starts_with("apps/") }
+    fn allows(&self, path: &str) -> bool { self.holds(path) || path.starts_with("apps/") || portable::is_draft(path) }
 
     fn sqlite_image(&self, path: &str) -> bool {
         let mut parts = path.split('/');
@@ -157,16 +158,32 @@ pub(crate) use health::status_directory;
 
 pub fn spawn_schedule(state: AppState, config: CopyConfig) {
     tokio::spawn(async move {
-        let stale = state.data_root.join(".copy-staging");
-        if let Err(e) = tokio::fs::remove_dir_all(stale).await
-            && e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("Could not remove old copy staging: {e}");
+        {
+            let _worker = state.copies.worker.lock().await;
+            let stale = state.data_root.join(".copy-staging");
+            if let Err(e) = tokio::fs::remove_dir_all(stale).await
+                && e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Could not remove old copy staging: {e}");
+            }
+            state.copies.initialize_schedule(&config.targets, now_ms()).await;
         }
-        let mut ticker = tokio::time::interval(config.interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let interval_ms = config.interval.as_millis().min(u64::MAX as u128) as u64;
+        let durable = crate::file_store::env_var("KONAE_STORAGE_S3_BUCKET").is_some();
+        let mut initial_local_tick = !durable;
         loop {
-            ticker.tick().await;
-            let _ = run_copy(&state, &config.targets).await;
+            let now = now_ms();
+            let deadlines = state.copies.deadlines(&config.targets, interval_ms, now, initial_local_tick);
+            initial_local_tick = false;
+            let due = config.targets.iter().zip(&deadlines)
+                .filter(|(_, deadline)| **deadline <= now)
+                .map(|(target, _)| target.clone())
+                .collect::<Vec<_>>();
+            if due.is_empty() {
+                let Some(next) = deadlines.into_iter().min() else { return };
+                tokio::time::sleep(Duration::from_millis(next.saturating_sub(now))).await;
+            } else {
+                let _ = run_copy(&state, &due).await;
+            }
         }
     });
 }
@@ -211,6 +228,11 @@ pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
                 Err(error_value) => Err(error_value.context("the revocation record could not be started")),
             },
         };
+        let failed_apps = match &outcome {
+            Ok(()) => Some(Vec::new()),
+            Err(error) => error.downcast_ref::<blocks::AppJobFailures>()
+                .map(|jobs| jobs.0.iter().map(|(app, _)| app.clone()).collect()),
+        };
         let result = match outcome {
             Ok(()) => {
                 published = true;
@@ -230,10 +252,19 @@ pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
                 None } Err(error) => { let message = format!("{error:#}");
                 eprintln!("Copy {id} to the {kind} target failed: {message}");
                 failures.push(format!("{kind}: {message}"));
-                Some(message) } };
+                if error.is::<blocks::AppJobFailures>() {
+                    Some("One or more app copies failed. See the Kernel log for details.".into())
+                } else {
+                    Some(message)
+                }
+            }
+        };
         state.copies.update(kind, |report| {
             report.running = false;
             report.last_error = error;
+            if let Some(failed_apps) = failed_apps {
+                report.failed_apps = failed_apps;
+            }
         }).await;
     }
     if published && let Ok(staged) = staged {
@@ -362,7 +393,15 @@ async fn prune_s3(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now:
 }
 
 fn restore_usage() -> String {
-    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--require-revocation <entry SHA-256>]", crate::program())
+    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID>] [--require-revocation <entry SHA-256>]", crate::program())
+}
+
+fn ensure_app_restore_storage(app: Option<&str>, storage_configured: bool) -> Result<()> {
+    ensure!(
+        app.is_none() || storage_configured,
+        "Per-app historical restore requires installation storage."
+    );
+    Ok(())
 }
 
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
@@ -372,12 +411,14 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     }
     let mut from = None;
     let mut copy = None;
+    let mut app = None;
     let mut witness = None;
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
         match flag.as_str() {
             "--from" => from = rest.next().cloned(),
             "--copy" => copy = Some(rest.next().with_context(restore_usage)?.clone()),
+            "--app" => app = Some(rest.next().with_context(restore_usage)?.clone()),
             "--require-revocation" => {
                 let hash = rest.next().with_context(restore_usage)?;
                 ensure!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "Pass the SHA-256 of the revocation entry.");
@@ -389,16 +430,34 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let from = from.with_context(restore_usage)?;
     let destination = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     let source = source_for(&from).await?;
-    if crate::app_recovery::StorageConfig::from_env()?.is_some() {
+    let storage_config = crate::app_recovery::StorageConfig::from_env()?;
+    ensure_app_restore_storage(app.as_deref(), storage_config.is_some())?;
+    if let Some(storage_config) = storage_config {
         let _lock = crate::file_store::hold_kernel_lock(&destination)?;
         let startup = crate::Startup::from_env()?;
         let state = crate::state_from_env(
             &startup, installation.clone(), &crate::operator::mail_key(&destination)?, Vec::new(), None,
         ).await?.0;
+        if let Some(app) = app {
+            ensure!(witness.is_none(), "--require-revocation applies to complete installation restores; app restores always reconcile the signed record.");
+            let (selected, app_point, safety) = restore_app_from_source(
+                &state,
+                &source,
+                copy.as_deref(),
+                &app,
+                installation,
+                &storage_config,
+            ).await?;
+            health::record_restore(&source, &status_directory(&destination), &selected).await?;
+            println!(
+                "Restored app {app} from installation point {selected} and app point {app_point}; safety copy {safety} is complete. Start the installation to load the restored app."
+            );
+            return Ok(true);
+        }
         let staging = destination.join(format!(".historical-restore-{}", uuid::Uuid::new_v4()));
         let summary = restore_with_witness(
             &source, copy.as_deref(), &staging, CopyKey::from_env()?.as_ref(),
-            installation, witness.as_deref(),
+            installation, witness.as_deref(), Some(&storage_config),
         ).await?;
         ensure!(summary.reconciled.is_ok(), "Historical restore requires a reconciled revocation record: {:?}", summary.reconciled);
         crate::installation::historical_restore::publish(state, &staging).await?;
@@ -427,9 +486,293 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) async fn restore_app_from_source(
+    state: &AppState,
+    source: &Source,
+    requested_installation_point: Option<&str>,
+    app: &str,
+    installation: &Installation,
+    storage_config: &crate::app_recovery::StorageConfig,
+) -> Result<(String, String, String)> {
+    ensure!(crate::runtime::valid_app_id(app), "Invalid app ID for historical restore.");
+    let repository_id = blocks::source_identity(source)
+        .context("Per-app historical restore requires a split v3 copy repository.")?;
+    let key = state
+        .copies
+        .key()
+        .context("Per-app historical restore requires the copy signing secret.")?;
+    let targets = state.copies.ledger_targets();
+    ensure!(!targets.is_empty(), "Per-app historical restore requires a configured safety-copy target.");
+    ensure!(
+        targets.iter().any(|target| match target {
+            Target::BlocksDirectory(path) => blocks::identity(path).is_some_and(|id| id == repository_id),
+            Target::BlocksS3 { prefix } => blocks::identity(Path::new(prefix)).is_some_and(|id| id == repository_id),
+            Target::Directory(_) | Target::S3 { .. } => false,
+        }),
+        "The selected split repository is not configured as a safety-copy target."
+    );
+    if let Some(point) = requested_installation_point {
+        ensure!(parse_copy_id(point).is_some(), "Invalid installation copy ID.");
+    }
+
+    let staging = std::env::temp_dir().join(format!("konae-historical-app-restore-{}", uuid::Uuid::new_v4()));
+    let _staging = Staging(staging.clone());
+    let safety_copy = if requested_installation_point.is_none() {
+        Some(run_copy(state, targets).await.context("Could not complete the required pre-restore safety copy.")?)
+    } else {
+        None
+    };
+    let selected = requested_installation_point
+        .map(str::to_owned)
+        .or_else(|| safety_copy.clone())
+        .context("No installation point was selected for app restore.")?;
+    let app_reference = blocks::app_point_for_installation(
+        source,
+        repository_id,
+        key,
+        &selected,
+        installation,
+        app,
+    )
+    .await?;
+    let inventory = blocks::restore_app_point(source, repository_id, key, app, &app_reference.point, &staging)
+        .await
+        .with_context(|| format!("Could not restore app {app} from exact point {}.", app_reference.point))?;
+    validation::check_materialized(&staging, &inventory.files)?;
+    let rebuild = restore_portable_app_history(
+        &staging,
+        app,
+        storage_config,
+        &app_reference.source_draft,
+        &app_reference.source_released,
+    )
+    .await?;
+    let app_folder = layout::folder(&staging, app);
+    ensure!(app_folder.is_dir(), "Selected point {} has no folder for app {app}.", app_reference.point);
+    ensure!(
+        std::fs::read_dir(layout::apps(&staging))?.filter_map(std::result::Result::ok).count() == 1,
+        "Selected point {} contains data outside app {app}.",
+        app_reference.point
+    );
+    validation::check_app(&staging, app, rebuild)?;
+    check_databases(&staging, installation)?;
+    let sources_digest = crate::sources::digest_folder(&layout::sources(&staging, app)).await?;
+    crate::installation::source_objects::verify_publication(
+        storage_config,
+        &staging,
+        app,
+        &sources_digest,
+        &app_reference.source_draft,
+        &app_reference.source_released,
+    )
+    .await
+    .with_context(|| format!("Saved sources for app {app} do not match installation point {selected}."))?;
+    let safety_copy = match safety_copy {
+        Some(copy) => copy,
+        None => run_copy(state, targets)
+            .await
+            .context("Could not complete the required pre-restore safety copy.")?,
+    };
+
+    let record = read_source_record(source, Some(key))
+        .await?
+        .context("The signed revocation record is missing; app restore is refused.")?;
+    let entries = recovery::parse(&record)?;
+    invalidate_app_sessions(&staging, app)?;
+    reconcile_app_revocations(&staging, installation, app, &entries)?;
+    check_databases(&staging, installation)?;
+
+    crate::installation::historical_restore::publish_app(
+        state.clone(),
+        &staging,
+        app,
+        crate::installation::source_objects::ConfigurationReferences {
+            draft: app_reference.source_draft.clone(),
+            released: Some(app_reference.source_released.clone()),
+        },
+    )
+    .await?;
+    Ok((selected, app_reference.point, safety_copy))
+}
+
+async fn restore_portable_app_history(
+    root: &Path,
+    app: &str,
+    storage_config: &crate::app_recovery::StorageConfig,
+    expected_draft: &str,
+    expected_released: &str,
+) -> Result<bool> {
+    use crate::copies::cut::{PortableAppHistory, PortableSources};
+    let app_root = layout::folder(root, app);
+    let metadata_path = app_root.join(".konae/copy-v3-durable-history.json");
+    if !metadata_path.is_file() {
+        return Ok(false);
+    }
+    let portable: PortableAppHistory = serde_json::from_slice(&std::fs::read(&metadata_path)?)
+        .context("The signed app point has an invalid durable-history manifest.")?;
+    ensure!(portable.version == 1, "Unsupported durable-history manifest version.");
+
+    let mut required = std::collections::BTreeSet::from([app.to_owned()]);
+    let mut paths = Vec::new();
+    for kind in [
+        crate::app_recovery::auxiliary::Kind::Identity,
+        crate::app_recovery::auxiliary::Kind::Usage,
+        crate::app_recovery::auxiliary::Kind::Secrets,
+    ] {
+        let identity = crate::app_recovery::auxiliary::identity(app, kind)?;
+        required.insert(identity.clone());
+        paths.push((identity, crate::app_recovery::auxiliary::path(root, app, kind)?));
+    }
+    let actual = portable.databases.iter().map(|database| database.identity.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    ensure!(actual == required, "Durable-history manifest does not contain exactly the app's four databases.");
+    ensure!(portable.databases.len() == required.len(), "Durable-history manifest repeats a database identity.");
+
+    // Auxiliary images in the cut may predate the authoritative histories.
+    // Check their captured bytes before replaying any of the four databases.
+    let main = portable.databases.iter().find(|db| db.identity == app)
+        .and_then(|db| db.history.app_cut.as_ref()).context("Durable app history has no confirmed cut.")?;
+    for database in &portable.databases {
+        if let Some(app_cut) = &database.history.app_cut {
+            for file in &app_cut.files {
+                ensure!(crate::safe_relative_path(&file.path) && file.path.starts_with(&format!("apps/{app}/")),
+                    "Durable app cut contains a path outside the selected app.");
+                let path = root.join(&file.path);
+                let (size, digest) = checksum_file(&path)?;
+                ensure!(
+                    size == file.size && digest == file.sha256,
+                    "App point file {} differs from its durable build cut.",
+                    file.path
+                );
+            }
+        }
+    }
+
+    match portable.sources.as_ref() {
+        Some(PortableSources { references, .. }) => ensure!(
+            references.draft == expected_draft && references.released == expected_released,
+            "Durable source references differ from the signed installation point."
+        ),
+        None => ensure!(
+            expected_draft == expected_released,
+            "The signed installation point requires source objects missing from the app point."
+        ),
+    }
+    if let Some(sources) = &portable.sources {
+        let expected = std::collections::BTreeSet::from([
+            sources.references.draft.clone(),
+            sources.references.released.clone(),
+        ]);
+        ensure!(
+            sources.objects.keys().cloned().collect::<std::collections::BTreeSet<_>>() == expected,
+            "Durable source object references are incomplete."
+        );
+        let repository = storage_config.repository(crate::app_recovery::storage::INSTALLATION_ID)?;
+        for (reference, relative) in &sources.objects {
+            ensure!(
+                crate::is_lower_sha256(reference)
+                    && crate::safe_relative_path(relative)
+                    && relative.starts_with(".konae/durable-sources/"),
+                "Durable source object path is invalid."
+            );
+            let bytes = std::fs::read(app_root.join(relative))?;
+            ensure!(
+                repository.put_source_object(&bytes).await? == *reference,
+                "Restored source object digest differs from its signed reference."
+            );
+        }
+    }
+
+    for database in &portable.databases {
+        let mut object_map = std::collections::BTreeMap::new();
+        for object in database.history.objects() {
+            object_map.entry(object.key.clone()).or_insert(object);
+        }
+        ensure!(
+            database.objects.keys().cloned().collect::<std::collections::BTreeSet<_>>()
+                == object_map.keys().cloned().collect(),
+            "Durable object paths do not match the confirmed database history."
+        );
+        let repository = storage_config.app_repository(root, &database.identity)?;
+        for (key, object) in &object_map {
+            let relative = database.objects.get(key).context("Durable object path is missing.")?;
+            ensure!(
+                crate::safe_relative_path(relative)
+                    && relative.starts_with(&format!(".konae/durable/{}/{}/", database.identity, database.history.fingerprint())),
+                "Durable object path is outside its signed app history."
+            );
+            let ciphertext = std::fs::read(app_root.join(relative))?;
+            repository.restore_confirmed_ciphertext(object, &ciphertext).await?;
+        }
+        let destination = if database.identity == app {
+            layout::database(root, app)
+        } else {
+            paths.iter().find(|(identity, _)| identity == &database.identity)
+                .map(|(_, path)| path.clone())
+                .context("Unknown auxiliary database identity in durable-history manifest.")?
+        };
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let path = std::path::PathBuf::from(format!("{}{suffix}", destination.display()));
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    ensure!(metadata.is_file() && !metadata.file_type().is_symlink(), "Durable restore destination is not a regular file.");
+                    std::fs::remove_file(path)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        std::fs::create_dir_all(destination.parent().context("Durable database has no parent directory.")?)?;
+        repository.recover_confirmed_history(&database.history, &destination).await?;
+    }
+
+    let rebuild = !layout::dist(root, app).try_exists()?;
+    if rebuild {
+        portable::require_rebuild(root, app, storage_config, &main.reference, expected_draft, expected_released).await?;
+    }
+    for relative in [".konae/durable", ".konae/durable-sources"] {
+        let path = app_root.join(relative);
+        if path.exists() {
+            std::fs::remove_dir_all(path)?;
+        }
+    }
+    std::fs::remove_file(metadata_path)?;
+    Ok(rebuild)
+}
+
+fn reconcile_app_revocations(
+    root: &Path,
+    installation: &Installation,
+    app: &str,
+    entries: &[recovery::Entry],
+) -> Result<usize> {
+    let app_entries = entries
+        .iter()
+        .filter(|entry| {
+            matches!(entry.kind.as_str(), "app-user" | "api-key")
+                && entry.deployment_id.as_deref() == Some(app)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    recovery::reconcile(root, installation, &app_entries)
+}
+
+pub(crate) fn invalidate_app_sessions(root: &Path, app: &str) -> Result<()> {
+    let identity = layout::identity(root, app);
+    let connection = Connection::open_with_flags(&identity, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    crate::app_data::clear_existing_tables(&connection, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
+    let database = layout::database(root, app);
+    if database.is_file() {
+        retire_restored_calls(&database, "__konae_calls")?;
+        crate::notify::pause_exported_intents(&database)?;
+    }
+    crate::usage::reset_restored_schedule_baseline(&layout::usage(root, app))?;
+    Ok(())
+}
+
 async fn restore_with_receipt(source: &Source, copy: Option<&str>, destination: &Path, key: Option<&CopyKey>,
     installation: &Installation, reports: &Path, witness: Option<&str>) -> Result<RestoreSummary> {
-    let summary = restore_with_witness(source, copy, destination, key, installation, witness).await?;
+    let summary = restore_with_witness(source, copy, destination, key, installation, witness, None).await?;
     if summary.reconciled.is_ok() {
         health::record_restore(source, reports, &summary.copy_id).await?;
     }
@@ -540,7 +883,7 @@ async fn restore(
     key: Option<&CopyKey>,
     installation: &Installation,
 ) -> Result<RestoreSummary> {
-    restore_with_witness(source, copy, destination, key, installation, None).await
+    restore_with_witness(source, copy, destination, key, installation, None, None).await
 }
 
 async fn restore_with_witness(
@@ -550,6 +893,7 @@ async fn restore_with_witness(
     key: Option<&CopyKey>,
     installation: &Installation,
     witness: Option<&str>,
+    storage: Option<&crate::app_recovery::StorageConfig>,
 ) -> Result<RestoreSummary> {
     let volume = crate::file_store::hold_while_stopped(destination, "restore")?;
     ensure_empty(destination)?;
@@ -586,11 +930,13 @@ async fn restore_with_witness(
         let stores = installation.clone();
         let copy_id = copy.clone();
         let files = manifest.files.clone();
+        tokio::task::spawn_blocking(move || validation::check_materialized(&root, &files)).await??;
+        let rebuild = portable::restore(&staging, &manifest.files, storage).await?;
+        let root = staging.clone();
         let removed = tokio::task::spawn_blocking(move || -> Result<usize> {
-            validation::check_materialized(&root, &files)?;
             history::warn_incomplete(&root, &copy_id)?;
             check_databases(&root, &stores)?;
-            validation::check_cut(&root, &stores)?;
+            validation::check_restored_cut(&root, &stores, &rebuild)?;
             invalidate_sessions(&root, &stores) }).await??;
         let record = read_source_record(source, key).await;
         let witness = witness.map(str::to_owned);
@@ -771,6 +1117,53 @@ mod tests {
     mod activation;
     mod integrity;
     use super::*;
+
+    #[test]
+    fn app_restore_reconciles_only_the_selected_apps_revocations() {
+        let root = scratch("app-restore-revocations");
+        for app in ["selected_app", "sibling_app"] {
+            let identity = layout::identity(&root, app);
+            std::fs::create_dir_all(identity.parent().unwrap()).unwrap();
+            Connection::open(&identity).unwrap().execute_batch(
+                "CREATE TABLE api_keys(
+                    id TEXT PRIMARY KEY, token_hash TEXT, name TEXT, actions TEXT, files TEXT,
+                    created_at INTEGER, revoked_at INTEGER, revoked_reason TEXT);
+                 INSERT INTO api_keys VALUES
+                    ('current', 'hash-current', 'Current', '[]', '[]', 1, NULL, NULL),
+                    ('previously_revoked', 'hash-old', 'Old', '[]', '[]', 1, 2, 'old-record'),
+                    ('revoked_after_cut', 'hash-new', 'New', '[]', '[]', 1, NULL, NULL);",
+            ).unwrap();
+        }
+        let entries = [
+            recovery::Entry::new("api-key", Some("selected_app"), "revoked_after_cut", "revoked"),
+            recovery::Entry::new("api-key", Some("sibling_app"), "current", "revoked"),
+        ];
+
+        assert_eq!(
+            reconcile_app_revocations(
+                &root,
+                &Installation::for_test(),
+                "selected_app",
+                &entries,
+            ).unwrap(),
+            1,
+        );
+
+        let selected = Connection::open(layout::identity(&root, "selected_app")).unwrap();
+        assert_eq!(selected.query_row("SELECT revoked_at IS NULL FROM api_keys WHERE id='current'", [], |row| row.get::<_, bool>(0)).unwrap(), true);
+        assert_eq!(selected.query_row("SELECT revoked_at FROM api_keys WHERE id='previously_revoked'", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(selected.query_row("SELECT revoked_at IS NOT NULL FROM api_keys WHERE id='revoked_after_cut'", [], |row| row.get::<_, bool>(0)).unwrap(), true);
+        let sibling = Connection::open(layout::identity(&root, "sibling_app")).unwrap();
+        assert_eq!(sibling.query_row("SELECT revoked_at IS NULL FROM api_keys WHERE id='current'", [], |row| row.get::<_, bool>(0)).unwrap(), true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn app_restore_without_installation_storage_fails_instead_of_falling_back_to_full_restore() {
+        let error = ensure_app_restore_storage(Some("selected_app"), false).unwrap_err();
+        assert!(error.to_string().contains("Per-app historical restore requires installation storage."));
+        assert!(ensure_app_restore_storage(None, false).is_ok());
+    }
 
     #[test]
     fn historical_restore_retires_app_calls_and_pauses_notice_intents() {

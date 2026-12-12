@@ -18,6 +18,24 @@ fn claim(addresses: &mut HashMap<String, String>, key: String, id: &str) -> Resu
     Ok(())
 }
 
+pub(super) fn check_app(root: &Path, app: &str, rebuild: bool) -> Result<()> {
+    ensure!(crate::runtime::valid_app_id(app), "Invalid app ID in the selected copy.");
+    let settings = Settings::read(root, app)?;
+    ensure!(settings.id == app, "App {app} has settings for a different app.");
+    if let Some(record) = optional_json::<Installed>(&layout::record(root, app))? && !rebuild {
+        let dist = layout::dist(root, app);
+        ensure!(dist.join("index.html").is_file(), "Published app {app} has no dist/index.html.");
+        let released = record.released.as_ref().or(settings.released.as_ref());
+        if let Some(digest) = released.and_then(|released| released.artifact_digest.as_ref()) {
+            ensure!(
+                crate::folder::version_of(&crate::folder::read_dist(&dist)?) == *digest,
+                "App {app} has different bytes from its released artifact."
+            );
+        }
+    }
+    check_files(root, app)
+}
+
 pub(super) fn check_materialized(root: &Path, files: &[super::ManifestFile]) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
     for file in files {
@@ -29,7 +47,12 @@ pub(super) fn check_materialized(root: &Path, files: &[super::ManifestFile]) -> 
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn check_cut(root: &Path, installation: &Installation) -> Result<()> {
+    check_restored_cut(root, installation, &Default::default())
+}
+
+pub(super) fn check_restored_cut(root: &Path, installation: &Installation, rebuild: &std::collections::BTreeSet<String>) -> Result<()> {
     (installation.check_catalog)(root)?;
     let apps = layout::apps(root);
     if !apps.try_exists()? {
@@ -48,12 +71,14 @@ pub(super) fn check_cut(root: &Path, installation: &Installation) -> Result<()> 
         }
         if let Some(record) = installed {
             let settings = settings.context("Published app has no settings.")?;
-            let dist = layout::dist(root, id);
-            ensure!(dist.join("index.html").is_file(), "Published app {id} has no dist/index.html.");
-            let released = record.released.as_ref().or(settings.released.as_ref());
-            if let Some(digest) = released.and_then(|r| r.artifact_digest.as_ref()) {
-                ensure!(crate::folder::version_of(&crate::folder::read_dist(&dist)?) == *digest,
-                    "App {id} has different bytes from its released artifact.");
+            if !rebuild.contains(id) {
+                let dist = layout::dist(root, id);
+                ensure!(dist.join("index.html").is_file(), "Published app {id} has no dist/index.html.");
+                let released = record.released.as_ref().or(settings.released.as_ref());
+                if let Some(digest) = released.and_then(|r| r.artifact_digest.as_ref()) {
+                    ensure!(crate::folder::version_of(&crate::folder::read_dist(&dist)?) == *digest,
+                        "App {id} has different bytes from its released artifact.");
+                }
             }
             claim(&mut hosts, record.hostname.to_ascii_lowercase(), id)?;
         } else {

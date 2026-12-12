@@ -74,14 +74,16 @@
         "reserved": [
           "__konae_schema_state",
           "__konae_schema_history",
-          "__konae_notify_intents"
+          "__konae_notify_intents",
+          "__konae_schedule_slots"
         ],
         "components": [
           "database"
         ],
         "migrations": [
           "schema-transforms",
-          "notify-intents"
+          "notify-intents",
+          "schedule-slots"
         ]
       }
     },

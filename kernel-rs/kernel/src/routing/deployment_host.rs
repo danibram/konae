@@ -13,11 +13,14 @@ pub async fn deployment_for_host(state: &AppState, headers: &HeaderMap) -> Optio
     if domain::Rules::of(state).installation_hosts.iter().any(|own| own.eq_ignore_ascii_case(host.trim_end_matches('.'))) {
         return None;
     }
-    let deployments = state.deployments.read().await;
-    if let Some(deployment) = deployments.get(host) { return Some(deployment.clone()); }
+    if let Some(deployment) = state.deployments.read().await.get(host).cloned() { return Some(deployment); }
 
-    let id = domain::serving(state, host)?;
-    deployments.values().find(|deployment| deployment.id == id).cloned()
+    let id = if crate::installation::app_catalog::enabled(state) {
+        crate::installation::app_catalog::route(state, "host", host).await.ok().flatten()?
+    } else {
+        domain::serving(state, host)?
+    };
+    deployment_by_id(state, &id).await
 }
 
 pub async fn deployment_for_request(state: &AppState, headers: &HeaderMap, path: &str) -> Option<Deployment> {

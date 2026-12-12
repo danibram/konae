@@ -18,6 +18,7 @@ pub struct Ran {
     pub rows: Vec<serde_json::Map<String, Value>>,
     pub notify_intent: Option<String>,
     pub sqlite: std::time::Duration,
+    pub(crate) recovered_slot: Option<(u64, i64)>,
 }
 
 impl Ran {
@@ -34,17 +35,32 @@ pub(crate) enum SqlExecution {
     Standard,
     QueryForResponse,
     MutationWithEffects(notify::MutationContext),
+    ScheduledMutation {
+        slot: crate::schedule::Slot,
+        effects: Option<notify::MutationContext>,
+    },
 }
 
 impl ActionLock {
     pub(crate) async fn run_sql(
         &self,
+        state: &crate::AppState,
         action: &ActionDefinition,
         params: Vec<SqlValue>,
         permit: crate::limits::StatementPermit,
         execution: SqlExecution,
     ) -> Result<Ran> {
-        self.run_blocking(action, params, Some(permit), execution).await
+        let effects = match &execution {
+            SqlExecution::MutationWithEffects(context) => Some(context),
+            SqlExecution::ScheduledMutation { effects, .. } => effects.as_ref(),
+            _ => None,
+        };
+        let wakes = if let Some(context) = effects {
+            crate::installation::app_wakes::reserve_mutation(state, &context.app, action).await?
+        } else {
+            Vec::new()
+        };
+        self.run_blocking(action, params, Some(permit), execution, wakes).await
     }
 
     #[cfg(test)]
@@ -53,7 +69,7 @@ impl ActionLock {
         action: &ActionDefinition,
         params: Vec<SqlValue>,
     ) -> Result<Ran> {
-        self.run_blocking(action, params, None, SqlExecution::Standard).await
+        self.run_blocking(action, params, None, SqlExecution::Standard, Vec::new()).await
     }
 
     async fn run_blocking(
@@ -62,11 +78,12 @@ impl ActionLock {
         params: Vec<SqlValue>,
         permit: Option<crate::limits::StatementPermit>,
         execution: SqlExecution,
+        wakes: Vec<crate::installation::app_wakes::Reservation>,
     ) -> Result<Ran> {
         let lock = self.clone();
         let action = action.clone();
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let (_permit, _wakes) = (permit, wakes);
             execute_sql(lock.path(), &action, params, execution)
         }).await?
     }
@@ -76,9 +93,12 @@ fn execute_sql(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, ex
     match (action.kind.as_str(), execution) {
         ("query", mode) => {
             let (rows, sqlite) = read_query(path, action, params, matches!(mode, SqlExecution::QueryForResponse))?;
-            Ok(Ran { answer: rows.into(), rows: Vec::new(), notify_intent: None, sqlite })
+            Ok(Ran { answer: rows.into(), rows: Vec::new(), notify_intent: None, sqlite, recovered_slot: None })
         }
         (_, SqlExecution::MutationWithEffects(context)) => run_mutation(path, action, params, Some(context)),
+        (_, SqlExecution::ScheduledMutation { slot, effects }) => {
+            run_mutation_transaction(path, action, params, effects, Some(slot))
+        }
         _ => run_mutation(path, action, params, None),
     }
 }
@@ -94,7 +114,7 @@ pub fn run_query(
 fn read_query(
     path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, for_response: bool,
 ) -> Result<(Vec<Value>, std::time::Duration)> {
-    if for_response || super::search::declared(action) && crate::app_recovery::protects_path(path) {
+    if for_response || crate::app_recovery::protects_path(path) {
         let connection = if for_response {
             crate::app_recovery::open_read_for_response(path)?
         } else {
@@ -103,7 +123,11 @@ fn read_query(
         if for_response {
             crate::app_data::arm_deadline(&connection)?;
         }
-        return timed_rows(|| query_protected(&connection, action, params));
+        let result = timed_rows(|| query_protected(&connection, action, params))?;
+        if !for_response {
+            connection.verify_read()?;
+        }
+        return Ok(result);
     }
     let connection = app_db::open(path)?;
     timed_rows(|| run_query_on_connection(&connection, action, params))
@@ -153,10 +177,36 @@ fn query_rows(
 }
 
 pub fn run_mutation(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, notify_context: Option<notify::MutationContext>) -> Result<Ran> {
+    run_mutation_transaction(path, action, params, notify_context, None)
+}
+
+fn run_mutation_transaction(
+    path: &Path,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+    notify_context: Option<notify::MutationContext>,
+    slot: Option<crate::schedule::Slot>,
+) -> Result<Ran> {
+    use crate::app_data::with_kernel_effect_access;
+
     let mut connection = app_db::open(path)?;
     let internal_access = connection.kernel_effect_token();
     let transaction = connection.transaction()?;
+    if let Some(slot) = &slot
+        && let Some(receipt) = with_kernel_effect_access(&internal_access, || slot.previous_receipt(&transaction))?
+    {
+        return Ok(Ran {
+            answer: json!({"changes": receipt.changes}),
+            rows: Vec::new(),
+            notify_intent: receipt.notify_intent,
+            sqlite: std::time::Duration::ZERO,
+            recovered_slot: Some((receipt.at, receipt.number)),
+        });
+    }
     let ran = run_mutation_effects_on_connection(&transaction, &internal_access, action, params, notify_context)?;
+    if let Some(slot) = slot {
+        with_kernel_effect_access(&internal_access, || slot.record(&transaction, &ran))?;
+    }
     transaction.commit()?;
     Ok(ran)
 }
@@ -203,6 +253,7 @@ pub fn run_mutation_on_connection(
         rows,
         notify_intent: None,
         sqlite: sqlite_started.elapsed(),
+        recovered_slot: None,
     })
 }
 
@@ -262,7 +313,7 @@ mod tests {
             {
                 let lock = crate::action_lock(&state, app, &action.kind).await;
                 let permit = state.guards.statement_permit(app).await.unwrap();
-                let run = lock.run_sql(&action, Vec::new(), permit, SqlExecution::Standard);
+                let run = lock.run_sql(&state, &action, Vec::new(), permit, SqlExecution::Standard);
                 tokio::pin!(run);
                 poll_fn(|cx| {
                     assert!(run.as_mut().poll(cx).is_pending());

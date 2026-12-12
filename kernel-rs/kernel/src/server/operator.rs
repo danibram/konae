@@ -151,6 +151,7 @@ pub async fn command(installation: &Installation) -> Result<bool> {
 ).await?.0;
     if name == "rebuild" {
         let id = app.context("rebuild requires --app <id>.")?;
+        let _app_handle = state.open_app(&id).await?;
         let file = words.option("input")?;
         let output = words.option("sources-out")?;
         let folder = words.option("folder")?;
@@ -176,6 +177,7 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         return Ok(true);
     }
     let id = app_id(&state, app).await?;
+    let _app_handle = state.open_app(&id).await?;
     let answer = if name == "test" {
         test_command(&state, &id, &mut words).await } else { run(&state, &id, name, &mut words).await };
     ensure!(crate::usage::flush_status(), "Could not drain operator Usage writes.");

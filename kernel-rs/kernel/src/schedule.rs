@@ -1,7 +1,7 @@
 
 use super::refusal::{refuse, Refusal};
 use super::{usage, ActionDefinition, ActionProgram, AppState};
-use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
@@ -26,12 +26,21 @@ impl Schedule {
         }
     }
 
-    fn slot(&self, now: u64) -> i64 {
-        let (period, offset) = match self {
+    fn cadence(&self) -> (u64, u64) {
+        match self {
             Schedule::Every { minutes } => (minutes * 60_000, 0),
             Schedule::Daily { minute_of_day } => (DAY_MS, minute_of_day * 60_000),
-        };
+        }
+    }
+
+    fn slot(&self, now: u64) -> i64 {
+        let (period, offset) = self.cadence();
         (now as i64 - offset as i64).div_euclid(period as i64)
+    }
+
+    fn next_boundary(&self, now: u64) -> u64 {
+        let (period, offset) = self.cadence();
+        ((self.slot(now) + 1) * period as i64 + offset as i64) as u64
     }
 }
 
@@ -137,11 +146,12 @@ pub fn paused_schedules(deployment: &super::Deployment) -> Vec<Value> {
 }
 
 pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name: &str) -> anyhow::Result<Value> {
-    state.app_recovery.allow_store_change(&deployment.id, "run scheduled work")?;
     anyhow::ensure!(state.execution_mode.is_test(), "Manual schedule runs are available only in local test mode.");
     if let Some(id) = name.strip_prefix("cron:") {
         return cron::run(state, deployment, id, super::now_ms(), true).await;
     }
+    let _app_handle = state.open_app(&deployment.id).await?;
+    state.app_recovery.allow_store_change(&deployment.id, "run scheduled work")?;
     let _operation = state.copies.operations.read().await;
     let _publication = crate::AppLock::Publication.acquire(state, &deployment.id, false).await;
     let deployment = crate::deployment_by_id(state, &deployment.id).await
@@ -159,6 +169,7 @@ pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name
     let at = super::now_ms();
     let permit = state.guards.statement_permit(&deployment.id).await.map_err(|_| anyhow::anyhow!("Scheduled operation could not acquire an app and installation SQL slot."))?;
     let outcome = lock.run_sql(
+        state,
         action, parameters(action, at), permit,
         scheduled_execution(&deployment, name, action, at),
     ).await;
@@ -189,13 +200,42 @@ async fn tick(
     cron_at: Option<u64>,
 ) {
     let cron_time = cron_at.and_then(|at| time::OffsetDateTime::from_unix_timestamp((at / 1_000) as i64).ok().map(|time| (at, time)));
-    let deployments = state.deployments.read().await.values().cloned().collect::<Vec<_>>();
-    for deployment in deployments {
-        if state.app_recovery.allow_store_change(&deployment.id, "run scheduled work").is_err() {
-            continue;
+    use crate::installation::app_catalog;
+    let catalogued = app_catalog::enabled(state) && clock.test_seconds.is_none();
+    let due = if catalogued {
+        match app_catalog::timed_apps(state, super::now_ms()).await {
+            Ok(apps) => Some(apps),
+            Err(error) => {
+                eprintln!("Could not read scheduled app deadlines: {error:#}");
+                None
+            }
         }
-        if let Some((at, time)) = cron_time {
-            cron::tick(state, &deployment, running_crons, at, time);
+    } else {
+        None
+    };
+    let deployments = {
+        let live = state.deployments.read().await;
+        match due {
+            Some(apps) => apps.into_iter().filter_map(|app| {
+                let deployment = live.get(&app.hostname)?.clone();
+                Some((deployment, app.schedule_due, app.cron_due, app.cut))
+            }).collect::<Vec<_>>(),
+            None => live.values().cloned().map(|deployment| (deployment, true, true, None)).collect(),
+        }
+    };
+    for (deployment, schedule_due, cron_due, cut) in deployments {
+        if !schedule_due && !cron_due { continue; }
+        if cron_due && let Some((at, time)) = cron_time {
+            let running = cron::tick(state, &deployment, running_crons, at, time);
+            if !running && let Err(error) = app_catalog::set_cron_deadline(
+                state, &deployment.id, cut.as_deref(), cron::next_after(&deployment, time),
+            ).await
+            {
+                eprintln!("Could not confirm the next cron deadline for {}: {error:#}", deployment.id);
+            }
+        }
+        if !schedule_due {
+            continue;
         }
         let batch = ScheduleBatch::of(deployment);
         let id = batch.deployment.id.clone();
@@ -207,8 +247,15 @@ async fn tick(
         }
         let (state, running) = (state.clone(), running.clone());
         tokio::spawn(async move {
-            if let Err(error) = run_due(&state, clock, &batch, &super::now_ms).await {
-                eprintln!("Scheduled work for deployment {id} could not be read or recorded: {error:#}");
+            match run_due(&state, clock, &batch, &super::now_ms).await {
+                Ok(Some(at)) => {
+                    if let Err(error) = app_catalog::set_schedule_deadline(&state, id.clone(), cut, at).await
+                    {
+                        eprintln!("Could not confirm the next schedule deadline for {id}: {error:#}");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("Scheduled work for deployment {id} could not be read or recorded: {error:#}"),
             }
             running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
         });
@@ -235,51 +282,126 @@ fn declared_schedules(actions: &str) -> Option<Vec<(String, ActionDefinition, Sc
     }).collect())
 }
 
+pub(crate) struct Slot {
+    pub action: String,
+    pub schedule: String,
+    pub after: i64,
+    pub number: i64,
+    pub at: u64,
+}
+
+pub(crate) struct SlotReceipt {
+    pub number: i64,
+    pub at: u64,
+    pub changes: u64,
+    pub notify_intent: Option<String>,
+}
+
+impl Slot {
+    pub(crate) fn previous_receipt(&self, db: &Connection) -> anyhow::Result<Option<SlotReceipt>> {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS __konae_schedule_slots (
+                action TEXT PRIMARY KEY NOT NULL, schedule TEXT NOT NULL, slot INTEGER NOT NULL,
+                at INTEGER NOT NULL, changes INTEGER NOT NULL, notify_intent TEXT
+            )",
+        )?;
+        Ok(db.query_row(
+            "SELECT slot, at, changes, notify_intent FROM __konae_schedule_slots
+             WHERE action=?1 AND schedule=?2 AND slot>?3",
+            params![self.action, self.schedule, self.after],
+            |row| Ok(SlotReceipt {
+                number: row.get(0)?,
+                at: row.get(1)?,
+                changes: row.get(2)?,
+                notify_intent: row.get(3)?,
+            }),
+        ).optional()?)
+    }
+
+    pub(crate) fn record(&self, db: &Connection, ran: &crate::Ran) -> anyhow::Result<()> {
+        db.execute(
+            "INSERT INTO __konae_schedule_slots(action, schedule, slot, at, changes, notify_intent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(action) DO UPDATE SET
+               schedule=excluded.schedule, slot=excluded.slot, at=excluded.at, changes=excluded.changes, notify_intent=excluded.notify_intent",
+            params![
+                self.action,
+                self.schedule,
+                self.number,
+                self.at,
+                ran.answer["changes"].as_u64().unwrap_or(0),
+                ran.notify_intent,
+            ],
+        )?;
+        Ok(())
+    }
+}
+
 async fn run_due(
     state: &AppState,
     clock: Clock,
     batch: &ScheduleBatch,
     now: &(dyn Fn() -> u64 + Sync),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<u64>> {
     let observed = &batch.deployment;
     let id = &observed.id;
+    let _app_handle = state.open_app(id).await?;
     let _operation = state.copies.operations.read().await;
     let _publication = crate::AppLock::Publication.acquire(state, id, false).await;
-    let Some(deployment) = crate::deployment_by_id(state, id).await else { return Ok(()) };
+    let Some(deployment) = crate::deployment_by_id(state, id).await else { return Ok(None) };
     if deployment.artifact_version != observed.artifact_version || deployment.actions != observed.actions {
-        return Ok(());
+        return Ok(None);
     }
     state.app_recovery.allow_store_change(id, "run scheduled work")?;
     let folder = crate::layout::data(&state.data_root, id);
     if !folder.is_dir() {
-        return Ok(());
+        return Ok(None);
     }
+    let mut next = u64::MAX;
+    let mut retry = false;
     for (name, action, schedule) in &batch.work {
         let execution = scheduled_context(&deployment, name);
         if execution.authorize_action(name, &action.access).is_err() {
             eprintln!("Scheduled action {name} on deployment {id} failed its execution authorization.");
+            retry = true;
             continue;
         }
         let lock = super::action_lock(state, id, &action.kind).await;
         if super::maintenance::pause(&state.data_root, id).is_some() || !folder.is_dir() {
-            return Ok(());
+            return Ok(None);
         }
         let at = now();
+        next = next.min(schedule.next_boundary(at));
         let (slot, key) = clock.place(schedule, at);
-        let due = blocking(&folder, {
+        let after = blocking(&folder, {
             let (name, key) = (name.clone(), key.clone());
             move |folder| usage::prepare_schedule_slot(folder, &name, &key, slot) }).await?;
-        if !due { continue; }
+        let Some(after) = after else { continue };
         let permit = match state.guards.statement_permit(id).await {
             Ok(permit) => permit,
-            Err(_) => { eprintln!("Scheduled run of {name} on deployment {id} could not acquire an app and installation SQL slot."); continue; }
+            Err(_) => {
+                eprintln!("Scheduled run of {name} on deployment {id} could not acquire an app and installation SQL slot.");
+                retry = true;
+                continue;
+            }
         };
-        let pending = crate::copies::Pending::begin(&state.data_root, &format!("{id}/{name} slot {slot}"), "committing a scheduled action and its run")?;
+        let pending = crate::copies::Pending::begin(
+            &state.data_root, &format!("{id}/{name} slot {slot}"), crate::copies::operation::SCHEDULE_RUN,
+        )?;
         let outcome = lock.run_sql(
-            action, parameters(action, at), permit,
-            scheduled_execution(&deployment, name, action, at),
+            state,
+            action,
+            parameters(action, at),
+            permit,
+            SqlExecution::ScheduledMutation {
+                slot: Slot { action: name.clone(), schedule: key.clone(), after, number: slot, at },
+                effects: scheduled_effects(&deployment, name, action, at),
+            },
         ).await;
         wake_committed_notice(state, id, &outcome);
+        let recovered_slot = outcome.as_ref().ok().and_then(|ran| ran.recovered_slot);
+        retry |= outcome.is_err() || recovered_slot.is_some_and(|(_, recovered)| recovered < slot);
+        let (at, slot) = recovered_slot.unwrap_or((at, slot));
         let changes = outcome.as_ref().ok().map(|ran| ran.answer["changes"].as_u64().unwrap_or(0));
         let error = outcome.err().map(|error| {
             eprintln!("Scheduled run of {name} on deployment {id} failed; the next tick tries again: {error}");
@@ -294,8 +416,11 @@ async fn run_due(
             }).await?;
         }
         pending.finish()?;
+        if recovered_slot.is_some() {
+            crate::copies::operation::retire_schedule_run(&state.data_root, id, name, slot)?;
+        }
     }
-    Ok(())
+    Ok((!retry && next != u64::MAX).then_some(next))
 }
 
 fn scheduled_context(deployment: &super::Deployment, name: &str) -> crate::execution::Context {
@@ -316,10 +441,18 @@ fn scheduled_execution(
     action: &ActionDefinition,
     at: u64,
 ) -> SqlExecution {
-    if action.notify.is_none() {
-        return SqlExecution::Standard;
-    }
-    SqlExecution::MutationWithEffects(super::notify::MutationContext {
+    scheduled_effects(deployment, name, action, at)
+        .map_or(SqlExecution::Standard, SqlExecution::MutationWithEffects)
+}
+
+fn scheduled_effects(
+    deployment: &super::Deployment,
+    name: &str,
+    action: &ActionDefinition,
+    at: u64,
+) -> Option<super::notify::MutationContext> {
+    action.notify.as_ref()?;
+    Some(super::notify::MutationContext {
         app: deployment.id.clone(),
         release: deployment.artifact_version.clone(),
         action: name.to_owned(),
@@ -636,7 +769,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_committed_notice_reaches_the_worker_when_usage_cannot_record_the_run() {
+    async fn a_committed_slot_is_reconciled_without_repeating_its_mutation() {
         let rig = Rig::new("notice-without-usage").await;
         let clock = Clock { test_seconds: None };
         let actions = release(json!({"every": "15m"}));
@@ -655,6 +788,20 @@ mod tests {
         assert_eq!(db.query_row("SELECT COUNT(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         let turn = tokio::time::timeout(Duration::from_secs(2), rig.state.dispatcher.next_turn(crate::execution::WorkResource::Notices)).await.unwrap();
         assert_eq!(turn.app(), rig.id);
+        drop(turn);
+
+        usage.execute_batch("DROP TRIGGER reject_run").unwrap();
+        rig.sql("INSERT INTO holds(until) VALUES (0)");
+        let next = utc("2026-11-07T10:30:00");
+        run_due(&rig.state, clock, &batch, &|| next).await.unwrap();
+        assert_eq!(rig.released(), 1, "reconciling the previous slot ran the mutation again");
+        let folder = crate::layout::data(&rig.root, &rig.id);
+        let slot = clock.place(&batch.work[0].2, utc("2026-11-07T10:15:00")).0;
+        assert_eq!(usage::schedule_slots(&folder).unwrap()["holds.release"].1, slot);
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM __konae_notify_intents", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+
+        run_due(&rig.state, clock, &batch, &|| next).await.unwrap();
+        assert_eq!(rig.released(), 2, "the next slot can still run");
     }
 
     #[tokio::test]

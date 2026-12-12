@@ -38,8 +38,13 @@ Each record states one standing decision as it holds now, with its reason and th
 | --- | --- |
 | [0006](0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md) | `dist/` is the publishing contract and its static rules; local browser draft preview |
 | [0017](0017-typescript-functions-and-wasm-runner.md) | TypeScript Functions loaded on demand, bounded streaming IPC/7, worker limits, and StarlingMonkey Wasm + `deno_core` adapters |
-| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | Optional S3 installation storage: confirmed SQLite WAL history, manual startup ownership, pooled self-healing leases, rebuilds, and historical copies |
+| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | S3 installation storage, confirmed SQLite history, head ownership, read freshness and verified cache recovery |
 | [0019](0019-konae-builds-the-reviewed-capsule.md) | Managed Linux builds in disposable guests for editor, agent, and CLI; immutable reviewed artifacts and publication provenance |
+| [0020](0020-apps-open-on-demand-with-per-database-heads.md) | On-demand app opening, independent database heads, idle close and a bounded SQLite disk cache |
+| [0021](0021-historical-copies-run-per-app-in-object-storage.md) | Split v3 recovery points and offline app restore, with proposed independent scheduling and server-side copying |
+| [0022](0022-control-plane-and-sharded-kernel-nodes.md) | Proposed: separating the Konae control plane from sharded Kernel nodes with recoverable handoff of all four database heads |
+
+The implementation plan for decisions and proposals 0020–0022 lists the reviewed changes, their delivery order, and the recovery tests each phase must pass. [Durable app scaling plan (Spanish)](../plans/escalar-apps-durables.md)
 
 ## Which record answers a question
 
@@ -65,3 +70,6 @@ Each record states one standing decision as it holds now, with its reason and th
 | How do TypeScript Functions, streaming bodies, worker slots, and Wasm/Deno runners work? | 0017 |
 | How does S3 storage confirm SQLite commits, handle startup/reads, and recover after disk loss? | 0018 |
 | How do managed Linux builds produce and verify immutable Capsules for publishing? | 0019 |
+| How do durable apps avoid idle S3 heartbeats, open app databases on demand, and bound open resources? | 0020 |
+| How do historical copies and restores scale past a single global installation cut? | 0021 |
+| How does Konae scale active app traffic horizontally across multiple Kernel nodes? | 0022 |

@@ -1,0 +1,5 @@
+FTPS listener disabled. No /private/tmp/konae-durable-wakes-rihufzem/live/ftp.json file exists.
+Scheduled work runs every 1 seconds (KONAE_SCHEDULE_MIN_SECONDS).
+Konae listening on 50159
+Copy prepared 0 remote files (0 bytes) in 1 ms.
+Copy 2026-12-11T12-57-02.800Z to the s3 target failed: the snapshot failed: The copy timed out draining operations.: deadline has elapsed

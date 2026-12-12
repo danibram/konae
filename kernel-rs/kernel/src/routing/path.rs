@@ -100,21 +100,18 @@ pub async fn resolve(state: &AppState, headers: &HeaderMap, path: &str) -> Optio
     if !on_path_host(state, headers) {
         return None;
     }
-    if let Some(segment) = path_segment(path) {
-        return Some(Resolution {
-            deployment_id: deployment_for_path_segment(state, segment),
-            prefix: Some(format!("/p/{segment}")),
-        });
-    }
-    Some(Resolution { deployment_id: deployment_for_segment(state, HOME_NAME), prefix: None })
+    let segment = path_segment(path);
+    let name = segment.unwrap_or(HOME_NAME).to_ascii_lowercase();
+    let deployment_id = if crate::installation::app_catalog::enabled(state) {
+        crate::installation::app_catalog::route(state, "path", &name).await.ok().flatten()
+    } else {
+        deployment_for_segment(state, &name)
+    };
+    Some(Resolution { deployment_id, prefix: segment.map(|segment| format!("/p/{segment}")) })
 }
 
 fn path_segment(path: &str) -> Option<&str> {
     path.strip_prefix("/p/")?.split('/').next()
-}
-
-fn deployment_for_path_segment(state: &AppState, segment: &str) -> Option<String> {
-    deployment_for_segment(state, &segment.to_ascii_lowercase())
 }
 
 pub async fn route(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
@@ -166,7 +163,7 @@ pub fn foreign_referer(state: &AppState, headers: &HeaderMap, deployment_id: &st
         return false;
     }
     path_segment(referer.path())
-        .and_then(|segment| deployment_for_path_segment(state, segment))
+        .and_then(|segment| deployment_for_segment(state, &segment.to_ascii_lowercase()))
         .is_some_and(|holder| holder != deployment_id)
 }
 

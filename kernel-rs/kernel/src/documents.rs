@@ -149,7 +149,7 @@ async fn download(
         .map_err(|_| rule_unavailable())?;
     let permit = state.guards.statement_permit(&deployment.id).await
         .map_err(crate::integrations::http::rate_limited)?;
-    let allowed = app_lock.run_sql(&rule, params, permit, crate::actions::SqlExecution::Standard).await
+    let allowed = app_lock.run_sql(&state, &rule, params, permit, crate::actions::SqlExecution::Standard).await
         .is_ok_and(|result| result.answer.as_array().is_some_and(|rows| !rows.is_empty()));
     if !allowed {
         return Err(document_missing());
@@ -178,15 +178,16 @@ pub fn pending(database: &Path) -> Result<bool> {
 }
 
 fn has_job(database: &Path, state: &str, other: Option<&str>) -> Result<bool> {
-    let db = crate::app_recovery::open_read_write(database)?;
+    let Some(db) = crate::app_db::read_optional(database)? else { return Ok(false) };
     if !table_exists(&db)? {
-        return Ok(false);
+        return db.verified_read(false);
     }
-    Ok(db.query_row(
+    let pending = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE state IN (?1,?2))",
         params![state, other],
         |row| row.get(0),
-    )?)
+    )?;
+    db.verified_read(pending)
 }
 
 fn table_exists(db: &Connection) -> rusqlite::Result<bool> {
@@ -475,13 +476,66 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
     tokio::spawn(async move {
         let mut timers = AppTimers::default();
         let mut renders = JoinSet::new();
-        let apps = crate::deployments::deployment_ids(&state).await;
-        for app in apps {
-            let database = crate::layout::database(&state.data_root, &app);
-            if database.is_file()
-                && (pending(&database).unwrap_or(false) || has_job(&database, "failed", None).unwrap_or(false))
-            {
-                state.dispatcher.wake(RESOURCE, app);
+        use crate::installation::app_wakes;
+        if !matches!(app_wakes::recover_timers(&state, RESOURCE, &mut timers).await, Ok(true)) {
+            match app_wakes::deadlines(&state, RESOURCE).await {
+                Ok(entries) => for (app, at) in entries { timers.schedule(app, app_wakes::instant(at)); },
+                Err(error) => eprintln!("Could not restore pending document timers: {error:#}"),
+            }
+            let mut apps = crate::deployments::deployment_ids(&state).await;
+            apps.sort();
+            let mut after = match app_wakes::backfill_after(&state, RESOURCE).await {
+                Ok(after) => after,
+                Err(error) => {
+                    eprintln!("Could not read document backfill progress: {error:#}");
+                    None
+                }
+            };
+            let mut failed = false;
+            loop {
+                let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
+                    .take(8).cloned().collect::<Vec<_>>();
+                if batch.is_empty() { break; }
+                for app in batch {
+                    let _app_handle = match state.open_app(&app).await {
+                        Ok(handle) => handle,
+                        Err(error) => {
+                            failed = true;
+                            eprintln!("Could not open app {app} to backfill document deadlines: {error:#}");
+                            state.dispatcher.wake(RESOURCE, &app);
+                            break;
+                        }
+                    };
+                    if let Err(error) = state.app_recovery.allow_store_change(&app, "backfill document deadlines") {
+                        failed = true;
+                        eprintln!("Document deadline backfill for {app} was refused: {error:#}");
+                        state.dispatcher.wake(RESOURCE, &app);
+                        break;
+                    }
+                    match render_deadline_held(&state, &app).await {
+                        Ok(deadline) => {
+                            if let Err(error) = app_wakes::record_backfill(&state, RESOURCE, &app, deadline).await {
+                                failed = true;
+                                eprintln!("Could not save document deadline for {app}: {error:#}");
+                                state.dispatcher.wake(RESOURCE, &app);
+                                break;
+                            }
+                            if let Some(at) = deadline { timers.schedule(app.clone(), app_wakes::instant(at)); }
+                            after = Some(app);
+                        }
+                        Err(error) => {
+                            failed = true;
+                            eprintln!("Could not recover document deadlines for {app}: {error:#}");
+                            state.dispatcher.wake(RESOURCE, app);
+                            break;
+                        }
+                    }
+                }
+                if failed { break; }
+                tokio::task::yield_now().await;
+            }
+            if !failed && let Err(error) = app_wakes::finish_migration(&state, RESOURCE).await {
+                eprintln!("Could not finish migrating document deadlines: {error:#}");
             }
         }
         loop {
@@ -498,7 +552,14 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
                             let app = turn.app();
                             match result {
                                 Ok(true) => state.dispatcher.wake(RESOURCE, app),
-                                Ok(false) => timers.remove(app),
+                                Ok(false) => match render_deadline(&state, app).await {
+                                    Ok(Some(at)) => timers.schedule(app.to_owned(), app_wakes::instant(at)),
+                                    Ok(None) => timers.remove(app),
+                                    Err(error) => {
+                                        eprintln!("Could not reconcile document deadline for {app}: {error:#}");
+                                        timers.schedule_retry(app.to_owned(), Instant::now());
+                                    }
+                                },
                                 Err(error) => {
                                     eprintln!("Documents worker failed for {app}: {error:#}");
                                     timers.schedule_retry(app.to_owned(), Instant::now());
@@ -513,7 +574,28 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
     });
 }
 
+async fn render_deadline(state: &crate::AppState, app: &str) -> Result<Option<i64>> {
+    let _app_handle = state.open_app(app).await?;
+    render_deadline_held(state, app).await
+}
+
+async fn render_deadline_held(state: &crate::AppState, app: &str) -> Result<Option<i64>> {
+    if !crate::deployments::deployment_exists(state, app).await {
+        return Ok(None);
+    }
+    let _operation = state.copies.operations.read().await;
+    crate::installation::app_wakes::reconcile(state, crate::execution::WorkResource::Documents, app, async || {
+        let path = crate::layout::database(&state.data_root, app);
+        let paused = crate::maintenance::pause(&state.data_root, app).is_some();
+        let pending = tokio::task::spawn_blocking(move || -> Result<bool> {
+            Ok(pending(&path)? || has_job(&path, "failed", None)?)
+        }).await??;
+        Ok(pending.then(|| crate::now_ms() as i64 + if paused { 60_000 } else { 0 }))
+    }).await
+}
+
 async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
+    let _app_handle = state.open_app(app).await?;
     state.app_recovery.ensure_available(app)?;
     let database = crate::layout::database(&state.data_root, app);
     let job = {

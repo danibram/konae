@@ -5,39 +5,56 @@ use serde_json::{Value, json};
 use crate::functions::intake::{IntakeBody, IntakeEvent, IntakeResult};
 use crate::{
     AppState, Operation,
-    execution::{NextTurn, TimerOnWake, WorkResource, serve_serial_work},
+    execution::{AppTimers, NextTurn, TimerOnWake, WorkResource, serve_serial_work},
+    installation::app_wakes,
 };
 
 const LEASE_MS: i64 = 60_000;
 
 pub(crate) fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
-        let apps = crate::deployments::deployment_ids(&state).await;
-        for id in apps {
-            let operation = state.copies.operations.clone().read_owned().await;
-            let lock = crate::database_lock(&state, &id).await;
-            let root = state.data_root.clone();
-            let app = id.clone();
-            let _ = tokio::task::spawn_blocking(move || -> Result<()> {
-                let (_operation, _lock) = (operation, lock);
-                let path = crate::layout::database(&root, &app);
-                if path.is_file() {
-                    let connection = crate::app_recovery::open_read_write(&path)?;
-                    if crate::exact_table_exists(&connection, "__konae_intake_jobs")? {
-                        connection.execute("UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE action<>'' AND state IN ('leased','pending')", [crate::now_ms() as i64])?;
-                    }
+        let resource = WorkResource::FileIntake;
+        let mut timers = AppTimers::default();
+        let migrated_index = app_wakes::migrated(&state, resource).await.unwrap_or(false);
+        if migrated_index {
+            match app_wakes::deadlines(&state, resource).await {
+                Ok(entries) => for (id, at) in entries { timers.schedule(id, app_wakes::instant(at)); },
+                Err(error) => eprintln!("Could not read File intake deadlines: {error:#}"),
+            }
+        } else {
+            match app_wakes::deadlines(&state, resource).await {
+                Ok(entries) => for (id, at) in entries { timers.schedule(id, app_wakes::instant(at)); },
+                Err(error) => eprintln!("Could not restore pending File intake timers: {error:#}"),
+            }
+            if let Err(error) = recover_legacy_wakes(&state, &mut timers).await {
+                eprintln!("Could not backfill File intake deadlines: {error:#}");
+                for app in crate::deployments::deployment_ids(&state).await {
+                    state.dispatcher.wake(resource, app);
                 }
-                Ok(()) }).await;
-            state.dispatcher.wake(crate::execution::WorkResource::FileIntake, id);
+            }
         }
-        serve_serial_work(&state, WorkResource::FileIntake, TimerOnWake::Keep, async |state, app| {
+        serve_serial_work(&state, resource, TimerOnWake::Keep, timers, async |state, app| {
             if !crate::deployments::deployment_exists(state, app).await {
                 return NextTurn::Disabled;
             }
-            match run_one(state, app).await {
+            let _app_handle = match state.open_app(app).await {
+                Ok(handle) => handle,
+                Err(error) => {
+                    eprintln!("File intake worker could not open app {app}: {error:#}");
+                    return NextTurn::Retry;
+                }
+            };
+            match run_one_held(state, app).await {
                 Ok(true) => NextTurn::Rescan,
                 Ok(false) if crate::maintenance::pause(&state.data_root, app).is_some() => NextTurn::Retry,
-                Ok(false) => NextTurn::Idle,
+                Ok(false) => match intake_deadline_held(state, app).await {
+                    Ok(Some(at)) => NextTurn::CheckAt(app_wakes::instant(at)),
+                    Ok(None) => NextTurn::Idle,
+                    Err(error) => {
+                        eprintln!("Could not reconcile File intake deadline for {app}: {error:#}");
+                        NextTurn::Retry
+                    }
+                },
                 Err(error) => {
                     eprintln!("File intake consumer pass failed for {app}: {error:#}");
                     defer_retry(state, app).await;
@@ -45,7 +62,92 @@ pub(crate) fn spawn_worker(state: AppState) {
     });
 }
 
+async fn recover_legacy_wakes(state: &AppState, timers: &mut AppTimers) -> Result<()> {
+    let resource = WorkResource::FileIntake;
+    let mut apps = crate::deployments::deployment_ids(state).await;
+    apps.sort();
+    let mut after = app_wakes::backfill_after(state, resource).await?;
+    loop {
+        let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
+            .take(8).cloned().collect::<Vec<_>>();
+        if batch.is_empty() {
+            app_wakes::finish_migration(state, resource).await?;
+            return Ok(());
+        }
+        for id in batch {
+            let _app_handle = state.open_app(&id).await?;
+            state.app_recovery.allow_store_change(&id, "backfill File intake deadlines")?;
+            reset_expired_action_leases(state, &id).await?;
+            let deadline = intake_deadline_held(state, &id).await?;
+            app_wakes::record_backfill(state, resource, &id, deadline).await?;
+            if let Some(at) = deadline {
+                timers.schedule(id.clone(), app_wakes::instant(at));
+            }
+            after = Some(id);
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn reset_expired_action_leases(state: &AppState, app: &str) -> Result<()> {
+    let operation = state.copies.operations.clone().read_owned().await;
+    let lock = crate::database_lock(state, app).await;
+    let root = state.data_root.clone();
+    let app = app.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let (_operation, _lock) = (operation, lock);
+        let path = crate::layout::database(&root, &app);
+        let Some(reader) = crate::app_db::read_optional(&path)? else { return Ok(()) };
+        if !crate::exact_table_exists(&reader, "__konae_intake_jobs")? {
+            reader.verify_read()?;
+            return Ok(());
+        }
+        let action_jobs: bool = reader.query_row(
+            "SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs
+             WHERE action<>'' AND state IN ('leased','pending'))", [], |row| row.get(0),
+        )?;
+        reader.verify_read()?;
+        drop(reader);
+        if action_jobs {
+            let connection = crate::app_recovery::open_read_write(&path)?;
+            connection.execute(
+                "UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1
+                 WHERE action<>'' AND state IN ('leased','pending')",
+                [crate::now_ms() as i64],
+            )?;
+        }
+        Ok(())
+    }).await??;
+    Ok(())
+}
+
+async fn intake_deadline_held(state: &AppState, app: &str) -> Result<Option<i64>> {
+    let _operation = state.copies.operations.read().await;
+    app_wakes::reconcile(state, WorkResource::FileIntake, app, async || {
+        let path = crate::layout::database(&state.data_root, app);
+        tokio::task::spawn_blocking(move || -> Result<Option<i64>> {
+            let Some(db) = crate::app_db::read_optional(&path)? else { return Ok(None) };
+            if !crate::exact_table_exists(&db, "__konae_intake_jobs")? {
+                return db.verified_read(None);
+            }
+            let due = db.query_row(
+                "SELECT MIN(CASE WHEN action='' AND state='leased' THEN 0
+                    ELSE MAX(next_attempt_at,COALESCE(leased_until+1,0)) END)
+                 FROM __konae_intake_jobs WHERE state IN ('pending','leased')",
+                [], |row| row.get(0),
+            )?;
+            db.verified_read(due)
+        }).await?
+    }).await
+}
+
+#[cfg(test)]
 pub(super) async fn run_one(state: &AppState, app: &str) -> Result<bool> {
+    let _app_handle = state.open_app(app).await?;
+    run_one_held(state, app).await
+}
+
+async fn run_one_held(state: &AppState, app: &str) -> Result<bool> {
     state.app_recovery.ensure_available(app)?;
     let operation = Operation(std::sync::Arc::new(state.copies.operations.clone().read_owned().await));
     if crate::maintenance::pause(&state.data_root, app).is_some() {

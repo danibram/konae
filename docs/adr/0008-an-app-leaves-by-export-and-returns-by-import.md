@@ -2,7 +2,7 @@
 
 Status: accepted.
 
-Job 4 asks that either person can take the app to another machine with its accounts, its data and its rules. One export and one import serve every case: leaving Konae, moving between installations, pulling a published app's data to a laptop and putting a rehearsed version back. A scheduled copy and a restore are a separate thing, which recovers a whole installation.
+Job 4 asks that either person can take the app to another machine with its accounts, its data and its rules. One export and one import serve every case: leaving Konae, moving between installations, pulling a published app's data to a laptop and putting a rehearsed version back. Scheduled copies support installation recovery. A signed split v3 point can also restore a selected app on the same installation.
 
 ## Decision
 
@@ -32,7 +32,11 @@ Moving an app with no lost write is maintenance on the origin, export, import on
 
 ### A copy and a restore recover an installation
 
-- The Kernel copies its data directory on a schedule, every app folder and every installation store, to a directory, an S3 prefix or both, with a manifest of sizes and SHA-256. With `KONAE_S3_BUCKET`, the prefix is `copies/` in that bucket. With `KONAE_COPY_SECRET` set, each file sent to S3 is sealed with AES-256-GCM, and `restore` needs the same secret. The secret also signs each manifest and each revocation entry sent to S3, so `restore` refuses a copy it cannot authenticate.
+With [installation storage](0018-s3-holds-the-confirmed-sqlite-history.md), a sleeping app can have an incomplete working folder. Export must open it and assemble the portable data. A historical copy captures confirmed histories independently of any local cache. An ordinary wake keeps sessions. Restoring a historical point applies revocations and invalidates credentials within the restored scope.
+
+A signed split v3 installation point records the required app point IDs. The [single-app restore](../operate.md#restore-one-app-from-a-split-v3-copy) requires a stopped Kernel, a safety copy and the installation revocation record. It rewinds the selected app while retaining the other apps' state.
+
+- For local storage the Kernel copies its data directory on a schedule, every app folder and every installation store, to a directory, an S3 prefix or both, with a manifest of sizes and SHA-256. With `KONAE_S3_BUCKET`, the prefix is `copies/` in that bucket. With `KONAE_COPY_SECRET` set, each file sent to S3 is sealed with AES-256-GCM, and `restore` needs the same secret. The secret also signs each manifest and each revocation entry sent to S3, so `restore` refuses a copy it cannot authenticate.
 - `restore` installs one copy into an empty data directory. It signs out every session and agent credential and ends every open email link, because the people can sign in again in a minute. It keeps API keys live, because they sit in programs the owner may not control and the app is still the same app.
 - Every suspension of an account and every revocation of an API key is written to each copy target, as one file under `revocations/`, before the tool reports success. With `KONAE_S3_BUCKET`, the record lives under `copies/`. `restore` applies the available record before the Kernel serves, so recorded suspensions and revocations survive a restore. Signatures detect altered entries but cannot prove that no entries were removed. It applies only suspensions and revocations, never a resumption. When the record cannot be read, the restored installation starts in maintenance until `reconcile` applies it or the operator reopens without it.
 

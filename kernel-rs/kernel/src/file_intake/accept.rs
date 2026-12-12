@@ -269,6 +269,28 @@ pub(crate) async fn accept_declared_staged(
     delivery_key: Option<&str>,
     authorize: impl FnOnce() -> Result<()> + Send,
 ) -> Result<AcceptOutcome> {
+    let _app_handle = state.open_app(&deployment.id).await?;
+    accept_declared_staged_held(
+        state,
+        deployment,
+        source_id,
+        staged_bytes,
+        relative_path,
+        delivery_key,
+        authorize,
+    )
+    .await
+}
+
+pub(crate) async fn accept_declared_staged_held(
+    state: &AppState,
+    deployment: &Deployment,
+    source_id: &str,
+    staged_bytes: &Path,
+    relative_path: &str,
+    delivery_key: Option<&str>,
+    authorize: impl FnOnce() -> Result<()> + Send,
+) -> Result<AcceptOutcome> {
     accept(
         state,
         deployment,
@@ -281,14 +303,14 @@ pub(crate) async fn accept_declared_staged(
     .await
 }
 
-pub(crate) async fn accept_legacy_ftps_staged(
+pub(crate) async fn accept_legacy_ftps_staged_held(
     state: &AppState,
     binding: crate::ftps::LegacyIntakeBinding<'_>,
     staged_bytes: &Path,
     relative_path: &str,
 ) -> Result<AcceptOutcome> {
     let (deployment, source_id) = binding.target();
-    accept_declared_staged(
+    accept_declared_staged_held(
         state,
         deployment,
         source_id,
@@ -598,6 +620,11 @@ pub(super) async fn accept(
     let committed: Result<()> = async {
         if durable.is_some() {
             drop(connection);
+            let wake = if has_jobs {
+                crate::installation::app_wakes::reserve(state, crate::execution::WorkResource::FileIntake, &deployment.id).await?
+            } else {
+                None
+            };
             let state = state.clone();
             let app = deployment.id.clone();
             let blob = crate::modules::BlobReference {
@@ -606,7 +633,7 @@ pub(super) async fn accept(
                 module: "file-intake".to_owned(),
             };
             tokio::spawn(async move {
-                let (_operation, _write) = (operation, write);
+                let (_operation, _write, _wake) = (operation, write, wake);
                 state.app_recovery.commit_blob_change(
                     &state.data_root,
                     &app,

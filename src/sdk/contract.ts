@@ -298,7 +298,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
     {
       ...moduleDefaults(),
       name: "actions",
-      data: {"version": 2, "reserved": ["__konae_schema_state", "__konae_schema_history", "__konae_notify_intents"], "components": ["database"], "migrations": ["schema-transforms", "notify-intents"]},
+      data: {"version": 2, "reserved": ["__konae_schema_state", "__konae_schema_history", "__konae_notify_intents", "__konae_schedule_slots"], "components": ["database"], "migrations": ["schema-transforms", "notify-intents", "schedule-slots"]},
       title: "Data and actions",
       summary: "The only door to the database. A call names a Server Action declared in actions.json and passes its input; the Kernel authorizes the caller, binds the input and runs the action's one SQL statement, or records its Signal.",
       uses: ["actions.json", "schema.sql", "miniapp.actions"],

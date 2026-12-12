@@ -228,7 +228,7 @@ impl<'a> WritableFileIndex<'a> {
             self.state.app_recovery.mark_unavailable(self.app);
             return Err(failure);
         }
-        self.state.app_recovery.publish_app_cut(&self.state.data_root, self.app, self.state.files.store.as_ref()).await
+        self.state.app_recovery.publish_app_cut(self.state, self.app).await
             .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
     }
 }
