@@ -45,7 +45,11 @@ def recovery_lines(path):
 
 
 def seed_two_apps(port, owner, *, css=False, private_beta=False):
-    for index, app_id in enumerate(APPS):
+    seed_apps(port, owner, APPS, css=css, private_beta=private_beta)
+
+
+def seed_apps(port, owner, apps, *, css=False, private_beta=False):
+    for index, app_id in enumerate(apps):
         visibility = "private" if private_beta and index == 1 else "public"
         name = f"Idle startup fixture {index + 1}"
         slug = app_id.replace("_", "-")
