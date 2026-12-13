@@ -38,7 +38,7 @@ jobs:
           cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae
       - name: Publish 1000 dormant apps, load two others and restart
         run: |
-          python3 tests/smoke/with-minio.py python3 tests/smoke/operating-capacity.py \
+          python3 tests/smoke/with-minio.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
             "$CARGO_TARGET_DIR/release/konae" --dormant 1000 --samples 500 --enforce --report capacity-1000.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -135,7 +135,7 @@ jobs:
           dormant=1
           samples=75
           if [[ "$YEAR" == true ]]; then dormant=100; samples=500; fi
-          python3 tests/smoke/with-minio.py python3 tests/smoke/operating-capacity.py \
+          python3 tests/smoke/with-minio.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
             "$CARGO_TARGET_DIR/release/konae" --dormant "$dormant" --samples "$samples" --report reports/capacity.json
       - name: Keep reading and writing through clean handoffs
         run: |

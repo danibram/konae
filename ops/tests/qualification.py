@@ -1,10 +1,27 @@
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 qualify = runpy.run_path(str(Path(__file__).parents[2] / "tests/smoke/qualify-images.py"))["qualify"]
+
+
+class Placement(unittest.TestCase):
+    def test_isolation_groups_smt_threads_and_keeps_small_workers_shared(self):
+        smoke = Path(__file__).parents[2] / "tests/smoke"
+        with patch.object(sys, "path", [str(smoke), *sys.path]):
+            isolate = runpy.run_path(str(smoke / "with-minio.py"))["isolate_load_generator"]
+        with patch.object(sys, "platform", "linux"), \
+                patch("os.sched_getaffinity", create=True, side_effect=[{0, 1}, {0, 1, 2, 3}]), \
+                patch("os.sched_setaffinity", create=True) as place, \
+                patch.object(Path, "is_file", return_value=True), \
+                patch.object(Path, "read_text", side_effect=["0,2", "1,3", "0,2", "1,3"]):
+            self.assertIsNone(isolate())
+            place.assert_not_called()
+            self.assertEqual(isolate(), "0,2")
+            place.assert_called_once_with(0, {1, 3})
 
 
 class Qualification(unittest.TestCase):

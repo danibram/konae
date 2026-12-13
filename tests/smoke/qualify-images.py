@@ -12,7 +12,8 @@ HERE = Path(__file__).resolve().parent
 
 def measure(work, name, test, binary, *args):
     path = work / (name + ".json")
-    proc = subprocess.run([sys.executable, HERE / "with-minio.py", sys.executable, HERE / test,
+    placement = ["--isolate-cpus"] if test == "operating-capacity.py" else []
+    proc = subprocess.run([sys.executable, HERE / "with-minio.py", *placement, sys.executable, HERE / test,
                            binary, *args, "--report", path])
     report = json.loads(path.read_text()) if path.exists() else {}
     if proc.returncode:
