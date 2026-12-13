@@ -58,6 +58,7 @@ struct AppSlot {
 #[derive(Default)]
 struct SlotState {
     admission: Admission,
+    deletion_uncertain: bool,
     open: OpenState,
 }
 
@@ -201,6 +202,15 @@ impl AppLifecycle {
                 self.admitting(&state),
                 "App {app} is closing and cannot be opened."
             );
+            // mark_deleted holds this same lock across the durable catalog write.
+            if matches!(state.open, OpenState::Open) && !state.deletion_uncertain {
+                return Ok(AppHandle {
+                    _operation: Arc::new(ActiveOperation {
+                        slot: slot.clone(),
+                        _guard: operation,
+                    }),
+                });
+            }
         }
         if is_deleted().await? {
             slot.state.lock().await.admission = Admission::Deleted;
@@ -315,6 +325,9 @@ impl AppLifecycle {
     {
         let slot = self.slot(app);
         let mut state = slot.state.clone().lock_owned().await;
+        // A failed read-back can follow a committed tombstone. Require a catalog
+        // check on subsequent admissions even if this app is already open.
+        state.deletion_uncertain = true;
         let persist = persist();
         tokio::spawn(async move {
             persist.await?;
@@ -742,6 +755,30 @@ mod tests {
         let selected =
             tokio::time::timeout(std::time::Duration::from_secs(1), selected_waiter).await??;
         drop(selected?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn warm_admission_uses_the_slot_until_a_deletion_is_attempted() -> anyhow::Result<()> {
+        let lifecycle = AppLifecycle::default();
+        let open = || async { Ok(()) };
+        drop(lifecycle.acquire("warm", || async { Ok(false) }, open).await?);
+        drop(lifecycle.acquire("warm", || async { panic!("warm catalog read") }, open).await?);
+        assert!(lifecycle.mark_deleted("warm", || async {
+            anyhow::bail!("lost deletion acknowledgement")
+        }).await.is_err());
+        assert!(lifecycle.acquire("warm", || async { Ok(true) }, open).await.is_err());
+        assert!(lifecycle.acquire("warm", || async { Ok(false) }, open).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_deletion_stops_warm_admission() -> anyhow::Result<()> {
+        let lifecycle = AppLifecycle::default();
+        let active = lifecycle.acquire("warm", || async { Ok(false) }, || async { Ok(()) }).await?;
+        lifecycle.mark_deleted("warm", || async { Ok(()) }).await?;
+        assert!(lifecycle.acquire("warm", || async { Ok(false) }, || async { Ok(()) }).await.is_err());
+        drop(active);
         Ok(())
     }
 

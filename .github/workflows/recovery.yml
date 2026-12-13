@@ -82,6 +82,23 @@ jobs:
           --manifest-path kernel-rs/Cargo.toml -p kernel --lib
           v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_is_lost
           -- --test-threads=1 --nocapture
+      - name: Exercise warm admission and dormant catalogs up to 10000 routes
+        run: >-
+          cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --
+          app_lifecycle::tests:: large_catalogs_resolve_routes_without_opening_sleeping_apps
+          installation_rejections_carry_isolation_headers --nocapture --test-threads=1
+      - name: Check confirmed group writes and read fencing on failed publication
+        run: >-
+          python3 tests/smoke/with-minio.py cargo test --release --locked
+          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
+          protected_actions_reply_after_publication_and_fence_reads_on_failure
+          -- --ignored --test-threads=1
+      - name: Compare one writer, eight writers and a second app under load
+        run: |
+          dormant=1
+          if [[ "$YEAR" == true ]]; then dormant=100; fi
+          python3 tests/smoke/with-minio.py python3 tests/smoke/operating-capacity.py \
+            "$CARGO_TARGET_DIR/release/konae" --dormant "$dormant" --report reports/capacity.json
       - name: Keep reading and writing through clean handoffs
         run: |
           python3 ops/tests/verify-deployment.py
