@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -17,12 +18,25 @@ from support.fixtures import HOST as host
 from support.s3 import S3Gate
 
 
-def exercise(binary, root, gate, cycles, report):
-    env = fixtures.storage(root, gate.endpoint)
+@contextmanager
+def local(binary, env):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(128)
-        port = listener.getsockname()[1]
+        def server(bootstrap=False):
+            boot = dict(env, KONAE_STORAGE_BOOTSTRAP="1") if bootstrap else env
+            return installation.server(binary, boot, listener=listener)
+        yield listener.getsockname()[1], server, None
+
+
+def exercise(binary, root, gate, cycles, report, supervised):
+    env = fixtures.storage(root, gate.endpoint)
+    if supervised:
+        from support.supervisor import stack
+        backend = stack(root, env, report)
+    else:
+        backend = local(binary, env)
+    with backend as (port, server, exercise_editor):
         done = threading.Event()
         wrote = threading.Event()
         reads, writes = [], []
@@ -46,13 +60,15 @@ def exercise(binary, root, gate, cycles, report):
 
         with ThreadPoolExecutor(2) as pool:
             try:
-                with installation.server(binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1"), listener=listener):
+                with server(bootstrap=True):
                     owner = fixtures.create_owner(port)
                     fixtures.seed_apps(port, owner, fixtures.APPS, record_attempts=True)
                     _, session = app.app_account(port, host, app.ACCOUNTS[0])
                     private = app.upload_private(port, host, session, "test.txt", b"private")
                     reading, writing = pool.submit(traffic), pool.submit(mutations)
                     assert wrote.wait(10)
+                    if exercise_editor:
+                        exercise_editor()
                     stop = time.monotonic()
                 for cycle in range(cycles):
                     down = time.monotonic()
@@ -64,7 +80,7 @@ def exercise(binary, root, gate, cycles, report):
                         "params": {"name": "actions_invoke", "arguments": {"name": "entries.add",
                                    "input": {"key": key, "fileId": private, "body": key}}},
                     }), {"Host": host, "Cookie": session, "Content-Type": "application/json"})
-                    with installation.server(binary, env, listener=listener):
+                    with server():
                         ready = time.monotonic()
                         try:
                             reply = queued.getresponse()
@@ -94,12 +110,12 @@ def exercise(binary, root, gate, cycles, report):
                         stop = time.monotonic()
             finally:
                 done.set()
-                listener.close()
+
         report.update(reads=len(reads), confirmed=len(writes) + cycles, maxReadMs=round(max(reads)*1000),
                       maxWriteMs=round(max(writes)*1000))
         assert len(writes) >= cycles and len(reads) >= cycles
         report["p95Ms"] = sorted(r["totalMs"] for r in report["cycles"])[math.ceil(cycles*0.95)-1]
-        if cycles == 30:
+        if cycles >= 30:
             assert report["p95Ms"] < 3000, report
         report["ok"] = True
 
@@ -109,7 +125,8 @@ if __name__ == "__main__":
         raise SystemExit("run without Python optimization")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--cycles", type=int, choices=[3, 30], default=3)
+    parser.add_argument("--cycles", type=int, choices=[3, 30, 100], default=3)
+    parser.add_argument("--supervised", action="store_true")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     with args.binary.open("rb") as binary:
@@ -118,6 +135,6 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
             gate.delay = 0.030
-            exercise(args.binary.resolve(strict=True), Path(tmp), gate, args.cycles, report)
+            exercise(args.binary.resolve(strict=True), Path(tmp), gate, args.cycles, report, args.supervised)
     finally:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
