@@ -23,6 +23,7 @@ Keep a capability's declarations, decisions, and state together. For example, Fi
 ### Tests, examples and experiments
 
 - Tests next to a module cover its rules. `tests/` drives Konae, the Kernel and the editor across module boundaries. CLI tests also live beside `scripts/konae.ts`. Root `package.json`, the Cargo manifests and `.github/workflows/` list the commands that run them.
+- `tests/smoke/` contains runnable scenarios. Share server controls, S3 test helpers, app fixtures and assertions through `tests/smoke/support/`. Keep scenario entry points independent so a restart drill can run without loading the upgrade or restore scripts.
 - `examples/product-fit/` holds apps that exercise the product. `examples/site/` and `examples/architecture-map/` are Konae apps. Edit the documentation in `docs/` and generate the site with `bun run docs:site`.
 - `spikes/` and the research notes under `docs/architecture/` record experiments and measurements. Follow the [architecture decisions](./adr/README.md) and the implementation for the current contract. Keep benchmarks with the work they measure and record the workload, environment, and result.
 
@@ -228,7 +229,7 @@ flowchart TB
   K -.->|Queued call| H["HTTPS service"]
 ```
 
-The Kernel serves pages from `dist/` and reads the app's state from `data/`. For a private app, the visitor signs in first. The browser calls named Server Actions through `/_konae/mcp`. Other services call declared HTTP routes with the required credentials. The Kernel sends queued email and calls later. [One installation](#one-installation) shows how owners reach the same app through Konae.
+The Kernel normally serves pages from `dist/` and reads the app's state from `data/`. For a sleeping app with a [verified publication in S3](./operate.md#keep-exact-published-artifacts-in-installation-storage), routing can serve public HTML and assets without opening SQLite. For a private app, the visitor signs in first. The browser calls named Server Actions through `/_konae/mcp`. Other services call declared HTTP routes with the required credentials. The Kernel sends queued email and calls later. [One installation](#one-installation) shows how owners reach the same app through Konae.
 
 Visibility and data authorization are independent.
 
