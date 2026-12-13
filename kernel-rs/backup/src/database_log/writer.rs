@@ -43,7 +43,7 @@ thread_local! {
 #[derive(Clone, Copy, Default)]
 pub(super) enum Availability {
     Ready { deadline: tokio::time::Instant },
-    Cached { verified_until: tokio::time::Instant },
+    Cached { verified_until: tokio::time::Instant, scheduled: bool },
     #[default]
     Suspended,
     Stopped,
@@ -79,6 +79,10 @@ impl ExternalState {
         }
     }
 
+    pub(super) fn set_cached(&self, verified_until: tokio::time::Instant) {
+        self.set_availability(Availability::Cached { verified_until, scheduled: false });
+    }
+
     fn set_ready(&self, deadline: tokio::time::Instant) {
         self.set_availability(Availability::Ready { deadline });
     }
@@ -108,11 +112,23 @@ impl ExternalState {
     }
 
     pub(super) fn fresh(&self) -> bool {
-        if let Availability::Cached { verified_until } = self.availability() {
+        if let Availability::Cached { verified_until, .. } = self.availability() {
             return !self.uncertain.load(Ordering::Acquire)
                 && tokio::time::Instant::now() < verified_until;
         }
         self.ready_with_margin(self.read_margin())
+    }
+
+    pub(super) fn schedule_refresh(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        let mut current = self.availability.lock().ok()?;
+        let Availability::Cached { verified_until, scheduled } = &mut *current else { return None };
+        if *scheduled || now >= *verified_until || *verified_until - now > Duration::from_millis(100)
+            || self.uncertain.load(Ordering::Acquire) || self.active.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        *scheduled = true;
+        Some(*verified_until)
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -233,7 +249,7 @@ impl Writer {
         let started = tokio::time::Instant::now();
         repository.verify_lease(&mut lease).await?;
         if let Some(window) = repository.app_read_window() {
-            external.set_availability(Availability::Cached { verified_until: started + window });
+            external.set_cached(started + window);
         } else {
             let deadline = lease.deadline().context("Recovered lease has no deadline.")?;
             external.set_ready(deadline);
@@ -452,12 +468,28 @@ impl Writer {
             self.external.record_skipped();
             return Ok(());
         }
+        self.check_remote_head().await
+    }
+
+    pub(super) async fn refresh_cached_head(&mut self, deadline: tokio::time::Instant) {
+        if matches!(self.external.availability(), Availability::Cached { verified_until, .. } if verified_until == deadline)
+            && !self.external.active.load(Ordering::Acquire) && self.require_ready().is_ok()
+        {
+            // A transient failure leaves the old deadline intact. A different
+            // confirmed image fences this writer through after_lease_check.
+            if tokio::time::Instant::now() < deadline {
+                let _ = tokio::time::timeout_at(deadline, self.check_remote_head()).await;
+            }
+        }
+    }
+
+    async fn check_remote_head(&mut self) -> Result<()> {
         self.external.record_verified();
         if let Some(window) = self.repository.app_read_window() {
             let started = tokio::time::Instant::now();
             let result = self.repository.revalidate_image(&mut self.lease).await;
             self.after_lease_check(result)?;
-            self.external.set_availability(Availability::Cached { verified_until: started + window });
+            self.external.set_cached(started + window);
             return Ok(());
         }
         let result = self.repository.verify_lease(&mut self.lease).await;
@@ -823,4 +855,31 @@ fn validate_closed_image(path: &Path) -> Result<()> {
     }
     ensure!(crate::sqlite_files::check_image(path)?, "Replacement SQLite image failed its integrity check.");
     Ok(())
+}
+
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    #[test]
+    fn only_a_hot_cached_image_can_refresh_once_before_expiry() {
+        let state = ExternalState::default();
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(5);
+        let near = deadline - Duration::from_millis(60);
+        state.set_ready(deadline);
+        assert_eq!(state.schedule_refresh(near), None);
+        state.set_cached(deadline);
+        assert_eq!(state.schedule_refresh(now), None);
+        state.uncertain.store(true, Ordering::Release);
+        assert_eq!(state.schedule_refresh(near), None);
+        state.uncertain.store(false, Ordering::Release);
+        assert_eq!(state.schedule_refresh(near), Some(deadline));
+        assert_eq!(state.schedule_refresh(near), None);
+        assert!(matches!(state.availability(), Availability::Cached { verified_until, .. } if verified_until == deadline));
+        state.set_cached(deadline);
+        assert_eq!(state.schedule_refresh(deadline), None);
+    }
 }

@@ -167,15 +167,52 @@ pub(crate) struct RuntimeAppCheck(pub(crate) String);
 #[derive(Clone, Copy)]
 pub(crate) struct DatabaseReadResponse;
 
+#[derive(Clone, Copy)]
+pub(super) struct DrillTiming {
+    pub started: std::time::Instant,
+    pub admitted: std::time::Instant,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DrillReply {
+    pub request: DrillTiming,
+    pub routed: std::time::Instant,
+    pub authenticated: std::time::Instant,
+    pub answered: std::time::Instant,
+}
+
+impl DrillReply {
+    fn header(&self) -> String {
+        let start = [self.request.started, self.request.admitted, self.routed,
+                     self.authenticated, self.answered, std::time::Instant::now()];
+        ["installation", "route", "caller", "action", "verify"].iter().zip(start.windows(2))
+            .map(|(name, pair)| format!("{name};dur={:.3}", (pair[1]-pair[0]).as_secs_f64()*1000.0))
+            .collect::<Vec<_>>().join(", ")
+    }
+}
+
 async fn logical_request(State(state): State<AppState>, mut request: Request, next: axum::middleware::Next) -> Response {
+    static DRILL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("KONAE_TEST_TIMING").as_deref() == Ok("1")
+            && std::env::var("KONAE_BIND").as_deref() == Ok("127.0.0.1")
+    });
+    let started = (*DRILL).then(std::time::Instant::now);
     let installation = crate::app_recovery::storage::INSTALLATION_ID;
     let host = request.headers().get(header::HOST).cloned();
     let available = async {
         state.app_recovery.verify_available(installation).await?;
         let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
         request.extensions_mut().insert(operation);
-        let response = next.run(request).await;
+        if let Some(started) = started {
+            request.extensions_mut().insert(DrillTiming { started, admitted: std::time::Instant::now() });
+        }
+        let mut response = next.run(request).await;
         state.app_recovery.verify_available(installation).await?;
+        if started.is_some() && let Some(measured) = response.extensions_mut().remove::<DrillReply>()
+            && let Ok(value) = measured.header().parse()
+        {
+            response.headers_mut().insert("server-timing", value);
+        }
         Ok::<_, anyhow::Error>(response) }.await;
     match available {
         Ok(response) => response,

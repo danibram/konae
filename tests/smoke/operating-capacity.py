@@ -38,21 +38,29 @@ def operations(events):
 
 def trial(args, gate, root, report):
     env = fixtures.storage(root, gate.endpoint)
+    report["readerCpu"] = env.get("KONAE_TEST_READER_CPU")
+    report["serverCpus"] = env.get("KONAE_TEST_SERVER_CPUS")
+    if hasattr(os, "sched_getaffinity"):
+        report["generatorCpus"] = sorted(os.sched_getaffinity(0))
     env["TOKIO_WORKER_THREADS"] = "2"
+    env["KONAE_TEST_TIMING"] = "1"
     with installation.server(args.binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
         owner = fixtures.create_owner(port)
         idle_apps = {f"idle_{index:05d}" for index in range(args.dormant)}
-        for app_id in sorted(idle_apps):
+        for number, app_id in enumerate(sorted(idle_apps), 1):
             fixtures.seed_apps(port, owner, [app_id])
             with gate.lock:
                 gate.events.clear()
+            if number % 100 == 0:
+                print(f"Published {number} of {args.dormant} dormant apps", flush=True)
         fixtures.seed_apps(port, owner, fixtures.APPS, record_attempts=True)
         _, writer = app.app_account(port, alpha, app.ACCOUNTS[0])
         _, reader = app.app_account(port, beta, app.ACCOUNTS[1])
 
         readers = [reader] + [app.app_account(port, beta, f"reader{i}@example.test")[1] for i in range(3)]
         writers = [writer] + [app.app_account(port, alpha, f"writer{i}@example.test")[1] for i in range(4)]
-        timings = {"reserve": [], "bodyAndCommit": [], "download": []}
+        timings = {"reserve": [], "bodyAndCommit": [], "download": [],
+                   "objectPut": [], "afterObjectPut": []}
 
         def upload(name, data):
             start = time.monotonic()
@@ -84,7 +92,11 @@ def trial(args, gate, root, report):
             started = time.monotonic()
             file_id = put()
             if name == "object.bin":
-                timings["bodyAndCommit"].append(time.monotonic() - started)
+                completed = time.monotonic()
+                timings["bodyAndCommit"].append(completed - started)
+                event, = [e for e in gate.observe()[offset:] if e["method"] == "PUT" and file_id in e["path"]]
+                timings["objectPut"].append(event["finished"] - event["started"])
+                timings["afterObjectPut"].append(completed - event["finished"])
             if name == "seed.txt":
                 assert put() == file_id
             return file_id
@@ -94,8 +106,12 @@ def trial(args, gate, root, report):
 
         def read(index=0):
             start = time.monotonic()
-            assert app.runtime_call(port, beta, readers[index % len(readers)], "entries.mine", {}) == []
+            assert app.call(port, beta, "actions_invoke", {"name": "entries.mine", "input": {}},
+                            readers[index % len(readers)]) == []
             return time.monotonic() - start
+
+        def phase(*load):
+            return sample(port, beta, readers, args.samples, *load)
 
         expected = [[] for _ in writers]
 
@@ -108,10 +124,10 @@ def trial(args, gate, root, report):
 
         for i in range(len(readers)):
             read(i)
-        report["neighborIdle"], _, _ = sample(read, args.samples)
+        report["neighborIdle"], _, _ = phase()
         for concurrency in (1, 8):
             offset = len(gate.observe())
-            neighbor, durations, elapsed = sample(read, args.samples, write, concurrency, .17 if concurrency == 8 else .09)
+            neighbor, durations, elapsed = phase(write, concurrency, .17 if concurrency == 8 else .09)
             report[f"writers{concurrency}"] = {
                 "alpha": summary(durations), "neighbor": neighbor,
                 "elapsedMs": round(elapsed * 1000), "writesPerSecond": round(len(durations) / elapsed, 2),
@@ -133,7 +149,7 @@ def trial(args, gate, root, report):
             transfers.append({"bytes": size, "uploadMs": round((uploaded-start)*1000),
                               "downloadMs": round((downloaded-uploaded)*1000)})
 
-        neighbor, _, _ = sample(read, args.samples, transfer)
+        neighbor, _, _ = phase(transfer)
         report["files"] = {"objects": transfers, "neighbor": neighbor,
                            "phases": {k: summary(v) for k, v in timings.items()},
                            "s3": operations(gate.observe()[offset:])}
@@ -177,9 +193,11 @@ def trial(args, gate, root, report):
         ready = time.monotonic()
         startup = gate.observe()[offset:]
         assert not fixtures.app_head_gets(startup)
-        verify_rows()
         assert read() > 0
+        first_read = time.monotonic()
+        assert assertions.entries(port, writer)
         reopened = time.monotonic()
+        verify_rows()
         observed = gate.observe()[offset:]
         dormant_access = sum(bool(set(urlsplit(e["path"]).path.split("/")) & idle_apps) for e in observed)
         history = sum(e["method"] == "GET" and any(part in e["path"] for part in
@@ -187,6 +205,7 @@ def trial(args, gate, root, report):
         report["restart"] = {
             "additionalDormantApps": args.dormant, "dormantRequests": dormant_access,
             "historyGets": history, "readyMs": round((ready - begin) * 1000),
+            "firstReadMs": round((first_read - begin) * 1000),
             "bothReadMs": round((reopened - begin) * 1000), "s3": operations(observed),
         }
         assert dormant_access == history == 0
@@ -196,14 +215,17 @@ def trial(args, gate, root, report):
         label: round(report[label]["neighbor"]["p95Ms"] / idle, 3)
         for label in ("writers1", "writers8", "files")
     }
-    report["budgetFailures"] = [label for label, ratio in report["neighborP95Ratio"].items() if ratio >= 1.20]
+    report["budgetFailures"] = [label for label in report["neighborP95Ratio"]
+                                if report[label]["neighbor"]["p95Ms"] >= 1.2 * idle]
     if idle >= 10:
         report["budgetFailures"].append("neighborIdle")
     for label in ("writers1", "writers8"):
         group = report[label]
         group["writesPerHeadPut"] = round(group["alpha"]["count"] / group["s3"]["alphaHeadPuts"], 2)
+    phases = [report["neighborIdle"], *(report[k]["neighbor"] for k in ("writers1", "writers8", "files"))]
+    report["generatorDelayed"] = any(p["dispatch"]["p95Ms"] >= 2.5 for p in phases)
     report["functionalOk"] = True
-    report["ok"] = not report["budgetFailures"]
+    report["ok"] = not report["budgetFailures"] and not report["generatorDelayed"]
 
 
 if __name__ == "__main__":
@@ -233,5 +255,7 @@ if __name__ == "__main__":
                 raise
     finally:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
+    if args.enforce and report["generatorDelayed"]:
+        raise SystemExit("The load generator missed its schedule. Repeat on an isolated worker.")
     if args.enforce and report["budgetFailures"]:
         raise SystemExit("Latency budget exceeded for " + ", ".join(report["budgetFailures"]))

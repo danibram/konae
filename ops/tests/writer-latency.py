@@ -11,7 +11,7 @@ import tempfile
 import time
 import uuid
 
-from pilot_fixture import cut, invoke, session, year
+from pilot_fixture import installation, invoke, session, year
 from pilot_observation import observed_server
 
 
@@ -29,7 +29,7 @@ def trial(args, mode, s3):
         root = Path(folder).resolve()
         live = root / "live"
         shutil.copytree(args.six / "live", live)
-        env = dict(cut["setting"](live), PATH=os.defpath, TOKIO_WORKER_THREADS="2", **s3,
+        env = dict(installation.setting(live), PATH=os.defpath, TOKIO_WORKER_THREADS="2", **s3,
                    KONAE_COPY_INTERVAL_SECONDS=str(args.interval), KONAE_COPY_STAGE_BYTES=str(1024**3),
                    KONAE_COPY_READERS="512", KONAE_COPY_SECRET="disposable-write-latency-fixture-key")
         if s3:
@@ -48,11 +48,11 @@ def trial(args, mode, s3):
         attempts = {}
         intervals = []
         ready_at = time.time()
-        with observed_server(binary, env, cut["request"], result["observation"]) as port:
+        with observed_server(binary, env, installation.request, result["observation"]) as port:
             users = [session(port, app, "writer") for app in apps]
 
             def observe():
-                targets = cut["targets"](port)
+                targets = installation.targets(port)
                 assert len(targets) == int(mode != "control")
                 for t in targets:
                     at = t["lastAttemptAt"]
@@ -68,7 +68,7 @@ def trial(args, mode, s3):
                 return attempts
 
             if mode != "control":
-                cut["wait"](observe, "Initial pilot copy did not finish", 300)
+                installation.wait(observe, "Initial pilot copy did not finish", 300)
                 ready_at = min(attempts) / 1000
             time.sleep(max(0, ready_at + args.interval - 4 - time.time()))
             begin = time.time_ns() // 1_000_000
@@ -88,7 +88,7 @@ def trial(args, mode, s3):
                 def under_load():
                     return any(begin <= at <= end for at in observe())
                 try:
-                    cut["wait"](under_load, "No attempt began within the write workload", 180)
+                    installation.wait(under_load, "No attempt began within the write workload", 180)
                 except AssertionError as e:
                     result["error"] = str(e)
             result["attemptsUnderLoad"] = sum(begin <= at <= end for at in attempts)

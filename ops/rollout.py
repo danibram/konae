@@ -47,6 +47,7 @@ def validate(evidence, config):
             idle = run["neighborIdle"]
             require(run["binarySha256"] == digest and run["ok"] is True
                     and run["functionalOk"] is True and not run["budgetFailures"]
+                    and run.get("generatorDelayed") is False
                     and run["delayMs"] == 30 and run["confirmedAfterRestart"] > 0
                     and run["installationProbe"]["readCompletedDuringHold"] is True
                     and run["restart"]["dormantRequests"] == run["restart"]["historyGets"] == 0

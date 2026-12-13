@@ -1,8 +1,12 @@
 """Measure arrivals from their scheduled time while the other app stays busy."""
 import math
+import multiprocessing
+import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+from support import app
 
 
 def summary(values):
@@ -15,40 +19,66 @@ def summary(values):
             "p99Ms": percentile(.99), "maxMs": percentile(1)}
 
 
-def sample(read, count, load=None, clients=1, pace=0):
-    done = threading.Event()
-    started = threading.Event()
-
-    def worker(client):
-        durations = []
-        while not done.is_set():
-            begin = time.monotonic()
-            started.set()
-            load(client, len(durations))
-            durations.append(time.monotonic() - begin)
-            done.wait(pace)
-        return durations
+def _reader(port, host, sessions, count, control):
+    cpu = os.environ.get("KONAE_TEST_READER_CPU")
+    if cpu is not None:
+        os.sched_setaffinity(0, {int(cpu)})
+    stages = {}
 
     def request(index, scheduled):
         dispatched = time.monotonic()
-        read(index)
-        return time.monotonic() - scheduled, dispatched - scheduled
+        result = app.call(port, host, "actions_invoke", {"name": "entries.mine", "input": {}},
+                          sessions[index % len(sessions)], timing=stages)
+        assert result == []
+        completed = time.monotonic()
+        return completed - scheduled, dispatched - scheduled, completed - dispatched
 
-    with ThreadPoolExecutor(max_workers=clients + 8) as pool:
-        jobs = [pool.submit(worker, i) for i in range(clients)] if load else []
-        try:
-            if jobs:
-                assert started.wait(5)
-            first = time.monotonic()
-            reads = []
-            for index in range(count):
-                scheduled = first + index * .025
-                while (remaining := scheduled - time.monotonic()) > 0:
-                    time.sleep(remaining / 2)
-                reads.append(pool.submit(request, index, scheduled))
-            measurements = [f.result() for f in reads]
-        finally:
-            done.set()
-        durations = [duration for f in jobs for duration in f.result()]
-    elapsed, delay = zip(*measurements)
-    return {**summary(elapsed), "dispatch": summary(delay)}, durations, time.monotonic() - first
+    with control, ThreadPoolExecutor(max_workers=8) as pool:
+        control.send("ready")
+        if not control.poll(15) or control.recv() != "start":
+            raise RuntimeError("The writer did not start")
+        first = time.monotonic()
+        reads = []
+        for index in range(count):
+            scheduled = first + index * .025
+            while (remaining := scheduled - time.monotonic()) > 0:
+                time.sleep(remaining / 2)
+            reads.append(pool.submit(request, index, scheduled))
+        elapsed, delay, http = zip(*(f.result() for f in reads))
+    return {**summary(elapsed), "dispatch": summary(delay), "http": summary(http),
+            "server": {name: summary(values) for name, values in stages.items()}}
+
+
+def sample(port, host, sessions, count, load=None, clients=1, pace=0):
+    done = threading.Event()
+    started = threading.Barrier(clients + 1)
+
+    def worker(client):
+        durations = []
+        started.wait(10)
+        while not done.is_set():
+            begin = time.monotonic()
+            load(client, len(durations))
+            durations.append(time.monotonic() - begin)
+            if pace:
+                done.wait(pace)
+        return durations
+
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    with parent, child, ProcessPoolExecutor(max_workers=1, mp_context=context) as reader:
+        result = reader.submit(_reader, port, host, sessions, count, child)
+        if not parent.poll(15) or parent.recv() != "ready":
+            raise RuntimeError("The reader did not start")
+        with ThreadPoolExecutor(max_workers=clients) as pool:
+            jobs = [pool.submit(worker, i) for i in range(clients)] if load else []
+            try:
+                if jobs:
+                    started.wait(10)
+                first = time.monotonic()
+                parent.send("start")
+                measured = result.result()
+            finally:
+                done.set()
+            durations = [duration for f in jobs for duration in f.result()]
+            return measured, durations, time.monotonic() - first

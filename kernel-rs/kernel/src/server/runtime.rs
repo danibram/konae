@@ -213,10 +213,13 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
 }
 
 async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Response> {
+    let timing = request.extensions().get::<super::http::DrillTiming>()
+        .map(|timing| (*timing, std::time::Instant::now()));
     let deferred = request.extensions().get::<super::http::RuntimeAppCheck>().cloned();
     let headers = request.headers().clone();
     let peer = crate::request_peer(&request);
     let RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard } = runtime_caller(&state, &headers, peer).await?;
+    let timing = timing.map(|(request, routed)| (request, routed, std::time::Instant::now()));
     let actor = credential.actor();
     let anonymous = actor.is_none();
     let account_only = anonymous && is_private(&deployment);
@@ -318,6 +321,11 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     }
     let clear_cookie = name == "auth_logout" && result.is_ok();
     let mut response = answer(id, Ok(tool_result(result)));
+    if let Some((request, routed, authenticated)) = timing {
+        response.extensions_mut().insert(super::http::DrillReply {
+            request, routed, authenticated, answered: std::time::Instant::now(),
+        });
+    }
     if read_response {
         response.extensions_mut().insert(super::http::DatabaseReadResponse);
     }

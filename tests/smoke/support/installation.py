@@ -38,7 +38,9 @@ def server(binary, env, *, log_path=None, listener=None):
         descriptors = (listener.fileno(),)
         env = dict(env, KONAE_LISTEN_FD=str(listener.fileno()))
     with (log_path.open("w+b") if log_path else tempfile.TemporaryFile()) as log:
-        proc = subprocess.Popen([binary], env=dict(env, KONAE_KERNEL_PORT=str(port)),
+        cpus = env.get("KONAE_TEST_SERVER_CPUS")
+        command = ["taskset", "-c", cpus, binary] if cpus else [binary]
+        proc = subprocess.Popen(command, env=dict(env, KONAE_KERNEL_PORT=str(port)),
                                 stdout=log, stderr=log, pass_fds=descriptors)
         def ready():
             if proc.poll() is not None:
@@ -60,7 +62,12 @@ def server(binary, env, *, log_path=None, listener=None):
         finally:
             if proc.poll() is None:
                 proc.terminate()
-            proc.wait(timeout=10)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
 
 
 def rpc(port, name, args, owner=None):

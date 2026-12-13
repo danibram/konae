@@ -15,7 +15,7 @@ import time
 import uuid
 
 from cutover_lab import Minio, digest, sandbox, sign_receipt, wrap
-from pilot_fixture import cut, year
+from pilot_fixture import installation, year
 from pilot_observation import Traffic
 
 OPS = Path(__file__).resolve().parents[1]
@@ -35,9 +35,9 @@ def seed(binary, env, live):
     year["fixture"](live)
     model = year["Model"]()
     if binary.name == "konae":
-        with cut["server"](binary.with_name("kernel"), env):
+        with installation.server(binary.with_name("kernel"), env):
             pass
-    with cut["server"](binary, env) as (port, _):
+    with installation.server(binary, env) as (port, _):
         if binary.name == "konae":
             owner, _ = year["owner_session"](port, env, signup=True)
             model.projects.add("probe")
@@ -59,7 +59,7 @@ def seed(binary, env, live):
 def mutate(binary, env, model, day):
     email = year["MEMBERS"][0]
     title = "write-" + str(day)
-    with cut["server"](binary, env) as (port, _):
+    with installation.server(binary, env) as (port, _):
         _, cookie = year["account"](port, email, "login")
         year["action"](port, cookie, "notes.add", {"title": title})
         model.rows[title] = email
@@ -68,13 +68,13 @@ def mutate(binary, env, model, day):
 
 def check_failed_cut(binary, env, point, kinds):
     start = now()
-    with cut["server"](binary, dict(env, KONAE_COPY_READERS="0")) as (port, _):
+    with installation.server(binary, dict(env, KONAE_COPY_READERS="0")) as (port, _):
         def failed():
-            statuses = cut["targets"](port)
+            statuses = installation.targets(port)
             assert {s["kind"] for s in statuses} == kinds
             return statuses if all((s["lastAttemptAt"] or 0) >= start and not s["inProgress"]
                                    and s["lastError"] for s in statuses) else None
-        statuses = cut["wait"](failed, "common cut did not fail on all targets")
+        statuses = installation.wait(failed, "common cut did not fail on all targets")
     for s in statuses:
         assert "reader limit" in s["lastError"] and s["lastCopyId"] == point and s["lastCutAt"] == (cut_ms(point) if point else None)
     return {s["kind"]: False for s in statuses}
@@ -88,16 +88,16 @@ def historical_prune(old, writable, legacy, remote, store, secret):
         manifest = json.dumps(dict(copyId=point, createdAt=946684800000+i, version=1, files=[])).encode()
         (folder / "manifest.json").write_bytes(manifest)
         store.call("pipe", "lab/konae-test/copies/" + point + "/manifest.json", data=manifest)
-    env = dict(cut["setting"](writable / "empty-installation"), **remote, KONAE_COPY_DIR=str(legacy),
+    env = dict(installation.setting(writable / "empty-installation"), **remote, KONAE_COPY_DIR=str(legacy),
                KONAE_COPY_S3="1", KONAE_COPY_SECRET=secret, TOKIO_WORKER_THREADS="2")
-    with cut["server"](old, env) as (port, _):
+    with installation.server(old, env) as (port, _):
         def finished():
-            statuses = cut["targets"](port)
+            statuses = installation.targets(port)
             assert {s["kind"] for s in statuses} == set(TARGETS)
             for s in statuses:
                 assert not s["lastError"], s["lastError"]
             return all(s["lastCopyId"] for s in statuses)
-        cut["wait"](finished, "historical cleaner did not finish", 90)
+        installation.wait(finished, "historical cleaner did not finish", 90)
     local = {p.name for p in legacy.iterdir()}
     remote_ids = {p.split("/")[0] for p in store.files("copies/")}
     removed = set(ids) - local
@@ -120,7 +120,7 @@ def exercise(args, root, report, traffic, remote):
     binary = wrap(actual, current, command)
     if actual.name == "konae":
         wrap(actual.with_name("kernel"), current, command)
-    base = dict(cut["setting"](live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true", TOKIO_WORKER_THREADS="2")
+    base = dict(installation.setting(live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true", TOKIO_WORKER_THREADS="2")
     secret = secrets.token_hex(32)
     if actual.name == "konae":
         report["fixtureKernelSha256"] = digest(actual.with_name("kernel"))

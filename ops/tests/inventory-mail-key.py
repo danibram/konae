@@ -8,7 +8,7 @@ import stat
 import subprocess
 import tempfile
 
-from pilot_fixture import cut, small_profile, year
+from pilot_fixture import installation, small_profile, year
 
 
 def inspect(konae, env, key_count):
@@ -22,13 +22,13 @@ def inspect(konae, env, key_count):
 
 def run(konae, root):
     live = root / "live"
-    env = dict(cut["setting"](live), PATH=os.defpath, TOKIO_WORKER_THREADS="2")
+    env = dict(installation.setting(live), PATH=os.defpath, TOKIO_WORKER_THREADS="2")
     model = small_profile(konae, live, env)
     inspect(konae, env, 1)
 
     copies = root / "copies"
-    with cut["server"](konae, dict(env, KONAE_COPY_DIR=str(copies))) as (port, _):
-        reports = cut["wait"](lambda: cut["complete"](port), "no completed directory copy")
+    with installation.server(konae, dict(env, KONAE_COPY_DIR=str(copies))) as (port, _):
+        reports = installation.wait(lambda: installation.complete(port), "no completed directory copy")
         point = reports[0]["lastCopyId"]
     manifest = json.loads((copies / point / "manifest.json").read_bytes())
     assert "mail-key" not in {entry["path"] for entry in manifest["files"]}

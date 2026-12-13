@@ -59,19 +59,23 @@ ACTION_DOCUMENT = {
 }
 
 
-def call(port, host, name, arguments, cookie=None, owner=False):
+def call(port, host, name, arguments, cookie=None, owner=False, timing=None):
     route = "/mcp" if owner else "/_konae/mcp"
     headers = {"Host": host}
     if cookie:
         headers["Cookie"] = cookie
     try:
-        data, _ = request(port, route, {
+        data, response_headers = request(port, route, {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         }, headers)
     except HTTPError as error:
         detail = error.read().decode(errors="replace")
         raise AssertionError(f"HTTP {error.code}: {detail}") from error
+    if timing is not None and response_headers.get("Server-Timing"):
+        for stage in response_headers["Server-Timing"].split(", "):
+            label, duration = stage.split(";dur=")
+            timing.setdefault(label, []).append(float(duration) / 1000)
     if "error" in data:
         raise AssertionError(data["error"])
     result = data["result"]
