@@ -122,7 +122,7 @@ impl ExternalState {
     pub(super) fn schedule_refresh(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
         let mut current = self.availability.lock().ok()?;
         let Availability::Cached { verified_until, scheduled } = &mut *current else { return None };
-        if *scheduled || now >= *verified_until || *verified_until - now > Duration::from_millis(100)
+        if *scheduled || now >= *verified_until || *verified_until - now > Duration::from_millis(350)
             || self.uncertain.load(Ordering::Acquire) || self.active.load(Ordering::Acquire)
         {
             return None;
@@ -868,7 +868,7 @@ mod refresh_tests {
         let state = ExternalState::default();
         let now = Instant::now();
         let deadline = now + Duration::from_secs(5);
-        let near = deadline - Duration::from_millis(60);
+        let near = deadline - Duration::from_millis(325);
         state.set_ready(deadline);
         assert_eq!(state.schedule_refresh(near), None);
         state.set_cached(deadline);

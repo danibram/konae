@@ -178,7 +178,7 @@ struct IdleIdentityReader {
     returned: Instant,
     path: PathBuf,
     file: FileId,
-    db: crate::app_recovery::ProtectedConnection,
+    db: crate::app_recovery::IdleIdentity,
 }
 
 static IDENTITY_READERS: Mutex<VecDeque<IdleIdentityReader>> = Mutex::new(VecDeque::new());
@@ -187,7 +187,7 @@ pub(crate) fn read_current_identity<T>(
     path: &Path,
     read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
-    let Some(file) = file_id(path).filter(|_| !crate::app_recovery::protects_path(path)) else {
+    let Some(file) = file_id(path) else {
         let db = identity_reader(path)?;
         return read(&db);
     };
@@ -195,19 +195,15 @@ pub(crate) fn read_current_identity<T>(
         let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
         readers.iter().rposition(|entry| entry.path == path && entry.file == file)
 .and_then(|index| readers.remove(index)) };
-    let db = match kept {
-        Some(kept) => kept.db,
-        None => identity_reader(path)?,
-    };
-    let result = read(&db);
-    if result.is_ok() && db.is_autocommit() && !db.has_recovery_guard() && file_id(path) == Some(file) {
+    let (result, idle) = crate::app_recovery::read_identity(path, kept.map(|entry| entry.db), read)?;
+    if let Some(db) = idle.filter(|_| file_id(path) == Some(file)) {
         let evicted = {
             let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
             readers.push_back(IdleIdentityReader { returned: Instant::now(), path: path.to_owned(), file, db });
             (readers.len() > MAX_KEPT).then(|| readers.pop_front()).flatten() };
         drop(evicted);
     }
-    result
+    Ok(result)
 }
 
 pub(crate) struct FunctionPoolSlot {

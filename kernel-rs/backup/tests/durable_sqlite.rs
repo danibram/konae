@@ -490,7 +490,11 @@ async fn close_releases_only_the_owned_app_head_and_confirms_a_lost_response() -
     );
 
     fault.arm.store(true, Ordering::Relaxed);
+    let registry_handle = owner.clone();
     owner.close().await?;
+    let released = writes.load(Ordering::Relaxed);
+    registry_handle.close().await?;
+    assert_eq!(writes.load(Ordering::Relaxed), released);
     assert!(fault.lost.load(Ordering::Relaxed));
     assert!(writes.load(Ordering::Relaxed) > before);
     let successor = Writer::recover(foreign, &root.0.join("next.sqlite"), HeadClaim::WhenFree).await?;

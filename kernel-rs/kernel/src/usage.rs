@@ -226,7 +226,7 @@ impl PendingViews {
              JOIN installation_app_catalog c ON c.app_id=p.app AND c.publication_revision=p.revision
              WHERE c.deleted_at_ms IS NULL AND c.pending_cut IS NULL AND total>0 LIMIT ?1",
             [QUEUE], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)))?;
-        tx.execute("DELETE FROM pending_page_views", [])?;
+        crate::app_data::clear_existing_tables(tx, &["pending_page_views"])?;
         self.0.lock().unwrap_or_else(|e| e.into_inner()).extend(rows);
         Ok(())
     }

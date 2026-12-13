@@ -26,7 +26,12 @@ def operations(events):
         method = event["method"]
         result[method] += 1
         if method == "PUT":
-            result["putBytes"] += len(event["body"])
+            size = len(event["body"])
+            result["putBytes"] += size
+            store = "installation" if "/installation/" in path else "other"
+            kind = next((name for name in ("segments", "snapshots") if f"/{name}/" in path),
+                        "head" if path.endswith("/head") else "other")
+            result[f"{store}.{kind}.putBytes"] += size
             if path.endswith("/startup_idle_alpha/head"):
                 result["alphaHeadPuts"] += 1
             if path.endswith("/installation/head"):
@@ -207,6 +212,7 @@ def trial(args, gate, root, report):
             "historyGets": history, "readyMs": round((ready - begin) * 1000),
             "firstReadMs": round((first_read - begin) * 1000),
             "bothReadMs": round((reopened - begin) * 1000), "s3": operations(observed),
+            "startupS3": operations(startup),
         }
         assert dormant_access == history == 0
     report["confirmedAfterRestart"] = sum(map(len, expected))

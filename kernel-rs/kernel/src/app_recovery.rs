@@ -800,11 +800,11 @@ mod tests {
 }
 
 pub fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedConnection> {
-    open_database_with_fence(path, flags, ReadVerification::Connection)
+    open_database_with_fence(path, flags, ReadVerification::Connection, None)
 }
 
 pub(crate) fn open_read_for_response(path: &Path) -> Result<ProtectedConnection> {
-    open_database_with_fence(path, OpenFlags::SQLITE_OPEN_READ_ONLY, ReadVerification::Response)
+    open_database_with_fence(path, OpenFlags::SQLITE_OPEN_READ_ONLY, ReadVerification::Response, None)
 }
 
 fn registered_database(path: &Path) -> Result<Option<Arc<ProtectedApp>>> {
@@ -853,10 +853,38 @@ fn normalized_path(path: &Path) -> Result<PathBuf> {
         .join(path.file_name().context("Database path has no filename.")?))
 }
 
+pub(crate) struct IdleIdentity {
+    generation: Option<uuid::Uuid>,
+    connection: Connection,
+}
+
+pub(crate) fn read_identity<T>(
+    path: &Path,
+    idle: Option<IdleIdentity>,
+    read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<(T, Option<IdleIdentity>)> {
+    let unavailable = |_| rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(ffi::SQLITE_IOERR), Some("Identity store unavailable.".into()));
+    let mut db = open_database_with_fence(
+        path, OpenFlags::SQLITE_OPEN_READ_ONLY, ReadVerification::Connection, idle,
+    ).map_err(unavailable)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    let value = read(&db)?;
+    db.verify_read().map_err(unavailable)?;
+    // Only the read-only SQLite handle survives. Each checkout acquires a
+    // fresh local guard and verifies the remote head under the current lease.
+    let idle = db.is_autocommit().then(|| IdleIdentity {
+        generation: db.connection_read_fence().map(|app| app.reader_generation),
+        connection: db.connection.take().expect("identity reader is open"),
+    });
+    Ok((value, idle))
+}
+
 fn open_database_with_fence(
     path: &Path,
     flags: OpenFlags,
     verification: ReadVerification,
+    idle: Option<IdleIdentity>,
 ) -> Result<ProtectedConnection> {
     if path == Path::new(":memory:") {
         return Ok(ProtectedConnection::unprotected(Connection::open_with_flags(path, flags)?));
@@ -875,9 +903,11 @@ fn open_database_with_fence(
                 app.verify_connection().with_context(|| format!("Could not verify the durable reader for app {}.", app.id))?;
             }
             (None, Some(ProtectedRead { _local: local, fence: Some((app, verification)) })) } } else { (None, None) };
-    let connection = match Connection::open_with_flags(path, flags) {
-        Ok(connection) => connection,
-        Err(failure) => { drop(guard); return Err(failure.into()); } };
+    let generation = reader.as_ref().and_then(|r| r.fence.as_ref()).map(|(app, _)| app.reader_generation);
+    let connection = match idle {
+        Some(idle) if idle.generation == generation && flags == OpenFlags::SQLITE_OPEN_READ_ONLY => idle.connection,
+        _ => Connection::open_with_flags(path, flags)?,
+    };
     if let Some(guard) = guard.as_mut() {
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         guard.install_wal_hook(&connection, "main", guard.app.clone());
