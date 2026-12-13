@@ -198,9 +198,11 @@ jobs:
           test -x "${RUNNER_TEMP}/functions-runner/konae-functions-runner-deno"
           test -x "${RUNNER_TEMP}/functions-runner/konae-functions-prepare"
           file "${RUNNER_TEMP}/functions-runner/konae-functions-runner-wasm"
-          echo "deno_runner_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-runner-deno" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          echo "runner_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-runner-wasm" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          echo "preparer_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-prepare" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          {
+            echo "deno_runner_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-runner-deno" | cut -d ' ' -f 1)"
+            echo "runner_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-runner-wasm" | cut -d ' ' -f 1)"
+            echo "preparer_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-prepare" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -231,6 +233,28 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+
+      - name: Rehearse the published Konae image and its rollback
+        if: matrix.image == 'konae'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/konae@${{ steps.build.outputs.digest }}
+        run: |
+          repo="${REGISTRY}/${OWNER}/konae"
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName' |
+            awk -v tag="$GITHUB_REF_NAME" '$0 != tag && /^v[0-9]+[.][0-9]+[.][0-9]+$/ && !found {print; found=1}')
+          test -n "$previous"
+          digest=$(docker buildx imagetools inspect "$repo:${previous#v}" --format '{{.Manifest.Digest}}')
+          export PREVIOUS_IMAGE="$repo@$digest"
+          bash tests/smoke/rehearse-images.sh "$RUNNER_TEMP/upgrade.json"
+
+      - name: Keep the upgrade report
+        if: always() && matrix.image == 'konae'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-${{ matrix.arch }}
+          path: ${{ runner.temp }}/upgrade.json
+          if-no-files-found: error
 
       - name: Keep the digest for the merge job
         run: |

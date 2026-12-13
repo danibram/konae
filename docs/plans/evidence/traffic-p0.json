@@ -1,0 +1,190 @@
+{
+  "ok": true,
+  "cycles": [
+    {
+      "shutdownMs": 1115,
+      "startupMs": 688,
+      "totalMs": 2317,
+      "operations": 29
+    },
+    {
+      "shutdownMs": 355,
+      "startupMs": 688,
+      "totalMs": 1765,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 292,
+      "startupMs": 750,
+      "totalMs": 1755,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 300,
+      "startupMs": 660,
+      "totalMs": 1602,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 315,
+      "startupMs": 513,
+      "totalMs": 1376,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 313,
+      "startupMs": 488,
+      "totalMs": 1351,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 321,
+      "startupMs": 531,
+      "totalMs": 1436,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 352,
+      "startupMs": 550,
+      "totalMs": 1534,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 364,
+      "startupMs": 563,
+      "totalMs": 1509,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 308,
+      "startupMs": 574,
+      "totalMs": 1485,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 303,
+      "startupMs": 540,
+      "totalMs": 1414,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 299,
+      "startupMs": 523,
+      "totalMs": 1384,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 368,
+      "startupMs": 523,
+      "totalMs": 1515,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 359,
+      "startupMs": 558,
+      "totalMs": 1517,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 362,
+      "startupMs": 534,
+      "totalMs": 1472,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 314,
+      "startupMs": 554,
+      "totalMs": 1437,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 319,
+      "startupMs": 513,
+      "totalMs": 1389,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 301,
+      "startupMs": 527,
+      "totalMs": 1368,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 309,
+      "startupMs": 503,
+      "totalMs": 1357,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 310,
+      "startupMs": 520,
+      "totalMs": 1413,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 293,
+      "startupMs": 585,
+      "totalMs": 1471,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 309,
+      "startupMs": 589,
+      "totalMs": 1582,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 306,
+      "startupMs": 525,
+      "totalMs": 1354,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 318,
+      "startupMs": 566,
+      "totalMs": 1540,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 338,
+      "startupMs": 499,
+      "totalMs": 1467,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 366,
+      "startupMs": 578,
+      "totalMs": 1763,
+      "operations": 28
+    },
+    {
+      "shutdownMs": 324,
+      "startupMs": 552,
+      "totalMs": 1442,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 315,
+      "startupMs": 518,
+      "totalMs": 1477,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 304,
+      "startupMs": 565,
+      "totalMs": 1484,
+      "operations": 25
+    },
+    {
+      "shutdownMs": 313,
+      "startupMs": 560,
+      "totalMs": 1492,
+      "operations": 25
+    }
+  ],
+  "reads": 104,
+  "confirmed": 31,
+  "maxReadMs": 2109,
+  "maxWriteMs": 2166,
+  "p95Ms": 1765
+}
