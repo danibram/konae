@@ -96,9 +96,13 @@ impl ConfirmedImport {
     }
 
     fn recover(root: &Path) -> Result<impl Iterator<Item = Result<Self>>> {
-        let connection = import_control_db(root)?;
-        let entries = crate::query_rows(&connection,
-            "SELECT pending FROM installation_app_imports ORDER BY app_id", [], |row| row.get::<_, String>(0))?;
+        let connection = crate::installation::database::open(root)?;
+        let entries = if crate::table_exists(&connection, "installation_app_imports")? {
+            crate::query_rows(&connection,
+                "SELECT pending FROM installation_app_imports ORDER BY app_id", [], |row| row.get::<_, String>(0))?
+        } else {
+            Vec::new()
+        };
         Ok(connection.verified_read(entries)?
             .into_iter()
             .map(|entry| Ok(Self(serde_json::from_str(&entry)?))))
@@ -550,6 +554,17 @@ mod tests {
     use super::*;
     use konae_backup::database_log::{Database, HeadClaim};
     use std::time::Duration;
+
+    #[test]
+    fn checking_for_pending_imports_does_not_create_tables() -> Result<()> {
+        let root = TemporaryDirectory::create(&std::env::temp_dir(), "konae-import-read-")?;
+        let db = crate::installation::database::open(&root.0)?;
+        let version = || db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0));
+        let initial = version()?;
+        assert!(ConfirmedImport::recover(&root.0)?.next().is_none());
+        assert_eq!(version()?, initial);
+        Ok(())
+    }
 
     async fn seed(root: &Path, id: &str) -> Result<Deployment> {
         fs::create_dir_all(layout::sources(root, id))?;
