@@ -61,6 +61,14 @@ class Qualification(unittest.TestCase):
         self.assertEqual(len(report["inconclusive"]), 1)
         self.assertEqual([role for role, _ in self.runs[:5]], ["baseline", "candidate", "candidate", "candidate", "baseline"])
 
+    def test_unattended_rehearsal_stops_before_load_when_sign_in_is_required(self):
+        upgrade = {"requiresSignIn": ["candidate", "rollback"]}
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.check_output") as docker:
+            report = qualify(Path(tmp), upgrade, "amd64")
+        docker.assert_not_called()
+        self.assertTrue(report["maintenanceRequired"])
+        self.assertEqual(report["upgrade"], upgrade)
+
     def test_operator_measures_three_scales(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = self.simulate(Path(tmp), False)
