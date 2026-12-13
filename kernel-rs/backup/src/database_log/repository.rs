@@ -277,6 +277,54 @@ pub struct AppCutPackage {
     pub files: Vec<AppCutFile>,
 }
 
+pub enum AppCutSource<'a> {
+    Blocks,
+    Omit,
+    Candidate(&'a [u8]),
+}
+
+impl AppCutPackage {
+    fn validate_inventory(&self, max_bytes: u64) -> Result<()> {
+        let mut paths = HashSet::new();
+        let mut package_bytes = 0u64;
+        for file in &self.files {
+            ensure!(
+                crate::safe_relative_path(&file.path)
+                    && !file.path.contains('\0')
+                    && paths.insert(file.path.as_str())
+                    && hex_lower(&file.sha256, 64),
+                "App-cut manifest has an invalid or duplicate path.");
+            ensure!(
+                file.size.div_ceil(APP_BLOCK_BYTES as u64) == file.blocks.len() as u64,
+                "App-cut file {} has the wrong block count.",
+                file.path);
+            let mut block_bytes = 0u64;
+            for (index, block) in file.blocks.iter().enumerate() {
+                ensure!(
+                    block.key.starts_with("app-data/")
+                        && hex_lower(&block.sha256, 64)
+                        && block.size > 0
+                        && block.size as usize <= APP_BLOCK_BYTES
+                        && (index + 1 == file.blocks.len()
+                            || block.size as usize == APP_BLOCK_BYTES),
+                    "App-cut file {} has an invalid block reference.",
+                    file.path);
+                block_bytes = block_bytes
+                    .checked_add(u64::from(block.size)).context("App-cut file size overflow.")?;
+            }
+            ensure!(block_bytes == file.size, "App-cut block sizes differ from the size of {}.", file.path);
+            package_bytes = package_bytes.checked_add(file.size).context("App-cut size overflow.")?;
+            ensure!(package_bytes <= max_bytes, "App-cut package exceeds the {max_bytes}-byte staging limit.");
+        }
+        for file in &self.files {
+            for (slash, _) in file.path.match_indices('/') {
+                ensure!(!paths.contains(&file.path[..slash]), "App-cut path is both a file and a directory.");
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppCutFile {
@@ -549,7 +597,6 @@ pub struct Recovery {
     lease: Lease,
     destination: PathBuf,
     readiness: CutReadiness,
-    cached_cut: bool,
     resumed_generation: Option<[u8; 16]>,
 }
 
@@ -625,13 +672,13 @@ impl Recovery {
         Ok(package)
     }
 
-    /// Only a previously opened, unchanged cut can use the installed folder.
+    /// The current head authenticates the folder inventory independently of the SQLite cache.
     /// The caller validates its actual contents before the final head check.
     pub fn reuse_app_cut(
         &mut self, validate: impl FnOnce(&AppCutPackage, &Path) -> bool,
     ) -> Result<Option<AppCutPackage>> {
-        if !self.cached_cut { return Ok(None); }
         let package = self.checked_manifest()?;
+        package.validate_inventory(u64::MAX)?;
         if !validate(&package, &self.destination) { return Ok(None); }
         self.cut_materialized()?;
         Ok(Some(package))
@@ -642,7 +689,6 @@ impl Recovery {
             bail!("This recovery does not need app-cut materialization.");
         };
         self.readiness = CutReadiness::NeedsValidation(std::mem::take(manifest));
-        self.cached_cut = false;
         Ok(())
     }
 
@@ -655,9 +701,18 @@ impl Recovery {
     pub async fn materialize_app_cut_where(
         &mut self, destination: &Path, include: impl Fn(&str) -> bool + Sync,
     ) -> Result<AppCutPackage> {
+        self.materialize_app_cut_using(destination, |path| {
+            if include(path) { AppCutSource::Blocks } else { AppCutSource::Omit }
+        }).await
+    }
+
+    /// Candidate bytes replace block reads only when the authenticated file digest matches.
+    pub async fn materialize_app_cut_using<'a>(
+        &mut self, destination: &Path, source: impl Fn(&str) -> AppCutSource<'a> + Sync,
+    ) -> Result<AppCutPackage> {
         let package = self.checked_manifest()?;
         let package = self.repository.materialize_package(
-            package, destination, Some(&mut self.lease), u64::MAX, &include,
+            package, destination, Some(&mut self.lease), u64::MAX, &source,
         ).await?;
         self.cut_materialized()?;
         Ok(package)
@@ -940,63 +995,38 @@ impl Repository {
         max_bytes: u64,
     ) -> Result<AppCutPackage> {
         let package = self.checked_package(prepared).await?;
-        self.materialize_package(package, destination, None, max_bytes, &|_| true).await
+        self.materialize_package(package, destination, None, max_bytes, &|_| AppCutSource::Blocks).await
     }
 
-    async fn materialize_package(
+    async fn materialize_package<'a>(
         &self,
         package: AppCutPackage,
         destination: &Path,
         mut lease: Option<&mut Lease>,
         max_bytes: u64,
-        include: &(dyn Fn(&str) -> bool + Sync),
+        source: &(dyn Fn(&str) -> AppCutSource<'a> + Sync),
     ) -> Result<AppCutPackage> {
         ensure!(!destination.try_exists()?, "App-cut materialization needs an empty staging path.");
-        let mut paths = HashSet::new();
-        let mut package_bytes = 0u64;
-        for file in &package.files {
-            ensure!(
-                crate::safe_relative_path(&file.path)
-                    && !file.path.contains('\0')
-                    && paths.insert(file.path.as_str())
-                    && hex_lower(&file.sha256, 64),
-                "App-cut manifest has an invalid or duplicate path.");
-            ensure!(
-                file.size.div_ceil(APP_BLOCK_BYTES as u64) == file.blocks.len() as u64,
-                "App-cut file {} has the wrong block count.",
-                file.path);
-            let mut block_bytes = 0u64;
-            for (index, block) in file.blocks.iter().enumerate() {
-                ensure!(
-                    block.key.starts_with("app-data/")
-                        && hex_lower(&block.sha256, 64)
-                        && block.size > 0
-                        && block.size as usize <= APP_BLOCK_BYTES
-                        && (index + 1 == file.blocks.len()
-                            || block.size as usize == APP_BLOCK_BYTES),
-                    "App-cut file {} has an invalid block reference.",
-                    file.path);
-                block_bytes = block_bytes
-.checked_add(u64::from(block.size)).context("App-cut file size overflow.")?;
-            }
-            ensure!(block_bytes == file.size, "App-cut block sizes differ from the size of {}.", file.path);
-            package_bytes = package_bytes.checked_add(file.size).context("App-cut size overflow.")?;
-            ensure!(package_bytes <= max_bytes, "App-cut package exceeds the {max_bytes}-byte staging limit.");
-        }
-        for file in &package.files {
-            for (slash, _) in file.path.match_indices('/') {
-                ensure!(!paths.contains(&file.path[..slash]), "App-cut path is both a file and a directory.");
-            }
-        }
+        package.validate_inventory(max_bytes)?;
         std::fs::create_dir_all(destination)?;
         let mut cleanup = RemoveDirectory(destination.to_owned(), false);
         for file in &package.files {
-            if !include(&file.path) { continue; }
+            let candidate = match source(&file.path) {
+                AppCutSource::Omit => continue,
+                AppCutSource::Candidate(bytes) if bytes.len() as u64 == file.size
+                    && hex::encode(Sha256::digest(bytes)) == file.sha256 => Some(bytes),
+                _ => None,
+            };
             let target = destination.join(&file.path);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
+            if let Some(bytes) = candidate {
+                output.write_all(bytes)?;
+                output.sync_all()?;
+                continue;
+            }
             let mut file_hash = Sha256::new();
             let mut file_size = 0u64;
             for block in &file.blocks {
@@ -1455,7 +1485,7 @@ impl Repository {
         std::fs::create_dir_all(parent)?;
         let temporary = parent.join(format!(".app-cut-{}", id()));
         let mut cleanup = RemoveDirectory(temporary.clone(), false);
-        self.materialize_package(package, &temporary, None, u64::MAX, &|_| true).await?;
+        self.materialize_package(package, &temporary, None, u64::MAX, &|_| AppCutSource::Blocks).await?;
         std::fs::rename(&temporary, destination)?;
         cleanup.1 = true;
         Ok(())
@@ -2013,7 +2043,6 @@ impl Repository {
             lease,
             destination: destination.to_owned(),
             readiness,
-            cached_cut: false,
             resumed_generation: None,
         })
     }
