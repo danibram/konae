@@ -56,6 +56,10 @@ def main(command):
         env.update(MINIO_ROOT_USER=access, MINIO_ROOT_PASSWORD=secret, MC_CONFIG_DIR=tmp + "/mc",
                    MINIO_BROWSER="off", MINIO_UPDATE="off", MC_HOST_lab=f"http://{access}:{secret}@{address}",
                    AWS_EC2_METADATA_DISABLED="true")
+        if server_cpus:
+            available = set(os.sched_getaffinity(0))
+            reader = max(available)
+            os.sched_setaffinity(0, available - {reader})
         server = subprocess.Popen(["minio", "server", "--address", address, tmp + "/objects"], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -74,6 +78,7 @@ def main(command):
                        KONAE_TEST_S3_ACCESS_KEY=access, KONAE_TEST_S3_SECRET_KEY=secret)
             if server_cpus:
                 env["KONAE_TEST_SERVER_CPUS"] = server_cpus
+                env["KONAE_TEST_READER_CPU"] = str(reader)
             return subprocess.run(command, env=env).returncode
         finally:
             server.terminate()
