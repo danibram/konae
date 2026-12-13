@@ -284,7 +284,8 @@ impl Writer {
 
     pub(super) async fn close(&mut self, cache: bool) -> Result<Option<super::ClosedImage>> {
         self.external.set_availability(Availability::Stopped);
-        if self.keeps_lease_warm() || !self.usable || self.lease.is_fenced() {
+        let installation = cache && self.repository.installation_store();
+        if (self.keeps_lease_warm() && !installation) || !self.usable || self.lease.is_fenced() {
             return Ok(None);
         }
         ensure!(
@@ -302,7 +303,7 @@ impl Writer {
             connection.close().map_err(|(_, failure)| failure)?;
         }
         if !self.lease.is_read_only() {
-            self.repository.release_app_lease(&mut self.lease).await?;
+            self.repository.release_lease(&mut self.lease, candidate.as_mut()).await?;
         }
         Ok(candidate)
     }

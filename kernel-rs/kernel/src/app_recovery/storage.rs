@@ -249,15 +249,34 @@ async fn start_configured_installation(
     let restored = staging.join("restored.sqlite");
     let mut recovery = if config.bootstrap {
         seed_with_pending_enrollment(root, config, &repository, staging, &destination, &restored)
-.await? } else { repository.begin_recovery(&restored, claim).await? };
+            .await?
+    } else {
+        stores.recover_database(&repository, INSTALLATION_ID, &restored, claim).await?
+    };
     recovery.verify_lease().await?;
+    let generation = recovery.resumed_generation();
     enroll(root, &config)?;
-    quarantine_database(root, ".s3-installation-quarantine", &destination)?;
+    let unchanged = generation.is_some()
+        && destination.symlink_metadata().is_ok_and(|entry| entry.is_file())
+        && !konae_backup::sqlite_files::sidecars(&destination).any(|sidecar| sidecar.exists())
+        && matches!(
+            (konae_backup::checksum_file(&destination), konae_backup::checksum_file(&restored)),
+            (Ok(local), Ok(verified)) if local == verified
+        );
+    if unchanged {
+        if let Err(failure) = stores.retain_installation_base(&destination, &restored) {
+            eprintln!("Could not retain the last clean installation image: {failure:#}");
+            quarantine_database(staging, ".s3-installation-quarantine", &destination)?;
+        }
+    } else {
+        quarantine_database(root, ".s3-installation-quarantine", &destination)?;
+    }
     fs::File::open(root)?.sync_all()?;
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(INSTALLATION_ID.into(), destination, repository, database)?;
-    stores.verify_available(INSTALLATION_ID).await
+    stores.verify_available(INSTALLATION_ID).await?;
+    stores.resume_installation(generation)
 }
 
 async fn seed_with_pending_enrollment(

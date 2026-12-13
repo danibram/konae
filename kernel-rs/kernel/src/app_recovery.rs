@@ -453,15 +453,30 @@ impl AppRecovery {
         Ok(registry.protected.get(app_id).cloned())
     }
 
+    pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {
+        let Some(app) = self.cut_writer(app_id)? else { return Ok(()) };
+        let reference = app.database.app_cut_ref().await?.context("Protected app has no confirmed cut.")?;
+        let cut = app.repository.app_cut_reuse(&reference).await?;
+        let path = format!("apps/{app_id}/data/files/{id}.blob");
+        let file = cut.file(&path).context("The confirmed app has no such file.")?;
+        ensure!(file.size == bytes.len() as u64 && file.sha256 == crate::digest(bytes),
+            "Stored file differs from its confirmed digest.");
+        Ok(())
+    }
+
     pub async fn publish_app_cut(&self, state: &crate::AppState, app_id: &str) -> Result<()> {
-        self.change_publication(state, app_id, None).await
+        self.publish_files(state, app_id, None).await
+    }
+
+    pub(crate) async fn publish_files(&self, state: &crate::AppState, app_id: &str, staged: Option<(&str, &Path)>) -> Result<()> {
+        self.change_publication(state, app_id, None, staged).await
     }
 
     pub async fn replace_app_cut(&self, state: &crate::AppState, app_id: &str, image: &Path) -> Result<()> {
-        self.change_publication(state, app_id, Some(image)).await
+        self.change_publication(state, app_id, Some(image), None).await
     }
 
-    async fn change_publication(&self, state: &crate::AppState, app_id: &str, image: Option<&Path>) -> Result<()> {
+    async fn change_publication(&self, state: &crate::AppState, app_id: &str, image: Option<&Path>, staged: Option<(&str, &Path)>) -> Result<()> {
         use crate::installation::app_catalog;
 
         let Some(app) = self.cut_writer(app_id)? else {
@@ -470,7 +485,7 @@ impl AppRecovery {
         };
         ensure!(app.is_ready(), "App {app_id} has no valid S3 writer lease.");
         let result = async {
-            let cut = app.prepare_next_cut(&state.data_root, state.files.store.as_ref(), repository::BlobChange::default()).await?;
+            let cut = app.prepare_next_cut(&state.data_root, state.files.store.as_ref(), repository::BlobChange { staged, ..Default::default() }).await?;
             let catalogued = app_catalog::enabled(state);
             if catalogued {
                 app_catalog::prepare(state, app_id, &cut).await?;

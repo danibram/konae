@@ -8,13 +8,15 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
 
 pub(super) struct DiskCache {
     root: PathBuf,
     limit: u64,
+    previous: OnceLock<[u8; 16]>,
+    fresh: [u8; 16],
     index: Mutex<Index>,
 }
 
@@ -99,6 +101,8 @@ impl DiskCache {
         let cache = Self {
             root,
             limit,
+            previous: OnceLock::new(),
+            fresh: *uuid::Uuid::new_v4().as_bytes(),
             index: Mutex::new(index),
         };
         cache.trim(&mut cache.index.lock().unwrap())?;
@@ -160,7 +164,8 @@ impl DiskCache {
     pub(super) fn put(&self, id: &str, image: ClosedImage) -> Result<()> {
         self.check_root()?;
         let staging = TemporaryDirectory::create(&self.root, "pending-")?;
-        image.stage(&staging.0)?;
+        let generation = self.previous.get().copied().unwrap_or(self.fresh);
+        image.stage_for_restart(&staging.0, generation)?;
         self.publish(id, &staging.0)
     }
 
@@ -205,6 +210,53 @@ impl AppRecovery {
         Ok(())
     }
 
+    pub(super) fn resume_installation(&self, generation: Option<[u8; 16]>) -> Result<()> {
+        if let (Some(cache), Some(generation)) = (self.cache.get(), generation) {
+            ensure!(
+                cache.previous.set(generation).is_ok(),
+                "Already resumed an installation."
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resumed_installation(&self) -> bool {
+        self.cache
+            .get()
+            .is_some_and(|cache| cache.previous.get().is_some())
+    }
+
+    pub(crate) fn resumed_database(&self, recovery: &Recovery) -> bool {
+        // A crash rotates the generation even for apps that stay asleep until a later restart.
+        self.cache
+            .get()
+            .and_then(|cache| cache.previous.get())
+            .is_some_and(|previous| Some(*previous) == recovery.resumed_generation())
+    }
+
+    // A replacement process has already claimed a new epoch. The previous
+    // clean image can still anchor WAL replay, but cannot preserve sessions.
+    pub(super) fn retain_installation_base(&self, image: &Path, restored: &Path) -> Result<()> {
+        let directory = restored.with_extension("cache");
+        let cache = self.cache.get().context("Missing installation cache.")?;
+        fs::rename(image, directory.join("image.sqlite"))?;
+        cache.publish(super::storage::INSTALLATION_ID, &directory)
+    }
+
+    pub(crate) async fn close_installation(&self) -> Result<()> {
+        let id = super::storage::INSTALLATION_ID;
+        let (Some(cache), Some(database)) = (self.cache.get().cloned(), self.database(id)) else {
+            return Ok(());
+        };
+        self.ensure_available(id)?;
+        if let Some(image) = database.close_for_cache().await?
+            && cache.limit > 0
+        {
+            tokio::task::spawn_blocking(move || cache.put(id, image)).await??;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn recover_database(
         &self,
         repository: &Repository,
@@ -212,11 +264,17 @@ impl AppRecovery {
         destination: &Path,
         claim: HeadClaim,
     ) -> Result<Recovery> {
-        if claim == HeadClaim::ReadOnly
+        let startup = id == super::storage::INSTALLATION_ID && claim == HeadClaim::Startup;
+        if (startup || claim == HeadClaim::ReadOnly)
             && let Some(cache) = self.cache.get()
         {
             let directory = destination.with_extension("cache");
             match cache.take(id, &directory) {
+                Ok(true) if startup => {
+                    return repository
+                        .begin_cached_startup(destination, &directory)
+                        .await;
+                }
                 Ok(true) => {
                     return repository
                         .begin_cached_recovery(destination, &directory)

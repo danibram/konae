@@ -187,7 +187,7 @@ impl FileSave {
         let id = metadata["id"].as_str().expect("A staged file has an ID");
         // Keep the index lock until the blob and catalog entry have been published.
         state.files.store.put(&deployment.id, id, staged.path()).await.map_err(unavailable)?;
-        publish_index_entry(index, deployment, actor, metadata)
+        publish_index_entry(index, deployment, actor, metadata, Some(staged.path()))
             .await
             .map_err(|_| SaveError::Unavailable)
     }

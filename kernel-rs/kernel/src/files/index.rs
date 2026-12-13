@@ -219,6 +219,10 @@ impl<'a> WritableFileIndex<'a> {
     }
 
     pub(super) async fn publish(self) -> Result<(), Response> {
+        self.publish_upload(None).await
+    }
+
+    pub(super) async fn publish_upload(self, staged: Option<(&str, &Path)>) -> Result<(), Response> {
         let index = serde_json::to_vec_pretty(&self.files)
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         write_atomic(&self.directory.join("index.json"), &index).await
@@ -228,7 +232,7 @@ impl<'a> WritableFileIndex<'a> {
             self.state.app_recovery.mark_unavailable(self.app);
             return Err(failure);
         }
-        self.state.app_recovery.publish_app_cut(self.state, self.app).await
+        self.state.app_recovery.publish_files(self.state, self.app, staged).await
             .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
     }
 }
