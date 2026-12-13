@@ -97,6 +97,11 @@ impl CopyStatus {
         status
     }
 
+    pub(super) async fn record_live_restore(&self, target: &Target, copy_id: &str) -> Result<()> {
+        let path = self.paths.get(target.kind()).context("Missing live restore target status path.")?;
+        write_receipt(path.with_extension("restore.json"), copy_id).await
+    }
+
     pub fn ledger_targets(&self) -> &[Target] {
         &self.ledger
     }
@@ -222,6 +227,10 @@ pub(super) async fn record_restore(source: &Source, directory: &Path, copy_id: &
             target_file(directory, &target, &crate::file_store::env_var("KONAE_S3_ENDPOINT").unwrap_or_default(), bucket)
         }
     }.with_extension("restore.json");
+    write_receipt(path, copy_id).await
+}
+
+async fn write_receipt(path: PathBuf, copy_id: &str) -> Result<()> {
     let receipt = RestoreReceipt { copy_id: copy_id.to_owned(), verified_at: now_ms() };
     crate::write_atomic(&path, &serde_json::to_vec(&receipt)?).await
         .with_context(|| format!("Copy {copy_id} was restored. Could not save its verified restore receipt to {}", path.display()))
