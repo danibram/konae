@@ -49,7 +49,11 @@ def stack(root, env, report):
 }}
 http://:{port} {{
     bind 127.0.0.1
-    reverse_proxy 127.0.0.1:{backend}
+    reverse_proxy 127.0.0.1:{backend} {{
+        transport http {{
+            keepalive off
+        }}
+    }}
 }}
 """)
     listener.write_text(f"""[Socket]
@@ -61,7 +65,8 @@ Service={service.name}
     service.write_text(f"""[Unit]
 Requires={listener.name}
 After={listener.name}
-StartLimitIntervalSec=0
+StartLimitIntervalSec=10
+StartLimitBurst=15
 [Service]
 Sockets={listener.name}
 KillMode=mixed
