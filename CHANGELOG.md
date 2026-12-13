@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening an installed S3 app after an upgrade or SQLite cache eviction could take a minute for a project with hundreds of source files. The Kernel now verifies the installed publication against the current S3 manifest independently of SQLite. It excludes staged and retired source folders from new app cuts and skips them when opening older publications.
+
 ## [0.20.0] - 2026-12-13
 
 ### Upgrade notes
