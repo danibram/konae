@@ -414,7 +414,16 @@ pub(crate) fn enabled(state: &AppState) -> bool {
 
 pub(crate) async fn initialize(state: &AppState) -> Result<()> {
     if enabled(state) {
-        database::transaction(state, |tx| install(tx)).await?;
+        // The writer rotates overdue snapshots before admitting work. A schema
+        // check on a current catalog should leave that to normal maintenance.
+        let root = state.data_root.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut db = database::open(&root)?;
+            let tx = db.transaction()?;
+            install(&tx)?;
+            tx.commit()?;
+            db.verify_read()
+        }).await??;
     }
     Ok(())
 }
