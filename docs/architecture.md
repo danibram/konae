@@ -148,7 +148,7 @@ A folder from `konae init` also carries developer files beside `konae.json`. The
 
 Inside Konae, `.konae/` keeps installation state and never leaves in an export. It contains the project record, applied artifact metadata, backups, address state and maintenance state.
 
-The `<id>` is the project's ID, and it names the Deployment too. An export hands over everything above except `.konae/` and `data/secrets.sqlite`. It carries the app's accounts. It leaves its owner, sessions, email links and signing secrets behind, and its API keys arrive revoked ([ADR-0008](./adr/0008-an-app-leaves-by-export-and-returns-by-import.md)). The `kernel` binary starts an exported folder by writing its own `.konae/`.
+The project and Deployment share the same `<id>`. The standalone Kernel creates its own `.konae/` when it starts an exported app.
 
 `schema.sql` declares the app's schema. When the Kernel applies a release, it plans the change against the app's database. With `project_import`, a data-only import checks the incoming database against the installed release, and a combined import uses the incoming release. The standalone `kernel import` command uses `schema.sql` in the destination folder. A change that loses data requires the confirmation in its plan. [Schema change](./adr/0005-schema-sql-is-the-only-model-and-a-release-is-all-or-nothing.md) · [Import modes](./reference/export-and-import.md#import-into-an-existing-app)
 
@@ -188,7 +188,7 @@ Both binaries open `konae.sqlite`. The standalone Kernel creates no owner accoun
 
 A scheduled copy has its own recovery points and retention policy in either mode. With installation storage, the Kernel verifies each source object before recording its reference in `konae.sqlite`. Each database confirms writes independently. A transaction cannot span apps.
 
-The [file index](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md) determines which uploads exist and who may read them. With installation storage, reopening an app checks the index against the confirmed inventory. The Kernel can restore a damaged index without fetching upload bytes. On download it checks access and verifies the requested file. If the bytes are corrupt, the download fails while row queries still work.
+The [file index](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md) controls access. An installed app can reopen and verify its index while uploads stay in S3. The Kernel checks each requested file on download.
 
 ### How an app opens and closes with installation storage
 
@@ -201,11 +201,13 @@ The [file index](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-
 | Last operation finishes | After the idle window, drain Usage, release owned leases and close the databases. Only recoverable images enter the disk cache. | The same confirmed histories, even if the cache is empty |
 | Scheduled copy | Capture the dormant app through its catalog entry and confirmed objects. | A historical recovery point with its own retention policy |
 
-An [idle close](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#idle-close-and-verified-reuse) releases the app's writers. A clean restart can preserve sessions when both installation and identity receipts match. A crash requires a new sign-in even if the Kernel can reuse an older SQLite image. [Cache limits](./operate.md#check-storage-pressure) apply to closed images and receipts only.
+After a clean restart, matching installation and identity [receipts](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#idle-close-and-verified-reuse) can preserve sessions. A crash requires a new sign-in even if the Kernel can reuse an older SQLite image.
+
+A [scheduled copy](./adr/0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) snapshots local SQLite stores or captures the confirmed histories of enrolled apps. Each copy retains its own file bytes. [Restore](./adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) keeps the installation's authority and applies later suspensions and key revocations.
 
 ### Moving an app
 
-An idle app's working folder can lack its databases and uploads. [Export](./adr/0008-an-app-leaves-by-export-and-returns-by-import.md) opens the app and assembles the requested data into a portable folder.
+An idle app's working folder can lack its databases and uploads. [Export](./adr/0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) opens the app and assembles the requested data into a portable folder. Accounts travel without sessions. Imported keys arrive revoked for a new app. An existing app keeps its own keys.
 
 Export and import hold the app in maintenance for the transfer and synchronize its mail receipts. If a notice has reached the installation mail queue but is still pending there, the transfer refuses with a count and asks the operator to drain that queue first. Handed-off terminal and uncertain outcomes travel with the app and are not retried. Intents that have not reached the mail transport stay portable and resume after import. For a move, keep the source in maintenance until the receiving Kernel takes over.
 
@@ -249,21 +251,9 @@ HTTP routes, declared pages and runtime MCP calls read the action declarations f
 
 The owner side is a different trust domain. SQL on the live database, backups, export and import go through the owner's MCP, with the owner's permissions and Konae's audit log. An app session never authorizes an owner tool. A path under `/_konae/` that names no route of the Kernel answers 410 and points to the owner's MCP.
 
-An upload is private to the app user who uploaded it unless the upload sets it public. With the `files` module option `fileAccess` set to `"app-users"`, every signed-in user of the app may read every upload, and only the uploader deletes one.
-
-`GET /_konae/files/<id>` serves a file to a caller allowed to read it:
-
-- a signed-in app user, from the app's own origin
-- a visitor, for a public file of a public Deployment
-- an API key that names the file's visibility
-
-Only the uploader changes a file's visibility or deletes it. Nothing is served from the bucket, and no bucket URL reaches the browser.
+Ordinary uploads default to private. Only the uploader can change visibility or delete a file. For `GET /_konae/files/<id>`, the Kernel checks the caller against the [file index and access rules](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#access-follows-the-index) before returning bytes or a 304. The browser uses the app's origin even when S3 holds the bytes.
 
 Every verification, recovery and invitation link leaves through the queue in `konae.sqlite` ([ADR-0012](./adr/0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md)). The transaction that issues a challenge writes its email job too. A worker in the Kernel sends due jobs, and retries a provider outage for about two hours. While the sender preflight refuses, signup and recovery answer 503 and nothing is queued.
-
-A [scheduled copy](./adr/0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) snapshots local SQLite stores or captures the confirmed histories of enrolled apps. Each copy retains its own file bytes. A full restore into an empty directory verifies the copy, signs out users and agents, and applies later suspensions and key revocations. If the revocation record is unavailable, the installation starts in maintenance.
-
-A copy moves an installation for the same owner and keeps its API keys. An export moves one app, possibly to another owner. Importing it as a new app leaves keys from the origin behind. Replacing an existing app keeps the destination's keys.
 
 ## Isolation of hosted code
 
@@ -532,11 +522,9 @@ The portable Club permission case binds `notes.mine` to a freshly authenticated 
 
 App folders separate data. SQLite's memory limit applies to the whole process, including owner sign-in and the mail queue. Runtime SQL takes per-app and installation admission slots. A transaction keeps its slot through execution, including grouped Function actions and durable continuations. One admitted query can still consume the shared SQLite memory budget. [Limits](./limits.md)
 
-Use two local apps to decide when to split. Measure errors and p95 latency for an ordinary read on B and for owner sign-in, first at rest and then while A runs its normal report. If a single report still breaks the installation's latency or availability target, try moving A's whole folder to a Kernel with its own memory budget and one writer. This preserves local SQL transactions and the existing app format. An SQL worker process would add a protocol for transactions and cancellation. Consider it if moving whole apps proves too costly. A separate machine becomes useful if the two processes still contend for CPU or disk.
+Use the [two-app workload](./operate.md#measure-two-apps-on-the-same-writer) to compare a read on B at rest and while A writes or transfers files. Repeat with A's normal report and measure owner sign-in too. If one app still breaks the installation's latency or availability target, move it by [export and import](./adr/0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) to a Kernel with its own memory budget. Separate machines help when the processes also compete for CPU or disk.
 
-Run the [two-app workload](./operate.md#measure-two-apps-on-the-same-writer) to compare a sibling's latency before and during writes. The [operating plan and measurements](./plans/operacion-konae.md) separate catalog size from active traffic. [Automatic placement](./adr/0022-control-plane-and-sharded-kernel-nodes.md) remains a proposal.
-
-Today the owner can move an app with maintenance, export and import. Automatic placement would also have to route runtime traffic and owner operations to the same Kernel, arrange backups, and transfer responsibility for pending deliveries before resuming them. App accounts and rules travel with the folder. Installation mail queues and owner credentials have their own lifecycle. [Export and import](./adr/0008-an-app-leaves-by-export-and-returns-by-import.md)
+[Automatic placement](./adr/0022-control-plane-and-sharded-kernel-nodes.md) remains a proposal. It would have to move responsibility for pending deliveries and route runtime traffic and owner operations to the same Kernel.
 
 ## Known gaps
 

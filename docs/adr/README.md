@@ -6,7 +6,7 @@ Update the existing record when a decision changes. Git keeps the previous text.
 
 | ADR | Question |
 | --- | --- |
-| [0001](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md) | What belongs to the app folder, the Kernel and Konae? |
+| [0001](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md) | What belongs to an app and what travels with it? |
 | [0002](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md) | Who can open the app, call a Server Action or use owner MCP? |
 | [0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) | How do signup, invitations, email proof and Google sign-in work? |
 | [0015](0015-an-app-turns-on-the-modules-it-uses.md) | Which modules can the app use and who can change them? |
@@ -35,13 +35,10 @@ Update the existing record when a decision changes. Git keeps the previous text.
 
 ## Transfer and recovery
 
-For a running installation, start with [what stays on disk](../architecture.md#what-stays-on-disk-with-s3) or [how to update the server](../operate.md#update-a-running-installation).
-
 | ADR | Question |
 | --- | --- |
-| [0008](0008-an-app-leaves-by-export-and-returns-by-import.md) | How does one app move between machines? |
-| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | How does the Kernel confirm writes, reuse SQLite images and recover a published build? |
-| [0021](0021-historical-copies-run-per-app-in-object-storage.md) | When can an operator restore one app while others run, and when must the Kernel stop? |
+| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | How does S3 confirm SQLite writes and reopen idle apps? |
+| [0021](0021-historical-copies-run-per-app-in-object-storage.md) | How do historical copies restore one app or an installation? |
 
 ## Proposals
 
@@ -49,7 +46,7 @@ For a running installation, start with [what stays on disk](../architecture.md#w
 
 ## Earlier references
 
+- ADR-0008 moved to [Export and import in 0001](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) and [restore scope in 0021](0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope).
 - ADR-0019 moved to [Managed builds in 0006](0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md#managed-builds).
 - The on-demand storage decision in ADR-0020 moved to [Database ownership and on-demand opening in 0018](0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
-- For copies and revocations formerly in 0008, see [restore scope in 0021](0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope).
 - The older ADR-0020 reference in the Functions benchmark means [runner performance in 0017](0017-typescript-functions-and-wasm-runner.md#engine-independent-adapters-and-starlingmonkey-default).

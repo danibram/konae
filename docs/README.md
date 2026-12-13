@@ -9,7 +9,6 @@ Konae lets you build a small web app in the editor or by editing files on your c
 | Describe an app in the browser | [Request an invitation](https://konae.app/p/invitation/), then [follow the editor guide](./guides/first-app-from-the-editor.md) | An owner account on konae.es. The build agent also needs a model API key. |
 | Try an app on my computer | [Run a shared list with the CLI](./guides/edit-files-with-the-cli.md) | The `konae` command. You can run the app without an account. |
 | Host Konae on my server | [Start the Docker container](../README.md#run-it-in-docker) | Docker |
-| Update a running installation | [Choose an update procedure](./operate.md#update-a-running-installation) | Operator access and a published app to check |
 | Change Konae itself | [Run the source code locally](../README.md#run-it-locally) | Bun and Rust |
 
 ## What you get

@@ -199,15 +199,15 @@ _Avoid_: bucket (one kind of store), storage
 ### Taking the app elsewhere
 
 **Export**:
-The portable app folder with `konae.json`, saved `app/` sources, published `dist/` and any `server/` bundles. Published data components travel as separate downloads with sizes and SHA-256. The saved sources can be ahead of the publication. Export leaves owner accounts, credentials, secrets, sessions and `.konae/` on the installation. API keys arrive revoked. `project_export` and editor Export download the app. `konae export` writes the local folder. `konae pull` stages the downloads in `.konae/pull/`. Downloading published accounts and data needs `export_data`. Tool arguments call the manifest and its downloads a package (ADR-0008).
+A portable snapshot of the app folder. It carries saved sources, which can be ahead of the published build, and the selected data components. Each download has a size and SHA-256. Owner credentials, secrets, sessions and `.konae/` stay behind. Imported API keys arrive revoked. Tools call the manifest and downloads a package. `project_export` and editor Export download it, `konae export` writes the local folder and `konae pull` stages downloads in `.konae/pull/`. Published accounts and data require `export_data`. See [ADR-0001](docs/adr/0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import).
 _Avoid_: kit, dump, full backup
 
 **Import**:
-An export taken in. Into a new app the data travels with the first release as `initialPackage`; into an existing app `project_import` replaces the sources, the data or both, and `kernel import` the data, after a backup and never merging rows. `konae dev --reset` imports what `konae pull` exported, and `konae push` imports the folder's `data/` into the published app (ADR-0008).
+Applying an export to a new or existing app. The first release accepts data through `initialPackage`. After a backup, `project_import` can replace sources, data or both. `kernel import` replaces data only. Imports replace rows as a set. `konae dev --reset` imports the snapshot from `konae pull`. `konae push` imports the folder's `data/` into the published app.
 _Avoid_: migration, sync, restore (that installs a copy)
 
 **Maintenance**:
-The state of a Deployment that takes no writes: its host shows a maintenance page, owner tools that would change it are refused except `maintenance_set` and `project_import`, and its email, calls and schedule wait. It lives in `.konae/maintenance.json`. An owner moves an app with no lost write by maintenance, export and import (ADR-0008).
+A pause recorded in `.konae/maintenance.json`. The app serves a maintenance page and holds email, calls and scheduled work. Only `maintenance_set` and `project_import` may change the app. Keeping the source paused during a move prevents writes after the final export.
 _Avoid_: downtime, read-only mode (reads stop too), migration
 
 **Test Mode**:
@@ -277,7 +277,7 @@ The Kernel's check that its mail transport may send as the configured sender. Wh
 _Avoid_: email health
 
 **Copy**:
-A historical recovery point for the installation. A signed split v3 copy also supports offline restore of a single app on that installation. An export moves an app to another installation (ADR-0021, ADR-0008).
+A historical recovery point for the installation. A [signed split v3 copy](docs/adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) can also restore one app on that installation. An [export](docs/adr/0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) moves an app to another installation.
 _Avoid_: backup (one app's snapshot before an import or on request), replica, mirror
 
 **Revocation Record**:

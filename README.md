@@ -152,15 +152,9 @@ docker run -d --name konae -p 127.0.0.1:8787:8787 -v konae-data:/data \
 Open [http://localhost:8787](http://localhost:8787), press **Create owner account** and enter that setup key.
 
 - **Version tag.** Pin a version tag such as `0.18.2` on a long-running server. Images ship for `linux/amd64` and `linux/arm64`.
-- **Persistence.** Keep the `konae-data` volume across upgrades. Even with [installation storage in S3](./docs/operate.md#installation-storage-in-s3), the Kernel runs SQLite locally and can reuse verified data on restart.
+- **Persistence.** Keep the `konae-data` volume across [upgrades](./docs/operate.md#verify-an-upgrade). SQLite runs locally even with [installation storage in S3](./docs/operate.md#installation-storage-in-s3).
 - **Email.** Without `KONAE_MAIL_TRANSPORT`, the container refuses app invitations; set `KONAE_MAIL_TRANSPORT=development` to write links to `mailbox.jsonl` in the volume.
 - **Public access.** Before exposing the installation, configure a domain, a TLS proxy and email as [Operate an installation](./docs/operate.md#before-a-kernel-is-reachable) describes.
-
-### Update a running installation
-
-A compatible [editor update](./docs/operate.md#update-the-editor-independently) can leave the Kernel and published apps running once you configure an external editor directory.
-
-For a Kernel upgrade, [check a published page and a signed-in query](./docs/operate.md#verify-an-upgrade) before and after the change. Allow a [clean shutdown on the same volume](./docs/operate.md#restart-on-the-same-volume). A Unix supervisor can [queue new connections](./docs/operate.md#keep-http-connections-queued-during-an-upgrade) during the restart. Clients can still time out.
 
 ## Run it locally
 
