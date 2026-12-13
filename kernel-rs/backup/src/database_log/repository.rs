@@ -544,6 +544,7 @@ pub struct Recovery {
     destination: PathBuf,
     readiness: CutReadiness,
     cached_cut: bool,
+    resumed_generation: Option<[u8; 16]>,
 }
 
 enum CutReadiness {
@@ -554,6 +555,11 @@ enum CutReadiness {
 }
 
 impl Recovery {
+    /// The authenticated receipt matched the complete head before any startup claim.
+    pub fn resumed_generation(&self) -> Option<[u8; 16]> {
+        self.resumed_generation
+    }
+
     pub(super) fn heartbeat_interval(&self) -> Duration {
         self.repository.heartbeat_interval()
     }
@@ -1022,7 +1028,10 @@ impl Repository {
 
     /// A node-scoped head can replace a live lease only from the same locked volume.
     pub async fn claim_at_startup(&self) -> Result<Lease> {
-        let version = self.versioned_head().await?;
+        self.claim_startup_version(self.versioned_head().await?).await
+    }
+
+    async fn claim_startup_version(&self, version: VersionedHead) -> Result<Lease> {
         let mut proposed = version.head;
         let previous_until = proposed.until_ms;
         let now = now_ms()?;
@@ -1075,9 +1084,15 @@ impl Repository {
             .unwrap_or(self.scope.as_str())
     }
 
-    pub(super) async fn release_app_lease(&self, lease: &mut Lease) -> Result<()> {
+    pub(super) fn installation_store(&self) -> bool {
+        self.app_read_window.is_none() && self.store_label() == "installation"
+    }
+
+    pub(super) async fn release_lease(
+        &self, lease: &mut Lease, candidate: Option<&mut ClosedImage>,
+    ) -> Result<()> {
         ensure!(
-            self.app_read_window.is_some()
+            (self.app_read_window.is_some() || self.installation_store())
                 && lease.scope == self.scope
                 && lease.is_reclaimable()
                 && lease.pending().is_none(),
@@ -1096,7 +1111,11 @@ impl Repository {
                     "Could not verify durable database lease release after the update failed: {failure:#}"
                 )),
             },
+        }?;
+        if let Some(image) = candidate {
+            image.head = proposed;
         }
+        Ok(())
     }
 
     pub async fn renew(&self, lease: &mut Lease) -> Result<()> {
@@ -1977,6 +1996,7 @@ impl Repository {
             destination: destination.to_owned(),
             readiness,
             cached_cut: false,
+            resumed_generation: None,
         })
     }
 

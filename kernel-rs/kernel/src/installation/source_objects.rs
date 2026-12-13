@@ -400,7 +400,9 @@ pub async fn materialize(root: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn restore_all(root: &Path, deleted: &std::collections::HashSet<String>) -> Result<()> {
+pub(crate) async fn restore_all(
+    root: &Path, deleted: &std::collections::HashSet<String>, resumed: bool,
+) -> Result<()> {
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(());
     };
@@ -414,6 +416,13 @@ pub(crate) async fn restore_all(root: &Path, deleted: &std::collections::HashSet
         .filter(|(id, _, _)| !pending.contains(id) && !deleted.contains(id))
         .peekable();
     while let Some((id, kind, reference)) = entries.next() {
+        ensure!(crate::runtime::valid_app_id(&id) && crate::is_lower_sha256(&reference),
+            "Invalid source version in the installation catalog.");
+        if resumed && layout::settings(root, &id).is_file()
+            && layout::record(root, &id).is_file() && layout::dist(root, &id).is_dir()
+        {
+            continue;
+        }
         let version = load(&config, &id, &reference).await?;
         if kind == "draft" {
             if entries.peek().is_some_and(|(next_id, next_kind, next_reference)| {

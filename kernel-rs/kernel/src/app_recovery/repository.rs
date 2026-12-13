@@ -326,17 +326,30 @@ pub(crate) async fn publish_file_blobs(
     mut recovery: Option<&mut Recovery>,
     ordinary_reopen: bool,
 ) -> Result<()> {
-    for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
+    use futures_util::{stream, StreamExt};
+    let blobs = verified_file_blobs(root, app_id, replayed_database, package)?;
+    let checks = stream::iter(blobs).map(|blob| async move {
+        // Waking an unchanged app must not upload every private file again.
+        if ordinary_reopen {
+            if let Some(version) = package.metadata["fileStoreVersions"][&blob.id].as_str()
+                && files.confirms_version(app_id, &blob.id, version, blob.size).await
+            {
+                return Ok::<_, anyhow::Error>(None);
+            }
+            if let Some(stored) = files.get(app_id, &blob.id, None).await?
+                && stored.length == blob.size
+            {
+                let (size, digest) = crate::file_store::blob_digest(stored).await?;
+                if size == blob.size && digest == blob.sha256 { return Ok(None); }
+            }
+        }
+        Ok(Some(blob))
+    }).buffered(4);
+    futures_util::pin_mut!(checks);
+    while let Some(checked) = checks.next().await {
+        let Some(blob) = checked? else { continue };
         if let Some(recovery) = recovery.as_deref_mut() {
             recovery.renew().await?;
-        }
-        // Waking an unchanged app must not upload every private file again.
-        if ordinary_reopen
-            && let Some(stored) = files.get(app_id, &blob.id, None).await?
-            && stored.length == blob.size
-        {
-            let (size, digest) = crate::file_store::blob_digest(stored).await?;
-            if size == blob.size && digest == blob.sha256 { continue; }
         }
         files.put(app_id, &blob.id, &blob.path).await?;
         let stored = if recovery.is_some() {
