@@ -69,7 +69,7 @@ Run the Editor artifact workflow for a compatible UI. Unpack its trusted artifac
 python3 ops/install-editor.py ./dist /srv/konae/editor
 ```
 
-The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.
+The installer checks every file against the `editor-sha256.json` from the build, including modules that load on demand. Use a previous artifact with its inventory for rollback. Keep the original installer with any older artifact that lacks one. The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.
 
 ## Run operator commands
 
