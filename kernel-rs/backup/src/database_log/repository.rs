@@ -641,9 +641,18 @@ impl Recovery {
     }
 
     pub async fn materialize_app_cut(&mut self, destination: &Path) -> Result<AppCutPackage> {
+        self.materialize_app_cut_where(destination, |_| true).await
+    }
+
+    /// Check the entire manifest. The caller validates externally stored files
+    /// against that manifest before marking the cut ready.
+    pub async fn materialize_app_cut_where(
+        &mut self, destination: &Path, include: impl Fn(&str) -> bool + Sync,
+    ) -> Result<AppCutPackage> {
         let package = self.checked_manifest()?;
-        let package = self.repository
-.materialize_package(package, destination, Some(&mut self.lease), u64::MAX).await?;
+        let package = self.repository.materialize_package(
+            package, destination, Some(&mut self.lease), u64::MAX, &include,
+        ).await?;
         self.cut_materialized()?;
         Ok(package)
     }
@@ -924,7 +933,7 @@ impl Repository {
         max_bytes: u64,
     ) -> Result<AppCutPackage> {
         let package = self.checked_package(prepared).await?;
-        self.materialize_package(package, destination, None, max_bytes).await
+        self.materialize_package(package, destination, None, max_bytes, &|_| true).await
     }
 
     async fn materialize_package(
@@ -933,6 +942,7 @@ impl Repository {
         destination: &Path,
         mut lease: Option<&mut Lease>,
         max_bytes: u64,
+        include: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<AppCutPackage> {
         ensure!(!destination.try_exists()?, "App-cut materialization needs an empty staging path.");
         let mut paths = HashSet::new();
@@ -974,6 +984,7 @@ impl Repository {
         std::fs::create_dir_all(destination)?;
         let mut cleanup = RemoveDirectory(destination.to_owned(), false);
         for file in &package.files {
+            if !include(&file.path) { continue; }
             let target = destination.join(&file.path);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -1437,7 +1448,7 @@ impl Repository {
         std::fs::create_dir_all(parent)?;
         let temporary = parent.join(format!(".app-cut-{}", id()));
         let mut cleanup = RemoveDirectory(temporary.clone(), false);
-        self.materialize_package(package, &temporary, None, u64::MAX).await?;
+        self.materialize_package(package, &temporary, None, u64::MAX, &|_| true).await?;
         std::fs::rename(&temporary, destination)?;
         cleanup.1 = true;
         Ok(())

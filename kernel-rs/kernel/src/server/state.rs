@@ -91,7 +91,7 @@ impl AppState {
             crate::installation::app_catalog::is_deleted(self, app).await
         }, || async move {
             let ordinary = state.app_recovery.ordinary_reopen(&id);
-            if let Err(failure) = crate::server::startup::open_storage_app(&state, &id, ordinary).await {
+            if let Err(failure) = Box::pin(crate::server::startup::open_storage_app(&state, &id, ordinary)).await {
                 if let Err(cleanup) = state.app_recovery.abort_open(&id, ordinary).await {
                     return Err(failure.context(format!("Failed to close app {id} after opening failed: {cleanup:#}")));
                 }

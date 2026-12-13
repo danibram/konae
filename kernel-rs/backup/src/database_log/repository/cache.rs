@@ -207,7 +207,12 @@ impl Repository {
             }
             .await;
             if replay.is_ok() {
-                self.keep_recovery_current(&mut lease).await?;
+                if lease.is_read_only() {
+                    self.verify_lease(&mut lease).await?;
+                } else {
+                    self.renew_if_due(&mut lease).await?;
+                    self.require_writer(&lease)?;
+                }
                 fs::hard_link(&temporary.0, destination)?;
                 fs::File::open(parent)?.sync_all()?;
                 lease.recovered = true;

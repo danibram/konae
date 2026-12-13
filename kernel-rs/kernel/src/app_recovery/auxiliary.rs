@@ -268,7 +268,7 @@ async fn start_one(
         let seed = staging.join("seed.sqlite");
         SqliteSnapshot::pin(&destination)?.materialize(&seed, || Ok(()))?;
         repository.seed_database_recovery(&seed, &restored).await? };
-    recovery.verify_lease().await?;
+    // Database::open_recovered verifies the head after relocation.
     let keep_sessions = stores.resumed_database(&recovery);
     // During an ordinary wake the verified remote head supersedes the
     // closed working image. Only crash recovery keeps a persistent quarantine.

@@ -1,11 +1,15 @@
 """Run via with-minio.py to check clean restarts and crashes on one volume."""
 import hashlib
+from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 fixture = runpy.run_path(str(Path(__file__).with_name("durable-apps-startup.py")))
@@ -56,14 +60,19 @@ def main(binary):
             assert app["runtime_call"](port, SLEEPER, dormant, "entries.mine", {}) == []
             assert_page(port)
             _, session = app["app_account"](port, HOST, app["ACCOUNTS"][0])
+            offset = len(gate.observe())
             private = app["upload_private"](port, HOST, session, "private.txt", b"private bytes")
             file_path = "/_konae/files/" + private
+            assert [e["method"] for e in gate.observe()[offset:] if private in e["path"]] == ["PUT"], (
+                "Upload fetched its own bytes from S3")
+            other = app["upload_private"](port, HOST, session, "other.txt", b"unrelated")
             assert app["app_request"](port, HOST, file_path, cookie=session)[0] == b"private bytes"
             app["runtime_call"](port, HOST, session, "entries.add",
                                 {"key": "before", "fileId": private, "body": "confirmed"})
             rows = entries(port, session)
             assert [row["body"] for row in rows] == ["confirmed"]
 
+        app["delete_lab_object"](env, f"startup_idle_alpha/{other}")
         for cycle in range(2):
             start = time.monotonic()
             offset = len(gate.observe())
@@ -81,18 +90,39 @@ def main(binary):
                 assert len(sources) <= 1, "Restart downloaded project sources alongside installation settings"
                 assert not fixture["app_head_gets"](startup), "Startup opened a dormant app"
                 assert entries(port, session) == rows
+                try:
+                    app["app_request"](port, HOST, file_path)
+                except HTTPError as refused:
+                    assert refused.code in (401, 403, 404)
+                else:
+                    raise AssertionError("Anonymous visitor read a private upload")
+                opened_events = gate.observe()[offset:]
+                assert not any(private in e["path"] or other in e["path"] for e in opened_events)
+                assert not any(e["method"] == "GET" and any(part in e["path"] for part in
+                               ("/app-data/", "/segments/", "/snapshots/")) for e in opened_events)
+                assert not list((root / "apps/startup_idle_alpha/data/files").glob("*.blob"))
                 assert app["app_request"](port, HOST, file_path, cookie=session)[0] == b"private bytes"
-                writes = [e for e in gate.observe()[offset:]
-                          if e["method"] == "PUT" and private in e["path"]]
-                assert not writes, "Restart rewrote an unchanged private upload"
+                accessed = [e for e in gate.observe()[offset:] if private in e["path"] or other in e["path"]]
+                assert [(e["method"], private in e["path"]) for e in accessed] == [("GET", True)]
+                try:
+                    app["app_request"](port, HOST, "/_konae/files/" + other, cookie=session)
+                except HTTPError as missing:
+                    assert missing.code == 404
+                else:
+                    raise AssertionError("Opening the page recreated a missing object")
+                assert_page(port)
+                assert entries(port, session) == rows
                 if cycle == 1:
-                    assert not any("/app-data/" in e["path"] for e in gate.observe()[offset:]), (
-                        "The verified app folder downloaded its package again")
                     process.kill()
                     process.wait(timeout=10)
 
+        offset = len(gate.observe())
         with cut["server"](binary, env) as (port, _):
+            assert not any("/installation/snapshots/" in e["path"] for e in gate.observe()[offset:]), (
+                "Crash recovery discarded a verified installation prefix")
             assert_page(port)
+            assert not any(private in e["path"] or other in e["path"] for e in gate.observe()[offset:])
+            assert not list((root / "apps/startup_idle_alpha/data/files").glob("*.blob"))
             assert_signed_out(port, HOST, session)
             _, fresh = app["app_login"](port, HOST, app["ACCOUNTS"][0])
             assert entries(port, fresh) == rows
@@ -112,6 +142,34 @@ def main(binary):
             assert_signed_out(port, HOST, fresh)
             _, recovered = app["app_login"](port, HOST, app["ACCOUNTS"][0])
             assert entries(port, recovered) == rows
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(128)
+            with cut["server"](binary, env, listener=listener) as (port, _):
+                assert_page(port)
+                assert entries(port, recovered) == rows
+
+            start = time.monotonic()
+            pending = [HTTPConnection("127.0.0.1", port, timeout=15) for _ in range(12)]
+            for client in pending:
+                client.request("GET", "/", headers={"Host": HOST})
+            write = HTTPConnection("127.0.0.1", port, timeout=15)
+            write.request("POST", "/_konae/mcp", json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "actions_invoke", "arguments": {"name": "entries.add",
+                           "input": {"key": "during", "fileId": private, "body": "queued"}}},
+            }), {"Host": HOST, "Cookie": recovered, "Content-Type": "application/json"})
+            with cut["server"](binary, env, listener=listener) as (port, _):
+                for client in pending:
+                    response = client.getresponse()
+                    assert response.status == 200 and b"<main>startup_idle_alpha</main>" in response.read()
+                    client.close()
+                response = write.getresponse()
+                assert response.status == 200 and not json.load(response)["result"].get("isError")
+                write.close()
+                assert sorted(row["body"] for row in entries(port, recovered)) == ["confirmed", "queued"]
+                print(f"Served 12 queued pages and one write in {time.monotonic()-start:.3f}s", flush=True)
 
 
 if __name__ == "__main__":

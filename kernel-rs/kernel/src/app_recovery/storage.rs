@@ -263,8 +263,14 @@ async fn start_configured_installation(
             (konae_backup::checksum_file(&destination), konae_backup::checksum_file(&restored)),
             (Ok(local), Ok(verified)) if local == verified
         );
-    let previous = if unchanged { staging.as_path() } else { root };
-    quarantine_database(previous, ".s3-installation-quarantine", &destination)?;
+    if unchanged {
+        if let Err(failure) = stores.retain_installation_base(&destination, &restored) {
+            eprintln!("Could not retain the last clean installation image: {failure:#}");
+            quarantine_database(staging, ".s3-installation-quarantine", &destination)?;
+        }
+    } else {
+        quarantine_database(root, ".s3-installation-quarantine", &destination)?;
+    }
     fs::File::open(root)?.sync_all()?;
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;

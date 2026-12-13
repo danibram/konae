@@ -552,7 +552,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
         installation::app_catalog::prepare(state, &config.app_id, &cut).await?;
     }
     let recovery = repository.seed_recovery(&seed_image, cut, &replayed_database).await?;
-    finish_recovery(state, config, repository, recovery, staging, false, false).await
+    finish_recovery(state, config, repository, recovery, staging, RecoveryMode::Bootstrap).await
 }
 
 pub(crate) async fn recover_app(
@@ -585,7 +585,21 @@ async fn recover_storage_app(
     ensure!(manifest["metadata"]["appId"].as_str() == Some(config.app_id.as_str()), "Durable head names a different app.");
     ensure!(manifest["metadata"]["publishedRevision"].as_u64() == Some(reference.published_revision), "Durable head and app-cut revision differ.");
     ensure!(manifest["metadata"]["permissionsSha256"].as_str() == Some(reference.permissions_sha256.as_str()), "Durable head and app-cut permissions differ.");
-    finish_recovery(state, config, repository, recovery, staging, true, ordinary_reopen).await
+    let mode = if claim == HeadClaim::ReadOnly && state.files.store.kind() == "s3"
+        && crate::layout::dist(&state.data_root, &config.app_id).is_dir()
+    {
+        RecoveryMode::Installed { ordinary_reopen }
+    } else {
+        RecoveryMode::Restore
+    };
+    finish_recovery(state, config, repository, recovery, staging, mode).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RecoveryMode {
+    Bootstrap,
+    Restore,
+    Installed { ordinary_reopen: bool },
 }
 
 async fn finish_recovery(
@@ -594,13 +608,14 @@ async fn finish_recovery(
     repository: konae_backup::database_log::Repository,
     mut recovery: konae_backup::database_log::Recovery,
     staging: &Path,
-    recovering: bool,
-    ordinary_reopen: bool,
+    mode: RecoveryMode,
 ) -> Result<()> {
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
-    let reuse_folder = ordinary_reopen || state.app_recovery.resumed_database(&recovery);
+    let remote_files = matches!(mode, RecoveryMode::Installed { .. });
+    let ordinary_reopen = matches!(mode, RecoveryMode::Installed { ordinary_reopen: true });
+    let reuse_folder = remote_files && (ordinary_reopen || state.app_recovery.resumed_database(&recovery));
     let local = if reuse_folder {
         recovery.reuse_app_cut(|package, database| {
             crate::app_recovery::repository::validate_reopened(
@@ -613,13 +628,15 @@ async fn finish_recovery(
         (state.data_root.clone(), package)
     } else {
         let target = staging.join("materialized");
-        let package = crate::app_recovery::repository::materialize_validated_cut(
-            &mut recovery, &target, &config.app_id,
-        ).await?;
+        let package = if remote_files {
+            crate::app_recovery::repository::materialize_publication(&mut recovery, &target, &config.app_id).await?
+        } else {
+            crate::app_recovery::repository::materialize_validated_cut(&mut recovery, &target, &config.app_id).await?
+        };
         (target, package)
     };
     let publication = match crate::app_recovery::StorageConfig::from_env()? {
-        Some(storage) if recovering => crate::deployments::publication::RecoveredPublication::read(
+        Some(storage) if mode != RecoveryMode::Bootstrap => crate::deployments::publication::RecoveredPublication::read(
             &state.data_root, &materialized, &config.app_id, &storage,
             package.metadata["sourcesDigest"].as_str().context("Confirmed app cut has no sources digest.")?,
         ).await?,
@@ -630,11 +647,12 @@ async fn finish_recovery(
             &crate::layout::secrets(&materialized, &config.app_id),
         )?;
     }
-    if state.files.store.kind() == "s3" {
+    // Waking an unchanged app must not upload every private file again.
+    if !remote_files && state.files.store.kind() == "s3" {
         let replayed_database = recovery.destination().to_owned();
         crate::app_recovery::repository::publish_file_blobs(
             &materialized, &config.app_id, &replayed_database, &package,
-            state.files.store.as_ref(), Some(&mut recovery), reuse_folder,
+            state.files.store.as_ref(), Some(&mut recovery),
         ).await?;
     }
 
@@ -648,7 +666,6 @@ async fn finish_recovery(
         // The confirmed folder and build are unchanged. Keep both in place
         // instead of accumulating a second full app in quarantine per wake.
         let path = crate::layout::database(&state.data_root, &config.app_id);
-        recovery.verify_lease().await?;
         crate::app_recovery::storage::quarantine_database(staging, "previous", &path)?;
         recovery.relocate_database(&path)?;
         recovery.mark_app_cut_ready().await?;
@@ -696,8 +713,47 @@ async fn finish_recovery(
     Ok(())
 }
 
+#[cfg(unix)]
+fn inherited_listener(fd: i32, address: std::net::SocketAddr) -> Result<tokio::net::TcpListener> {
+    use std::os::fd::FromRawFd;
+    ensure!(fd >= 3, "KONAE_LISTEN_FD must name an inherited TCP listener.");
+    #[cfg(target_os = "linux")]
+    {
+        let mut accepting: libc::c_int = 0;
+        let mut len = std::mem::size_of_val(&accepting) as libc::socklen_t;
+        // SAFETY: getsockopt receives a writable integer and its exact length.
+        let status = unsafe {
+            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ACCEPTCONN,
+                (&mut accepting as *mut libc::c_int).cast(), &mut len)
+        };
+        ensure!(status == 0 && accepting != 0, "KONAE_LISTEN_FD does not name a listening socket.");
+    }
+    // SAFETY: duplicate the listener so Rust owns only the new descriptor.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 { return Err(std::io::Error::last_os_error().into()); }
+    let listener = unsafe { std::net::TcpListener::from_raw_fd(copy) };
+    ensure!(listener.local_addr()? == address, "Inherited socket does not match KONAE_BIND and KONAE_KERNEL_PORT.");
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: Darwin lacks SO_ACCEPTCONN. listen is idempotent on a TCP listener.
+    if unsafe { libc::listen(copy, libc::SOMAXCONN) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: only change the inheritance flag on this process's descriptor.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    listener.set_nonblocking(true)?;
+    Ok(tokio::net::TcpListener::from_std(listener)?)
+}
+
 pub async fn bind(startup: &Startup) -> Result<tokio::net::TcpListener> {
     let (host, port) = (startup.bind.as_str(), startup.port);
+    #[cfg(unix)]
+    if let Some(fd) = std::env::var_os("KONAE_LISTEN_FD") {
+        let fd = fd.to_string_lossy().parse().context("Invalid KONAE_LISTEN_FD.")?;
+        let ip = host.parse().context("An inherited socket requires a numeric KONAE_BIND.")?;
+        return inherited_listener(fd, std::net::SocketAddr::new(ip, port));
+    }
     tokio::net::TcpListener::bind((host, port)).await.map_err(|error| {
         if error.kind() == std::io::ErrorKind::AddrInUse {
             anyhow::anyhow!("Port {port} on {host} is already in use. Another Konae or Kernel may hold it. Set KONAE_KERNEL_PORT to a free port, or pass --port to konae dev.")

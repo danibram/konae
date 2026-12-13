@@ -234,6 +234,15 @@ impl AppRecovery {
             .is_some_and(|previous| Some(*previous) == recovery.resumed_generation())
     }
 
+    // A replacement process has already claimed a new epoch. The previous
+    // clean image can still anchor WAL replay, but cannot preserve sessions.
+    pub(super) fn retain_installation_base(&self, image: &Path, restored: &Path) -> Result<()> {
+        let directory = restored.with_extension("cache");
+        let cache = self.cache.get().context("Missing installation cache.")?;
+        fs::rename(image, directory.join("image.sqlite"))?;
+        cache.publish(super::storage::INSTALLATION_ID, &directory)
+    }
+
     pub(crate) async fn close_installation(&self) -> Result<()> {
         let id = super::storage::INSTALLATION_ID;
         let (Some(cache), Some(database)) = (self.cache.get().cloned(), self.database(id)) else {

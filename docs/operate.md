@@ -147,11 +147,33 @@ Use the export command to move an app. Copying its sleeping folder directly may 
 
 #### Restart on the same volume
 
-Send `SIGTERM` and let the old process exit before starting its replacement. Keep the same data directory and storage settings. The Kernel drains requests and Usage, closes up to four apps at once and saves a verified copy of `konae.sqlite` last. The original stays in place for offline commands. A single server stops answering while the process changes.
+Send `SIGTERM` and let the old process exit before starting its replacement. Keep the same data directory and storage settings. The Kernel drains requests and Usage, closes up to four apps at once and saves a verified copy of `konae.sqlite` last. The original stays in place for offline commands. With a process-owned port, new connections can fail during the change. To queue them, keep the listener open outside the server process.
 
-A clean restart checks the installation head in S3. If it matches the receipt, startup can skip downloading the installation history and the sources of published apps with existing folders and builds. Each app still checks its own heads, files, permissions, schema and build when opened. Editing a draft reads its confirmed sources. The first upgrade from a version without installation receipts takes the full recovery path.
+A clean restart checks the installation head in S3. If it matches the receipt, startup can skip downloading the installation history and the sources of published apps with existing folders and builds. Each installed app checks its own heads, file index, permissions, schema and build when opened. The Kernel leaves uploads in S3. A missing or corrupt upload fails when requested. A full restore can recover its bytes from the confirmed package. Editing a draft reads its confirmed sources. The first upgrade from a version without installation receipts takes the full recovery path.
 
 An idle wake preserves app sessions. Across a restart, app users stay signed in only when the installation and identity receipts match the same sequence of clean shutdowns and their exact S3 heads. A crash, a missing receipt or a failed check requires a new sign-in. Restart still retires one-time links. Historical restore keeps its own sign-out rules.
+
+If the installed database matches the authenticated image, the cache retains the previous closed copy. After a crash the Kernel can apply only the newer WAL segments to that copy. A changed snapshot, a missing cache entry or a failed integrity check requires full SQLite recovery.
+
+#### Keep HTTP connections queued during an upgrade
+
+On a Unix host, a supervisor can hold a listening TCP socket while Konae drains and restarts. The kernel queues new connections until the replacement accepts them. The old process completes admitted requests and releases the volume lock first. A full queue, client timeout or failed startup can still cause errors. An established stream cannot move between processes. FTPS and SMTP use separate listeners.
+
+For a native `konae.service` behind a local TLS proxy, the repository includes [konae.socket](../ops/systemd/konae.socket) and a [service drop-in](../ops/systemd/konae.service.d/listener.conf). The example uses one listener on `127.0.0.1:8787`. Check the address against the proxy and the service environment. A container needs a launcher that passes the open descriptor to the binary. Publishing a container port alone does not pass it.
+
+Switching an existing process-owned port to the socket unit takes one stop. First install a binary that supports `KONAE_LISTEN_FD`. Run these commands from the repository root on the service host with administrator privileges.
+
+```sh
+install -Dm644 ops/systemd/konae.socket /etc/systemd/system/konae.socket
+install -Dm644 ops/systemd/konae.service.d/listener.conf /etc/systemd/system/konae.service.d/listener.conf
+systemctl daemon-reload
+systemctl stop konae.service
+systemctl enable --now konae.socket
+systemctl start konae.service
+curl -fsS http://127.0.0.1:8787/_konae/health
+```
+
+For later upgrades, stage the new binary before running `systemctl restart konae.service`. Leave `konae.socket` running. Check health and request an app page through the proxy. For offline maintenance stop both units so incoming traffic cannot restart the service.
 
 #### Enable installation storage
 
@@ -809,6 +831,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | --- | --- | --- |
 | `KONAE_KERNEL_PORT` | `8787` (`8790` under `bun run dev:local`, `8796` under `konae dev`) | Port the Kernel listens on. |
 | `KONAE_EXECUTION_MODE` | `live` | Set to `test` for a loopback Kernel that records test effects and disables installation copies. Test mode requires a loopback `KONAE_BIND`. |
+| `KONAE_LISTEN_FD` | unset | Unix TCP listener inherited from a supervisor. The numeric bind address and port must match. |
 | `KONAE_BIND` | `127.0.0.1` (`0.0.0.0` in both images) | Address the Kernel listens on. |
 | `KONAE_DATA_DIR` | `/data` (`/kernel` in the `kernel` image, `data/kernel-local` under `bun run dev:local` and `bun run kernel`) | Data directory. See [Data directory and copies](#data-directory-and-copies). |
 | `KONAE_FUNCTIONS_RUNNER` | The packaged runner for the selected kind, when installed | Absolute path to the operator-installed function worker. |

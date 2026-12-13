@@ -1,0 +1,11 @@
+[Unit]
+Description=Konae HTTP listener
+
+[Socket]
+ListenStream=127.0.0.1:8787
+Accept=no
+Backlog=1024
+Service=konae.service
+
+[Install]
+WantedBy=sockets.target
