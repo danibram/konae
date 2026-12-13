@@ -52,6 +52,10 @@ jobs:
         run: cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bins
       - name: Restart two published apps and verify sessions after a crash
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/durable-restart.py "$CARGO_TARGET_DIR/release/konae"
+      - name: Reopen an idle app and recover its file index without fetching uploads
+        run: |
+          cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib installation::source_objects::tests::startup_
+          python3 tests/smoke/with-minio.py python3 tests/smoke/idle-reopen.py "$CARGO_TARGET_DIR/release/konae"
       - name: Recover published assets and verify the storage budget
         run: |
           python3 ops/tests/storage-budget.py
