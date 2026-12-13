@@ -34,13 +34,28 @@ jobs:
       PYTHONDONTWRITEBYTECODE: 1
     steps:
       - uses: actions/checkout@v4
-      - name: Build Konae and the loopback lab
+      - name: Install the loopback lab
         run: |
-          rustup toolchain install 1.91.0 --profile minimal
           bash tests/smoke/install-minio.sh "$RUNNER_TEMP/lab-bin"
           echo "$RUNNER_TEMP/lab-bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        id: binary
+        with:
+          path: kernel-rs/target/release/konae
+          key: supervisor-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('kernel-rs/**') }}
+      - name: Build Konae
+        if: steps.binary.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
           cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae
+      - uses: actions/cache/save@v4
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          path: kernel-rs/target/release/konae
+          key: ${{ steps.binary.outputs.cache-primary-key }}
       - name: Pass the systemd socket through Podman and exercise both editor versions
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends podman crun caddy
