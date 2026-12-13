@@ -10,12 +10,17 @@ import runpy
 import shutil
 import sqlite3
 import struct
+import sys
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 smoke = Path(__file__).resolve().parents[2] / "tests/smoke"
-year = runpy.run_path(str(smoke / "recovery-year.py"))
-cut = year["cut"]
+sys.path.insert(0, str(smoke))
+try:
+    year = runpy.run_path(str(smoke / "recovery-year.py"))
+finally:
+    sys.path.pop(0)
+installation = year["installation"]
 
 
 DRAFT = "<main>Unpublished edit</main>"
@@ -23,7 +28,7 @@ DRAFT = "<main>Unpublished edit</main>"
 
 def save_draft(port, cookie, html, revision):
     def rpc(name, args):
-        return cut["rpc"](port, name, args, cookie)
+        return installation.rpc(port, name, args, cookie)
 
     document = dict(id="draft", slug="draft", name="Draft", manifest={"version": 1, "visibility": "public"},
                     files={"index.html": html}, directories=[], updatedAt=1)
@@ -45,10 +50,10 @@ def save_draft(port, cookie, html, revision):
 
 
 def edit_restored_draft(binary, env, dest):
-    with cut["server"](binary, dict(env, KONAE_DATA_DIR=str(dest))) as (port, _):
+    with installation.server(binary, dict(env, KONAE_DATA_DIR=str(dest))) as (port, _):
         cookie, can = year["owner_session"](port, env)
         assert can["write"]
-        inspected = cut["rpc"](port, "project_inspect", {"projectId": "draft"}, cookie)
+        inspected = installation.rpc(port, "project_inspect", {"projectId": "draft"}, cookie)
         assert inspected["deployment"] is None and inspected["sourcesRevision"] == 1
         return save_draft(port, cookie, "<main>Edited after restore</main>", 1)
 
@@ -65,14 +70,14 @@ def small_profile(binary, live, env):
             config.update(id=name, slug=name, modules={})
             (copy / "konae.json").write_text(json.dumps(config))
             (copy / "app/actions.json").unlink()
-        with cut["server"](binary.with_name("kernel"), env):
+        with installation.server(binary.with_name("kernel"), env):
             pass
-    with cut["server"](binary, env) as (port, _):
+    with installation.server(binary, env) as (port, _):
         if binary.name == "konae":
             cookie, can = year["owner_session"](port, env, signup=True)
             assert can["write"]
-            cut["rpc"](port, "project_create", {"projectId": "draft", "name": "Draft"}, cookie)
-            assert cut["rpc"](port, "project_inspect", {"projectId": "draft"}, cookie)["deployment"] is None
+            installation.rpc(port, "project_create", {"projectId": "draft", "name": "Draft"}, cookie)
+            assert installation.rpc(port, "project_inspect", {"projectId": "draft"}, cookie)["deployment"] is None
             save_draft(port, cookie, DRAFT, 0)
             model.published.update(["probe", "public-a", "public-b"])
             model.projects.update(model.published | {"draft"})
@@ -86,7 +91,7 @@ def small_profile(binary, live, env):
 
 def session(port, app, role):
     host = app["hostname"]
-    _, headers = cut["request"](port, "/_konae/auth/login", {
+    _, headers = installation.request(port, "/_konae/auth/login", {
         "email": role + "@copy.test", "password": "copy-restore-password-2026"},
         {"Host": host, "Sec-Fetch-Site": "same-origin"})
     return {"Host": host, "Cookie": headers["Set-Cookie"].split(";")[0]}
@@ -95,7 +100,7 @@ def session(port, app, role):
 def invoke(port, headers, action, inputs):
     call = {"name": "actions_invoke", "arguments": {"name": action, "input": inputs}}
     envelope = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
-    result = cut["request"](port, "/_konae/mcp", envelope, headers)[0]["result"]
+    result = installation.request(port, "/_konae/mcp", envelope, headers)[0]["result"]
     assert not result["isError"], result["content"]
     return result["structuredContent"]["result"]
 
@@ -104,13 +109,13 @@ def six_access(binary, env, root, profile):
     apps = json.loads((profile / "apps.json").read_bytes())
     files = json.loads((profile / "expected.json").read_bytes())
     assert len(apps) == 6 and len(files) == 255
-    with cut["server"](binary, dict(env, KONAE_DATA_DIR=str(root))) as (port, _):
-        _, headers = cut["request"](port, "/_konae/owner/login", {
+    with installation.server(binary, dict(env, KONAE_DATA_DIR=str(root))) as (port, _):
+        _, headers = installation.request(port, "/_konae/owner/login", {
             "email": "owner@copy.test", "password": "copy-restore-password-2026"})
         owner = headers["Set-Cookie"].split(";")[0]
-        assert cut["rpc"](port, "session_inspect", {}, owner)["can"]["read"]
+        assert installation.rpc(port, "session_inspect", {}, owner)["can"]["read"]
         for i, app in enumerate(apps):
-            project = cut["rpc"](port, "project_inspect", {"projectId": app["projectId"]}, owner)
+            project = installation.rpc(port, "project_inspect", {"projectId": app["projectId"]}, owner)
             assert project["deployment"]["hostname"] == app["hostname"]
             file = next(f for f in reversed(files) if f["app"] == app["id"])
             url = f"http://127.0.0.1:{port}/_konae/files/{file['id']}"

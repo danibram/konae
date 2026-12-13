@@ -17,28 +17,30 @@ def summary(values):
 
 def sample(read, count, load=None, clients=1, pace=0):
     done = threading.Event()
-    started = threading.Event()
+    started = threading.Barrier(clients + 1)
 
     def worker(client):
         durations = []
+        started.wait(10)
         while not done.is_set():
             begin = time.monotonic()
-            started.set()
             load(client, len(durations))
             durations.append(time.monotonic() - begin)
-            done.wait(pace)
+            if pace:
+                done.wait(pace)
         return durations
 
     def request(index, scheduled):
         dispatched = time.monotonic()
         read(index)
-        return time.monotonic() - scheduled, dispatched - scheduled
+        completed = time.monotonic()
+        return completed - scheduled, dispatched - scheduled, completed - dispatched
 
     with ThreadPoolExecutor(max_workers=clients + 8) as pool:
         jobs = [pool.submit(worker, i) for i in range(clients)] if load else []
         try:
             if jobs:
-                assert started.wait(5)
+                started.wait(10)
             first = time.monotonic()
             reads = []
             for index in range(count):
@@ -50,5 +52,5 @@ def sample(read, count, load=None, clients=1, pace=0):
         finally:
             done.set()
         durations = [duration for f in jobs for duration in f.result()]
-    elapsed, delay = zip(*measurements)
-    return {**summary(elapsed), "dispatch": summary(delay)}, durations, time.monotonic() - first
+    elapsed, delay, http = zip(*measurements)
+    return {**summary(elapsed), "dispatch": summary(delay), "http": summary(http)}, durations, time.monotonic() - first

@@ -14,7 +14,7 @@ sha = "f" * 64
 
 def example():
     neighbor = {"count": 500, "p95Ms": 3.1}
-    run = {"binarySha256": sha, "ok": True, "functionalOk": True, "budgetFailures": [],
+    run = {"binarySha256": sha, "generatorDelayed": False, "ok": True, "functionalOk": True, "budgetFailures": [],
            "delayMs": 30, "confirmedAfterRestart": 90, "neighborIdle": {"count": 500, "p95Ms": 3},
            "installationProbe": {"readCompletedDuringHold": True},
            **{k: {"neighbor": neighbor} for k in ("writers1", "writers8", "files")}}

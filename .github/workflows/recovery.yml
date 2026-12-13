@@ -108,6 +108,7 @@ jobs:
         run: |
           python3 ops/tests/verify-deployment.py
           python3 ops/tests/rollout.py
+          python3 ops/tests/qualification.py
           cycles=3
           if [[ "$YEAR" == true ]]; then cycles=30; fi
           python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py \
