@@ -141,7 +141,7 @@ export async function seedWork(root: string, id: string) {
             SELECT ?,id,email,'recovery',?,1,2 FROM app_users WHERE email='writer@copy.test'`, [hash, "deployment:" + id]);
   });
   use(path.join(root, "apps", id, "data/usage.sqlite"), "seed", db => {
-    db.run("INSERT OR REPLACE INTO schedule_state VALUES('notes.tick','daily 10:00',0)");
+    db.run("INSERT OR REPLACE INTO schedule_state(action, schedule, slot) VALUES('notes.tick','daily 10:00',0)");
     db.run("INSERT INTO scheduled_runs(action,at,outcome,changes) VALUES('notes.tick',?,'ok',1)", [Date.now()]);
   });
   return reset;

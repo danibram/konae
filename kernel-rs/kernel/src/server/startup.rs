@@ -192,7 +192,8 @@ async fn state_from_configuration(
     }
     if storage.as_ref().is_none_or(|config| config.bootstrap) {
         installation::database::migrate(&data_root)?;
-        drop(installation::database::open(&data_root)?);
+        // Restored images use DELETE. Switch before workers can hold a read lock.
+        installation::database::open(&data_root)?.execute_batch("PRAGMA journal_mode=WAL;")?;
         installation::source_objects::bootstrap_all(&data_root).await?;
         if let Some(config) = storage.as_ref() {
             installation::configuration::preserve(&data_root, config).await?;
