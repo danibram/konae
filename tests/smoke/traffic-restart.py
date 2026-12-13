@@ -1,28 +1,22 @@
 """Measure continuous HTTP traffic across clean handoffs with an inherited listener."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
-from pathlib import Path
-import runpy
 import socket
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-upgrade = runpy.run_path(str(Path(__file__).with_name("upgrade.py")))
-app, cut, fixture, restart, host = (upgrade[k] for k in ("app", "cut", "fixture", "restart", "HOST"))
+from support import app, assertions, fixtures, installation
+from support.fixtures import HOST as host
+from support.s3 import S3Gate
 
 
 def exercise(binary, root, gate, cycles, report):
-    env = dict(os.environ, **cut["setting"](root))
-    env.update(KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
-               KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
-               KONAE_SETUP_KEY=app["SETUP_KEY"], KONAE_STORAGE_LEASE_SECONDS="15",
-               KONAE_STORAGE_S3_ENDPOINT=gate.endpoint, RUST_MIN_STACK="16777216")
-    for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):
-        env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
+    env = fixtures.storage(root, gate.endpoint)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(128)
@@ -34,7 +28,7 @@ def exercise(binary, root, gate, cycles, report):
         def traffic():
             while not done.is_set():
                 started = time.monotonic()
-                restart["assert_page"](port)
+                assertions.assert_page(port)
                 reads.append(time.monotonic() - started)
                 done.wait(0.05)
 
@@ -42,7 +36,7 @@ def exercise(binary, root, gate, cycles, report):
             while not done.is_set() and len(writes) < 49:
                 started = time.monotonic()
                 key = f"op-{len(writes):03}"
-                app["runtime_call"](port, host, session, "entries.add",
+                app.runtime_call(port, host, session, "entries.add",
                                     {"key": key, "fileId": private, "body": key})
                 writes.append(time.monotonic() - started)
                 wrote.set()
@@ -50,25 +44,21 @@ def exercise(binary, root, gate, cycles, report):
 
         with ThreadPoolExecutor(2) as pool:
             try:
-                with cut["server"](binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1"), listener=listener):
-                    _, headers = cut["request"](port, "/_konae/owner/signup", {
-                        "email": app["OWNER_EMAIL"], "password": app["OWNER_PASSWORD"],
-                        "setupKey": app["SETUP_KEY"]}, {"Host": fixture["APP_HOST"]})
-                    owner = headers["Set-Cookie"].split(";")[0]
-                    assert app["call"](port, fixture["APP_HOST"], "session_inspect", {}, owner, owner=True)["can"]["publish"]
-                    fixture["seed_two_apps"](port, owner)
-                    _, session = app["app_account"](port, host, app["ACCOUNTS"][0])
-                    private = app["upload_private"](port, host, session, "test.txt", b"private")
+                with installation.server(binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1"), listener=listener):
+                    owner = fixtures.create_owner(port)
+                    fixtures.seed_two_apps(port, owner)
+                    _, session = app.app_account(port, host, app.ACCOUNTS[0])
+                    private = app.upload_private(port, host, session, "test.txt", b"private")
                     reading, writing = pool.submit(traffic), pool.submit(mutations)
                     assert wrote.wait(10)
                     stop = time.monotonic()
                 for cycle in range(cycles):
                     down = time.monotonic()
                     offset = len(gate.observe())
-                    with cut["server"](binary, env, listener=listener):
+                    with installation.server(binary, env, listener=listener):
                         ready = time.monotonic()
-                        restart["assert_page"](port)
-                        rows = restart["entries"](port, session)
+                        assertions.assert_page(port)
+                        rows = assertions.entries(port, session)
                         now = time.monotonic()
                         assert rows
                         events = gate.observe()[offset:]
@@ -82,7 +72,7 @@ def exercise(binary, root, gate, cycles, report):
                             done.set()
                             reading.result(timeout=15)
                             writing.result(timeout=15)
-                            rows = restart["entries"](port, session)
+                            rows = assertions.entries(port, session)
                             assert [r["body"] for r in rows] == [f"op-{i:03}" for i in range(len(writes))]
                         stop = time.monotonic()
             finally:
@@ -107,7 +97,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     report = {"ok": False, "cycles": []}
     try:
-        with tempfile.TemporaryDirectory() as tmp, app["S3Gate"](os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
+        with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
             gate.delay = 0.030
             exercise(args.binary.resolve(strict=True), Path(tmp), gate, args.cycles, report)
     finally:

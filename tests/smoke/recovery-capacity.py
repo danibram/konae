@@ -3,25 +3,23 @@ import argparse
 import errno
 import json
 import os
-from pathlib import Path
-import runpy
 import shutil
 import tempfile
 import uuid
+from pathlib import Path
 
-year = runpy.run_path(str(Path(__file__).with_name("recovery-year.py")))
-cut = year["cut"]
+from support import history, installation
 
 
 def exercise(binary, root, repository, volume):
     live = root / "live"
-    cut["fixture"](live)
+    installation.fixture(live)
     asset = Path("apps/probe/app/sample.bin")
     expected = (live / asset).read_bytes()
     kind = "directory-v3"
-    env = dict(cut["setting"](live), TOKIO_WORKER_THREADS="2", KONAE_COPY_V3_DIR=str(repository),
-               KONAE_COPY_SECRET=year["FIRST_KEY"], AWS_EC2_METADATA_DISABLED="true")
-    first = year["capture"](binary, env, None, {kind})
+    env = dict(installation.setting(live), TOKIO_WORKER_THREADS="2", KONAE_COPY_V3_DIR=str(repository),
+               KONAE_COPY_SECRET=history.FIRST_KEY, AWS_EC2_METADATA_DISABLED="true")
+    first = history.capture(binary, env, None, {kind})
     replacement = expected * 8
     (live / asset).write_bytes(replacement)
     filler = repository / "fill"
@@ -35,21 +33,21 @@ def exercise(binary, root, repository, volume):
             raise
     else:
         raise RuntimeError("The bounded volume did not fill")
-    with year["server"](binary, env) as (port, _):
+    with installation.server(binary, env) as (port, _):
         def failed():
-            report, = cut["targets"](port)
+            report, = installation.targets(port)
             return report if report["lastError"] and not report["inProgress"] else None
 
-        report = cut["wait"](failed, "No failed capture on the full volume")
+        report = installation.wait(failed, "No failed capture on the full volume")
         assert report["kind"] == kind and report["lastCopyId"] == first, "previous success"
         assert "os error 28" in report["lastError"] or "No space left" in report["lastError"]
     assert {p.name for p in (repository / "points").iterdir()} == {first}
     filler.unlink()
-    second = year["capture"](binary, env, first, {kind})
+    second = history.capture(binary, env, first, {kind})
     for i, (point, body) in enumerate([(first, expected), (second, replacement)]):
         dest = root / str(i)
-        year["cli"](binary, dict(env, KONAE_DATA_DIR=str(dest)), "restore", "--from", repository, "--copy", point)
-        year["equal"]((dest / asset).read_bytes(), body, "restored asset")
+        history.cli(binary, dict(env, KONAE_DATA_DIR=str(dest)), "restore", "--from", repository, "--copy", point)
+        history.equal((dest / asset).read_bytes(), body, "restored asset")
     print(json.dumps(dict(binary=binary.name, volumeBytes=volume, error="ENOSPC", failedCaptures=1,
                           completePoints=2, verifiedRestores=2, skipped=["s3-v3"])))
 

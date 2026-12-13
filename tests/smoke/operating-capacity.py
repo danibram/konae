@@ -1,20 +1,21 @@
 """Measure batching, file transfers and a second app using disposable loopback MinIO."""
 import argparse
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
-import runpy
 import tempfile
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import urlsplit
 
-restart = runpy.run_path(str(Path(__file__).with_name("durable-restart.py")))
-app, cut, fixture, alpha, beta = (restart[k] for k in ("app", "cut", "fixture", "HOST", "SLEEPER"))
+from support import app, assertions, fixtures, installation
+from support.fixtures import HOST as alpha
+from support.fixtures import SLEEPER as beta
+from support.s3 import S3Gate
 
 
 def percentile(values, fraction):
@@ -44,37 +45,27 @@ def operations(events):
 
 
 def trial(args, gate, root, report):
-    env = dict(os.environ, **cut["setting"](root))
-    env.update(KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
-               KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
-               KONAE_SETUP_KEY=app["SETUP_KEY"], KONAE_STORAGE_LEASE_SECONDS="15",
-               KONAE_STORAGE_S3_ENDPOINT=gate.endpoint, RUST_MIN_STACK="16777216")
-    for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):
-        env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
-    with cut["server"](args.binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
-        _, headers = cut["request"](port, "/_konae/owner/signup", {
-            "email": app["OWNER_EMAIL"], "password": app["OWNER_PASSWORD"],
-            "setupKey": app["SETUP_KEY"]}, {"Host": fixture["APP_HOST"]})
-        owner = headers["Set-Cookie"].split(";")[0]
-        assert app["call"](port, fixture["APP_HOST"], "session_inspect", {}, owner, owner=True)["can"]["publish"]
+    env = fixtures.storage(root, gate.endpoint)
+    with installation.server(args.binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
+        owner = fixtures.create_owner(port)
         idle_apps = {f"idle_{index:05d}" for index in range(args.dormant)}
         for app_id in sorted(idle_apps):
-            fixture["seed_apps"](port, owner, [app_id])
+            fixtures.seed_apps(port, owner, [app_id])
             with gate.lock:
                 gate.events.clear()
-        fixture["seed_two_apps"](port, owner)
-        _, writer = app["app_account"](port, alpha, app["ACCOUNTS"][0])
-        _, reader = app["app_account"](port, beta, app["ACCOUNTS"][1])
+        fixtures.seed_two_apps(port, owner)
+        _, writer = app.app_account(port, alpha, app.ACCOUNTS[0])
+        _, reader = app.app_account(port, beta, app.ACCOUNTS[1])
 
         def upload(name, data):
-            transfer = app["runtime_call"](port, alpha, writer, "transfer_begin", {
+            transfer = app.runtime_call(port, alpha, writer, "transfer_begin", {
                 "name": name, "type": "application/octet-stream", "visibility": "private",
                 "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             })
             assert transfer["uploadUrl"] == "/_konae/transfers/" + transfer["transferId"]
 
             def put():
-                response, _ = app["app_request"](port, alpha, transfer["uploadUrl"], data,
+                response, _ = app.app_request(port, alpha, transfer["uploadUrl"], data,
                     cookie=writer, method="PUT", content_type="application/octet-stream")
                 return json.loads(response)["result"]["id"]
 
@@ -100,13 +91,13 @@ def trial(args, gate, root, report):
 
         def read():
             start = time.monotonic()
-            assert app["runtime_call"](port, beta, reader, "entries.mine", {}) == []
+            assert app.runtime_call(port, beta, reader, "entries.mine", {}) == []
             return time.monotonic() - start
 
         def write(index):
             key = f"op-{index:03}"
             start = time.monotonic()
-            app["runtime_call"](port, alpha, writer, "entries.add", {
+            app.runtime_call(port, alpha, writer, "entries.add", {
                 "key": key, "fileId": tiny, "body": key})
             return time.monotonic() - start
 
@@ -137,7 +128,7 @@ def trial(args, gate, root, report):
                     "elapsedMs": round(elapsed * 1000), "writesPerSecond": round(count / elapsed, 2),
                     "s3": operations(events)}
             expected = [f"op-{i:03}" for i in range(start + count)]
-            assert [r["body"] for r in restart["entries"](port, writer)] == expected
+            assert [r["body"] for r in assertions.entries(port, writer)] == expected
 
         offset = len(gate.observe())
         with ThreadPoolExecutor(2) as pool:
@@ -148,7 +139,7 @@ def trial(args, gate, root, report):
                 start = time.monotonic()
                 file = upload("object.bin", data)
                 uploaded = time.monotonic()
-                assert app["app_request"](port, alpha, "/_konae/files/" + file, cookie=writer)[0] == data
+                assert app.app_request(port, alpha, "/_konae/files/" + file, cookie=writer)[0] == data
                 downloaded = time.monotonic()
                 events = [e for e in gate.observe()[offset:] if file in e["path"]]
                 assert [e["method"] for e in events] == ["PUT", "GET"]
@@ -158,7 +149,7 @@ def trial(args, gate, root, report):
                                "s3": operations(gate.observe()[offset:])}
         assert not any(tiny in e["path"] for e in gate.observe()[offset:])
         held = upload("held.bin", b"slow object")
-        assert app["app_request"](port, alpha, "/_konae/files/" + held, cookie=writer)[0] == b"slow object"
+        assert app.app_request(port, alpha, "/_konae/files/" + held, cookie=writer)[0] == b"slow object"
         with ThreadPoolExecutor(2) as pool:
             gate.arm(lambda path: urlsplit(path).path.endswith("/installation/head"), "before")
             pending = pool.submit(upload, "shared.bin", b"slow publication")
@@ -181,16 +172,16 @@ def trial(args, gate, root, report):
                 "neighborMs": round(neighbor.result(timeout=3) * 1000, 3),
             }
             shared = pending.result(timeout=10)
-            assert app["app_request"](port, alpha, "/_konae/files/" + shared, cookie=writer)[0] == b"slow publication"
-        assert len(restart["entries"](port, writer)) == 41
+            assert app.app_request(port, alpha, "/_konae/files/" + shared, cookie=writer)[0] == b"slow publication"
+        assert len(assertions.entries(port, writer)) == 41
 
     offset = len(gate.observe())
     begin = time.monotonic()
-    with cut["server"](args.binary, env) as (port, _):
+    with installation.server(args.binary, env) as (port, _):
         ready = time.monotonic()
         startup = gate.observe()[offset:]
-        assert not fixture["app_head_gets"](startup)
-        assert [r["body"] for r in restart["entries"](port, writer)] == expected
+        assert not fixtures.app_head_gets(startup)
+        assert [r["body"] for r in assertions.entries(port, writer)] == expected
         assert read() > 0
         reopened = time.monotonic()
         observed = gate.observe()[offset:]
@@ -234,7 +225,7 @@ if __name__ == "__main__":
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     report = {"ok": False, "delayMs": args.delay_ms, "binarySha256": digest}
     try:
-        with tempfile.TemporaryDirectory() as tmp, app["S3Gate"](os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
+        with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
             try:
                 trial(args, gate, Path(tmp), report)
             except Exception:

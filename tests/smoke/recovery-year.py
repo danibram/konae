@@ -1,33 +1,39 @@
 """Replay a seeded app history and compare each published v3 point with its inputs."""
 import argparse
-from collections import Counter
-from contextlib import closing
-from dataclasses import dataclass, field
 import copy
 import hashlib
 import json
 import os
-from pathlib import Path
 import random
-import runpy
 import shutil
 import sqlite3
 import subprocess
 import tempfile
 import time
+import uuid
+from collections import Counter
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
-import uuid
 
-cut = runpy.run_path(str(Path(__file__).with_name("common-cut.py")))
-server, request = cut["server"], cut["request"]
+from support import installation
+from support.history import (
+    FIRST_KEY,
+    Divergence,
+    capture,
+    cli,
+    equal,
+)
+from support.installation import request, server
+
 HOST = {"Host": "probe.localhost", "Sec-Fetch-Site": "same-origin"}
 FILE = "00000000-0000-4000-8000-000000000001"
 EXTRA = "00000000-0000-4000-8000-000000000002"
 MEMBERS = ["ana@example.test", "bea@example.test", "cy@example.test"]
 SCHEMA = "CREATE TABLE IF NOT EXISTS notes(title TEXT PRIMARY KEY, owner TEXT NOT NULL);"
-FIRST_KEY = "first-synthetic-key-for-the-year-campaign"
 NEXT_KEY = "second-synthetic-key-for-the-year-campaign"
 
 
@@ -38,15 +44,6 @@ class Model:
     files: dict = field(default_factory=dict)
     projects: set = field(default_factory=set)
     published: set = field(default_factory=set)
-
-
-class Divergence(AssertionError):
-    pass
-
-
-def equal(actual, expected, check):
-    if actual != expected:
-        raise Divergence(check)
 
 
 def query(database, sql):
@@ -67,14 +64,14 @@ def owner_session(port, env, signup=False):
         data["setupKey"] = env["KONAE_SETUP_KEY"]
     _, headers = request(port, "/_konae/owner/" + operation, data)
     cookie = headers["Set-Cookie"].split(";")[0]
-    return cookie, cut["rpc"](port, "session_inspect", {}, cookie)["can"]
+    return cookie, installation.rpc(port, "session_inspect", {}, cookie)["can"]
 
 
 def check_projects(port, cookie, model):
-    projects = cut["rpc"](port, "projects_list", {}, cookie)["projects"]
+    projects = installation.rpc(port, "projects_list", {}, cookie)["projects"]
     equal({p["project"]["id"] for p in projects}, model.projects, "owner project list")
     for project in sorted(model.projects):
-        inspected = cut["rpc"](port, "project_inspect", {"projectId": project}, cookie)
+        inspected = installation.rpc(port, "project_inspect", {"projectId": project}, cookie)
         equal(inspected["project"]["id"], project, "owner opens project")
         equal(inspected["deployment"] is not None, project in model.published, "draft or published project")
 
@@ -94,7 +91,7 @@ def check_rows(port, cookie, email, model):
 
 
 def fixture(live):
-    cut["fixture"](live)
+    installation.fixture(live)
     app = live / "apps/probe"
     (app / "app/sample.bin").unlink()
     config = json.loads((app / "konae.json").read_text())
@@ -109,13 +106,6 @@ def fixture(live):
                    ("notes.drop", "mutation", "DELETE FROM notes WHERE title=?1 AND owner=?2", [title, owner]),
                    ("notes.mine", "query", "SELECT title FROM notes WHERE owner=?1 ORDER BY title LIMIT 500", [owner])]}
     (app / "app/actions.json").write_text(json.dumps({"version": 1, "actions": actions}))
-
-
-def cli(binary, env, *args):
-    result = subprocess.run([binary, *args], env=env, capture_output=True, timeout=90)
-    if result.returncode:
-        raise AssertionError(result.stderr.decode(errors="replace")[-1500:])
-    return result.stdout
 
 
 def import_version(binary, env, live, model, rng, generation):
@@ -203,22 +193,6 @@ def verify(binary, env, dest, model, suspended, counts):
                 raise AssertionError("suspended account logged in")
 
 
-def capture(binary, env, previous, kinds):
-    def finished():
-        reports = cut["targets"](port)
-        observed = {r["kind"] for r in reports}
-        if observed != kinds:
-            raise Divergence(f"Missing destinations {sorted(kinds - observed)}; unexpected {sorted(observed - kinds)}")
-        for r in reports:
-            if r["lastError"] and not r["inProgress"]:
-                raise AssertionError(r["lastError"])
-        ids = {r["lastCopyId"] for r in reports}
-        if not any(r["inProgress"] for r in reports) and len(ids) == 1 and not ids & {None, previous}:
-            return ids.pop()
-    with server(binary, env) as (port, _):
-        return cut["wait"](finished, "no new complete point", 120)
-
-
 def remote_settings(mc):
     if not os.environ.get("KONAE_TEST_S3_ENDPOINT"):
         raise Divergence("Missing required s3-v3 destination")
@@ -251,7 +225,7 @@ def campaign(args, root, report):
     rng = random.Random(args.seed)
     days, interval = (365, 7) if args.year else (12, 3)
     local = root / "copies-v3" / uuid.uuid4().hex
-    env = dict(cut["setting"](live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true",
+    env = dict(installation.setting(live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true",
                TOKIO_WORKER_THREADS="2", KONAE_COPY_SECRET="synthetic-recovery-campaign-ledger-key",
                KONAE_COPY_V3_SECRET=FIRST_KEY)
     settings = {"KONAE_COPY_V3_DIR": str(local)}
@@ -277,7 +251,7 @@ def campaign(args, root, report):
             model.published.add("probe")
             check_projects(port, owner, model)
             report["operation"] = "create draft"
-            cut["rpc"](port, "project_create", {"projectId": "draft", "name": "Draft"}, owner)
+            installation.rpc(port, "project_create", {"projectId": "draft", "name": "Draft"}, owner)
             model.projects.add("draft")
             check_projects(port, owner, model)
             counts["projectsCreated"] += 1
@@ -327,7 +301,7 @@ def campaign(args, root, report):
                 if binary.name == "konae":
                     owner, can = owner_session(port, env)
                     equal(can["write"], True, "owner delete access")
-                    cut["rpc"](port, "project_delete", {"projectId": "draft", "name": "Draft"}, owner)
+                    installation.rpc(port, "project_delete", {"projectId": "draft", "name": "Draft"}, owner)
                     model.projects.remove("draft")
                     check_projects(port, owner, model)
                     counts["projectsDeleted"] += 1

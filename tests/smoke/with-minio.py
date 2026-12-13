@@ -1,6 +1,5 @@
 """Run a test command against its own loopback MinIO process and empty bucket."""
 import os
-from pathlib import Path
 import secrets
 import socket
 import subprocess
@@ -8,9 +7,7 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
-import runpy
-
-wait = runpy.run_path(str(Path(__file__).with_name("common-cut.py")))["wait"]
+from support.installation import wait
 
 
 def main(command):

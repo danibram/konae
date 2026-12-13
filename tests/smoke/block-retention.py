@@ -1,17 +1,17 @@
 """Exercise repository exclusion, retention and cold restore on synthetic v3 points."""
 import argparse
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from readonly_replica import mirror
@@ -296,8 +296,7 @@ class Lab:
 
 
 def historical(args, root):
-    import runpy
-    cut = runpy.run_path(str(Path(__file__).with_name("common-cut.py")))
+    from support import installation
     directory = Lab(args, root/"directory", "directory")
     remote = Lab(args, root/"remote", "s3")
     assert not remote.mc("ls", "--recursive", "--json", "lab/konae-test")
@@ -314,18 +313,18 @@ def historical(args, root):
         m["version"] = 1 + i % 2
         remote.mc("pipe", f"lab/konae-test/copies/{point}/manifest.json", data=json.dumps(m).encode())
     live = root/"live"
-    cut["fixture"](live)
-    env = dict(cut["setting"](live), KONAE_COPY_DIR=str(directory.root), KONAE_COPY_S3="1",
+    installation.fixture(live)
+    env = dict(installation.setting(live), KONAE_COPY_DIR=str(directory.root), KONAE_COPY_S3="1",
                AWS_EC2_METADATA_DISABLED="true", TOKIO_WORKER_THREADS="2")
     for name in ("ENDPOINT", "BUCKET", "ACCESS_KEY", "SECRET_KEY"):
         env["KONAE_S3_"+name] = os.environ["KONAE_TEST_S3_"+name]
 
-    with cut["server"](args.historical_kernel.resolve(), env) as (port, _):
+    with installation.server(args.historical_kernel.resolve(), env) as (port, _):
         def complete():
-            reports = cut["targets"](port)
+            reports = installation.targets(port)
             assert all(not r["lastError"] for r in reports), "Historical copy worker failed"
             return len(reports) == 2 and all(r["lastCopyId"] for r in reports)
-        cut["wait"](complete, "Historical kernel did not finish both copies", 90)
+        installation.wait(complete, "Historical kernel did not finish both copies", 90)
     remote_dirs = {json.loads(line)["key"].rstrip("/") for line in remote.mc("ls", "--json", "lab/konae-test/copies/").splitlines()}
     assert [p for p in old if (directory.root/p).exists()] == old[2:]
     assert [p for p in old if p in remote_dirs] == old[2:]
