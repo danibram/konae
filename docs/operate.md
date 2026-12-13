@@ -1079,7 +1079,7 @@ Build the release binary. Install MinIO and mc on the test host. The helper star
 
 ```sh
 cargo build --manifest-path kernel-rs/Cargo.toml --release --locked --bin konae
-TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-minio.py \
+TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-minio.py --isolate-cpus \
   python3 tests/smoke/operating-capacity.py kernel-rs/target/release/konae \
   --delay-ms 30 --dormant 1 --report capacity.json
 ```
@@ -1087,6 +1087,8 @@ TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-minio.py \
 The test runs one writer, eight writers and a client alternating 32 KiB and 1 MiB uploads with private downloads. A second app reads every 25 ms, with 500 arrivals per phase. Latency starts at the scheduled arrival. The nested `dispatch` distribution shows how long the load generator took to start each request. The test records every mutation attempt and compares the keys, actors and file references before and after restart. A failed request, duplicate, missing row or dormant app access fails the run.
 
 Compare `neighborP95Ratio` with the idle sample in the same run. Check `alphaHeadPuts` and `writesPerHeadPut` for batching. The report sets `ok` to false if the idle p95 reaches 10 ms or a loaded p95 reaches 1.20 times the idle p95. Pass `--enforce` to make these failures exit nonzero. Short PR runs exercise the workload without qualifying the binary.
+
+On Linux workers with enough cores, `--isolate-cpus` runs the Kernel on a separate CPU set from MinIO and the load generator. The report lists both sets. A null `serverCpus` means the processes shared the worker. Compare trials with the same placement and inspect any failures before promotion.
 
 The report separates HTTP time from the delay before dispatch. The loopback drill sets `KONAE_TEST_TIMING=1` on a test process bound to `127.0.0.1`. Its runtime responses include `Server-Timing` values for installation admission, routing, caller lookup, action handling and final checks. Leave that setting off on a serving installation. The upload report measures reservation, the object PUT, the interval from the object store response to confirmation, and download. Percentiles of separate phases do not add up to the percentile of a whole request.
 

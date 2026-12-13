@@ -38,6 +38,9 @@ def operations(events):
 
 def trial(args, gate, root, report):
     env = fixtures.storage(root, gate.endpoint)
+    report["serverCpus"] = env.get("KONAE_TEST_SERVER_CPUS")
+    if hasattr(os, "sched_getaffinity"):
+        report["generatorCpus"] = sorted(os.sched_getaffinity(0))
     env["TOKIO_WORKER_THREADS"] = "2"
     env["KONAE_TEST_TIMING"] = "1"
     with installation.server(args.binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
