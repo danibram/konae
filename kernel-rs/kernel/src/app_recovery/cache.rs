@@ -15,6 +15,7 @@ use std::{
 pub(super) struct DiskCache {
     root: PathBuf,
     limit: u64,
+    reserve: u64,
     previous: OnceLock<[u8; 16]>,
     fresh: [u8; 16],
     index: Mutex<Index>,
@@ -58,7 +59,12 @@ fn inspect(path: &Path) -> Result<(SystemTime, u64)> {
 }
 
 impl DiskCache {
+    #[cfg(test)]
     fn open(data: &Path, limit: u64) -> Result<Self> {
+        Self::with_reserve(data, limit, 0)
+    }
+
+    fn with_reserve(data: &Path, limit: u64, reserve: u64) -> Result<Self> {
         let root = data.join(".s3-sqlite-cache-v1");
         private_dir_builder().recursive(true).create(&root)?;
         ensure!(
@@ -101,6 +107,7 @@ impl DiskCache {
         let cache = Self {
             root,
             limit,
+            reserve,
             previous: OnceLock::new(),
             fresh: *uuid::Uuid::new_v4().as_bytes(),
             index: Mutex::new(index),
@@ -136,7 +143,8 @@ impl DiskCache {
     }
 
     fn trim(&self, index: &mut Index) -> Result<()> {
-        while index.bytes > self.limit {
+        while !index.order.is_empty() && (index.bytes > self.limit
+            || self.reserve > 0 && crate::package::free_bytes(&self.root)? < self.reserve) {
             let (_, key) = index
                 .order
                 .first()
@@ -202,7 +210,10 @@ impl AppRecovery {
             .trim()
             .parse::<u64>()
             .context("KONAE_STORAGE_CACHE_BYTES must be a non-negative integer.")?;
-        let cache = DiskCache::open(data, limit)?;
+        let reserve = std::env::var("KONAE_STORAGE_RESERVE_BYTES")
+            .unwrap_or_else(|_| "0".into()).trim().parse::<u64>()
+            .context("KONAE_STORAGE_RESERVE_BYTES must be a non-negative integer.")?;
+        let cache = DiskCache::with_reserve(data, limit, reserve)?;
         ensure!(
             self.cache.set(Arc::new(cache)).is_ok(),
             "SQLite cache already initialized."
@@ -300,6 +311,23 @@ mod tests {
         receipt.set_len(1)?;
         receipt.set_modified(UNIX_EPOCH + Duration::from_secs(at))?;
         cache.publish(id, &stage.0)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pressure_discards_only_closed_images() -> Result<()> {
+        let root = TemporaryDirectory::create(&std::env::temp_dir(), "konae-cache-")?;
+        let cache = DiskCache::open(&root.0, 100)?;
+        publish(&cache, "one", 1, 4)?;
+        let live = root.0.join("active.sqlite");
+        fs::write(&live, b"active")?;
+        drop(cache);
+        let cache = DiskCache::with_reserve(&root.0, 100, u64::MAX)?;
+        assert_eq!(cache.index.lock().unwrap().bytes, 0);
+        publish(&cache, "two", 2, 4)?;
+        assert_eq!(cache.index.lock().unwrap().bytes, 0);
+        assert_eq!(fs::read(live)?, b"active");
+        Ok(())
     }
 
     #[test]

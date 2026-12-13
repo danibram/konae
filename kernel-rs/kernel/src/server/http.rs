@@ -147,6 +147,14 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
     let deployment = crate::deployment_for(&state, request.headers()).await;
     let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
+    if let Some(app) = &deployment
+        && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|p| p.as_str() == "/{*path}")
+        && let Ok(Some(response)) = crate::app_recovery::build::public_asset(
+            &state, request.method(), request.headers(), request.uri().path(), app,
+        ).await
+    {
+        return response;
+    }
     let app_handle = if let Some(app_id) = app_id {
         match state.open_app(app_id).await {
             Ok(handle) => handle,

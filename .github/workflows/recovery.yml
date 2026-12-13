@@ -52,6 +52,36 @@ jobs:
         run: cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bins
       - name: Restart two published apps and verify sessions after a crash
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/durable-restart.py "$CARGO_TARGET_DIR/release/konae"
+      - name: Recover published assets and verify the storage budget
+        run: |
+          python3 ops/tests/storage-budget.py
+          python3 tests/smoke/with-minio.py python3 tests/smoke/published-build.py "$CARGO_TARGET_DIR/release/konae"
+      - name: Rehearse a signed app restore and resume an interrupted store swap
+        run: >-
+          python3 tests/smoke/with-minio.py cargo test --release --locked
+          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
+          interrupted_restore_survives_disk_loss_and_replaces_latest_heads -- --ignored --test-threads=1
+      - name: Restore one live app and keep a second app reading
+        run: |
+          python3 tests/smoke/with-minio.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-minio.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae" --s3
+      - name: Check SQLite scratch images, scheduler fairness and pending work after restart
+        working-directory: kernel-rs
+        run: |
+          cargo test --release --locked -p konae-backup --features s3 --lib snapshot::tests::
+          cargo test --release --locked -p kernel --lib -- --test-threads=1 \
+            dispatcher_gives_a_ready_app_a_turn_while_another_app_is_saturated \
+            direct_upgrade_backfill_schedules_an_overdue_legacy_call \
+            test_calls_are_captured_across_restart_and_replies_run_then_once \
+            a_pending_job_survives_a_restart_and_a_restarted_worker_does_not_send_twice \
+            a_restarted_smtp_worker_keeps_an_expired_inflight_notice_uncertain \
+            an_unavailable_runner_still_uses_the_minute_once_across_a_restart
+      - name: Restore 129 apps from separate v3 streams within the writer pause limit
+        run: >-
+          python3 tests/smoke/with-minio.py cargo test --release --locked
+          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
+          v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_is_lost
+          -- --test-threads=1 --nocapture
       - name: Keep reading and writing through clean handoffs
         run: |
           python3 ops/tests/verify-deployment.py

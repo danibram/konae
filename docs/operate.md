@@ -368,7 +368,8 @@ Run `kernel restore` the same way on an installation of the `kernel` binary.
 
 #### Restore one app from a split v3 copy
 
-Stop the Kernel first. Keep the installation storage settings and the signed
+For a data rollback on the same release, see [Restore one running app](#restore-one-running-app).
+For the offline procedure, stop the Kernel first. Keep the installation storage settings and the signed
 copy source configured, with bootstrap unset. The selected installation point
 contains the exact app point and released/draft source references. The command
 checks that point, takes and verifies a complete safety copy, validates the
@@ -390,6 +391,22 @@ Start the Kernel after success; sign in again and check the selected app's rows,
 private files, published build and revoked credentials.
 
 From S3 with `KONAE_COPY_SECRET` set, restore takes the newest complete copy whose manifest is encrypted and carries a signature that verifies under the secret. It prints a line for each copy it skips and why. It stops after 50 skipped copies, or at the first copy it cannot read. So with a secret set and no `--copy`, a copy someone else planted in the bucket neither restores nor hides the genuine ones. A manifest over 4 MiB is refused.
+
+#### Restore one running app
+
+On Unix, the running Kernel can replace one app's four databases and folder while other apps serve requests. This discards changes made after the selected point and signs out the selected app's users. Use a signed split v3 target configured on the running Kernel. Keep installation storage enabled and bootstrap unset. Use the offline procedure when the project and app IDs differ, the publication or hostname changed, or the build requires reconstruction.
+
+Set `KONAE_LIVE_RESTORE_DIR` on the service and the local command to the same absolute private directory. Use a separate directory for each installation, owned by its service account with mode 0700, for example `/run/konae-restore`. Only the service account should control that directory or its parents. The Kernel creates a local Unix socket there on startup. Treat access to the socket as permission to replace data. Leave the variable unset to disable the listener. Test the procedure on a disposable installation before enabling it on a live volume.
+
+Run as the service account. Use the installation copy ID from the configured directory or S3 repository.
+
+```sh
+konae restore --live --app "$APP_ID" --copy "$INSTALLATION_POINT" --from "$COPY_SOURCE"
+```
+
+The Kernel stages and verifies the point, checks the current build, takes a fresh safety copy, then drains the selected app. It compares all four confirmed histories and source versions with the state before the safety copy. A change cancels activation. Arrange a quiet period for that app before retrying. Other apps can keep serving. The selected app may queue requests or time out during the swap.
+
+Save the returned safety copy ID. Confirm the selected app's page, a new sign-in, a known row and a private file. Check a sibling app with its original session. If the command loses its connection, inspect the Kernel and the app before repeating it. If the Kernel reports that activation paused the app, resolve the storage error and restart the Kernel to resume the durable restore record. An interruption can still require an installation restart.
 
 #### What restore refuses and checks
 
@@ -1010,3 +1027,33 @@ python3 ops/install-editor.py ./dist /srv/konae/editor
 ```
 
 The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.
+
+## Keep exact published artifacts in installation storage
+
+Set `KONAE_STORAGE_PUBLISHED_BUILDS` to a comma-separated list of app IDs on the writer. Start with a synthetic app. Use `*` only after testing the storage and transfer costs. This affects new cuts for the selected apps. It does not scan or rebuild old publications on startup. A later cut that inherits an existing build reference keeps recording the publication even after removal from the list. Keep the bucket private and protect access to server bundles as you would protect application sources.
+
+A cut records the verified web manifest, its static digest and the server artifact digest. The writer confirms each changed object before the publication. Readers check the published cut against the installation catalog. The first dynamic request can reinstall an absent build using the original bytes. Legacy publications still need the rebuild procedure. Preserve source files, dependencies and independent copies. A split historical copy that omits builds can still require reconstruction. Keep objects referenced by active and historical cuts. Do not apply age-based expiration to the storage prefix.
+
+While the app sleeps, the Kernel can answer GET and HEAD for a declared public CSS, JS, PNG, JPG, WebP or WOFF2 asset on the primary hostname. It reads the manifest and the requested object. The first version excludes Functions and HTTP actions, private apps, aliases and navigation routes. It admits up to six asset downloads per app and 32 per installation. SQL uses a separate pool.
+
+## Check storage pressure
+
+Set `KONAE_STORAGE_RESERVE_BYTES` to a minimum free-space target. The default is zero. When opening the SQLite cache or adding a closed image, Konae evicts the oldest closed images until the target is met or the cache is empty. This cannot free active databases, backups or quarantine folders.
+
+Run `python3 ops/storage-budget.py "$KONAE_DATA_DIR" limits.json` outside the restart path. Schedule it separately on the operator host. An example file follows.
+
+```json
+{"freeBytes":1073741824,"freeInodes":10000,"quarantine":2147483648,"journals":536870912}
+```
+
+The two free-space values are minima. The rest are maxima for allocated disk bytes. The command reports hard links once, skips symlinks and exits nonzero for an incomplete walk or exceeded budget. Set thresholds from the volume size and the largest expected staging operation. Investigate quarantine before removing any files.
+
+## Verify one app while other apps run
+
+Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable MinIO bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
+
+```sh
+konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOURCE"
+```
+
+This checks the signed point, replays the app histories into scratch storage, checks files and sources, invalidates the staged sessions and reconciles the signed revocation record. It does not acquire the live volume or activate the staged app. It prints the two point IDs and elapsed time. Discard the isolated bucket and scratch storage after the drill. Activation requires a new safety copy and fresh checks. Use the live procedure for a data rollback on the same publication, or the offline procedure for a release change.

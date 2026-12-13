@@ -419,7 +419,9 @@ pub(crate) async fn restore_all(
         ensure!(crate::runtime::valid_app_id(&id) && crate::is_lower_sha256(&reference),
             "Invalid source version in the installation catalog.");
         if resumed && layout::settings(root, &id).is_file()
-            && layout::record(root, &id).is_file() && layout::dist(root, &id).is_dir()
+            && layout::record(root, &id).is_file()
+            && (layout::dist(root, &id).is_dir()
+                || super::app_catalog::has_recoverable_build(root, &id).unwrap_or(false))
         {
             continue;
         }

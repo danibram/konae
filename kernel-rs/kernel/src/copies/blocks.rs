@@ -151,7 +151,7 @@ impl PathScope for AppScope<'_> {
     }
 }
 
-fn child_source(source: &Source, namespace: &str) -> Source {
+pub(super) fn child_source(source: &Source, namespace: &str) -> Source {
     match source {
         Source::Directory(root) => Source::Directory(root.join(namespace)),
         Source::S3 {

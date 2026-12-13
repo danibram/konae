@@ -142,6 +142,8 @@ pub struct Guards {
     statements: Mutex<HashMap<String, Arc<Semaphore>>>,
     function_write_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
     installation_statements: Arc<Semaphore>,
+    asset_downloads: Mutex<HashMap<String, Arc<Semaphore>>>,
+    installation_downloads: Arc<Semaphore>,
 }
 
 #[derive(Debug)]
@@ -209,6 +211,8 @@ impl Guards {
             trusted_proxies,
             statement_wait: STATEMENT_WAIT,
             statements: Mutex::new(HashMap::new()),
+            asset_downloads: Mutex::new(HashMap::new()),
+            installation_downloads: Arc::new(Semaphore::new(32)),
             function_write_slots: Mutex::new(HashMap::new()),
             installation_statements: Arc::new(Semaphore::new(STATEMENTS_PER_INSTALLATION)),
         }
@@ -246,6 +250,20 @@ impl Guards {
         let created = Arc::new(Semaphore::new(cap));
         slots.insert(deployment.to_owned(), created.clone());
         created
+    }
+
+    pub(crate) async fn asset_permit(&self, app: &str) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
+        let slots = {
+            let mut active = self.asset_downloads.lock().unwrap_or_else(|p| p.into_inner());
+            if active.len() >= MAX_TRACKED_DEPLOYMENTS {
+                active.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
+            }
+            active.entry(app.to_owned()).or_insert_with(|| Arc::new(Semaphore::new(6))).clone()
+        };
+        let deadline = tokio::time::Instant::now() + self.statement_wait;
+        let local = tokio::time::timeout_at(deadline, slots.acquire_owned()).await.ok()?.ok()?;
+        let global = tokio::time::timeout_at(deadline, self.installation_downloads.clone().acquire_owned()).await.ok()?.ok()?;
+        Some((local, global))
     }
 
     pub async fn statement_permit(&self, deployment: &str) -> Result<StatementPermit, Duration> {
@@ -541,6 +559,20 @@ mod tests {
         for _ in 0..1000 {
             assert!(guards.key_attempt("app", busy).is_ok(), "presenting a valid key takes nothing");
         }
+    }
+
+    #[tokio::test]
+    async fn a_busy_asset_origin_leaves_room_for_other_apps_and_sql() {
+        let guards = Guards::new(Vec::new()).with_statement_wait(Duration::from_millis(10));
+        let mut held = Vec::new();
+        for _ in 0..6 {
+            held.push(guards.asset_permit("busy").await.unwrap());
+        }
+        assert!(guards.asset_permit("busy").await.is_none());
+        assert!(guards.asset_permit("other").await.is_some());
+        assert!(guards.statement_permit("busy").await.is_ok());
+        held.pop();
+        assert!(guards.asset_permit("busy").await.is_some());
     }
 
     #[tokio::test]
