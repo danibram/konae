@@ -1577,7 +1577,13 @@ async fn replaced_head_poisons_database_on_next_maintenance() -> Result<()> {
     )
     .await?;
 
-    tokio::time::sleep(Duration::from_millis(3200)).await;
+    tokio::time::timeout(lease, async {
+        while !holder.is_stopped() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("old writer did not stop within one lease after takeover");
     assert!(
         !holder.is_ready_for_read(),
         "replaced head did not poison the old writer"
