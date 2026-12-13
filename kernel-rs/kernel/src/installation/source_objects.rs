@@ -304,7 +304,17 @@ fn draft_settings_with_recovered_publication(
             let Some(released) = existing.released.as_ref().or(local.released.as_ref()) else {
                 return Ok(None);
             };
-            released.clone()
+            let mut released = released.clone();
+            // The original Installed record still authenticates the S3 cut.
+            // Compare its legacy option in the same form as the saved draft.
+            if local.modules.get("files").is_some_and(|files| {
+                files["on"] == true && files["fileAccess"] == "app-users"
+            }) && let Some(manifest) = released.manifest.as_object_mut()
+                && manifest.get("fileAccess").is_some_and(|access| access == "app-users")
+            {
+                manifest.remove("fileAccess");
+            }
+            released
         };
         let effective = |released: &crate::ReleasedSettings| -> Result<Value> {
             let mut value = serde_json::to_value(released)?;
@@ -749,7 +759,8 @@ mod tests {
         settings.write(&root).await?;
         let mut installed: Installed = serde_json::from_slice(&std::fs::read(layout::record(&root, id))?)?;
         installed.released = settings.released.clone();
-        std::fs::write(layout::record(&root, id), serde_json::to_vec(&installed)?)?;
+        let published_record = serde_json::to_vec_pretty(&installed)?;
+        std::fs::write(layout::record(&root, id), &published_record)?;
         let version = capture_version(&root, id).await?;
 
         let database = layout::database(&root, id);
@@ -758,6 +769,7 @@ mod tests {
         assert!(restore(&root, id, &version).await.is_err());
         restore_version(&root, id, &version, false).await?;
         assert_eq!(std::fs::read(&database)?, b"not SQLite");
+        assert_eq!(std::fs::read(layout::record(&root, id))?, published_record);
         assert_eq!(sources::read(&root, id).await?, version.source);
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
@@ -1028,6 +1040,41 @@ mod tests {
         let version = capture_version(&root, id).await.unwrap();
         assert!(released_document(&version).is_err());
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_accepts_only_redundant_legacy_file_access() -> Result<()> {
+        let root = root();
+        let id = "app_legacy_files";
+        seed(&root, id).await;
+        published(&root, id).await;
+        let mut settings = Settings::read(&root, id)?;
+        settings.modules.insert("files".into(), json!({"on": true, "fileAccess": "app-users"}));
+        settings.write(&root).await?;
+        let version = capture_version(&root, id).await?;
+        let mut installed = version.installed.clone().unwrap();
+        installed.released.as_mut().unwrap().manifest["fileAccess"] = json!("app-users");
+        let compare = |version: &Version, installed: &Installed| {
+            draft_settings_with_recovered_publication(&root, id, version, Some(installed), false)
+                .unwrap().unwrap()
+        };
+        let (draft, mismatch) = compare(&version, &installed);
+        assert!(!mismatch);
+        assert!(draft.released.unwrap().manifest.get("fileAccess").is_none());
+        assert_eq!(installed.released.as_ref().unwrap().manifest["fileAccess"], "app-users");
+
+        settings.modules.insert("files".into(), json!({"on": true, "fileAccess": null}));
+        settings.write(&root).await?;
+        let restricted = capture_version(&root, id).await?;
+        assert!(compare(&restricted, &installed).1);
+        assert!(compare(&version, &installed).1);
+
+        settings.modules.insert("files".into(), json!({"on": false, "fileAccess": "app-users"}));
+        settings.write(&root).await?;
+        let disabled = capture_version(&root, id).await?;
+        assert!(compare(&disabled, &installed).1);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]
