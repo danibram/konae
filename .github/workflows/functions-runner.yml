@@ -121,6 +121,25 @@ jobs:
         run: |
           docker buildx prune --all --force
           scripts/build-functions-images.sh "$RUNNER_TEMP/functions-packaged" konae-export-ci
+      - name: Upgrade the last release and read candidate writes after rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="ghcr.io/danibram/konae"
+          tag=$(gh release view --json tagName --jq .tagName)
+          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          digest=$(docker buildx imagetools inspect "$repo:${tag#v}" --format '{{.Manifest.Digest}}')
+          export PREVIOUS_IMAGE="$repo@$digest"
+          CANDIDATE_IMAGE=$(docker image inspect konae-export-ci-konae --format '{{.Id}}')
+          export CANDIDATE_IMAGE
+          mkdir -p reports
+          bash tests/smoke/rehearse-images.sh reports/upgrade.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: image-round-trip-${{ matrix.arch }}
+          path: reports/upgrade.json
+          if-no-files-found: warn
       - name: Run exported Wasm app under default Compose security profiles
         env:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
