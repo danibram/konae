@@ -215,6 +215,11 @@ pub async fn read_artifact(state: &AppState, deployment: &Deployment, path: &str
         Err(error) if error.kind() == std::io::ErrorKind::NotFound
             && state.files.store.kind() == "s3" && !tokio::fs::try_exists(dist).await? =>
         {
+            let pending = layout::private(&state.data_root, &deployment.id)
+                .join(crate::installation::source_objects::REBUILD_PENDING);
+            if tokio::fs::try_exists(pending).await? {
+                return Err(error.into());
+            }
             match crate::app_recovery::build::installed_asset(state, deployment, path).await {
                 Ok(Some(bytes)) => Ok(bytes),
                 Ok(None) => Err(error.into()),
