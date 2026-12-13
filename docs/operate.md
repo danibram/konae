@@ -977,3 +977,36 @@ To populate a cache on a staging host, point `KONAE_CACHE_DIR` at it and run `ko
 - [Recover a published app from S3](./app-recovery.md)
 - [Owner sign-in with Clerk](./clerk-owner-access.md)
 - [Konae architecture](./architecture.md)
+
+## Verify an upgrade
+
+Keep an operator-owned list of critical routes outside the served tree. Include a stable page for each critical hostname. Use the SHA-256 of the expected HTTP response body with identity encoding. Keep a separate synthetic account for the query. Only configure a named read action that you have checked. The verifier sends the configured action to the app. It cannot infer whether an action mutates rows.
+
+```json
+[
+  {"kind":"health","name":"process","url":"https://editor.example.org/_konae/health"},
+  {"kind":"page","name":"calendar","url":"https://calendar.example.org/","sha256":"REPLACE_WITH_PAGE_SHA256"},
+  {"kind":"query","name":"private rows","url":"https://probe.example.org/_konae/mcp","cookieEnv":"PROBE_COOKIE","action":"entries.mine","expected":[]}
+]
+```
+
+Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
+
+Rehearse the two binaries on a disposable volume first. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report. Clean restart sessions have a separate regression in `durable-restart.py`.
+
+```sh
+python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
+python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
+```
+
+Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback MinIO. The standalone Kernel image has no owner project API and uses the separate recovery tests.
+
+## Update the editor independently
+
+Run the Editor artifact workflow for a compatible UI. Unpack its trusted artifact outside the web root. On first installation set `KONAE_EDITOR_DIR` to a persistent directory and mount it into the container. Use the same path for each activation. A container that only has the embedded UI needs one replacement to adopt this layout.
+
+```sh
+python3 ops/install-editor.py ./dist /srv/konae/editor
+```
+
+The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.

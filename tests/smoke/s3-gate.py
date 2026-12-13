@@ -1,4 +1,5 @@
 """Forward signed S3 requests and interrupt selected requests for recovery drills."""
+import time
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Lock, Thread
@@ -14,6 +15,7 @@ class S3Gate:
         self.port = parsed.port
         self.prefix = parsed.path.rstrip("/")
         self.lock = Lock()
+        self.delay = 0
         self.events = []
         self.path_matches = lambda path: False
         self.method = None
@@ -51,6 +53,8 @@ class S3Gate:
                 self.forward()
 
             def forward(self):
+                if gate.delay:
+                    time.sleep(gate.delay)
                 size = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(size) if size else b""
                 event = {"method": self.command, "path": self.path,
