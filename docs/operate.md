@@ -289,7 +289,7 @@ bun run konae -- build --dir /tmp/published-app
 kernel rebuild --app <id> --folder /tmp/published-app
 ```
 
-Use the `konae` server binary in place of `kernel` for a Konae installation. Keep the same data directory and storage settings for both rebuild commands. The build may have different bytes from the original build. Rebuild checks its source version and function declarations, then installs new artifact hashes without applying schema changes or replacing rows or the draft. A later restart retains the local build only when it matches the recovered publication and passes its hash checks.
+Use the `konae` server binary in place of `kernel` for a Konae installation. Keep the same data directory and storage settings for both rebuild commands. The build may have different bytes from the original build. Rebuild checks the source version and function declarations. It keeps the artifact version when the web and server files match their recorded digests. A different build gets a new artifact version. Neither case applies schema changes or replaces rows or the draft. A later restart retains the local build only when it matches the recovered publication and passes its hash checks.
 
 After restarting, open the published page, sign in with a recovered app account and check its rows and private files. If the publication declares Functions, call an authenticated Function and read back its result. For a write with an idempotency key, repeat the request with the same key and verify the row changed once.
 
