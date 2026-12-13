@@ -105,9 +105,11 @@ Para limpiar S3, marcar referencias de publicaciones activas y anteriores, borra
 
 ### 4. Recuperar sin perjudicar a las demás apps
 
-Hoy [restaurar una app desde una copia v3](../operate.md#restore-one-app-from-a-split-v3-copy) exige parar el Kernel. Primero preparar la restauración en otro volumen con efectos externos desactivados. Comprobar fuentes, publicación, cuatro bases, cuentas, revocaciones, permisos y un archivo borrado después de la copia. Repetir con las claves del [repositorio independiente](../recovery-drill.md). Una copia existente solo cuenta como recuperable cuando pasa la prueba.
+La [restauración en caliente](../operate.md#restore-one-running-app) permite volver a un punto firmado de la misma publicación y dominio. El operador activa el control local en un directorio privado. El comando prepara el punto, comprueba los datos y la publicación, toma una copia de seguridad y drena la app elegida. Revisa las versiones de las fuentes y las cuatro historias SQLite al bloquearla. Si cambiaron, cancela la restauración.
 
-Después, bloquear solo la app afectada, drenar sus operaciones y tareas, tomar una copia de seguridad actual y verificar que el punto de partida sigue vigente. Sustituir sus referencias con un registro reanudable, invalidar sus sesiones y comprobar la nueva revisión antes de reabrir. Interrumpir cada paso mientras otra app escribe. Mantener el procedimiento con parada hasta probar que ningún escritor antiguo puede volver a confirmar y que la otra app conserva sus sesiones y datos.
+La prueba escribe una fila mientras la copia está en curso y comprueba que se conserva al cancelar. En el siguiente intento verifica la fila del punto elegido, el archivo privado, el cierre de la sesión anterior y la continuidad de otra app. Repite las lecturas después de reiniciar. El ensayo usa un directorio v3 y MinIO con un repositorio v3 en S3.
+
+Un cambio de publicación o dominio, una reconstrucción pendiente o una identidad de proyecto distinta requieren el [procedimiento con parada](../operate.md#restore-one-app-from-a-split-v3-copy). Si la sustitución queda interrumpida después de registrar la operación, la app afectada queda cerrada. Reiniciar el Kernel permite reanudarla. Comprobar la [copia independiente](../recovery-drill.md) en un volumen aislado antes de confiar en ella.
 
 | Fallo | Pérdida admisible propuesta | Tiempo objetivo inicial en el escenario pequeño |
 | --- | --- | --- |
@@ -179,12 +181,12 @@ El [procedimiento](../operate.md#measure-two-apps-on-the-same-writer) usa un bin
 
 ### Límites pendientes
 
-La copia de 129 apps con 518 bases abrió 388 lectores y dejó entrar a los escritores a los 1.088 y 621 ms. Cumple el límite de seguridad de dos segundos y supera el objetivo de 100 ms. La activación de una restauración sigue requiriendo detener la instalación. Verificar la copia aparte permite detectar errores antes de la parada. Conservar los objetos históricos mientras no exista una prueba de alcance que cubra copias, cortes pendientes y publicaciones concurrentes.
+La copia de 129 apps con 518 bases abrió 388 lectores y dejó entrar a los escritores a los 1.088 y 621 ms. Cumple el límite de seguridad de dos segundos y supera el objetivo de 100 ms. La restauración en caliente cubre la misma publicación. Cambiar de versión sigue requiriendo la parada de la instalación. Conservar los objetos históricos mientras no exista una prueba de alcance que cubra copias, cortes pendientes y publicaciones concurrentes.
 
 ### Aislamiento después de cambiar la admisión
 
 La app abierta ya comprueba su estado bajo el mismo bloqueo que protege la eliminación. En frío y tras un intento de eliminación dudoso sigue consultando el catálogo. Las comprobaciones de vigencia de SQLite y de permisos siguen activas.
 
-En [cinco ensayos posteriores](evidence/warm-admission.json) B terminó la lectura mientras la instalación mantenía la confirmación retenida 250 ms. Conservó las 41 filas de A en cada reinicio. Con 100 apps dormidas B leyó en 66,1 ms durante la retención y su p95 durante las transferencias fue de 15,2 ms. La muestra anterior dio 275,8 y 71,4 ms. El objetivo relativo del 20 % sigue sin cumplirse en todas las fases.
+En [cinco ensayos posteriores](evidence/warm-admission.json) B terminó la lectura mientras la instalación mantenía la confirmación retenida 250 ms. A conservó sus 41 filas en cada reinicio. Con 100 apps dormidas B leyó en 66,1 ms durante la retención y su p95 durante las transferencias fue de 15,2 ms. La muestra anterior dio 275,8 y 71,4 ms. El objetivo relativo del 20 % sigue sin cumplirse en todas las fases.
 
 El ensayo de catálogo ejecuta la preparación del Kernel con tablas de instalación, rutas y vencimientos sintéticos. Con 1.000 y 10.000 registros tardó 2,26 y 4,21 ms respectivamente, sin abrir apps ni leer sus referencias remotas. La medición excluye el arranque del proceso, la creación de las publicaciones y el acceso a S3. El ensayo integral con publicaciones reales llegó a 100 dormidas.

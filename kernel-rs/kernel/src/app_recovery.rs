@@ -582,6 +582,14 @@ impl AppRecovery {
         }
     }
 
+    pub(crate) fn restored_dormant(&self, app: &str) -> Result<()> {
+        let mut registry = self.registry();
+        ensure!(!registry.protected.contains_key(app) && !registry.auxiliaries.contains_key(app),
+            "Restored app still has resident database handles.");
+        registry.offline.insert(app.to_owned(), Offline::Dormant);
+        Ok(())
+    }
+
     pub(crate) fn ordinary_reopen(&self, app_id: &str) -> bool {
         matches!(self.registry().offline.get(app_id), Some(Offline::Evicted | Offline::ReopenFailed))
     }

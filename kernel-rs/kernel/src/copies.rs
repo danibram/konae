@@ -1,6 +1,8 @@
 
 pub(crate) mod blocks;
 mod cut;
+#[cfg(unix)]
+pub(crate) mod live;
 mod conversion;
 pub(crate) use conversion::convert_targets;
 pub(crate) mod operation;
@@ -393,7 +395,7 @@ async fn prune_s3(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now:
 }
 
 fn restore_usage() -> String {
-    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID> [--verify-only]] [--require-revocation <entry SHA-256>]", crate::program())
+    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID> [--verify-only | --live]] [--require-revocation <entry SHA-256>]", crate::program())
 }
 
 fn ensure_app_restore_storage(app: Option<&str>, storage_configured: bool) -> Result<()> {
@@ -413,6 +415,8 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let mut copy = None;
     let mut app = None;
     let mut verify_only = false;
+    #[cfg(unix)]
+    let mut live = false;
     let mut witness = None;
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
@@ -420,6 +424,8 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             "--from" => from = rest.next().cloned(),
             "--copy" => copy = Some(rest.next().with_context(restore_usage)?.clone()),
             "--verify-only" => verify_only = true,
+            #[cfg(unix)]
+            "--live" => live = true,
             "--app" => app = Some(rest.next().with_context(restore_usage)?.clone()),
             "--require-revocation" => {
                 let hash = rest.next().with_context(restore_usage)?;
@@ -430,6 +436,12 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         }
     }
     let from = from.with_context(restore_usage)?;
+    #[cfg(unix)]
+    if live {
+        ensure!(!verify_only && witness.is_none(), "Live restore requires a signed app point.");
+        live::request(from, app.context("Live restore requires --app.")?, copy.context("Live restore requires --copy.")?).await?;
+        return Ok(true);
+    }
     let destination = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     let source = source_for(&from).await?;
     let storage_config = crate::app_recovery::StorageConfig::from_env()?;

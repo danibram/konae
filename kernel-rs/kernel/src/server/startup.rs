@@ -40,6 +40,8 @@ pub struct Running {
     pub state: AppState,
     pub _lock: std::fs::File,
     copy_config: Option<copies::CopyConfig>,
+    #[cfg(unix)]
+    _restore_listener: Option<tokio_util::sync::DropGuard>,
     _idle_closer: Option<tokio_util::sync::DropGuard>,
     _ftps: Option<crate::ftps::Runtime>,
     _smtp: Option<crate::file_intake::SmtpRuntime>,
@@ -116,7 +118,10 @@ pub async fn start_locked(
     }
     crate::modules::start_durable_work(&state);
     let idle_closer = idle.map(|timeout| state.start_idle_closer(timeout));
-    Ok(Running { state, _lock: lock, copy_config, _idle_closer: idle_closer, _ftps: ftps, _smtp: smtp })
+    Ok(Running {
+        #[cfg(unix)]
+        _restore_listener: copies::live::listen(&state)?,
+        state, _lock: lock, copy_config, _idle_closer: idle_closer, _ftps: ftps, _smtp: smtp })
 }
 
 async fn prepare_functions(state: &AppState, deployment: &crate::Deployment) -> Result<()> {
