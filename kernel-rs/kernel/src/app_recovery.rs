@@ -454,6 +454,16 @@ impl AppRecovery {
         Ok(registry.protected.get(app_id).cloned())
     }
 
+    pub(crate) async fn recovered_build(
+        &self, app_id: &str, reference: &konae_backup::database_log::AppCutRef,
+    ) -> Result<Option<String>> {
+        let app = self.cut_writer(app_id)?.context("Missing app writer during catalog recovery.")?;
+        let cut = app.repository.app_cut_reuse(reference).await?;
+        ensure!(cut.metadata()["appId"] == app_id, "Recovered cut belongs to another app.");
+        Ok(cut.metadata().get("publishedBuild").filter(|v| !v.is_null())
+            .map(serde_json::to_string).transpose()?)
+    }
+
     pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {
         let Some(app) = self.cut_writer(app_id)? else { return Ok(()) };
         let reference = app.database.app_cut_ref().await?.context("Protected app has no confirmed cut.")?;

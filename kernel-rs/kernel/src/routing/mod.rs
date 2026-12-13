@@ -8,6 +8,7 @@ pub mod path_name;
 pub mod seo;
 
 mod serving;
+pub(crate) use serving::remote_failure;
 mod public_asset;
 pub(crate) use public_asset::public_asset;
 mod deployment_host;

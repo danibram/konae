@@ -59,7 +59,7 @@ Enrollment records a pending marker before the first head. An enrolled directory
 
 ### Recover the published build
 
-Recompiling the same sources can change the bytes an owner reviewed. For [selected apps](../operate.md#keep-exact-published-artifacts-in-installation-storage), the writer records the verified web manifest and artifact digests in the app cut. The Kernel can reinstall those artifacts on demand or serve an eligible public asset on the primary hostname while SQLite stays closed.
+Recompiling the same sources can change the bytes an owner reviewed. For [selected apps](../operate.md#keep-exact-published-artifacts-in-installation-storage), the writer records the verified web manifest and artifact digests in the app cut. An eligible public asset on the primary hostname can keep SQLite closed. A dynamic request verifies the static digest against the authenticated cut and loads the server bundle when required. For an absent local build, the serving path checks the catalog before and after the asset read. Export assembles all files in a temporary directory so the resulting folder runs without installation storage.
 
 Without a usable local or stored build, the app waits for an [operator rebuild](../operate.md#rebuild-a-recovered-publication). Rebuilding checks the published source version and Function declarations and records new artifact hashes. It leaves the draft and rows intact.
 
