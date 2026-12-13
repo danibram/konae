@@ -44,11 +44,11 @@ def recovery_lines(path):
             if any(term in line.lower() for term in terms)]
 
 
-def seed_two_apps(port, owner, *, css=False, private_beta=False):
-    seed_apps(port, owner, APPS, css=css, private_beta=private_beta)
+def seed_two_apps(port, owner, *, css=False, private_beta=False, unused=0):
+    seed_apps(port, owner, APPS, css=css, private_beta=private_beta, unused=unused)
 
 
-def seed_apps(port, owner, apps, *, css=False, private_beta=False):
+def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0):
     for index, app_id in enumerate(apps):
         visibility = "private" if private_beta and index == 1 else "public"
         name = f"Idle startup fixture {index + 1}"
@@ -63,6 +63,8 @@ def seed_apps(port, owner, apps, *, css=False, private_beta=False):
         payload["project"].update(id=app_id, name=name, slug=slug)
         payload["project"]["files"]["index.html"] = f"<!doctype html><main>{app_id}</main>"
         payload["artifact"]["files"]["index.html"] = payload["project"]["files"]["index.html"]
+        if index == 0:
+            payload["artifact"]["files"].update({f"unused-{i}.css": f"/* {i} */" for i in range(unused)})
         if css:
             payload["artifact"]["files"]["site.css"] = f"/* {app_id} */"
         payload["initialModules"] = {"actions": {"on": True}, "auth": {"on": True},

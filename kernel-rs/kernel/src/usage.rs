@@ -112,6 +112,7 @@ enum Message {
 }
 
 enum Event {
+    PageViews { name: String, total: i64 },
     Count { kind: &'static str, name: String },
     Signal {
         name: String,
@@ -169,6 +170,35 @@ fn enqueue(data_root: &Path, deployment_id: &str, at: u64, event: Event) {
 
 pub(super) fn dropped() -> u64 {
     DROPPED.load(Ordering::Relaxed)
+}
+
+type ViewCounts = HashMap<(String, u64, String), i64>;
+
+#[derive(Clone, Default)]
+pub(crate) struct PendingViews(std::sync::Arc<std::sync::Mutex<ViewCounts>>);
+
+impl PendingViews {
+    pub fn record(&self, state: &crate::AppState, app: &str, name: String) {
+        let mut counts = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let path = crate::layout::data(&state.data_root, app).join(USAGE_DATABASE);
+        if crate::app_recovery::database_generation(&path).is_some() {
+            count(&state.data_root, app, Operation::PageView(name));
+            return;
+        }
+        let key = (app.to_owned(), super::now_ms() / DAY_MS, name);
+        if counts.len() >= QUEUE && !counts.contains_key(&key) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        *counts.entry(key).or_default() += 1;
+    }
+
+    pub fn flush(&self, root: &Path, app: &str) {
+        let mut counts = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for ((_, day, name), total) in counts.extract_if(|(id, _, _), _| id == app) {
+            enqueue(root, app, day * DAY_MS, Event::PageViews { name, total });
+        }
+    }
 }
 
 pub fn count(data_root: &Path, deployment_id: &str, operation: Operation) {
@@ -418,6 +448,9 @@ fn writer(receiver: Receiver<Message>) {
                 batches.entry(target.clone()).or_default()
             };
             match event {
+                Event::PageViews { name, total } => {
+                    *batch.counts.entry((at / DAY_MS, "page_view", name)).or_default() += total;
+                }
                 Event::Count { kind, name } => batch.count(at, kind, name),
                 Event::Signal { name, properties, committed } => {
                     batch.signals.push((at, name, properties));

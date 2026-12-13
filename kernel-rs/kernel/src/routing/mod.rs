@@ -8,6 +8,8 @@ pub mod path_name;
 pub mod seo;
 
 mod serving;
+mod public_asset;
+pub(crate) use public_asset::public_asset;
 mod deployment_host;
 mod address;
 mod records;

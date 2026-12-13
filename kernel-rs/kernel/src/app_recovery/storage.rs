@@ -256,13 +256,7 @@ async fn start_configured_installation(
     recovery.verify_lease().await?;
     let generation = recovery.resumed_generation();
     enroll(root, &config)?;
-    let unchanged = generation.is_some()
-        && destination.symlink_metadata().is_ok_and(|entry| entry.is_file())
-        && !konae_backup::sqlite_files::sidecars(&destination).any(|sidecar| sidecar.exists())
-        && matches!(
-            (konae_backup::checksum_file(&destination), konae_backup::checksum_file(&restored)),
-            (Ok(local), Ok(verified)) if local == verified
-        );
+    let unchanged = generation.is_some() && same_image(&destination, &restored);
     if unchanged {
         if let Err(failure) = stores.retain_installation_base(&destination, &restored) {
             eprintln!("Could not retain the last clean installation image: {failure:#}");
@@ -293,6 +287,15 @@ async fn seed_with_pending_enrollment(
     write_enrollment(root, config, true)?;
     repository.seed_database_recovery(&seed, restored).await
         .context("Bootstrap did not finish. Retry bootstrap only if no head was created; otherwise unset KONAE_STORAGE_BOOTSTRAP and recover.")
+}
+
+pub(crate) fn same_image(destination: &Path, restored: &Path) -> bool {
+    destination.symlink_metadata().is_ok_and(|entry| entry.is_file())
+        && !konae_backup::sqlite_files::sidecars(destination).any(|sidecar| sidecar.exists())
+        && matches!(
+            (konae_backup::checksum_file(destination), konae_backup::checksum_file(restored)),
+            (Ok(local), Ok(verified)) if local == verified
+        )
 }
 
 pub(crate) fn quarantine_database(root: &Path, folder: &str, database: &Path) -> Result<()> {

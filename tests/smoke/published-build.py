@@ -26,10 +26,10 @@ def main(binary, root, gate):
             "setupKey": app["SETUP_KEY"]}, {"Host": fixture["APP_HOST"]})
         owner = headers["Set-Cookie"].split(";")[0]
         assert app["call"](port, fixture["APP_HOST"], "session_inspect", {}, owner, owner=True)["can"]["publish"]
-        fixture["seed_two_apps"](port, owner, css=True, private_beta=True)
+        fixture["seed_two_apps"](port, owner, css=True, private_beta=True, unused=100)
         _, session = app["app_account"](port, host, app["ACCOUNTS"][0])
         private = app["upload_private"](port, host, session, "test.txt", b"private")
-        page = app["app_request"](port, host, "/")[0]
+        page, page_headers = app["app_request"](port, host, "/")
         css, headers = app["app_request"](port, host, "/site.css")
         assert css == b"/* startup_idle_alpha */"
     dist = root / "apps" / alpha / "dist"
@@ -47,20 +47,49 @@ def main(binary, root, gate):
         assert not fixture["app_head_gets"](events)
         assert not any("/app-data/" in e["path"] or "/app-cuts/" in e["path"] or private in e["path"] for e in events)
         assert sum("/sources/" in e["path"] for e in events) == 2, events
-        assert not app["app_request"](port, host, "/site.css", method="HEAD")[0]
+        manifest = next(e["path"] for e in events if "/sources/" in e["path"])
         offset = len(gate.observe())
-        assert app["app_request"](port, host, "/")[0] == page
-        assert (dist / "index.html").read_bytes() == (root / "withheld/index.html").read_bytes()
-        assert not any(private in e["path"] for e in gate.observe()[offset:])
+        body, head = app["app_request"](port, host, "/site.css", method="HEAD")
+        assert not body and int(head["Content-Length"]) == len(css)
+        try:
+            app["app_request"](port, host, "/site.css", extra_headers={"If-None-Match": headers["ETag"]})
+        except HTTPError as error:
+            assert error.code == 304 and error.headers["ETag"] == headers["ETag"]
+        else:
+            raise AssertionError("ETag did not match")
+        assert [e["path"] for e in gate.observe()[offset:] if "/sources/" in e["path"]] == [manifest, manifest]
+        offset = len(gate.observe())
+        actual, response = app["app_request"](port, host, "/", extra_headers={"Sec-Fetch-Dest": "document"})
+        assert actual == page
+        for key in ("ETag", "Cache-Control", "Content-Type", "Content-Security-Policy"):
+            assert response.get(key) == page_headers.get(key), key
+        events = gate.observe()[offset:]
+        assert not dist.exists() and not fixture["app_head_gets"](events)
+        assert sum("/sources/" in e["path"] for e in events) == 2, events
+        assert not any(private in e["path"] for e in events)
         assert not list((root / "apps" / alpha / "data/files").glob("*.blob"))
         assert app["app_request"](port, host, "/_konae/files/" + private, cookie=session)[0] == b"private"
+        assert (dist / "index.html").read_bytes() == (root / "withheld/index.html").read_bytes()
+        assert len(list(dist.glob("unused-*.css"))) == 100
         try:
             denied = app["app_request"](port, restart["SLEEPER"], "/site.css")[0]
         except HTTPError as error:
             assert error.code in (401, 403, 404)
         else:
             assert b"/* startup_idle_beta */" not in denied and b"Sign in" in denied
-    print("Served CSS without opening the app, restored exact build and retrieved one private object.")
+        usage = root / "apps" / alpha / "data/usage.sqlite"
+        query = "SELECT sum(count) FROM usage_daily WHERE kind='page_view' AND name='index.html'"
+        cut["wait"](lambda: cut["number"](usage, query) == 1, "missing deferred page view", 10)
+    folder = dist.stat().st_ino
+    previous = set((root / ".s3-app-quarantine").glob(alpha + "-*"))
+    for _ in range(3):
+        with cut["server"](binary, dict(env, KONAE_STORAGE_CACHE_BYTES="0")) as (port, _):
+            restart["assert_signed_out"](port, host, session)
+            _, session = app["app_login"](port, host, app["ACCOUNTS"][0])
+            assert restart["entries"](port, session) == []
+        assert dist.stat().st_ino == folder
+        assert set((root / ".s3-app-quarantine").glob(alpha + "-*")) == previous
+    print("Served HTML and CSS on demand and kept the build across three uncached SQLite restarts.")
 
 
 if __name__ == "__main__":
