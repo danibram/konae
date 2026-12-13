@@ -1,6 +1,7 @@
 pub mod auxiliary;
 mod cache;
 pub(crate) mod config;
+pub(crate) mod build;
 pub mod repository;
 pub mod storage;
 pub use storage::{StorageConfig, start_installation};
@@ -570,11 +571,23 @@ impl AppRecovery {
         registry.ensure_available(app_id)
     }
 
+    pub(crate) fn dormant(&self, app: &str) -> bool {
+        matches!(self.registry().offline.get(app), Some(Offline::Dormant | Offline::Evicted))
+    }
+
     pub(crate) fn mark_dormant(&self, app_id: &str) {
         let mut registry = self.registry();
         if !registry.protected.contains_key(app_id) {
             registry.offline.entry(app_id.to_owned()).or_insert(Offline::Dormant);
         }
+    }
+
+    pub(crate) fn restored_dormant(&self, app: &str) -> Result<()> {
+        let mut registry = self.registry();
+        ensure!(!registry.protected.contains_key(app) && !registry.auxiliaries.contains_key(app),
+            "Restored app still has resident database handles.");
+        registry.offline.insert(app.to_owned(), Offline::Dormant);
+        Ok(())
     }
 
     pub(crate) fn ordinary_reopen(&self, app_id: &str) -> bool {

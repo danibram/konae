@@ -27,8 +27,19 @@ impl SqliteSnapshot {
         })
     }
 
-    pub fn materialize(self, path: &Path, mut check: impl FnMut() -> Result<()>) -> Result<()> {
-        let mut target = Connection::open(path)?;
+    pub fn materialize(self, path: &Path, check: impl FnMut() -> Result<()>) -> Result<()> {
+        self.copy_into(Connection::open(path)?, check)
+    }
+
+    /// Only for disposable copy images that are vacuumed into a separate file before publication.
+    pub fn stage_for_vacuum(self, path: &Path, check: impl FnMut() -> Result<()>) -> Result<()> {
+        std::fs::File::create_new(path)?;
+        let target = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        target.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF")?;
+        self.copy_into(target, check)
+    }
+
+    fn copy_into(self, mut target: Connection, mut check: impl FnMut() -> Result<()>) -> Result<()> {
         let backup = Backup::new(&self.source, &mut target)?;
         loop {
             check()?;
@@ -48,6 +59,26 @@ impl SqliteSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_copy_preserves_the_cut_and_refuses_existing_paths() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-stage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let source = root.join("source.sqlite");
+        let raw = root.join("scratch");
+        let target = root.join("target.sqlite");
+        let writer = Connection::open(&source)?;
+        writer.execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE test(id); INSERT INTO test VALUES(1)")?;
+        SqliteSnapshot::pin(&source)?.stage_for_vacuum(&raw, || Ok(()))?;
+        writer.execute("INSERT INTO test VALUES(2)", [])?;
+        assert!(SqliteSnapshot::pin(&source)?.stage_for_vacuum(&raw, || Ok(())).is_err());
+        crate::vacuum_into(&raw, &target)?;
+        let copy = Connection::open(&target)?;
+        assert_eq!(copy.query_row("SELECT count(*) FROM test", [], |row| row.get::<_, i64>(0))?, 1);
+        drop((writer, copy));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn a_pinned_wal_is_materialized_as_one_delete_mode_image() -> Result<()> {

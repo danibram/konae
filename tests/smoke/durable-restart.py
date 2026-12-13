@@ -65,7 +65,8 @@ def main(binary):
             file_path = "/_konae/files/" + private
             assert [e["method"] for e in gate.observe()[offset:] if private in e["path"]] == ["PUT"], (
                 "Upload fetched its own bytes from S3")
-            other = app["upload_private"](port, HOST, session, "other.txt", b"unrelated")
+            _, second = app["app_account"](port, HOST, app["ACCOUNTS"][1])
+            other = app["upload_private_from_browser"](port, HOST, session, second, "other.txt", b"unrelated")
             assert app["app_request"](port, HOST, file_path, cookie=session)[0] == b"private bytes"
             app["runtime_call"](port, HOST, session, "entries.add",
                                 {"key": "before", "fileId": private, "body": "confirmed"})

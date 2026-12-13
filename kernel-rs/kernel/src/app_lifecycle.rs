@@ -452,6 +452,23 @@ pub(crate) struct InstallGuard {
     _state: tokio::sync::OwnedMutexGuard<SlotState>,
 }
 
+impl InstallGuard {
+    pub(crate) fn suspend_for_restore(&mut self) {
+        self._state.admission = Admission::Closed;
+        self._state.open = OpenState::Dormant;
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn restore_suspended(&self) -> bool {
+        self._state.admission == Admission::Closed
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn resume_after_restore(&mut self) {
+        self._state.admission = Admission::Available;
+    }
+}
+
 impl std::fmt::Debug for AppHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("AppHandle")

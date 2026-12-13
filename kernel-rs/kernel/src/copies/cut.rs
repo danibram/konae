@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use futures_util::{stream, StreamExt, TryStreamExt};
 use konae_backup::SqliteSnapshot;
-#[cfg(test)]
+#[cfg(any(test, unix))]
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -143,7 +143,7 @@ impl Cut {
         let raw = target.with_extension("copy-image");
         let wal = if pin.wal {
             self.budget.reader()?;
-            Some(pin) } else { pin.materialize(&raw, || self.budget.check())?;
+            Some(pin) } else { pin.stage_for_vacuum(&raw, || self.budget.check())?;
             None };
         self.images.push(Image { raw, target, wal });
         Ok(())
@@ -594,11 +594,25 @@ async fn confirmed_app_histories_with_storage(
     app: &str,
     storage: &crate::app_recovery::StorageConfig,
 ) -> Result<ConfirmedAppHistorySet> {
+    capture_histories(state, app, storage, None).await
+}
+
+pub(super) async fn capture_histories(
+    state: &AppState,
+    app: &str,
+    storage: &crate::app_recovery::StorageConfig,
+    exclusive: Option<&crate::app_lifecycle::AppCopyGuard>,
+) -> Result<ConfirmedAppHistorySet> {
     use konae_backup::database_log::ConfirmedHead;
 
     let (sources, captured) = tokio::time::timeout(PAUSE, async {
-        let barrier = state.app_lifecycle.copy_barrier(app).await?;
-        let _publication = crate::AppLock::Publication.acquire(state, app, false).await;
+        let guards = if exclusive.is_none() {
+            let barrier = state.app_lifecycle.copy_barrier(app).await?;
+            let publication = crate::AppLock::Publication.acquire(state, app, false).await;
+            Some((barrier, publication))
+        } else {
+            None
+        };
         state.app_recovery.ensure_history_copy_safe(app)?;
         ensure_no_pending_import(state, app)?;
         let sources = super::blocks::source_references_for_app(&state.data_root, app)?;
@@ -623,7 +637,7 @@ async fn confirmed_app_histories_with_storage(
             .buffer_unordered(4)
             .try_collect::<Vec<_>>()
             .await?;
-        drop((_publication, barrier));
+        drop(guards);
         Ok::<_, anyhow::Error>((sources, captured))
     })
     .await
@@ -838,7 +852,7 @@ fn merge_tree(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, unix))]
 impl ConfirmedAppHistorySet {
     /// Stable content identity for comparing an app with its last completed
     /// copy. Store order and mutable database leases do not affect the digest.
@@ -1091,7 +1105,7 @@ impl PinnedImages {
         let mut paths = Vec::new();
         for image in self.images.drain(..) {
             if let Some(pin) = image.wal {
-                pin.materialize(&image.raw, || {
+                pin.stage_for_vacuum(&image.raw, || {
                     ensure!(
                         stopped.try_recv() == Err(tokio::sync::oneshot::error::TryRecvError::Empty),
                         "The copy was cancelled.");

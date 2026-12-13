@@ -1,6 +1,8 @@
 
 pub(crate) mod blocks;
 mod cut;
+#[cfg(unix)]
+pub(crate) mod live;
 mod conversion;
 pub(crate) use conversion::convert_targets;
 pub(crate) mod operation;
@@ -202,7 +204,15 @@ struct StagedCopy {
 }
 
 pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
-    let mut source_cache = state.copies.worker.lock().await;
+    let mut worker = state.copies.worker.lock().await;
+    run_copy_locked(state, targets, &mut worker).await
+}
+
+async fn run_copy_locked(
+    state: &AppState,
+    targets: &[Target],
+    source_cache: &mut tokio::sync::MutexGuard<'_, cut::SourceCache>,
+) -> Result<String> {
     let started = now_ms();
     for target in targets {
         state.copies.update(target.kind(), |report| {
@@ -214,7 +224,7 @@ pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
     let staging = staging_root.join(uuid::Uuid::new_v4().to_string());
     let _scratch = Staging(staging.clone());
     let mut cache = ManifestCache::new();
-    let staged = stage_copy(state, &staging, &mut cache, &mut source_cache).await;
+    let staged = stage_copy(state, &staging, &mut cache, source_cache).await;
     let cut_at = staged.as_ref().map_or(started, |s| s.manifest.created_at);
     let id = copy_id(cut_at);
     let mut failures = Vec::new();
@@ -393,7 +403,7 @@ async fn prune_s3(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now:
 }
 
 fn restore_usage() -> String {
-    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID>] [--require-revocation <entry SHA-256>]", crate::program())
+    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID> [--verify-only | --live]] [--require-revocation <entry SHA-256>]", crate::program())
 }
 
 fn ensure_app_restore_storage(app: Option<&str>, storage_configured: bool) -> Result<()> {
@@ -412,12 +422,18 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let mut from = None;
     let mut copy = None;
     let mut app = None;
+    let mut verify_only = false;
+    #[cfg(unix)]
+    let mut live = false;
     let mut witness = None;
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
         match flag.as_str() {
             "--from" => from = rest.next().cloned(),
             "--copy" => copy = Some(rest.next().with_context(restore_usage)?.clone()),
+            "--verify-only" => verify_only = true,
+            #[cfg(unix)]
+            "--live" => live = true,
             "--app" => app = Some(rest.next().with_context(restore_usage)?.clone()),
             "--require-revocation" => {
                 let hash = rest.next().with_context(restore_usage)?;
@@ -428,10 +444,32 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         }
     }
     let from = from.with_context(restore_usage)?;
+    #[cfg(unix)]
+    if live {
+        ensure!(!verify_only && witness.is_none(), "Live restore requires a signed app point.");
+        live::request(from, app.context("Live restore requires --app.")?, copy.context("Live restore requires --copy.")?).await?;
+        return Ok(true);
+    }
     let destination = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     let source = source_for(&from).await?;
     let storage_config = crate::app_recovery::StorageConfig::from_env()?;
     ensure_app_restore_storage(app.as_deref(), storage_config.is_some())?;
+    if verify_only {
+        let config = storage_config.context("Verification requires isolated installation storage.")?;
+        let endpoint = url::Url::parse(&config.s3.endpoint)?;
+        ensure!(!config.bootstrap && endpoint.host_str() == Some("127.0.0.1")
+            && config.s3.bucket == "konae-restore-drill",
+            "Use an empty konae-restore-drill bucket on 127.0.0.1 for verification.");
+        ensure!(witness.is_none(), "App verification checks the signed revocation record.");
+        let app = app.context("Verification requires --app.")?;
+        let selected = copy.context("Verification requires --copy.")?;
+        let key = CopyKey::from_env()?.context("Verification needs the copy signing secret.")?;
+        let start = std::time::Instant::now();
+        let point = verify_app_point(&source, &key, &selected, &app, installation, &config).await?;
+        println!("{}", serde_json::json!({"app":app, "installationPoint":selected, "appPoint":point,
+            "verified":true, "elapsedMs":start.elapsed().as_millis()}));
+        return Ok(true);
+    }
     if let Some(storage_config) = storage_config {
         let _lock = crate::file_store::hold_kernel_lock(&destination)?;
         let startup = crate::Startup::from_env()?;
@@ -526,47 +564,9 @@ pub(crate) async fn restore_app_from_source(
         .map(str::to_owned)
         .or_else(|| safety_copy.clone())
         .context("No installation point was selected for app restore.")?;
-    let app_reference = blocks::app_point_for_installation(
-        source,
-        repository_id,
-        key,
-        &selected,
-        installation,
-        app,
-    )
-    .await?;
-    let inventory = blocks::restore_app_point(source, repository_id, key, app, &app_reference.point, &staging)
-        .await
-        .with_context(|| format!("Could not restore app {app} from exact point {}.", app_reference.point))?;
-    validation::check_materialized(&staging, &inventory.files)?;
-    let rebuild = restore_portable_app_history(
-        &staging,
-        app,
-        storage_config,
-        &app_reference.source_draft,
-        &app_reference.source_released,
-    )
-    .await?;
-    let app_folder = layout::folder(&staging, app);
-    ensure!(app_folder.is_dir(), "Selected point {} has no folder for app {app}.", app_reference.point);
-    ensure!(
-        std::fs::read_dir(layout::apps(&staging))?.filter_map(std::result::Result::ok).count() == 1,
-        "Selected point {} contains data outside app {app}.",
-        app_reference.point
-    );
-    validation::check_app(&staging, app, rebuild)?;
-    check_databases(&staging, installation)?;
-    let sources_digest = crate::sources::digest_folder(&layout::sources(&staging, app)).await?;
-    crate::installation::source_objects::verify_publication(
-        storage_config,
-        &staging,
-        app,
-        &sources_digest,
-        &app_reference.source_draft,
-        &app_reference.source_released,
-    )
-    .await
-    .with_context(|| format!("Saved sources for app {app} do not match installation point {selected}."))?;
+    let app_reference = stage_app_point(
+        source, key, &selected, app, installation, storage_config, &staging,
+    ).await?;
     let safety_copy = match safety_copy {
         Some(copy) => copy,
         None => run_copy(state, targets)
@@ -574,13 +574,7 @@ pub(crate) async fn restore_app_from_source(
             .context("Could not complete the required pre-restore safety copy.")?,
     };
 
-    let record = read_source_record(source, Some(key))
-        .await?
-        .context("The signed revocation record is missing; app restore is refused.")?;
-    let entries = recovery::parse(&record)?;
-    invalidate_app_sessions(&staging, app)?;
-    reconcile_app_revocations(&staging, installation, app, &entries)?;
-    check_databases(&staging, installation)?;
+    verify_staged_sessions(source, key, &staging, installation, app).await?;
 
     crate::installation::historical_restore::publish_app(
         state.clone(),
@@ -593,6 +587,83 @@ pub(crate) async fn restore_app_from_source(
     )
     .await?;
     Ok((selected, app_reference.point, safety_copy))
+}
+
+async fn stage_app_point(
+    source: &Source, key: &CopyKey, selected: &str, app: &str, installation: &Installation,
+    storage_config: &crate::app_recovery::StorageConfig, staging: &Path,
+) -> Result<blocks::AppRestoreReference> {
+    let repository_id = blocks::source_identity(source)
+        .context("Per-app historical restore requires a split v3 copy repository.")?;
+    let app_reference = blocks::app_point_for_installation(
+        source,
+        repository_id,
+        key,
+        selected,
+        installation,
+        app,
+    )
+    .await?;
+    let app_source = blocks::child_source(source, &format!("apps/{app}"));
+    let inventory = blocks::restore_app_point(&app_source, repository_id, key, app, &app_reference.point, staging)
+        .await
+        .with_context(|| format!("Could not restore app {app} from exact point {}.", app_reference.point))?;
+    validation::check_materialized(staging, &inventory.files)?;
+    let rebuild = restore_portable_app_history(
+        staging,
+        app,
+        storage_config,
+        &app_reference.source_draft,
+        &app_reference.source_released,
+    )
+    .await?;
+    let app_folder = layout::folder(staging, app);
+    ensure!(app_folder.is_dir(), "Selected point {} has no folder for app {app}.", app_reference.point);
+    ensure!(
+        std::fs::read_dir(layout::apps(staging))?.filter_map(std::result::Result::ok).count() == 1,
+        "Selected point {} contains data outside app {app}.",
+        app_reference.point
+    );
+    validation::check_app(staging, app, rebuild)?;
+    check_databases(staging, installation)?;
+    let sources_digest = crate::sources::digest_folder(&layout::sources(staging, app)).await?;
+    crate::installation::source_objects::verify_publication(
+        storage_config,
+        staging,
+        app,
+        &sources_digest,
+        &app_reference.source_draft,
+        &app_reference.source_released,
+    )
+    .await
+    .with_context(|| format!("Saved sources for app {app} do not match installation point {selected}."))?;
+    Ok(app_reference)
+}
+
+async fn verify_staged_sessions(
+    source: &Source, key: &CopyKey, staging: &Path, installation: &Installation, app: &str,
+) -> Result<()> {
+    let record = read_source_record(source, Some(key))
+        .await?
+        .context("The signed revocation record is missing; app restore is refused.")?;
+    let entries = recovery::parse(&record)?;
+    invalidate_app_sessions(staging, app)?;
+    reconcile_app_revocations(staging, installation, app, &entries)?;
+    check_databases(staging, installation)?;
+
+    Ok(())
+}
+
+pub(crate) async fn verify_app_point(
+    source: &Source, key: &CopyKey, selected: &str, app: &str, installation: &Installation,
+    config: &crate::app_recovery::StorageConfig,
+) -> Result<String> {
+    ensure!(crate::runtime::valid_app_id(app) && parse_copy_id(selected).is_some(),
+        "Specify a valid app and installation copy ID.");
+    let staging = Staging(std::env::temp_dir().join(format!("konae-verify-app-{}", uuid::Uuid::new_v4())));
+    let point = stage_app_point(source, key, selected, app, installation, config, &staging.0).await?;
+    verify_staged_sessions(source, key, &staging.0, installation, app).await?;
+    Ok(point.point)
 }
 
 async fn restore_portable_app_history(

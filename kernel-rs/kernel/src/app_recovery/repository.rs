@@ -64,9 +64,19 @@ pub(crate) async fn prepare_with_blob_change(
 ).context("Installed app record is invalid.")?;
     let released = published_settings(&settings, &installed)?;
     let release_at = released_at(&installed, released);
-    if app_folder.join("dist").is_dir() {
-        artifact_digests(&app_folder, released)?;
-    }
+    let published_build = if app_folder.join("dist").is_dir() {
+        let hashes = artifact_digests(&app_folder, released)?;
+        let enabled = std::env::var("KONAE_STORAGE_PUBLISHED_BUILDS").unwrap_or_default();
+        let retained = previous.as_ref().is_some_and(|cut| cut.metadata()["publishedBuild"].is_object());
+        if (retained || enabled.split(',').any(|entry| matches!(entry.trim(), "*" ) || entry.trim() == app_id))
+            && super::StorageConfig::from_env()?.is_some()
+        {
+            Some(super::build::capture(
+                repository, &app_folder, &settings, &installed,
+                hashes.static_sha256, hashes.server_sha256, previous.as_ref(),
+            ).await?)
+        } else { None }
+    } else { None };
     let permissions_sha256 = permissions_digest(&settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     let sources_digest = crate::sources::digest_folder(&layout::sources(root, app_id)).await?;
@@ -98,6 +108,7 @@ pub(crate) async fn prepare_with_blob_change(
         "appId": app_id,
         "artifactVersion": installed.artifact_version,
         "buildsOmitted": true,
+        "publishedBuild": published_build,
         "publishedRevision": release_at,
         "releasedAt": release_at,
         "sourcesDigest": sources_digest,
@@ -381,6 +392,13 @@ pub(crate) async fn publish_file_blobs(
     if let Some(recovery) = recovery {
         recovery.verify_lease().await?;
     }
+    Ok(())
+}
+
+pub(super) fn verify_build(root: &Path, app: &str) -> Result<()> {
+    let settings = Settings::read(root, app)?;
+    let installed: Installed = serde_json::from_slice(&fs::read(layout::record(root, app))?)?;
+    artifact_digests(&layout::folder(root, app), published_settings(&settings, &installed)?)?;
     Ok(())
 }
 
