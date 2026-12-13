@@ -38,6 +38,7 @@ def operations(events):
 
 def trial(args, gate, root, report):
     env = fixtures.storage(root, gate.endpoint)
+    report["readerCpu"] = env.get("KONAE_TEST_READER_CPU")
     report["serverCpus"] = env.get("KONAE_TEST_SERVER_CPUS")
     if hasattr(os, "sched_getaffinity"):
         report["generatorCpus"] = sorted(os.sched_getaffinity(0))
@@ -103,19 +104,14 @@ def trial(args, gate, root, report):
         tiny = upload("seed.txt", b"seed")
         gate.delay = args.delay_ms / 1000
 
-        stages = {}
-
         def read(index=0):
             start = time.monotonic()
             assert app.call(port, beta, "actions_invoke", {"name": "entries.mine", "input": {}},
-                            readers[index % len(readers)], timing=stages) == []
+                            readers[index % len(readers)]) == []
             return time.monotonic() - start
 
         def phase(*load):
-            stages.clear()
-            measured, durations, elapsed = sample(read, args.samples, *load)
-            measured["server"] = {name: summary(values) for name, values in stages.items()}
-            return measured, durations, elapsed
+            return sample(port, beta, readers, args.samples, *load)
 
         expected = [[] for _ in writers]
 
