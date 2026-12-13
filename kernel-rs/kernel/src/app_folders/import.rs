@@ -539,7 +539,10 @@ async fn capture_backup(
         if holds.contains(&HOLDS_SOURCES) {
             let saved = sources::read(&state.data_root, &deployment.id).await?;
             tokio::fs::write(folder.join(SOURCES_FILE), serde_json::to_vec(&saved.unwrap_or(Value::Null))?).await?;
-            let artifact = BuildArtifact::from_dist(crate::folder::read_dist(&layout::dist(&state.data_root, &deployment.id))?);
+            let portable = crate::app_recovery::build::portable_build(state, &deployment).await?;
+            let dist = portable.as_ref().map(|tmp| tmp.0.join("dist"))
+                .unwrap_or_else(|| layout::dist(&state.data_root, &deployment.id));
+            let artifact = BuildArtifact::from_dist(crate::folder::read_dist(&dist)?);
             let server = crate::functions::read_artifact(&layout::server(&state.data_root, &deployment.id))?;
             let settings = Settings::read(&state.data_root, &deployment.id)?;
             let installed: Installed = serde_json::from_slice(&tokio::fs::read(layout::record(&state.data_root, &deployment.id)).await?)?;

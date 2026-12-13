@@ -19,8 +19,8 @@ struct Manifest {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Reference {
     manifest: String,
-    static_digest: String,
-    server_digest: Option<String>,
+    pub(super) static_digest: String,
+    pub(super) server_digest: Option<String>,
     public: Option<String>,
 }
 
@@ -49,6 +49,14 @@ async fn manifest(repo: &Repository, app: &str, reference: &Reference) -> Result
         manifest.app == app,
         "Published assets belong to another app."
     );
+    ensure!(
+        !manifest.files.is_empty()
+            && manifest.files.iter().all(|(path, hash)| crate::safe_relative_path(path) && crate::is_lower_sha256(hash))
+            && crate::folder::version_of_digests(&manifest.files) == reference.static_digest,
+        "Published manifest differs from the static artifact."
+    );
+    ensure!(manifest.server.is_some() == reference.server_digest.is_some(),
+            "Published manifest differs from the server artifact.");
     Ok(manifest)
 }
 
@@ -142,16 +150,6 @@ pub(crate) async fn restore(
         !folder.join("dist").exists() && !folder.join("server").exists(),
         "Expected an empty build destination."
     );
-    for (path, digest) in manifest.files {
-        ensure!(
-            crate::safe_relative_path(&path),
-            "Invalid static artifact path."
-        );
-        let bytes = repo.read_source_object(&digest).await?;
-        let path = folder.join("dist").join(path);
-        tokio::fs::create_dir_all(path.parent().context("Missing artifact directory.")?).await?;
-        crate::write_atomic(&path, &bytes).await?;
-    }
     if let Some(digest) = manifest.server {
         let bytes = repo.read_source_object(&digest).await?;
         functions::stage(
@@ -160,7 +158,7 @@ pub(crate) async fn restore(
         )
         .await?;
     }
-    super::repository::verify_build(root, app)?;
+    super::repository::verify_remote_build(root, app, &reference)?;
     tokio::fs::remove_file(
         layout::private(root, app).join(installation::source_objects::REBUILD_PENDING),
     )
@@ -189,6 +187,54 @@ impl PublicFile {
                 == Some(&self.record),
         )
     }
+}
+
+async fn installed_manifest(state: &AppState, app: &Deployment) -> Result<(Repository, String, Manifest)> {
+    let record = installation::app_catalog::published_build(state, &app.id, &app.hostname)
+        .await?.context("No confirmed publication for this route.")?;
+    let reference: Reference = serde_json::from_str(&record)?;
+    let repo = super::StorageConfig::from_env()?.context("Storage unavailable.")?.repository(&app.id)?;
+    let manifest = manifest(&repo, &app.id, &reference).await?;
+    Ok((repo, record, manifest))
+}
+
+async fn check_current(state: &AppState, app: &Deployment, record: &str) -> Result<()> {
+    ensure!(
+        installation::app_catalog::published_build(state, &app.id, &app.hostname).await?.as_deref() == Some(record),
+        "Publication changed during asset read."
+    );
+    Ok(())
+}
+
+pub(crate) async fn installed_asset(state: &AppState, app: &Deployment, path: &str) -> Result<Option<Vec<u8>>> {
+    let _permits = state.guards.asset_permit(&app.id).await.context("Asset capacity reached.")?;
+    let (repo, record, manifest) = installed_manifest(state, app).await?;
+    let bytes = match manifest.files.get(path) {
+        Some(digest) => Some(repo.read_source_object(digest).await?),
+        None => None,
+    };
+    check_current(state, app, &record).await?;
+    Ok(bytes)
+}
+
+pub(crate) async fn portable_build(
+    state: &AppState, app: &Deployment,
+) -> Result<Option<crate::temporary::TemporaryDirectory>> {
+    let folder = layout::folder(&state.data_root, &app.id);
+    if folder.join("dist").try_exists()? || state.files.store.kind() != "s3" {
+        return Ok(None);
+    }
+    let (repo, record, manifest) = installed_manifest(state, app).await?;
+    let reference: Reference = serde_json::from_str(&record)?;
+    super::repository::verify_remote_build(&state.data_root, &app.id, &reference)?;
+    let scratch = crate::temporary::TemporaryDirectory::create(&state.data_root, ".portable-build-")?;
+    for (path, digest) in manifest.files {
+        let target = scratch.0.join("dist").join(path);
+        tokio::fs::create_dir_all(target.parent().context("Missing artifact directory.")?).await?;
+        crate::write_atomic(&target, &repo.read_source_object(&digest).await?).await?;
+    }
+    check_current(state, app, &record).await?;
+    Ok(Some(scratch))
 }
 
 pub(crate) async fn public_file(
