@@ -73,6 +73,8 @@ def command(config, name, *args):
     proc = subprocess.run([*argv, *args], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE if name == "running" else subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, timeout=21600 if name == "rehearse" else 600)
+    if name == "rehearse" and proc.returncode == 3:
+        raise RuntimeError("The image transition requires sign-in. Schedule maintenance before upgrading.")
     require(proc.returncode == 0, name)
     if name == "running":
         return proc.stdout.decode().strip()

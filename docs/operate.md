@@ -215,6 +215,18 @@ On a Unix host, a supervisor can hold a listening TCP socket while Konae drains 
 
 For a native `konae.service` behind a local TLS proxy, the repository includes [konae.socket](../ops/systemd/konae.socket) and a [service drop-in](../ops/systemd/konae.service.d/listener.conf). The example uses one listener on `127.0.0.1:8787`. Check the address against the proxy and the service environment. A container needs a launcher that passes the open descriptor to the binary. Publishing a container port alone does not pass it.
 
+Use a fresh connection from the proxy to Konae for each request. A reused connection can send a POST to the retiring process and return a 502 when that process closes it. Do not retry a write automatically. In Caddy, apply this setting only to the Konae upstream.
+
+```caddyfile
+reverse_proxy 127.0.0.1:8787 {
+    transport http {
+        keepalive off
+    }
+}
+```
+
+The service drop-in allows 15 starts in ten seconds. systemd counts planned restarts too. If the service hits its start limit, systemd can stop the socket and refuse new connections. Check both units after a failed restart.
+
 Switching an existing process-owned port to the socket unit takes one stop. First install a binary that supports `KONAE_LISTEN_FD`. Run these commands from the repository root on the service host with administrator privileges.
 
 ```sh
@@ -1069,7 +1081,7 @@ The JSON configuration names `previous` and `candidate` as exact image reference
 | `quiescent` | Candidate, previous | Prove that the failed candidate has released the volume and writer lease before recovering a stopped service. |
 | `observe` | Target, seconds | Watch external errors, latency and the active digest for the full 300 seconds. Fail on any breach. |
 
-Run `check` for a baseline, then `rehearse` while the old version serves traffic. The rehearsal runs both images in alternating order five times at 1, 100 and 1,000 additional apps. It also checks 30 handoffs of the extracted candidate binary. Test socket inheritance and queued requests separately through the actual supervisor and proxy before enabling this route. The operator's preflight must check that result. A release report for another installed digest cannot authorize a switch.
+Run `check` for a baseline, then `rehearse` while the old version serves traffic. The rehearsal first checks the upgrade, a second boot of the candidate and the rollback. If either transition requires sign-in, the operator drill stops before the load tests. Exit code 3 from the rehearsal command reports this case. Release qualification still measures the candidate. For a compatible pair the rehearsal runs both images in alternating order five times at 1, 100 and 1,000 additional apps. It also checks 30 handoffs of the extracted candidate binary. The Installation recovery workflow accepts `supervised=true` to test 100 handoffs on Ubuntu with systemd, Podman, crun and Caddy. It checks queued writes and switches the editor in both directions while the same container serves traffic. Test socket inheritance and queued requests separately through the installation's own supervisor and proxy before enabling this route. The operator's preflight must check that result. A release report for another installed digest cannot authorize a switch.
 
 Use `apply` within 24 hours with the same configuration. A broken baseline, lost session, slow neighbor or failed reverse transition blocks activation. Use a scheduled maintenance procedure for a first transition that requires sign-in again. Check `status` after any interruption. A failed probe after activation leaves the candidate in place. Investigate before requesting `rollback`, which accepts only the rehearsed pair and checks ownership again. Keep the old image, editor assets and recovery point until the observation window closes.
 
