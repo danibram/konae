@@ -6,6 +6,10 @@ on:
     - cron: '17 3 * * 0'
   workflow_dispatch:
     inputs:
+      supervised:
+        description: Run 100 systemd handoffs with Podman and Caddy
+        type: boolean
+        default: false
       thousand:
         description: Run only the 1000-publication installation drill
         type: boolean
@@ -19,6 +23,35 @@ permissions:
   contents: read
 
 jobs:
+  supervisor:
+    if: inputs.supervised
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/kernel-rs/target
+      RUSTUP_TOOLCHAIN: 1.91.0
+      RUST_MIN_STACK: 16777216
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Konae and the loopback lab
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/lab-bin"
+          echo "$RUNNER_TEMP/lab-bin" >> "$GITHUB_PATH"
+          cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae
+      - name: Pass the systemd socket through Podman and exercise both editor versions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman crun caddy
+          bash tests/smoke/supervised.sh "$CARGO_TARGET_DIR/release/konae"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: supervised-${{ github.sha }}
+          path: supervised.json
+          if-no-files-found: warn
+
   scale:
     if: inputs.thousand
     runs-on: ubuntu-24.04
@@ -48,7 +81,7 @@ jobs:
           if-no-files-found: warn
 
   recovery:
-    if: ${{ !inputs.thousand }}
+    if: ${{ !inputs.thousand && !inputs.supervised }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
