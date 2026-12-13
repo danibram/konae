@@ -1088,6 +1088,10 @@ The test runs one writer, eight writers and a client alternating 32 KiB and 1 Mi
 
 Compare `neighborP95Ratio` with the idle sample in the same run. Check `alphaHeadPuts` and `writesPerHeadPut` for batching. The report sets `ok` to false if the idle p95 reaches 10 ms or a loaded p95 reaches 1.20 times the idle p95. Pass `--enforce` to make these failures exit nonzero. Short PR runs exercise the workload without qualifying the binary.
 
+The report separates HTTP time from the delay before dispatch. The loopback drill sets `KONAE_TEST_TIMING=1` on a test process bound to `127.0.0.1`. Its runtime responses include `Server-Timing` values for installation admission, routing, caller lookup, action handling and final checks. Leave that setting off on a serving installation. The upload report measures reservation, the object PUT, the interval from the object store response to confirmation, and download. Percentiles of separate phases do not add up to the percentile of a whole request.
+
+If the generator takes at least 2.5 ms at p95 to dispatch a phase, the image comparison records the inconclusive result and retries once. A second delay blocks promotion. The nightly job measures 1, 100 and 1,000 extra publications and tests route selection with up to 10,000 catalog entries. Use its `full` input for 10,000 complete publications on a worker with enough disk space.
+
 Two more uploads isolate the source of a stall. The first stops one private object PUT until another app finishes a read. The second stops a PUT to the shared installation head for at least 250 ms. Inspect `installationProbe.readCompletedDuringHold` and `neighborMs` together. This probe captures a shared publication during the upload. A background operation could also write that head. Both probes release the gate on failure.
 
 ## Read next

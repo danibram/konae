@@ -14,7 +14,7 @@ import time
 import uuid
 
 from pilot_delay import delayed_reads
-from pilot_fixture import check_access, check_six_files, compare, compare_image, cut, edit_restored_draft, historical_indexes, inventory, invoke, session, small_profile, year
+from pilot_fixture import check_access, check_six_files, compare, compare_image, installation, edit_restored_draft, historical_indexes, inventory, invoke, session, small_profile, year
 from pilot_observation import observed_server, Traffic, tree_bytes
 
 
@@ -34,7 +34,7 @@ def catalogue(binary, env, root):
 def run(args, root, report):
     binary = args.binary.resolve(strict=True)
     assert binary.name == ("kernel" if args.profile == "standalone" else "konae")
-    check = subprocess.run([args.reader, "--list"], env=dict(cut["setting"](root / "reader-probe"),
+    check = subprocess.run([args.reader, "--list"], env=dict(installation.setting(root / "reader-probe"),
                            KONAE_KERNEL_PORT="0"), capture_output=True, timeout=5, check=True)
     if b"copies::pilot::read_pilot_cut: test" not in check.stdout:
         raise ValueError("--reader must be the release kernel --lib test executable")
@@ -58,19 +58,19 @@ def run(args, root, report):
         omitted = ["directory", "directory-v3"]
     report["omitted"] = omitted
     live = root / "live"
-    base = dict(cut["setting"](live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true", TOKIO_WORKER_THREADS="2")
+    base = dict(installation.setting(live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true", TOKIO_WORKER_THREADS="2")
     env = dict(base, **settings, KONAE_COPY_SECRET=secrets.token_hex(32))
     model = None
     if args.profile == "six":
         shutil.copytree(args.six / "live", live)
         # Open the historical fixture once to run this binary's startup migrations.
-        with cut["server"](binary, base):
+        with installation.server(binary, base):
             pass
     else:
         model = small_profile(binary, live, base)
     if args.delay_file_get:
         assert args.profile == "standalone" and live_s3
-        with cut["server"](binary, base) as (port, _):
+        with installation.server(binary, base) as (port, _):
             _, probe_cookie = year["account"](port, year["MEMBERS"][0], "login")
     report["liveBytes"] = tree_bytes(live)
     if not args.historical:
@@ -128,9 +128,9 @@ def run(args, root, report):
         if args.second_cut:
             config["KONAE_COPY_INTERVAL_SECONDS"] = str(args.second_cut)
         ready = hits if args.delay_file_get else None
-        with observed_server(binary, dict(writer, **config), cut["request"], observation, ready_event=ready) as port:
+        with observed_server(binary, dict(writer, **config), installation.request, observation, ready_event=ready) as port:
             def finished():
-                status = cut["targets"](port)
+                status = installation.targets(port)
                 kinds = {s["kind"] for s in status}
                 assert kinds == online, f"Missing targets {online - kinds}; unexpected {kinds - online}"
                 if all(s["lastAttemptAt"] and not s.get("inProgress") and (s["lastCopyId"] or s["lastError"]) for s in status):
@@ -140,12 +140,12 @@ def run(args, root, report):
                 year["action"](port, probe_cookie, "notes.add", {"title": "during-get"})
                 report["writeDuringDelayMs"] = round((time.monotonic() - started) * 1000, 3)
                 completed = time.time_ns() // 1_000_000
-                target, = cut["targets"](port)
+                target, = installation.targets(port)
                 report["attemptToWriteCompleteMs"] = completed - target["lastAttemptAt"]
                 model.rows["during-get"] = year["MEMBERS"][0]
                 year["check_rows"](port, probe_cookie, year["MEMBERS"][0], model)
                 oracle.update(inventory(live, source=True))
-            statuses = cut["wait"](finished, "pilot capture did not finish", 900)
+            statuses = installation.wait(finished, "pilot capture did not finish", 900)
             if args.second_cut:
                 assert all(s["lastCopyId"] for s in statuses)
                 first, = {s["lastCopyId"] for s in statuses}
@@ -154,7 +154,7 @@ def run(args, root, report):
                     records = finished()
                     if records and all(s["lastCopyId"] != first or s["lastError"] for s in records):
                         return records
-                following = cut["wait"](second, "No second complete cut", 900)
+                following = installation.wait(second, "No second complete cut", 900)
                 first_cut, = {s.get("lastCutAt", s["lastAttemptAt"]) for s in statuses}
                 report["ageBeforeNextPointMs"] = {s["kind"]: s["lastSuccessAt"] - first_cut for s in following
                                                   if not s["lastError"]}

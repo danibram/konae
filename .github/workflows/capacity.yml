@@ -1,0 +1,66 @@
+name: Nightly installation capacity
+
+on:
+  schedule:
+    - cron: '41 1 * * *'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Include 10000 complete publications
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installation-capacity-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  capacity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/kernel-rs/target
+      RUSTUP_TOOLCHAIN: 1.91.0
+      RUST_MIN_STACK: 16777216
+      TOKIO_WORKER_THREADS: 2
+      PYTHONDONTWRITEBYTECODE: 1
+      FULL: ${{ inputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned loopback object store
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/lab-bin"
+          echo "$RUNNER_TEMP/lab-bin" >> "$GITHUB_PATH"
+          mkdir reports
+      - name: Check catalogs with up to 10000 routes
+        run: |
+          cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib \
+            large_catalogs_resolve_routes_without_opening_sleeping_apps -- --nocapture
+          cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae
+      - name: Measure confirmed writes, neighbor latency and dormant app access
+        run: |
+          scales=(1 100 1000)
+          if [[ "$FULL" == true ]]; then scales+=(10000); fi
+          failed=0
+          for n in "${scales[@]}"; do
+            python3 tests/smoke/with-minio.py python3 tests/smoke/operating-capacity.py \
+              "$CARGO_TARGET_DIR/release/konae" --dormant "$n" --samples 500 --enforce \
+              --report "reports/capacity-$n.json" || failed=1
+          done
+          exit "$failed"
+      - name: Rehearse 30 changes of writer
+        if: ${{ !cancelled() && hashFiles('kernel-rs/target/release/konae') != '' }}
+        run: |
+          python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py \
+            "$CARGO_TARGET_DIR/release/konae" --cycles 30 --report reports/traffic.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capacity-${{ github.sha }}-${{ github.run_attempt }}
+          path: reports/*.json
+          retention-days: 30
+          if-no-files-found: warn

@@ -6,6 +6,8 @@ Revisión operativa del 13 de diciembre de 2026. Abarca el repositorio, el binar
 
 ## Qué sabemos
 
+La [medición de carga y relevo](evidence/carga-y-relevo-2026-12-13.md) recoge los tiempos con una y cien apps adicionales, el tráfico de S3 y las escrituras verificadas entre procesos.
+
 - En una prueba retiré el directorio publicado de una de dos apps con el proceso parado. Tras arrancar, esa app devolvió 404, la otra sirvió su página y `/_konae/health` indicó `ok` antes y después. [La recuperación de fuentes](../../kernel-rs/kernel/src/installation/source_objects.rs) puede marcar una publicación para reconstrucción. [La salud de la instalación](../../kernel-rs/kernel/src/server/http.rs) no comprueba cada página. Este caso reproduce una forma de fallo. Para atribuirle un incidente anterior faltan sus registros.
 - En [dos tandas de 30 reinicios limpios](evidence/reinicios-2026-12-13.md) del mismo binario, el p95 desde el cierre hasta una lectura autenticada fue de **1,608 s y 1,512 s**, respectivamente. Incluye la primera página. No hubo descargas de instantáneas, segmentos ni accesos a los dos adjuntos durante el arranque y la lectura. Hubo una mediana de 21 operaciones S3. Falta medir esperas de clientes durante una actualización real.
 - [La prueba de reinicio](../../tests/smoke/durable-restart.py) ya cubre sesiones, caída, caché alterada, adjunto ausente y conexiones en espera entre procesos. [El flujo de recuperación](../../.github/workflows/recovery.yml) corre en PR, por calendario y a petición. [El de publicación](../../.github/workflows/release.yml) permite publicar sin demostrar el salto desde la versión instalada a esa imagen exacta y la vuelta.

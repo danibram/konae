@@ -54,11 +54,12 @@ class S3Gate:
                 self.forward()
 
             def forward(self):
+                started = time.monotonic()
                 if gate.delay:
                     time.sleep(gate.delay)
                 size = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(size) if size else b""
-                event = {"method": self.command, "path": self.path,
+                event = {"started": started, "method": self.command, "path": self.path,
                          "headers": {name: value for name, value in self.headers.items()
                                      if name.lower() not in {"authorization", "x-amz-security-token"}},
                          "body": body}
@@ -99,6 +100,7 @@ class S3Gate:
                     connection.endheaders(body)
                     response = connection.getresponse()
                     payload = response.read()
+                    event["finished"] = time.monotonic()
                     event["status"] = response.status
                     if self.command == "PUT" and not gate.path_matches(self.path) and 200 <= response.status < 300:
                         with gate.lock:

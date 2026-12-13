@@ -12,12 +12,17 @@ HERE = Path(__file__).resolve().parent
 
 def measure(work, name, test, binary, *args):
     path = work / (name + ".json")
-    subprocess.run([sys.executable, HERE / "with-minio.py", sys.executable, HERE / test,
-                    binary, *args, "--report", path], check=True)
-    return json.loads(path.read_text())
+    proc = subprocess.run([sys.executable, HERE / "with-minio.py", sys.executable, HERE / test,
+                           binary, *args, "--report", path])
+    report = json.loads(path.read_text()) if path.exists() else {}
+    if proc.returncode:
+        report.update(ok=False, exitCode=proc.returncode)
+    if "ok" not in report:
+        raise RuntimeError(f"No verdict for {name}")
+    return report
 
 
-def qualify(work, upgrade, architecture):
+def qualify(work, upgrade, architecture, release=False):
     images = [step["image"] for step in upgrade["steps"][:2]]
     binaries = {}
     for role, image in zip(("baseline", "candidate"), images):
@@ -34,12 +39,16 @@ def qualify(work, upgrade, architecture):
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     result = {"candidateBinarySha256": digest, "architecture": architecture, "upgrade": upgrade,
               "traffic": measure(work, "traffic", "traffic-restart.py", binaries["candidate"], "--cycles", "30"),
-              "capacity": [], "baseline": []}
-    for size in (1, 100, 1000):
+              "capacity": [], "baseline": [], "inconclusive": []}
+    for size in ((1,) if release else (1, 100, 1000)):
         for index in range(5):
             for role in (list(binaries) if index % 2 == 0 else list(reversed(binaries))):
-                run = measure(work, f"{role}-{size}-{index}", "operating-capacity.py", binaries[role],
-                              "--dormant", str(size), "--samples", "500")
+                for attempt in range(2):
+                    run = measure(work, f"{role}-{size}-{index}-{attempt}", "operating-capacity.py",
+                                  binaries[role], "--dormant", str(size), "--samples", "500")
+                    if not run.get("generatorDelayed") or attempt or not run.get("functionalOk"):
+                        break
+                    result["inconclusive"].append({"role": role, "run": run})
                 result["capacity" if role == "candidate" else "baseline"].append(run)
     return result
 
@@ -49,7 +58,10 @@ if __name__ == "__main__":
     parser.add_argument("upgrade", type=Path)
     parser.add_argument("architecture", choices=["amd64", "arm64"])
     parser.add_argument("report", type=Path)
+    parser.add_argument("--release", action="store_true", help="gate the image pair on the small scale before tagging")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        report = qualify(Path(tmp), json.loads(args.upgrade.read_text()), args.architecture)
+        report = qualify(Path(tmp), json.loads(args.upgrade.read_text()), args.architecture, args.release)
         args.report.write_text(json.dumps(report, indent=2) + "\n")
+        if not report["traffic"]["ok"] or any(not run["ok"] for run in report["capacity"]):
+            raise SystemExit("The candidate failed qualification. Check the traffic and capacity reports.")
