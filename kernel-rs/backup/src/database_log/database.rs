@@ -519,7 +519,16 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 }
             } => match job {
                 Some(Job::Run(work)) => work(&mut writer).await,
-                Some(Job::RefreshCachedHead(deadline)) => writer.refresh_cached_head(deadline).await,
+                Some(Job::RefreshCachedHead(deadline)) => {
+                    tokio::select! {
+                        biased;
+                        job = requests.recv() => {
+                            let Some(job) = job else { break };
+                            next_job = Some(job);
+                        }
+                        _ = writer.refresh_cached_head(deadline) => {}
+                    }
+                }
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
                     let result = writer.verify_read_head().await.map_err(|failure| Arc::from(format!("{failure:#}")));
