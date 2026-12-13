@@ -1054,6 +1054,25 @@ Follow the [worker setup guide](../ops/build-worker/README.md) to install and st
 
 To populate a cache on a staging host, point `KONAE_CACHE_DIR` at it and run `konae build-profile --json --verify-toolchain`. Inside the worker sandbox, the launcher sets `KONAE_CACHE_DIR` to the mounted toolchain and `KONAE_BUILD_CACHE_DIR` to the job's npm cache. It sets `KONAE_BUILD_TOOLCHAIN_OFFLINE` to `1` to require cached tools and points `KONAE_BUILD_REGISTRY_SOCKET` at the job's package registry socket.
 
+## Supervise a Kernel update
+
+Run `python3 ops/rollout.py ACTION CONFIG STATE` from the repository root on the operator host. Keep both paths private, outside the web root. Use the same state file for every action on an installation. The controller locks that path and writes reports by atomic replacement. Keep the supervisor responsible for exclusive volume ownership and for enforcing the expected source digest at the moment it switches.
+
+The JSON configuration names `previous` and `candidate` as exact image references ending in a SHA-256 digest, `architecture` as `amd64` or `arm64`, `probes` as the array used by `ops/verify-deployment.py`, and `commands` as a map of argument arrays. Supply trusted installation programs for the following commands. Each must exit zero only on success.
+
+| Command | Arguments appended by the controller | Required behavior |
+| --- | --- | --- |
+| `running` | None | Print the active pinned reference. Print `stopped` only after confirming the service is down. |
+| `preflight` | Source, target, architecture | Check the supervisor configuration, volume, recoverable keys, restore point, free space and both local image digests. Fetch missing images before stopping anything. |
+| `rehearse` | Previous, candidate, architecture, report path | Run the image round trip and capacity suite on an isolated Linux Docker worker. Use `["bash","tests/smoke/rehearse-images.sh"]` there. |
+| `apply`, `rollback` | Expected source, target | Reject a changed source, drain and stop the sole writer, then start the target and wait for readiness. |
+| `quiescent` | Candidate, previous | Prove that the failed candidate has released the volume and writer lease before recovering a stopped service. |
+| `observe` | Target, seconds | Watch external errors, latency and the active digest for the full 300 seconds. Fail on any breach. |
+
+Run `check` for a baseline, then `rehearse` while the old version serves traffic. The rehearsal runs both images in alternating order five times at 1, 100 and 1,000 additional apps. It also checks 30 handoffs of the extracted candidate binary. Test socket inheritance and queued requests separately through the actual supervisor and proxy before enabling this route. The operator's preflight must check that result. A release report for another installed digest cannot authorize a switch.
+
+Use `apply` within 24 hours with the same configuration. A broken baseline, lost session, slow neighbor or failed reverse transition blocks activation. Use a scheduled maintenance procedure for a first transition that requires sign-in again. Check `status` after any interruption. A failed probe after activation leaves the candidate in place. Investigate before requesting `rollback`, which accepts only the rehearsed pair and checks ownership again. Keep the old image, editor assets and recovery point until the observation window closes.
+
 ## Measure two apps on the same writer
 
 Build the release binary. Install MinIO and mc on the test host. The helper starts a temporary loopback bucket and the test creates two synthetic apps with separate accounts. Run this on a test volume with room for the publications and their recovery histories.
@@ -1065,11 +1084,9 @@ TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-minio.py \
   --delay-ms 30 --dormant 1 --report capacity.json
 ```
 
-The test compares eight sequential mutations with a burst of 32 across eight clients. It repeats a browser upload, then uploads and reads back 32 KiB and 1 MiB private files. It checks the exact set of 41 rows after restart, including the warm-up mutation. A second app reads its own empty result throughout. A missing row, unexpected file read, dormant app request on restart or failed HTTP request fails the run.
+The test runs one writer, eight writers and a client alternating 32 KiB and 1 MiB uploads with private downloads. A second app reads every 25 ms, with 500 arrivals per phase. Latency starts at the scheduled arrival. The nested `dispatch` distribution shows how long the load generator took to start each request. The test records every mutation attempt and compares the keys, actors and file references before and after restart. A failed request, duplicate, missing row or dormant app access fails the run.
 
-Read `alphaHeadPuts` alongside `writesPerHeadPut`. A head update confirms a batch. Counts for all S3 operations include installation work and the second app. Use `neighborP95Ratio` to compare each phase with the idle sample in that run. Compare multiple runs on the same hardware before changing capacity. The 25 reads per phase include time after short bursts finish. They measure a request window and can miss brief stalls.
-
-CI keeps the report with the recovery artifacts. The weekly run adds 100 dormant publications. Use `--dormant 1000` or `--dormant 10000` on a dedicated volume for larger tests. `--enforce` also fails when the idle p95 reaches 10 ms or a loaded p95 reaches 120% of the idle p95. Shared CI runners record these violations in `budgetFailures` without enforcing timing. Check `budgetFailures` even when `ok` is true.
+Compare `neighborP95Ratio` with the idle sample in the same run. Check `alphaHeadPuts` and `writesPerHeadPut` for batching. The report sets `ok` to false if the idle p95 reaches 10 ms or a loaded p95 reaches 1.20 times the idle p95. Pass `--enforce` to make these failures exit nonzero. Short PR runs exercise the workload without qualifying the binary.
 
 Two more uploads isolate the source of a stall. The first stops one private object PUT until another app finishes a read. The second stops a PUT to the shared installation head for at least 250 ms. Inspect `installationProbe.readCompletedDuringHold` and `neighborMs` together. This probe captures a shared publication during the upload. A background operation could also write that head. Both probes release the gate on failure.
 

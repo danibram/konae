@@ -56,13 +56,58 @@ pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>,
 
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState, extra: Router<AppState>) -> std::io::Result<()> {
     let shutdown = state.clone();
+    let (listener, stop) = draining_listener(listener);
     axum::serve(listener, ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(stack(state, extra)))
-.with_graceful_shutdown(shutdown_signal()).await?;
+        .with_graceful_shutdown(stop).await?;
     if !tokio::task::spawn_blocking(crate::usage::drain).await.unwrap_or(false) {
         eprintln!("The Kernel stopped before draining Usage.");
     }
     shutdown.shutdown_exporters().await;
     Ok(())
+}
+
+struct Admission {
+    listener: tokio::net::TcpListener,
+    closed: CancellationToken,
+}
+
+impl axum::serve::Listener for Admission {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => std::future::pending().await,
+            incoming = axum::serve::Listener::accept(&mut self.listener) => incoming,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+pub fn draining_listener(listener: tokio::net::TcpListener) -> (
+    axum::serve::TapIo<
+        impl axum::serve::Listener<Io = tokio::net::TcpStream, Addr = std::net::SocketAddr>,
+        impl FnMut(&mut tokio::net::TcpStream) + Send + 'static,
+    >,
+    impl Future<Output = ()> + Send + 'static,
+) {
+    use axum::serve::ListenerExt;
+    let closed = CancellationToken::new();
+    let admission = Admission { listener, closed: closed.clone() };
+    let stop = async move {
+        shutdown_signal().await;
+        closed.cancel();
+        // Leave new connections in the supervisor's queue while Hyper reads
+        // the first request on sockets accepted just before the signal.
+        if std::env::var_os("KONAE_LISTEN_FD").is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    };
+    (admission.tap_io(|socket| { let _ = socket.set_nodelay(true); }), stop)
 }
 
 pub async fn shutdown_signal() {

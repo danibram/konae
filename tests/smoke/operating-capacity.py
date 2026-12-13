@@ -2,29 +2,21 @@
 import argparse
 import hashlib
 import json
-import math
 import os
 import tempfile
 import threading
 import time
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from support import app, assertions, fixtures, installation
+from support.load import sample, summary
 from support.fixtures import HOST as alpha
 from support.fixtures import SLEEPER as beta
 from support.s3 import S3Gate
-
-
-def percentile(values, fraction):
-    return round(sorted(values)[math.ceil(len(values) * fraction) - 1] * 1000, 3)
-
-
-def summary(values):
-    return {"count": len(values), "p50Ms": percentile(values, .50),
-            "p95Ms": percentile(values, .95), "maxMs": percentile(values, 1)}
 
 
 def operations(events):
@@ -46,6 +38,7 @@ def operations(events):
 
 def trial(args, gate, root, report):
     env = fixtures.storage(root, gate.endpoint)
+    env["TOKIO_WORKER_THREADS"] = "2"
     with installation.server(args.binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
         owner = fixtures.create_owner(port)
         idle_apps = {f"idle_{index:05d}" for index in range(args.dormant)}
@@ -53,15 +46,22 @@ def trial(args, gate, root, report):
             fixtures.seed_apps(port, owner, [app_id])
             with gate.lock:
                 gate.events.clear()
-        fixtures.seed_two_apps(port, owner)
+        fixtures.seed_apps(port, owner, fixtures.APPS, record_attempts=True)
         _, writer = app.app_account(port, alpha, app.ACCOUNTS[0])
         _, reader = app.app_account(port, beta, app.ACCOUNTS[1])
 
+        readers = [reader] + [app.app_account(port, beta, f"reader{i}@example.test")[1] for i in range(3)]
+        writers = [writer] + [app.app_account(port, alpha, f"writer{i}@example.test")[1] for i in range(4)]
+        timings = {"reserve": [], "bodyAndCommit": [], "download": []}
+
         def upload(name, data):
+            start = time.monotonic()
             transfer = app.runtime_call(port, alpha, writer, "transfer_begin", {
                 "name": name, "type": "application/octet-stream", "visibility": "private",
                 "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             })
+            if name == "object.bin":
+                timings["reserve"].append(time.monotonic() - start)
             assert transfer["uploadUrl"] == "/_konae/transfers/" + transfer["transferId"]
 
             def put():
@@ -81,7 +81,10 @@ def trial(args, gate, root, report):
                     finally:
                         gate.open()
                     return pending.result(timeout=10)
+            started = time.monotonic()
             file_id = put()
+            if name == "object.bin":
+                timings["bodyAndCommit"].append(time.monotonic() - started)
             if name == "seed.txt":
                 assert put() == file_id
             return file_id
@@ -89,64 +92,51 @@ def trial(args, gate, root, report):
         tiny = upload("seed.txt", b"seed")
         gate.delay = args.delay_ms / 1000
 
-        def read():
+        def read(index=0):
             start = time.monotonic()
-            assert app.runtime_call(port, beta, reader, "entries.mine", {}) == []
+            assert app.runtime_call(port, beta, readers[index % len(readers)], "entries.mine", {}) == []
             return time.monotonic() - start
 
-        def write(index):
-            key = f"op-{index:03}"
-            start = time.monotonic()
-            app.runtime_call(port, alpha, writer, "entries.add", {
+        expected = [[] for _ in writers]
+
+        def write(client, index):
+            actor = client % len(writers)
+            key = f"op-{concurrency}-{client}-{index:08}"
+            app.runtime_call(port, alpha, writers[actor], "entries.add", {
                 "key": key, "fileId": tiny, "body": key})
-            return time.monotonic() - start
+            expected[actor].append(key)
 
-        def measure_neighbor(started=None):
-            if started:
-                assert started.wait(timeout=10)
-            durations = []
-            for _ in range(25):
-                durations.append(read())
-                time.sleep(.025)
-            return summary(durations)
-
-        read()
-        write(0)
-        report["neighborIdle"] = measure_neighbor()
-        for concurrency, count, start in ((1, 8, 1), (8, 32, 9)):
+        for i in range(len(readers)):
+            read(i)
+        report["neighborIdle"], _, _ = sample(read, args.samples)
+        for concurrency in (1, 8):
             offset = len(gate.observe())
-            with ThreadPoolExecutor(concurrency + 1) as pool:
-                event = threading.Event()
-                neighbor = pool.submit(measure_neighbor, event)
-                begin = time.monotonic()
-                event.set()
-                latencies = list(pool.map(write, range(start, start + count)))
-                elapsed = time.monotonic() - begin
-                events = gate.observe()[offset:]
-                report[f"writers{concurrency}"] = {
-                    "alpha": summary(latencies), "neighbor": neighbor.result(),
-                    "elapsedMs": round(elapsed * 1000), "writesPerSecond": round(count / elapsed, 2),
-                    "s3": operations(events)}
-            expected = [f"op-{i:03}" for i in range(start + count)]
-            assert [r["body"] for r in assertions.entries(port, writer)] == expected
+            neighbor, durations, elapsed = sample(read, args.samples, write, concurrency, .17 if concurrency == 8 else .09)
+            report[f"writers{concurrency}"] = {
+                "alpha": summary(durations), "neighbor": neighbor,
+                "elapsedMs": round(elapsed * 1000), "writesPerSecond": round(len(durations) / elapsed, 2),
+                "s3": operations(gate.observe()[offset:])}
 
         offset = len(gate.observe())
-        with ThreadPoolExecutor(2) as pool:
-            neighbor = pool.submit(measure_neighbor)
-            transfers = []
-            for size in (32 * 1024, 1024 * 1024):
-                data = os.urandom(size)
-                start = time.monotonic()
-                file = upload("object.bin", data)
-                uploaded = time.monotonic()
-                assert app.app_request(port, alpha, "/_konae/files/" + file, cookie=writer)[0] == data
-                downloaded = time.monotonic()
-                events = [e for e in gate.observe()[offset:] if file in e["path"]]
-                assert [e["method"] for e in events] == ["PUT", "GET"]
-                transfers.append({"bytes": size, "uploadMs": round((uploaded-start)*1000),
-                                  "downloadMs": round((downloaded-uploaded)*1000)})
-            report["files"] = {"objects": transfers, "neighbor": neighbor.result(),
-                               "s3": operations(gate.observe()[offset:])}
+        transfers = []
+        def transfer(client, index):
+            size = (32 * 1024, 1024 * 1024)[index % 2]
+            data = os.urandom(size)
+            start = time.monotonic()
+            file = upload("object.bin", data)
+            uploaded = time.monotonic()
+            assert app.app_request(port, alpha, "/_konae/files/" + file, cookie=writer)[0] == data
+            downloaded = time.monotonic()
+            timings["download"].append(downloaded - uploaded)
+            events = [e for e in gate.observe()[offset:] if file in e["path"]]
+            assert [e["method"] for e in events] == ["PUT", "GET"]
+            transfers.append({"bytes": size, "uploadMs": round((uploaded-start)*1000),
+                              "downloadMs": round((downloaded-uploaded)*1000)})
+
+        neighbor, _, _ = sample(read, args.samples, transfer)
+        report["files"] = {"objects": transfers, "neighbor": neighbor,
+                           "phases": {k: summary(v) for k, v in timings.items()},
+                           "s3": operations(gate.observe()[offset:])}
         assert not any(tiny in e["path"] for e in gate.observe()[offset:])
         held = upload("held.bin", b"slow object")
         assert app.app_request(port, alpha, "/_konae/files/" + held, cookie=writer)[0] == b"slow object"
@@ -173,7 +163,13 @@ def trial(args, gate, root, report):
             }
             shared = pending.result(timeout=10)
             assert app.app_request(port, alpha, "/_konae/files/" + shared, cookie=writer)[0] == b"slow publication"
-        assert len(assertions.entries(port, writer)) == 41
+        assert completed, "The installation write stalled the second app"
+        def verify_rows():
+            for session, keys in zip(writers, expected):
+                rows = assertions.all_entries(port, session)
+                assert [r["body"] for r in rows] == sorted(keys)
+                assert all(r["file_id"] == tiny and r["idempotency_key"] == r["body"] for r in rows)
+        verify_rows()
 
     offset = len(gate.observe())
     begin = time.monotonic()
@@ -181,7 +177,7 @@ def trial(args, gate, root, report):
         ready = time.monotonic()
         startup = gate.observe()[offset:]
         assert not fixtures.app_head_gets(startup)
-        assert [r["body"] for r in assertions.entries(port, writer)] == expected
+        verify_rows()
         assert read() > 0
         reopened = time.monotonic()
         observed = gate.observe()[offset:]
@@ -194,7 +190,7 @@ def trial(args, gate, root, report):
             "bothReadMs": round((reopened - begin) * 1000), "s3": operations(observed),
         }
         assert dormant_access == history == 0
-    report["confirmedAfterRestart"] = len(expected)
+    report["confirmedAfterRestart"] = sum(map(len, expected))
     idle = report["neighborIdle"]["p95Ms"]
     report["neighborP95Ratio"] = {
         label: round(report[label]["neighbor"]["p95Ms"] / idle, 3)
@@ -206,7 +202,8 @@ def trial(args, gate, root, report):
     for label in ("writers1", "writers8"):
         group = report[label]
         group["writesPerHeadPut"] = round(group["alpha"]["count"] / group["s3"]["alphaHeadPuts"], 2)
-    report["ok"] = True
+    report["functionalOk"] = True
+    report["ok"] = not report["budgetFailures"]
 
 
 if __name__ == "__main__":
@@ -217,13 +214,16 @@ if __name__ == "__main__":
     parser.add_argument("--dormant", type=int, default=0, choices=range(10001), metavar="0..10000",
                         help="additional real publications, requires disk space for each app")
     parser.add_argument("--delay-ms", type=int, default=30, choices=range(301), metavar="0..300")
+    parser.add_argument("--samples", type=int, default=500)
     parser.add_argument("--enforce", action="store_true", help="fail if latency exceeds the proposed budgets")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
+    if args.samples < (500 if args.enforce else 25):
+        parser.error("Use at least 25 samples or 500 with --enforce")
     args.binary = args.binary.resolve(strict=True)
     with args.binary.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
-    report = {"ok": False, "delayMs": args.delay_ms, "binarySha256": digest}
+    report = {"ok": False, "runId": uuid.uuid4().hex, "delayMs": args.delay_ms, "binarySha256": digest}
     try:
         with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
             try:

@@ -18,3 +18,16 @@ def assert_signed_out(port, host, session):
         assert "authentication-required" in str(error), error
     else:
         raise AssertionError("Crash recovery accepted a pre-crash session")
+
+
+def all_entries(port, session):
+    rows = []
+    after = "!"
+    while True:
+        page = app.runtime_call(port, HOST, session, "entries.page", {"after": after})
+        assert all(r["attempts"] == 1 for r in page), "A mutation ran more than once"
+        rows.extend(page)
+        if len(page) < 50:
+            return rows
+        assert page[-1]["idempotency_key"] > after
+        after = page[-1]["idempotency_key"]

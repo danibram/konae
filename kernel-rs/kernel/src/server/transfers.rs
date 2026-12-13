@@ -1,5 +1,6 @@
 
 use crate::*;
+use crate::installation::database;
 use rusqlite::params;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -23,10 +24,19 @@ pub const TRANSFERS_DATABASE: &str = crate::installation::database::FILE;
 
 pub fn store(state: &AppState) -> Result<crate::installation::database::ProtectedConnection> {
     let db = crate::installation::database::open_path(state.data_root.join(TRANSFERS_DATABASE))?;
-    db.execute_batch("PRAGMA journal_mode=WAL;
+    db.execute_batch("PRAGMA journal_mode=WAL;")?;
+    ensure_schema(&db)?;
+    Ok(db)
+}
+
+fn ensure_schema(db: &rusqlite::Connection) -> Result<()> {
+    if crate::table_exists(db, "transfers")? && crate::table_exists(db, "file_receipts")? {
+        return Ok(());
+    }
+    db.execute_batch("
         CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, principal TEXT NOT NULL, body TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS file_receipts(transfer_id TEXT PRIMARY KEY, principal TEXT NOT NULL, request_hash TEXT NOT NULL, body TEXT NOT NULL);")?;
-    Ok(db)
+    Ok(())
 }
 
 pub fn transfer_path(state: &AppState, id: &str) -> Result<PathBuf> {
@@ -58,11 +68,61 @@ pub fn owned_transfer(state: &AppState, principal: &str, a: &Value) -> Result<Op
 }
 
 
+pub(super) enum DirectUpload {
+    Receipt(Value),
+    Pending(Value),
+}
+
+pub(super) async fn direct_upload(state: &AppState, principal: &str, id: &str) -> Result<Option<DirectUpload>> {
+    let (principal, id) = (principal.to_owned(), id.to_owned());
+    database::read(state, move |db| {
+        if !crate::table_exists(db, "transfers")? {
+            return Ok(None);
+        }
+        let receipt: Option<String> = if crate::table_exists(db, "file_receipts")? {
+            db.query_row(
+                "SELECT body FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND request_hash='direct'",
+                params![id, principal], |row| row.get(0),
+            ).optional()?
+        } else { None };
+        if let Some(body) = receipt {
+            return Ok(Some(DirectUpload::Receipt(serde_json::from_str(&body)?)));
+        }
+        let pending: Option<String> = db.query_row(
+            "SELECT body FROM transfers WHERE id=?1 AND principal=?2 AND expires>?3",
+            params![id, principal, now_ms()], |row| row.get(0),
+        ).optional()?;
+        let Some(body) = pending else { return Ok(None) };
+        let transfer: Value = serde_json::from_str(&body)?;
+        Ok((transfer["directUpload"] == true).then_some(DirectUpload::Pending(transfer)))
+    }).await
+}
+
+pub(super) async fn confirm_direct(state: &AppState, principal: &str, id: &str, result: &Value) -> Result<()> {
+    let (principal, id, body) = (principal.to_owned(), id.to_owned(), result.to_string());
+    database::transaction(state, move |tx| {
+        ensure_schema(tx)?;
+        tx.execute(
+            "INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,'direct',?3)",
+            params![id, principal, body],
+        )?;
+        tx.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", params![id, principal])?;
+        Ok(())
+    }).await
+}
+
 async fn cleanup_transfers(state: &AppState) -> Result<()> {
-    let ids = {
-        let db = store(state)?;
-        crate::query_rows(&db, "SELECT id,principal,body FROM transfers WHERE expires<=?1", [now_ms()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)) })? };
+    if !database::path(&state.data_root).exists() {
+        return Ok(());
+    }
+    let ids = database::read(state, |db| {
+        if !crate::table_exists(db, "transfers")? {
+            return Ok(Vec::new());
+        }
+        Ok(crate::query_rows(db, "SELECT id,principal,body FROM transfers WHERE expires<=?1", [now_ms()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)) })?)
+    }).await?;
+    let mut expired = Vec::new();
     for (id, principal, body) in ids {
         if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 .contains_key(&format!("transfer:{id}")) { continue;
@@ -80,7 +140,17 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
                 }
             }
         }
-        store(state)?.execute("DELETE FROM transfers WHERE id=?1 AND expires<=?2", params![id, now_ms()])?;
+        expired.push(id);
+    }
+    for batch in expired.chunks(128) {
+        let ids = batch.to_vec();
+        database::transaction(state, move |tx| {
+            let mut delete = tx.prepare("DELETE FROM transfers WHERE id=?1 AND expires<=?2")?;
+            for id in ids {
+                delete.execute(params![id, now_ms()])?;
+            }
+            Ok(())
+        }).await?;
     }
     Ok(())
 }
@@ -105,14 +175,6 @@ pub(crate) async fn publish_download(state: &AppState, principal: &str, mut valu
 
 async fn publish_transfer(state: &AppState, principal: &str, value: Value, payload: Payload<'_>) -> Result<Value> {
     cleanup_transfers(state).await?;
-    let _guard = database_lock(state, "transfer-quota").await;
-    tokio::fs::create_dir_all(state.data_root.join("transfers")).await?;
-    let db = store(state)?;
-    let count: usize = db.query_row(
-        "SELECT COUNT(*) FROM transfers WHERE principal=?1",
-        [principal],
-        |r| r.get(0),
-    )?;
     let (pool, excluded, limit, per_principal, ttl) = match principal.strip_prefix("runtime:") {
         Some(rest) => {
             let deployment = rest.split(':').next().unwrap_or("");
@@ -125,29 +187,45 @@ async fn publish_transfer(state: &AppState, principal: &str, value: Value, paylo
         }
         None => (String::new(), Some("runtime:".to_owned()), MAX_ADMIN_TRANSFERS, MAX_ADMIN_PRINCIPAL_TRANSFERS, ADMIN_TRANSFER_TTL_MS),
     };
-    let total: usize = db.query_row(
-        "SELECT COUNT(*) FROM transfers WHERE substr(principal,1,length(?1))=?1
-           AND (?2 IS NULL OR substr(principal,1,length(?2))<>?2)",
-        params![&pool, excluded],
-        |r| r.get(0),
-    )?;
-    anyhow::ensure!(
-        count < per_principal && total < limit,
-        "Too many active transfers. Cancel completed transfers before starting another.");
     let id = Uuid::new_v4().to_string();
     let expires = now_ms() + ttl;
     let path = transfer_path(state, &id)?;
+    if !matches!(payload, Payload::DirectUpload) {
+        tokio::fs::create_dir_all(state.data_root.join("transfers")).await?;
+    }
     let materialized = match payload {
         Payload::Empty => {
             std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
             true } Payload::Download(source) => { std::fs::rename(source, &path)?;
             true } Payload::DirectUpload => false, };
-    if let Err(failure) = db.execute(
-        "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
-        params![id, principal, value.to_string(), expires],
-    ) {
-        if materialized { let _ = std::fs::remove_file(&path); }
-        return Err(failure.into());
+    let owner = principal.to_owned();
+    let transfer_id = id.clone();
+    let body = value.to_string();
+    let reserved = database::transaction(state, move |db| {
+        ensure_schema(db)?;
+        let count: usize = db.query_row(
+            "SELECT COUNT(*) FROM transfers WHERE principal=?1",
+            [&owner],
+            |r| r.get(0),
+        )?;
+        let total: usize = db.query_row(
+            "SELECT COUNT(*) FROM transfers WHERE substr(principal,1,length(?1))=?1
+               AND (?2 IS NULL OR substr(principal,1,length(?2))<>?2)",
+            params![&pool, excluded],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(
+            count < per_principal && total < limit,
+            "Too many active transfers. Cancel completed transfers before starting another.");
+        db.execute(
+            "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
+            params![transfer_id, owner, body, expires],
+        )?;
+        Ok(())
+    }).await;
+    if let Err(failure) = reserved {
+        if materialized { let _ = tokio::fs::remove_file(&path).await; }
+        return Err(failure);
     }
     Ok(
         json!({"transferId":id,"size":value["size"],"sha256":value["sha256"],"chunkBytes":chunk_bytes(principal),"expiresAt":expires}),
@@ -467,6 +545,26 @@ mod tests {
         assert_eq!(second.unwrap_err().to_string(), "Transfer is immutable.");
         assert_eq!(tokio::fs::read(transfer_path(&state, id).unwrap()).await.unwrap(), bytes);
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn direct_receipt_survives_a_legacy_transfer_and_is_scoped_to_its_owner() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-direct-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&root).await?;
+        let state = AppState::for_test(&root);
+        let owner = "runtime:app-a:user";
+        let upload = new_transfer(&state, owner, json!({"directUpload": true, "size": 1})).await?;
+        assert!(!root.join("transfers").exists());
+        let id = upload["transferId"].as_str().unwrap();
+        store(&state)?.execute("DROP TABLE file_receipts", [])?;
+        assert!(matches!(direct_upload(&state, owner, id).await?, Some(DirectUpload::Pending(_))));
+        let result = json!({"id": id});
+        confirm_direct(&state, owner, id, &result).await?;
+        assert!(matches!(direct_upload(&state, owner, id).await?, Some(DirectUpload::Receipt(body)) if body == result));
+        assert!(direct_upload(&state, "runtime:app-b:user", id).await?.is_none());
+        assert!(owned_transfer(&state, owner, &upload)?.is_none());
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]

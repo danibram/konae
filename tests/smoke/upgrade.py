@@ -88,6 +88,16 @@ def scenario(args, work, report):
                     pages[host] = sha(body)
                 for email in app.ACCOUNTS:
                     app.app_account(port, HOST, email)
+            if rows:
+                try:
+                    preserved = assertions.entries(port, session)
+                except AssertionError as error:
+                    if "authentication-required" not in str(error):
+                        raise
+                    result["sessionPreserved"] = False
+                else:
+                    assert preserved == rows
+                    result["sessionPreserved"] = True
             session, second = [app.app_login(port, HOST, email)[1] for email in app.ACCOUNTS]
             os.environ["UPGRADE_TEST_COOKIE"] = session
             checks = probes(port, pages)
