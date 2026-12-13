@@ -51,6 +51,9 @@ def main(binary):
             assert app.app_request(port, HOST, file_path, cookie=session)[0] == b"private bytes"
             app.runtime_call(port, HOST, session, "entries.add",
                                 {"key": "before", "fileId": private, "body": "confirmed"})
+            assert entries(port, second) == []
+            app.runtime_call(port, HOST, second, "auth_logout", {})
+            assert_signed_out(port, HOST, second)
             rows = entries(port, session)
             assert [row["body"] for row in rows] == ["confirmed"]
 
