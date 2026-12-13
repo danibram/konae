@@ -6,24 +6,35 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-13
+
+### Upgrade notes
+
+- Schedule a maintenance window when upgrading from 0.19.0. Users must sign in again after that upgrade or a rollback to 0.19.0. Both transitions preserve accounts, rows and private files. Keep the previous image and configuration together and verify a restore before switching.
+- On later [clean restarts on the same volume](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#restart-on-the-same-volume), sessions survive when the installation and identity databases match the state confirmed in S3. After a crash, users must sign in again.
+- Enable the inherited listener and external editor only on compatible images. The first transfer of the listening port to systemd requires a stop. Use a fresh upstream connection for each request so the proxy can queue writes during a restart.
+
 ### Added
 
-- Operators can [update a compatible editor](https://github.com/danibram/konae/blob/main/docs/operate.md#update-the-editor-independently) without restarting the Kernel. The installer requires the build inventory in `editor-sha256.json`. Configure `KONAE_EDITOR_DIR` once and retain earlier assets for open tabs.
-- Unix supervisors can [queue new HTTP connections](https://github.com/danibram/konae/blob/main/docs/operate.md#keep-http-connections-queued-during-an-upgrade) during a restart with `KONAE_LISTEN_FD`. The [deployment verifier](https://github.com/danibram/konae/blob/main/docs/operate.md#verify-an-upgrade) requires a health check, a published page and a signed-in query through the proxy.
-- With `KONAE_STORAGE_PUBLISHED_BUILDS`, selected apps can [recover the exact published build from S3](https://github.com/danibram/konae/blob/main/docs/operate.md#keep-exact-published-artifacts-in-installation-storage) and serve eligible public HTML and assets while SQLite stays closed. An evicted SQLite image no longer forces a copy of an unchanged publication. Older recovery points can still require a rebuild.
-- Operators can [verify a signed split v3 copy in isolation](https://github.com/danibram/konae/blob/main/docs/operate.md#verify-one-app-while-other-apps-run). On Unix, [live restore](https://github.com/danibram/konae/blob/main/docs/operate.md#restore-one-running-app) can rewind one app on the same publication while other apps keep serving. The selected app loses later changes and its users must sign in again.
-- `KONAE_STORAGE_RESERVE_BYTES` lets the Kernel discard closed SQLite images under [disk pressure](https://github.com/danibram/konae/blob/main/docs/operate.md#check-storage-pressure).
+- Operators can [update or roll back the editor](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#update-the-editor-independently) without restarting the Kernel. Set `KONAE_EDITOR_DIR`, install a build with its `editor-sha256.json` inventory and keep earlier assets available for open tabs.
+- Unix supervisors can [queue new HTTP connections](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#keep-http-connections-queued-during-an-upgrade) across Kernel restarts with `KONAE_LISTEN_FD`. The [deployment verifier](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#verify-an-upgrade) checks health, a published page and a signed-in query through the proxy.
+- With `KONAE_STORAGE_PUBLISHED_BUILDS`, selected apps can [recover the exact published build from S3](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#keep-exact-published-artifacts-in-installation-storage) and serve eligible public HTML and assets while SQLite stays closed. Older recovery points may require a rebuild.
+- Operators can [verify a signed split v3 copy in isolation](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#verify-one-app-while-other-apps-run). On Unix, [live restore](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#restore-one-running-app) can rewind one app on the same publication while other apps keep serving. The selected app loses later changes and its users must sign in again.
+- `KONAE_STORAGE_RESERVE_BYTES` lets the Kernel discard closed SQLite images under [disk pressure](https://github.com/danibram/konae/blob/v0.20.0/docs/operate.md#check-storage-pressure).
 
 ### Changed
 
-- After a [clean restart on the same volume](https://github.com/danibram/konae/blob/main/docs/operate.md#restart-on-the-same-volume), app sessions survive when the installation and identity receipts match the confirmed S3 state. The first upgrade from a version without receipts requires full recovery. After a crash, users sign in again even when the Kernel can reuse SQLite data.
-- Installed apps verify the file index without downloading uploads. The Kernel checks each file on download, so a corrupt upload can fail independently of a page or query.
+- Opening an app checks its file index without downloading uploads. The Kernel verifies each file when requested. A corrupt upload can fail independently of a page or query.
 - Browser uploads release the installation's SQLite writer before transferring bytes. Requests for an open app can reuse its admission while another app confirms a write.
-- Release automation rehearses the Konae image upgrade and rollback on both Linux architectures before publishing image tags.
+- Startup skips redundant SQLite snapshots and leaves overdue snapshots to background maintenance. The Kernel reuses read-only identity connections and checks the current storage lease on each use.
+- Release automation tests upgrades, rollback and performance on both Linux architectures before publishing image tags.
 
 ### Fixed
 
-- Reopening an unchanged app preserves the published format of `deployment.json`. A legacy `fileAccess` setting no longer blocks startup when the enabled Files module grants the same access to all signed-in app users.
+- A restored installation could fail to start with `database is locked` while opening owner accounts. The Kernel now switches the local installation database to WAL mode before background workers start reading.
+- A reader holding the SQLite write-ahead log open during shutdown could cause the next restart to lose sessions. The Kernel now takes a consistent snapshot in that case.
+- Reopening an unchanged app preserves the published format of `deployment.json`. A legacy `fileAccess` setting no longer blocks startup when the Files module grants the same access to all signed-in app users.
+- Scheduled copies wait for an active restore. A route that needs a rebuild waits for the published app to be ready.
 
 ## [0.19.0] - 2026-12-12
 
