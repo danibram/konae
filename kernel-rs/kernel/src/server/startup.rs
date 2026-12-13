@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::HeadClaim;
+use konae_backup::database_log::{AppCutPackage, HeadClaim, Recovery};
 use tokio::sync::RwLock;
 
 use crate::limits::{Guards, trusted_proxies};
@@ -249,6 +249,7 @@ async fn state_from_configuration(
         deployments: Arc::new(RwLock::new(Default::default())),
         db_locks: LockMap::default(),
         app_recovery,
+        pending_views: Default::default(),
         app_lifecycle: crate::app_lifecycle::AppLifecycle::default(),
         copy_s3,
         data_root: data_root.clone(),
@@ -519,6 +520,7 @@ pub(crate) async fn open_storage_app(state: &AppState, id: &str, ordinary_reopen
         crate::calls::retire_recovered_outcomes(&state.data_root, id)?;
     }
     state.app_recovery.verify_available(id).await?;
+    state.pending_views.flush(&state.data_root, id);
     let deployment = crate::deployments::load_recovered_deployment(
         &state.data_root, &state.public_origin, id,
     ).await?;
@@ -608,11 +610,30 @@ enum RecoveryMode {
     Installed { ordinary_reopen: bool },
 }
 
+struct VerifiedFolder {
+    package: AppCutPackage,
+    guard: crate::app_lifecycle::InstallGuard,
+}
+
+async fn try_reopen(
+    state: &AppState, app: &str, mut recovery: Recovery,
+) -> Result<(Recovery, Option<VerifiedFolder>)> {
+    let guard = state.app_lifecycle.install_guard(app).await?;
+    let root = state.data_root.clone();
+    let app = app.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let local = recovery.reuse_app_cut(|package, database| {
+            crate::app_recovery::repository::validate_reopened(&root, &app, package, database).is_ok()
+        })?;
+        Ok((recovery, local.map(|package| VerifiedFolder { package, guard })))
+    }).await?
+}
+
 async fn finish_recovery(
     state: &AppState,
     config: &crate::app_recovery::config::Config,
     repository: konae_backup::database_log::Repository,
-    mut recovery: konae_backup::database_log::Recovery,
+    mut recovery: Recovery,
     staging: &Path,
     mode: RecoveryMode,
 ) -> Result<()> {
@@ -621,17 +642,15 @@ async fn finish_recovery(
     }
     let remote_files = matches!(mode, RecoveryMode::Installed { .. });
     let ordinary_reopen = matches!(mode, RecoveryMode::Installed { ordinary_reopen: true });
-    let reuse_folder = remote_files && (ordinary_reopen || state.app_recovery.resumed_database(&recovery));
-    let local = if reuse_folder {
-        recovery.reuse_app_cut(|package, database| {
-            crate::app_recovery::repository::validate_reopened(
-                &state.data_root, &config.app_id, package, database,
-            ).is_ok()
-        })?
+    let local = if remote_files {
+        let (returned, local) = try_reopen(
+            state, &config.app_id, recovery,
+        ).await?;
+        recovery = returned;
+        local
     } else { None };
-    let reused = local.is_some();
-    let (materialized, package) = if let Some(package) = local {
-        (state.data_root.clone(), package)
+    let (materialized, package, validated) = if let Some(VerifiedFolder { package, guard }) = local {
+        (state.data_root.clone(), package, Some(guard))
     } else {
         let target = staging.join("materialized");
         let package = if remote_files {
@@ -639,7 +658,7 @@ async fn finish_recovery(
         } else {
             crate::app_recovery::repository::materialize_validated_cut(&mut recovery, &target, &config.app_id).await?
         };
-        (target, package)
+        (target, package, None)
     };
     let publication = match crate::app_recovery::StorageConfig::from_env()? {
         Some(storage) if mode != RecoveryMode::Bootstrap => crate::deployments::publication::RecoveredPublication::read(
@@ -648,7 +667,7 @@ async fn finish_recovery(
         ).await?,
         _ => None,
     };
-    if !ordinary_reopen && !reused {
+    if !ordinary_reopen && validated.is_none() {
         crate::app_recovery::repository::invalidate_ftps_tickets(
             &crate::layout::secrets(&materialized, &config.app_id),
         )?;
@@ -662,17 +681,28 @@ async fn finish_recovery(
         ).await?;
     }
 
-    let _installing = state.app_lifecycle.install_guard(&config.app_id).await?;
     let app_folder = crate::layout::folder(&state.data_root, &config.app_id);
-    let keep_folder = reuse_folder && crate::app_recovery::repository::matches_reopened_cut(
-        &state.data_root, &config.app_id, &package,
-    ).unwrap_or(false);
-    ensure!(!reused || keep_folder, "The installed app changed while reopening. Retry recovery.");
+    let (_installing, keep_folder) = match validated {
+        Some(guard) => (guard, true),
+        None => {
+            let guard = state.app_lifecycle.install_guard(&config.app_id).await?;
+            let matches = remote_files && crate::app_recovery::repository::matches_reopened_cut(
+                &state.data_root, &config.app_id, &package,
+            ).unwrap_or(false);
+            (guard, matches)
+        }
+    };
     if keep_folder {
         // The confirmed folder and build are unchanged. Keep both in place
         // instead of accumulating a second full app in quarantine per wake.
         let path = crate::layout::database(&state.data_root, &config.app_id);
-        crate::app_recovery::storage::quarantine_database(staging, "previous", &path)?;
+        let clean = ordinary_reopen || state.app_recovery.resumed_database(&recovery);
+        let previous = if clean || crate::app_recovery::storage::same_image(&path, recovery.destination()) {
+            staging
+        } else {
+            &state.data_root
+        };
+        crate::app_recovery::storage::quarantine_database(previous, ".s3-app-quarantine", &path)?;
         recovery.relocate_database(&path)?;
         recovery.mark_app_cut_ready().await?;
         let database = konae_backup::database_log::Database::open_recovered(recovery).await?;
