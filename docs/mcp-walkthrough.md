@@ -133,6 +133,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
     "guideTopics": [
       "rules",
       "pieces",
+      "design",
       "credentials",
       "development",
       "actions",
