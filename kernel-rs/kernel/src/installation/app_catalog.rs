@@ -214,6 +214,19 @@ fn confirmed_build(db: &Connection, app: &str, hostname: Option<&str>) -> Result
         params![app, hostname], |row| row.get(0)).optional()?)
 }
 
+pub(crate) fn recoverable_builds(db: &Connection) -> Result<std::collections::HashSet<String>> {
+    if !crate::table_exists(db, "installation_app_catalog")?
+        || !crate::table_has_column(db, "installation_app_catalog", "build_cut")? {
+        return Ok(Default::default());
+    }
+    let ids = crate::query_rows(db,
+        "SELECT app_id FROM installation_app_catalog
+         WHERE deleted_at_ms IS NULL AND pending_cut IS NULL AND build_reference IS NOT NULL
+           AND build_cut=json_extract(publication_cut, '$.sha256')",
+        [], |row| row.get::<_, String>(0))?;
+    Ok(ids.into_iter().collect())
+}
+
 pub(crate) fn has_recoverable_build(root: &Path, app: &str) -> Result<bool> {
     let db = database::open(root)?;
     Ok(confirmed_build(&db, app, None)?.is_some())
