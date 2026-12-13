@@ -1,5 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { devOwnerPlugin } from "./scripts/dev-owner";
 import { appBuildSupportModule } from "./scripts/app-build-support";
@@ -14,6 +17,18 @@ export default defineConfig({
       name: "app-build-support",
       load(id) {
         if (id === appBuildSupportFile) return appBuildSupportModule();
+      },
+    },
+    {
+      name: "editor-inventory",
+      apply: "build",
+      writeBundle({ dir }, bundle) {
+        if (!dir) throw new Error("Missing editor build directory");
+        const names = [...Object.keys(bundle), "favicon.svg"].sort();
+        const hashes = Object.fromEntries(names.map(name => [
+          name, createHash("sha256").update(readFileSync(join(dir, name))).digest("hex"),
+        ]));
+        writeFileSync(join(dir, "editor-sha256.json"), JSON.stringify(hashes));
       },
     },
     react(),
