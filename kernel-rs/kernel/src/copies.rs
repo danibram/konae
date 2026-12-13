@@ -204,7 +204,15 @@ struct StagedCopy {
 }
 
 pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
-    let mut source_cache = state.copies.worker.lock().await;
+    let mut worker = state.copies.worker.lock().await;
+    run_copy_locked(state, targets, &mut worker).await
+}
+
+async fn run_copy_locked(
+    state: &AppState,
+    targets: &[Target],
+    source_cache: &mut tokio::sync::MutexGuard<'_, cut::SourceCache>,
+) -> Result<String> {
     let started = now_ms();
     for target in targets {
         state.copies.update(target.kind(), |report| {
@@ -216,7 +224,7 @@ pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
     let staging = staging_root.join(uuid::Uuid::new_v4().to_string());
     let _scratch = Staging(staging.clone());
     let mut cache = ManifestCache::new();
-    let staged = stage_copy(state, &staging, &mut cache, &mut source_cache).await;
+    let staged = stage_copy(state, &staging, &mut cache, source_cache).await;
     let cut_at = staged.as_ref().map_or(started, |s| s.manifest.created_at);
     let id = copy_id(cut_at);
     let mut failures = Vec::new();
