@@ -586,7 +586,8 @@ async fn recover_storage_app(
     ensure!(manifest["metadata"]["publishedRevision"].as_u64() == Some(reference.published_revision), "Durable head and app-cut revision differ.");
     ensure!(manifest["metadata"]["permissionsSha256"].as_str() == Some(reference.permissions_sha256.as_str()), "Durable head and app-cut permissions differ.");
     let mode = if claim == HeadClaim::ReadOnly && state.files.store.kind() == "s3"
-        && crate::layout::dist(&state.data_root, &config.app_id).is_dir()
+        && (crate::layout::dist(&state.data_root, &config.app_id).is_dir()
+            || manifest["metadata"]["publishedBuild"].is_object())
     {
         RecoveryMode::Installed { ordinary_reopen }
     } else {
@@ -688,6 +689,11 @@ async fn finish_recovery(
         )?;
         if moved_previous {
             crate::deployments::retain_recovered_build(&previous_app, &app_folder, &config.app_id).await?;
+        }
+        if remote_files && !app_folder.join("dist").exists() && package.metadata["publishedBuild"].is_object() {
+            crate::app_recovery::build::restore(
+                &repository, &state.data_root, &config.app_id, &package.metadata["publishedBuild"],
+            ).await?;
         }
         let database_path = crate::layout::database(&state.data_root, &config.app_id);
         recovery.relocate_database(&database_path)?;

@@ -127,6 +127,11 @@ fn install(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS installation_app_routes_by_app
             ON installation_app_routes(app_id,pending);",
     )?;
+    for column in ["build_cut", "build_reference", "pending_build"] {
+        if !crate::table_has_column(db, "installation_app_catalog", column)? {
+            db.execute(&format!("ALTER TABLE installation_app_catalog ADD COLUMN {column} TEXT"), [])?;
+        }
+    }
     if !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")? {
         db.execute("ALTER TABLE installation_app_catalog ADD COLUMN deleted_at_ms INTEGER", [])?;
     }
@@ -169,7 +174,11 @@ pub(crate) async fn prepare(state: &AppState, app: &str, cut: &PreparedAppCut) -
     let publication = Publication::read(&state.data_root, app)?;
     let digest = cut.sha256().to_owned();
     let app = app.to_owned();
-    database::transaction(state, move |tx| stage(tx, &app, &publication, &digest)).await
+    let build = build_reference(cut)?;
+    database::transaction(state, move |tx| {
+        stage(tx, &app, &publication, &digest)?;
+        stage_build(tx, &app, &digest, build)
+    }).await
 }
 
 pub(crate) fn stage_import(
@@ -178,7 +187,41 @@ pub(crate) fn stage_import(
     app: &str,
     cut: &PreparedAppCut,
 ) -> Result<()> {
-    stage(tx, app, &Publication::read(root, app)?, cut.sha256())
+    stage(tx, app, &Publication::read(root, app)?, cut.sha256())?;
+    stage_build(tx, app, cut.sha256(), build_reference(cut)?)
+}
+
+fn build_reference(cut: &PreparedAppCut) -> Result<Option<String>> {
+    Ok(cut.metadata().get("publishedBuild").filter(|v| !v.is_null())
+        .map(serde_json::to_string).transpose()?)
+}
+
+fn stage_build(db: &Connection, app: &str, digest: &str, build: Option<String>) -> Result<()> {
+    ensure!(db.execute("UPDATE installation_app_catalog SET pending_build=?3
+                        WHERE app_id=?1 AND pending_cut=?2", params![app, digest, build])? == 1,
+            "The build must belong to the staged cut.");
+    Ok(())
+}
+
+fn confirmed_build(db: &Connection, app: &str, hostname: Option<&str>) -> Result<Option<String>> {
+    Ok(db.query_row(
+        "SELECT build_reference FROM installation_app_catalog c
+         WHERE app_id=?1 AND deleted_at_ms IS NULL AND pending_cut IS NULL
+           AND build_reference IS NOT NULL AND build_cut=json_extract(publication_cut, '$.sha256')
+           AND (?2 IS NULL OR (hostname=?2 AND EXISTS(
+             SELECT 1 FROM installation_app_routes r WHERE r.app_id=c.app_id AND r.pending=0
+               AND r.serves=1 AND r.kind='host' AND r.address=?2)))",
+        params![app, hostname], |row| row.get(0)).optional()?)
+}
+
+pub(crate) fn has_recoverable_build(root: &Path, app: &str) -> Result<bool> {
+    let db = database::open(root)?;
+    Ok(confirmed_build(&db, app, None)?.is_some())
+}
+
+pub(crate) async fn published_build(state: &AppState, app: &str, host: &str) -> Result<Option<String>> {
+    let (app, host) = (app.to_owned(), host.to_owned());
+    database::read(state, move |db| confirmed_build(db, &app, Some(&host))).await
 }
 
 pub(crate) fn check_import(tx: &Connection, root: &Path, app: &str) -> Result<()> {
@@ -233,6 +276,13 @@ fn reconcile(tx: &Connection, app: &str, publication: &Publication, cut: &AppCut
     ensure!(!is_deleted_on(tx, app)?, "App {app} has a deletion tombstone and cannot be reconciled.");
     // The authenticated cut is authoritative on restart, including when the
     // prepared candidate never reached the remote head.
+    tx.execute(
+        "UPDATE installation_app_catalog SET
+            build_reference=CASE WHEN pending_cut=?2 THEN pending_build ELSE build_reference END,
+            build_cut=CASE WHEN pending_cut=?2 THEN pending_cut ELSE build_cut END,
+            pending_build=NULL WHERE app_id=?1",
+        params![app, cut.sha256],
+    )?;
     write_routes(tx, app, publication, false)?;
     tx.execute(
         "DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=1",
@@ -327,7 +377,7 @@ pub(crate) async fn clear_unconfirmed(state: &AppState, app: &str) -> Result<()>
                 [&app],
             )?;
             tx.execute(
-                "UPDATE installation_app_catalog SET pending_cut=NULL WHERE app_id=?1",
+                "UPDATE installation_app_catalog SET pending_cut=NULL,pending_build=NULL WHERE app_id=?1",
                 [&app],
             )?;
         }
@@ -600,6 +650,29 @@ mod tests {
             published_revision: revision,
             permissions_sha256: "permissions".into(),
         }
+    }
+
+    #[test]
+    fn only_a_confirmed_current_publication_can_serve_assets() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        install(&db)?;
+        let mut published = projection("menu");
+        published.routes.insert(("host".into(), published.hostname.clone()), true);
+        let host = Some(published.hostname.as_str());
+        stage(&db, "menu", &published, "first")?;
+        stage_build(&db, "menu", "first", Some("manifest".into()))?;
+        assert!(confirmed_build(&db, "menu", host)?.is_none());
+        reconcile(&db, "menu", &published, &reference("first", 1))?;
+        assert_eq!(confirmed_build(&db, "menu", host)?.as_deref(), Some("manifest"));
+        assert!(confirmed_build(&db, "menu", Some("retired.localhost"))?.is_none());
+        stage(&db, "menu", &published, "second")?;
+        stage_build(&db, "menu", "second", Some("candidate".into()))?;
+        assert!(confirmed_build(&db, "menu", host)?.is_none());
+        reconcile(&db, "menu", &published, &reference("first", 1))?;
+        assert_eq!(confirmed_build(&db, "menu", host)?.as_deref(), Some("manifest"));
+        db.execute("UPDATE installation_app_catalog SET deleted_at_ms=1", [])?;
+        assert!(confirmed_build(&db, "menu", host)?.is_none());
+        Ok(())
     }
 
     #[test]

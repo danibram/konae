@@ -44,18 +44,23 @@ def recovery_lines(path):
             if any(term in line.lower() for term in terms)]
 
 
-def seed_two_apps(port, owner):
+def seed_two_apps(port, owner, *, css=False, private_beta=False):
     for index, app_id in enumerate(APPS):
+        visibility = "private" if private_beta and index == 1 else "public"
         name = f"Idle startup fixture {index + 1}"
         slug = app_id.replace("_", "-")
         smoke["call"](port, APP_HOST, "project_create", {
             "projectId": app_id, "name": name, "slug": slug,
-            "manifest": {"version": 1, "visibility": "public"},
+            "manifest": {"version": 1, "visibility": visibility},
         }, owner, owner=True)
         payload = smoke["published_build"](False)
+        payload["visibility"] = visibility
+        payload["project"]["manifest"]["visibility"] = visibility
         payload["project"].update(id=app_id, name=name, slug=slug)
         payload["project"]["files"]["index.html"] = f"<!doctype html><main>{app_id}</main>"
         payload["artifact"]["files"]["index.html"] = payload["project"]["files"]["index.html"]
+        if css:
+            payload["artifact"]["files"]["site.css"] = f"/* {app_id} */"
         payload["initialModules"] = {"actions": {"on": True}, "auth": {"on": True},
                                      "files": {"on": True}}
         transfer = smoke["upload"](port, APP_HOST, owner, json.dumps(payload).encode(), app_id)

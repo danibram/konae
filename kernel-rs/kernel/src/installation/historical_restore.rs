@@ -552,7 +552,7 @@ async fn apply(
         }
         phase(root, pending, &format!("replacing {}", target.identity))?;
         writers.push(
-            replace_store(stores, config, target, &staged, &scratch)
+            replace_store(root, stores, config, target, &staged, &scratch)
                 .await
                 .with_context(|| {
                     format!(
@@ -564,9 +564,23 @@ async fn apply(
             index + 1);
     }
     if let Some(app) = &plan.app {
+        let main = plan.stores.iter().position(|target| target.identity == *app)
+            .context("Restore has no app database.")?;
+        let cut = writers[main].app_cut_ref().await?.context("Restored app has no confirmed cut.")?;
+        // Closing the writers before renaming their directory keeps SQLite from
+        // appending to a WAL in the previous folder after the swap.
+        for writer in writers.drain(..) {
+            writer.close().await?;
+        }
+        stores.uninstall_app(app).await?;
+        for target in &plan.stores {
+            if stores.database(&target.identity).is_some() {
+                stores.abort_open(&target.identity, false).await?;
+            }
+        }
         install_restored_app_folder(root, &staged, app, &plan.operation)
             .context("Could not install the selected app folder.")?;
-        confirm_app_catalog(root, stores, root, app, &plan)
+        confirm_app_catalog(root, &cut, root, app, &plan)
             .await
             .context("Could not confirm the restored app in the installation catalog.")?;
     } else {
@@ -623,16 +637,14 @@ fn install_restored_app_folder(root: &Path, staged: &Path, app: &str, operation:
 
 async fn confirm_app_catalog(
     root: &Path,
-    stores: &AppRecovery,
+    cut: &konae_backup::database_log::AppCutRef,
     staged: &Path,
     app: &str,
     plan: &Plan,
 ) -> Result<()> {
-    let database = stores.database(app).context("Restored app writer is missing.")?;
-    let cut = database.app_cut_ref().await?.context("Restored app has no confirmed cut.")?;
     let mut connection = database::open(root)?;
     let tx = connection.transaction()?;
-    super::app_catalog::confirm_import(&tx, staged, app, &cut)?;
+    super::app_catalog::confirm_import(&tx, staged, app, cut)?;
     super::app_wakes::confirm_import(&tx, app)?;
     super::source_objects::record_versions(
         &tx,
@@ -663,6 +675,7 @@ async fn replace_installation_with_control(
 }
 
 async fn replace_store(
+    root: &Path,
     stores: &AppRecovery,
     config: &StorageConfig,
     target: &Target,
@@ -670,7 +683,7 @@ async fn replace_store(
     scratch: &Path,
 ) -> Result<Database> {
     let database = if let Some(database) = stores.database(&target.identity) {
-        database } else { let repository = config.repository(&target.identity)?;
+        database } else { let repository = config.app_repository(root, &target.identity)?;
         let directory = scratch.join(&target.identity);
         fs::create_dir(&directory)?;
         let mut recovery = repository
@@ -904,7 +917,11 @@ mod tests {
             SqliteSnapshot::pin(&original)?.materialize(&seed, || Ok(()))?;
             Connection::open(&seed)?.execute("UPDATE fixture SET value='newer'", [])?;
             fs::create_dir_all(path.parent().unwrap())?;
-            let repository = config.repository(&identity)?;
+            let repository = if identity == "installation" {
+                config.repository(&identity)?
+            } else {
+                config.app_repository(&live, &identity)?
+            };
             let writer = match cut {
                 Some(cut) => {
                     Database::create_with_app_cut(repository.clone(), seed, path.clone(), cut)
@@ -1162,6 +1179,26 @@ mod tests {
             &config.s3.endpoint,
             &config.s3.bucket,
         ));
+        assert!(state.app_recovery.database(app).is_none());
+        let mut paths = vec![(app.to_string(), layout::database(&live, app))];
+        for kind in KINDS {
+            paths.push((auxiliary::identity(app, kind)?, auxiliary::path(&live, app, kind)?));
+        }
+        for (identity, path) in paths {
+            let repo = config.app_repository(&live, &identity)?;
+            let target = root.join(format!("reopened-{identity}"));
+            let mut recovery = repo.begin_recovery(&target, HeadClaim::WhenFree).await?;
+            if identity == app {
+                crate::app_recovery::repository::materialize_validated_cut(
+                    &mut recovery, &root.join("reopened-cut"), app,
+                ).await?;
+                recovery.mark_app_cut_ready().await?;
+            }
+            crate::app_recovery::storage::quarantine_database(&root, &format!("old-{identity}"), &path)?;
+            recovery.relocate_database(&path)?;
+            state.app_recovery.install_database(identity, path, repo, Database::open_recovered(recovery).await?)?;
+        }
+        crate::app_recovery::storage::register_app(&live, app)?;
         let selected_copy = crate::copies::run_copy(&state, std::slice::from_ref(&target)).await?;
         let source = crate::copies::blocks::source(
             &target,
@@ -1178,6 +1215,15 @@ mod tests {
                 Ok(())
             }).await?;
         }
+        crate::copies::verify_app_point(
+            &source, state.copies.key().unwrap(), &selected_copy, app, state.installation.as_ref(), &config,
+        ).await?;
+        assert!(read_pending(&live)?.is_none());
+        assert_eq!(
+            crate::app_recovery::open_read_only(&layout::database(&live, app))?
+                .query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?,
+            "latest"
+        );
         environment.set("KONAE_TEST_HISTORICAL_RESTORE_STOP_AFTER_STORE", "1");
         let interrupted = crate::copies::restore_app_from_source(
             &state,
