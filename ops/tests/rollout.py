@@ -22,7 +22,7 @@ def example():
         "architecture": "amd64", "candidateBinarySha256": sha,
         "upgrade": {"ok": True, "steps": [
             {"ok": True, "image": image, "phase": stage, "verification": {"ok": True},
-             "confirmed": count, "sessionPreserved": True}
+             "confirmed": count, "sessionPreserved": True, "restartPreserved": True}
             for count, (stage, image) in enumerate(zip(("baseline", "candidate", "rollback"), (old, new, old)), 1)]},
         "traffic": {"binarySha256": sha, "ok": True, "p95Ms": 1800,
                     "cycles": [{"queuedWrite": f"handoff-{i:03}"} for i in range(30)]},
@@ -87,6 +87,11 @@ class Rollout(unittest.TestCase):
         self.evidence["capacity"][4]["files"]["neighbor"]["p95Ms"] = 4
         self.assertRaises(RuntimeError, self.action, "rehearse")
         self.assertRaises(RuntimeError, self.action, "apply")
+        self.assertEqual(self.current, old)
+
+    def test_requires_candidate_restart_proof(self):
+        del self.evidence["upgrade"]["steps"][1]["restartPreserved"]
+        self.assertRaisesRegex(RuntimeError, "candidate restart", self.action, "rehearse")
         self.assertEqual(self.current, old)
 
     def test_rejects_wrong_image_and_lost_session(self):

@@ -29,8 +29,10 @@ def validate(evidence, config):
             steps, ("baseline", "candidate", "rollback"), (previous, candidate, previous)), 1):
         require(step["phase"] == phase and step["image"] == image and step["ok"] is True
                 and step["verification"]["ok"] is True and step["confirmed"] == count, phase)
+        if phase == "candidate":
+            require(step.get("restartPreserved") is True, "candidate restart lost session or lacks proof")
         if count > 1:
-            require(step.get("sessionPreserved") is True, "session continuity")
+            require(step.get("sessionPreserved") is True, f"{phase} requires sign-in, schedule maintenance")
     digest = evidence["candidateBinarySha256"]
     require(re.fullmatch("[a-f0-9]{64}", digest), "candidate binary")
     traffic = evidence["traffic"]
