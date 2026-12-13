@@ -215,6 +215,18 @@ On a Unix host, a supervisor can hold a listening TCP socket while Konae drains 
 
 For a native `konae.service` behind a local TLS proxy, the repository includes [konae.socket](../ops/systemd/konae.socket) and a [service drop-in](../ops/systemd/konae.service.d/listener.conf). The example uses one listener on `127.0.0.1:8787`. Check the address against the proxy and the service environment. A container needs a launcher that passes the open descriptor to the binary. Publishing a container port alone does not pass it.
 
+Use a fresh connection from the proxy to Konae for each request. A reused connection can send a POST to the retiring process and return a 502 when that process closes it. Do not retry a write automatically. In Caddy, apply this setting only to the Konae upstream.
+
+```caddyfile
+reverse_proxy 127.0.0.1:8787 {
+    transport http {
+        keepalive off
+    }
+}
+```
+
+The service drop-in allows 15 starts in ten seconds. systemd counts planned restarts too. If the service hits its start limit, systemd can stop the socket and refuse new connections. Check both units after a failed restart.
+
 Switching an existing process-owned port to the socket unit takes one stop. First install a binary that supports `KONAE_LISTEN_FD`. Run these commands from the repository root on the service host with administrator privileges.
 
 ```sh
