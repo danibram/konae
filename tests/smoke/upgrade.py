@@ -14,7 +14,7 @@ restart = runpy.run_path(str(HERE / "durable-restart.py"))
 app, cut, fixture = (restart[key] for key in ("app", "cut", "fixture"))
 HOST, OTHER = restart["HOST"], restart["SLEEPER"]
 install = runpy.run_path(str(HERE.parents[1] / "ops/install-editor.py"))["install"]
-verify = runpy.run_path(str(HERE.parents[1] / "ops/verify-deployment.py"))["verify"]
+verification = runpy.run_path(str(HERE.parents[1] / "ops/verify-deployment.py"))
 
 
 def sha(data):
@@ -103,7 +103,7 @@ def scenario(args, work, report):
             checks.append({"kind": "query", "name": "confirmed rows", "host": HOST,
                            "url": f"http://127.0.0.1:{port}/_konae/mcp", "action": "entries.mine",
                            "cookieEnv": "UPGRADE_TEST_COOKIE", "expected": rows})
-            result["verification"] = verify(checks)
+            result["verification"] = verification["verify"](checks)
             assert result["verification"]["ok"], result["verification"]
             if phase == "candidate" and not args.image:
                 switch_editor(work, port, proc)
@@ -130,7 +130,7 @@ def scenario(args, work, report):
         dist = data / "apps/startup_idle_alpha/dist"
         dist.rename(work / "withheld")
         with cut["server"](args.previous, env) as (port, _):
-            negative = verify(probes(port, pages))
+            negative = verification["diagnose"](probes(port, pages))
             assert [r["ok"] for r in negative["checks"]] == [True, False, True], negative
             report["missingBuildDetected"] = True
     report["ok"] = True

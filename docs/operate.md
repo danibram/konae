@@ -40,7 +40,7 @@ In local mode the data directory holds the authoritative state. With [installati
 
 ## Verify an upgrade
 
-Keep an operator-owned list of critical routes outside the served tree. Include a stable page for each critical hostname. Use the SHA-256 of the expected HTTP response body with identity encoding. Keep a separate synthetic account for the query. Only configure a named read action that you have checked. The verifier sends the configured action to the app. It cannot infer whether an action mutates rows.
+Keep an operator-owned list of critical routes outside the served tree. Include a stable page for each critical hostname. Use the SHA-256 of the expected HTTP response body with identity encoding. Promotion requires a health check, a published page and an authenticated query. Use a separate synthetic account for the query. Only configure a named read action that you have checked. The verifier sends the configured action to the app. It cannot infer whether an action mutates rows.
 
 ```json
 [
@@ -185,7 +185,7 @@ Set `KONAE_STORAGE_PUBLISHED_BUILDS` to a comma-separated list of app IDs on the
 
 A cut records the verified web manifest, its static digest and the server artifact digest. The writer confirms each changed object before the publication. Readers check the published cut against the installation catalog. The first dynamic request can reinstall an absent build using the original bytes. Legacy publications still need the rebuild procedure. Preserve source files, dependencies and independent copies. A split historical copy that omits builds can still require reconstruction. Keep objects referenced by active and historical cuts. Do not apply age-based expiration to the storage prefix.
 
-While the app sleeps, the Kernel can answer GET and HEAD for a declared public CSS, JS, PNG, JPG, WebP or WOFF2 asset on the primary hostname. It reads the manifest and the requested object. The first version excludes Functions and HTTP actions, private apps, aliases and navigation routes. It admits up to six asset downloads per app and 32 per installation. SQL uses a separate pool.
+While the app sleeps, the Kernel can serve public HTML, CSS, JS, PNG, JPG, WebP and WOFF2 on the primary hostname. It reads the verified manifest and the requested file. An unchanged ETag or a HEAD request can skip the file when the manifest supplies enough metadata. Older manifests support GET and may need a file read for HEAD. SEO can require the HTML body to compute the response. Functions, HTTP actions, private apps, aliases and document navigations with cookies follow the regular route. The Kernel holds anonymous page counts in a bounded memory queue until the app opens. A restart can lose pending counts. It admits up to six asset downloads per app and 32 per installation. SQL uses a separate pool.
 
 #### Check storage pressure
 

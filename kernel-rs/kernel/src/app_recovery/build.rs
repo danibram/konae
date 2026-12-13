@@ -1,11 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use axum::{
-    body::Body,
-    http::{Method, header},
-    response::Response,
-};
 use konae_backup::database_log::{AppCutReuse, Repository};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +11,8 @@ use crate::{AppState, Deployment, Installed, Settings, functions, installation, 
 struct Manifest {
     app: String,
     files: BTreeMap<String, String>,
+    #[serde(default)]
+    sizes: BTreeMap<String, u64>,
     server: Option<String>,
 }
 
@@ -27,9 +24,12 @@ pub(crate) struct Reference {
     public: Option<String>,
 }
 
+pub(crate) fn public_static(app: &Deployment) -> bool {
+    !crate::is_private(app) && app.server.is_none() && !crate::modules::is_on(&app.modules, "http")
+}
+
 fn public_identity(app: &Deployment) -> Result<Option<String>> {
-    if crate::is_private(app) || app.server.is_some() || crate::modules::is_on(&app.modules, "http")
-    {
+    if !public_static(app) {
         return Ok(None);
     }
     Ok(Some(crate::digest(&serde_json::to_vec(&(
@@ -86,6 +86,7 @@ pub(crate) async fn capture(
         None => None,
     };
     let mut files = BTreeMap::new();
+    let mut sizes = BTreeMap::new();
     let dist = crate::folder::read_dist(&folder.join("dist"))?;
     ensure!(
         crate::folder::version_of(&dist) == static_digest,
@@ -100,6 +101,7 @@ pub(crate) async fn capture(
         if old.as_ref().and_then(|m| m.files.get(&path)) != Some(&digest) {
             repo.put_source_object(&bytes).await?;
         }
+        sizes.insert(path.clone(), bytes.len() as u64);
         files.insert(path, digest);
     }
     let server = if let Some(server) = functions::read_artifact(&folder.join("server"))? {
@@ -115,6 +117,7 @@ pub(crate) async fn capture(
     let bytes = serde_json::to_vec(&Manifest {
         app: app.id,
         files,
+        sizes,
         server,
     })?;
     let manifest = repo.put_source_object(&bytes).await?;
@@ -165,40 +168,37 @@ pub(crate) async fn restore(
     Ok(())
 }
 
-pub(crate) async fn public_asset(
+pub(crate) struct PublicFile {
+    repo: Repository,
+    record: String,
+    digest: String,
+    pub path: String,
+    pub size: Option<u64>,
+}
+
+impl PublicFile {
+    pub async fn read(&self) -> Result<Vec<u8>> {
+        self.repo.read_source_object(&self.digest).await
+    }
+
+    pub async fn current(&self, state: &AppState, app: &Deployment) -> Result<bool> {
+        Ok(
+            installation::app_catalog::published_build(state, &app.id, &app.hostname)
+                .await?
+                .as_ref()
+                == Some(&self.record),
+        )
+    }
+}
+
+pub(crate) async fn public_file(
     state: &AppState,
-    method: &Method,
-    headers: &axum::http::HeaderMap,
-    uri: &str,
     app: &Deployment,
-) -> Result<Option<Response>> {
-    if !matches!(*method, Method::GET | Method::HEAD)
-        || !installation::app_catalog::enabled(state)
-        || !state.app_recovery.dormant(&app.id)
-        || headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .and_then(|s| s.split(':').next())
-            != Some(app.hostname.as_str())
-    {
-        return Ok(None);
-    }
-    let Some(path) = uri.strip_prefix('/') else {
-        return Ok(None);
-    };
-    if !matches!(
-        path.rsplit_once('.').map(|(_, ext)| ext),
-        Some("css" | "js" | "png" | "jpg" | "webp" | "woff2")
-    ) || !crate::safe_relative_path(path)
-        || path.contains('%')
-        || crate::artifact::kernel_path(path)
-    {
-        return Ok(None);
-    }
+    candidates: Vec<String>,
+) -> Result<Option<PublicFile>> {
     let Some(identity) = public_identity(app)? else {
         return Ok(None);
     };
-    let _guard = crate::AppLock::Serving.acquire(state, &app.id, false).await;
     let Some(record) =
         installation::app_catalog::published_build(state, &app.id, &app.hostname).await?
     else {
@@ -208,35 +208,21 @@ pub(crate) async fn public_asset(
     if reference.public.as_ref() != Some(&identity) {
         return Ok(None);
     }
-    let Some(_permits) = state.guards.asset_permit(&app.id).await else {
-        return Ok(Some(crate::error(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "Asset capacity reached.",
-        )));
-    };
     let repo = super::StorageConfig::from_env()?
         .context("Storage unavailable.")?
         .repository(&app.id)?;
     let manifest = manifest(&repo, &app.id, &reference).await?;
-    let Some(digest) = manifest.files.get(path) else {
-        return Ok(None);
-    };
-    let bytes = repo.read_source_object(digest).await?;
-    if installation::app_catalog::published_build(state, &app.id, &app.hostname)
-        .await?
-        .as_ref()
-        != Some(&record)
-    {
-        return Ok(None);
+    for path in candidates {
+        if let Some(digest) = manifest.files.get(&path) {
+            let size = manifest.sizes.get(&path).copied();
+            return Ok(Some(PublicFile {
+                repo,
+                record,
+                digest: digest.clone(),
+                path,
+                size,
+            }));
+        }
     }
-    let mut response = crate::ArtifactCache::of(app).respond(headers, bytes, path);
-    if method == Method::HEAD {
-        *response.body_mut() = Body::empty();
-    }
-    response
-        .extensions_mut()
-        .insert(crate::security::PublicationHeaders::from_deployment(
-            state, app,
-        ));
-    Ok(Some(response))
+    Ok(None)
 }
