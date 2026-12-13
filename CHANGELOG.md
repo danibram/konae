@@ -31,6 +31,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- A copy made before a module existed can now pass the publication check when the missing module has its default disabled settings. Changed options or permissions still block the restore.
 - A restored installation could fail to start with `database is locked` while opening owner accounts. The Kernel now switches the local installation database to WAL mode before background workers start reading.
 - A reader holding the SQLite write-ahead log open during shutdown could cause the next restart to lose sessions. The Kernel now takes a consistent snapshot in that case.
 - Reopening an unchanged app preserves the published format of `deployment.json`. A legacy `fileAccess` setting no longer blocks startup when the Files module grants the same access to all signed-in app users.
