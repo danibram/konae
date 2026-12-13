@@ -8,7 +8,7 @@ An owner can take an app to another machine or rehearse changes against publishe
 
 ### What crosses the boundary
 
-`project_export` opens a sleeping app if necessary and captures its data under the app's locks. Downloading accounts and data requires [`export_data`](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md). The manifest identifies source and publication revisions and gives each component's size and SHA-256.
+An idle app can have SQLite images in the [installation cache](0018-s3-holds-the-confirmed-sqlite-history.md#idle-close-and-verified-reuse) and uploads in S3. Copying its working directory can miss both. `project_export` opens the app if necessary and assembles the requested data under the app's locks. Downloading accounts and data requires [`export_data`](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md). The manifest identifies source and publication revisions and gives each component's size and SHA-256.
 
 | Part | Export |
 | --- | --- |

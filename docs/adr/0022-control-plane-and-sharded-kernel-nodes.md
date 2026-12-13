@@ -2,7 +2,7 @@
 
 Status: proposed.
 
-A single `konae` process shares SQL admission, Function workers, CPU and memory across apps. Owners, mail and editor conversations also share one installation writer. [Opening apps on demand](0018-s3-holds-the-confirmed-sqlite-history.md#open-apps-on-demand) reduces idle costs. Measure contention under active traffic before adding nodes. The [scaling plan](../plans/escalar-apps-durables.md) stops at one node if it meets the targets.
+A single `konae` process shares SQL admission, Function workers, CPU and memory across apps. Owners, mail and editor conversations also share one installation writer. [Opening apps on demand](0018-s3-holds-the-confirmed-sqlite-history.md#open-apps-on-demand) reduces idle costs. Before adding nodes, [measure the second app's read latency during writes and file transfers](../operate.md#measure-two-apps-on-the-same-writer). A catalog lookup benchmark cannot show that cost. The [scaling plan](../plans/escalar-apps-durables.md) stops at one node if it meets the targets.
 
 ## Proposal
 
