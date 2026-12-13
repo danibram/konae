@@ -2,7 +2,7 @@
 
 Status: proposed for independent scheduling and provider-side copying. The copy and restore contract below already runs on a single node.
 
-The [live S3 history](0018-s3-holds-the-confirmed-sqlite-history.md) compacts old segments. An operator who needs to undo a deletion must be able to recover an earlier point after compaction. A historical copy preserves the installation's authority. [Export and import](0008-an-app-leaves-by-export-and-returns-by-import.md) transfer an app to a new owner or installation.
+The [live S3 history](0018-s3-holds-the-confirmed-sqlite-history.md) compacts old segments. An operator who needs to undo a deletion must be able to recover an earlier point after compaction. A historical copy preserves the installation's authority. [Export and import](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) transfer an app to a new owner or installation.
 
 ## Current recovery contract
 
@@ -24,9 +24,9 @@ A configured v3 target writes a combined point and separate installation and app
 | [Restore one running app](../operate.md#restore-one-running-app) | On Unix with installation storage, require matching project and app IDs, the same hostname and publication, and a usable build. Pause the selected app for the swap. Other apps can continue serving. |
 | [Restore one app offline](../operate.md#restore-one-app-from-a-split-v3-copy) | Stop the Kernel for a different publication, a required rebuild or an installation without live restore. Select the signed installation point and verify its named child and a safety copy. |
 
-A live restore stages the selected point and takes a fresh safety copy. Once the app drains, the Kernel compares its four histories and source versions with the state before that copy. If they changed, the Kernel cancels the swap to preserve writes made during the copy. The Kernel journals the replacement of the folder and four stores. An interrupted swap can require a restart.
+Both single-app paths apply revocations, invalidate the selected app's sessions and journal the swap of its folder and four stores. Other apps keep their data. An interrupted swap can require a restart.
 
-Both single-app restore paths apply revocations and invalidate the selected app's sessions. Other apps keep their data. During a live restore their sessions stay active.
+Live restore takes a safety copy before draining the app. It cancels the swap if the app's four histories or source versions changed during the copy. This preserves writes made while the copy ran.
 
 ### Preserve revocations
 

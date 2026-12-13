@@ -40,33 +40,28 @@ Deletion records a tombstone before draining work and removing routes or data. A
 
 ### Idle close and verified reuse
 
-A shared sweep closes idle connections and Function resources after `KONAE_APP_IDLE_SECONDS`, 60 seconds by default. Zero disables the sweep. Disk-only installations keep their authoritative files, including when a bucket stores uploads or copies.
+The idle sweep closes connections and Function resources. Disk-only installations keep their authoritative files. With installation storage, the Kernel drains Usage, releases owned heads and checkpoints confirmed commits. Only a confirmed close can produce an authenticated receipt binding the image size and SHA-256 to its bucket, database and history. The receipt grants no ownership or extra read time.
 
-On clean close the Kernel drains Usage, releases connections and conditionally releases owned heads. Only a confirmed close can produce an authenticated receipt binding a closed image's size and SHA-256 to its bucket, database and confirmed history. Checkpointing consolidates confirmed commits. A receipt grants no ownership or extra read time.
+| On opening | What the Kernel can reuse |
+| --- | --- |
+| Missing or unreadable S3 head | Nothing. The database stays unavailable. |
+| Verified image with the same snapshot and exact tail at the recorded sequence | Reuse the image and replay any contiguous WAL suffix in private staging. |
+| Invalid image or receipt, different snapshot or divergent chain | Reconstruct the database from its confirmed history. |
+| Matching publication, permissions, schema and artifact hashes | Keep the installed folder. Publication and recovery serialize the same deployment record. The [file index](0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#storage-and-failure-order) can be checked independently of upload bytes. |
 
-Every wake requires the current authenticated head for each database. A missing or unreadable head blocks opening. If the snapshot and exact tail at the recorded sequence match, recovery can reuse the verified image and replay a contiguous WAL suffix in private staging. A missing or invalid receipt, changed snapshot or divergent chain requires full reconstruction. The Kernel checks SQLite integrity and rechecks the head before serving. It installs the verified staging image by rename. It also checks the installed publication, permissions, schema and artifact digests.
+The Kernel checks SQLite integrity, rechecks the head and installs the staging image by rename. Only closed images and receipts count toward the [cache budget](../operate.md#installation-storage-in-s3). Checkout removes an entry from the eviction index. The Kernel rebuilds the index on startup and evicts the oldest closed images first under [disk pressure](../operate.md#check-storage-pressure).
 
-The Kernel checks the working folder against the confirmed file sizes and hashes. Rewriting `deployment.json` with different whitespace alone would invalidate that check. Startup uses the same serialization as publication. The [upload inventory](0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#storage-and-failure-order) lets the Kernel check the index without downloading the uploads.
-
-On a matching installation restart the Kernel returns the previous closed database to the bounded cache. After a crash that image can supply a verified WAL prefix. The newer ownership epoch prevents the old receipt from preserving sessions.
-
-At shutdown the Kernel copies the closed installation database into the same cache after draining the apps. The installation and app receipts carry a shared random identifier. Only an authenticated receipt matching the entire released S3 head before takeover can pass this identifier to the next process. Otherwise the Kernel generates a new identifier. An app session survives restart only when the identity receipt also matches its released head and carries the same identifier. This excludes apps that slept through a crash and a later clean shutdown.
-
-The cache rebuilds its index at startup, removes checked-out images and evicts the least recently used closed images first. `KONAE_STORAGE_CACHE_BYTES` covers cached installation and app images and their receipts. It defaults to 20 GiB. Zero retains none. The [free-space target](../operate.md#check-storage-pressure) can trigger earlier eviction. Active databases, WAL, working folders, builds, quarantine and staging use space outside this limit.
+Idle close preserves sessions. At shutdown the Kernel drains apps and caches the closed installation database last. App and installation receipts share a random identifier. The next process inherits it only if the installation receipt matches the entire released head before takeover. An app session also needs a matching identity receipt with that identifier. After a crash the old image can still supply a WAL prefix, but the new identifier prevents a later clean shutdown from reviving an old session.
 
 ### Recovery after disk loss
 
-Enrollment records a pending marker before the first head. An enrolled directory refuses silent fallback to local storage. Startup verifies confirmed configuration. Draft and published sources have separate immutable objects. A recovery point can restore the databases before the published build is ready.
-
-An ordinary wake preserves sessions. Crash recovery retires uncertain external deliveries. S3 confirmation cannot prove that a mail or HTTP provider accepted a request. [Historical restore](0021-historical-copies-run-per-app-in-object-storage.md) has its own credential rules.
+Enrollment records a pending marker before the first head. An enrolled directory requires its original bucket. Startup verifies configuration and keeps draft and published sources separate. Recovery retires uncertain external deliveries after a crash because a database commit cannot prove a provider accepted a request. [Historical restore](0021-historical-copies-run-per-app-in-object-storage.md) has its own credential rules.
 
 ### Recover the published build
 
-A source revision alone cannot reproduce the exact bytes an owner reviewed. For apps selected by [`KONAE_STORAGE_PUBLISHED_BUILDS`](../operate.md#keep-exact-published-artifacts-in-installation-storage), the writer records the verified web manifest and artifact digests in the app cut. A later cut retains an existing reference even if the operator removes the app from the list. Older points gain no artifacts from a configuration change.
+Recompiling the same sources can change the bytes an owner reviewed. For [selected apps](../operate.md#keep-exact-published-artifacts-in-installation-storage), the writer records the verified web manifest and artifact digests in the app cut. The Kernel can reinstall those artifacts on demand or serve an eligible public asset on the primary hostname while SQLite stays closed.
 
-The Kernel can reinstall missing artifacts from that reference on demand. A request for an eligible public asset on the primary hostname can read the manifest and object while SQLite stays closed. Private files still require the app's access checks.
-
-If neither a valid local build nor stored artifacts are available, the app waits for an [operator rebuild](../operate.md#rebuild-a-recovered-publication). Rebuilding checks the published source version and Function declarations and records new artifact hashes. It leaves the draft and rows intact.
+Without a usable local or stored build, the app waits for an [operator rebuild](../operate.md#rebuild-a-recovered-publication). Rebuilding checks the published source version and Function declarations and records new artifact hashes. It leaves the draft and rows intact.
 
 ## Consequences
 
