@@ -3,8 +3,6 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
-import runpy
 import shutil
 import socket
 import subprocess
@@ -12,12 +10,13 @@ import sys
 import tempfile
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from readonly_replica import mirror
+from support import installation
+from support.installation import server, wait
 
-cut = runpy.run_path(str(Path(__file__).with_name("common-cut.py")))
-server, wait = cut["server"], cut["wait"]
 FIRST = "synthetic-first-block-data-secret-for-the-lab"
 SECOND = "synthetic-second-block-data-secret-for-the-lab"
 LEDGER = "synthetic-stable-ledger-secret-for-the-lab"
@@ -77,10 +76,10 @@ class Remote:
 def exercise(args, root, remote):
     binary = args.binary.resolve()
     live = root / "live"
-    cut["fixture"](live)
+    installation.fixture(live)
     db_secret = Path("apps/probe/data/secrets.sqlite")
     subprocess.run([sys.executable, args.deleted_secret, "seed", live/db_secret], check=True)
-    env = dict(cut["setting"](live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true",
+    env = dict(installation.setting(live), PATH=os.defpath, AWS_EC2_METADATA_DISABLED="true",
                TOKIO_WORKER_THREADS="2", KONAE_COPY_SECRET=LEDGER, KONAE_COPY_V3_SECRET=FIRST)
     rejected_config(binary, env, root)
     if remote:
@@ -89,11 +88,11 @@ def exercise(args, root, remote):
         assert urlsplit(env["KONAE_S3_ENDPOINT"]).hostname == "127.0.0.1"
         assert env["KONAE_S3_BUCKET"] == "konae-test"
     with server(binary.with_name("kernel"), env) as (port, _):
-        cut["rpc"](port, "actions_invoke", {"name":"notes.add","input":{}})
-        assert cut["app_count"](port) == 1
+        installation.rpc(port, "actions_invoke", {"name":"notes.add","input":{}})
+        assert installation.app_count(port) == 1
     email = "owner@block-format.test"
     with server(binary, env) as (port, _):
-        cut["request"](port, "/_konae/owner/signup",
+        installation.request(port, "/_konae/owner/signup",
             dict(email=email, password="synthetic-password-for-this-fixture", setupKey=env["KONAE_SETUP_KEY"]))
 
     if remote:
@@ -126,7 +125,7 @@ def exercise(args, root, remote):
         with server(binary, env) as (port, _):
             if writes:
                 def local_point():
-                    report = next(r for r in cut["targets"](port) if r["kind"] == "directory-v3")
+                    report = next(r for r in installation.targets(port) if r["kind"] == "directory-v3")
                     point = report["lastCopyId"]
                     if point and (directory / "points" / point).is_file():
                         return point
@@ -139,16 +138,16 @@ def exercise(args, root, remote):
                 assert not remote.list("points"), "s3-v3 published before the five writes"
                 started = time.monotonic()
                 for i in range(5):
-                    cut["rpc"](port, "actions_invoke", {"name":"notes.add","input":{}})
-                    assert cut["app_count"](port) == i+2
+                    installation.rpc(port, "actions_invoke", {"name":"notes.add","input":{}})
+                    assert installation.app_count(port) == i+2
                 latency = time.monotonic()-started
                 assert set(remote.list("users")) == {writer}, "s3-v3 released its writer during the five writes"
                 assert not remote.list("points"), "s3-v3 published during the five writes"
-                assert any(r["kind"] == "s3-v3" and r["inProgress"] for r in cut["targets"](port))
+                assert any(r["kind"] == "s3-v3" and r["inProgress"] for r in installation.targets(port))
                 print(f"PASS directory-v3 published {pinned} before five HTTP writes and read-backs "
                       f"in {latency:.3f} s while s3-v3 held its writer reservation", flush=True)
             def finished():
-                reports = cut["targets"](port)
+                reports = installation.targets(port)
                 if any(r["inProgress"] or (r["lastAttemptAt"] or 0) < started_at for r in reports):
                     return None
                 for report in reports:
@@ -187,7 +186,7 @@ def exercise(args, root, remote):
     (journal/"fixture.json").write_text(json.dumps({"subject":"probe","phase":"unfinished fixture write"}))
     with server(binary, env) as (port, _):
         def refused():
-            reports = cut["targets"](port)
+            reports = installation.targets(port)
             return reports if all("Unfinished operation" in (r["lastError"] or "") for r in reports) else None
         reports = wait(refused, "a destination accepted an incomplete operation", 30)
         assert {r["kind"] for r in reports} == expected_targets
@@ -215,9 +214,9 @@ def exercise(args, root, remote):
             started = time.monotonic()
             output = restore(binary,env,root,source,point,witness if point == first else None)
             elapsed.append(time.monotonic() - started)
-            assert cut["number"](output/"owners.sqlite","SELECT count(*) FROM app_users WHERE state='suspended'") == 1
+            assert installation.number(output/"owners.sqlite","SELECT count(*) FROM app_users WHERE state='suspended'") == 1
             count = 6 if args.marker and point == second else 1
-            actual = cut["number"](output/"apps/probe/data/database.sqlite","SELECT count(*) FROM notes")
+            actual = installation.number(output/"apps/probe/data/database.sqlite","SELECT count(*) FROM notes")
             cut_name = "first" if point == first else "second"
             rows = f"{kind} {cut_name} cut {point} notes expected={count} restored={actual}"
             print(rows, flush=True)
@@ -230,7 +229,7 @@ def exercise(args, root, remote):
             mirror(remote.mc, prefix, replica)
             offline = {k:v for k,v in env.items() if not k.startswith(("KONAE_S3_", "KONAE_COPY_S3", "KONAE_COPY_V3_S3"))}
             output = restore(binary, offline, root, replica, first, witness)
-            assert cut["number"](output/"owners.sqlite", "SELECT count(*) FROM app_users WHERE state='suspended'") == 1
+            assert installation.number(output/"owners.sqlite", "SELECT count(*) FROM app_users WHERE state='suspended'") == 1
             assert (output/"apps/probe/app/sample.bin").read_bytes() == sample
             print("PASS offline installation restore from read-only replica with post-cut revocation", flush=True)
         if kind.endswith("v3"):
@@ -251,7 +250,7 @@ def exercise(args, root, remote):
             replace_record(signed)
             subprocess.run([binary,"reconcile","--from",source],env=operator,check=True,stdout=subprocess.DEVNULL)
             assert not (held/"recovery-hold.json").exists()
-            assert cut["number"](held/"owners.sqlite","SELECT count(*) FROM app_users WHERE state='suspended'") == 1
+            assert installation.number(held/"owners.sqlite","SELECT count(*) FROM app_users WHERE state='suspended'") == 1
             missing = {k:v for k,v in env.items() if k != "KONAE_COPY_V3_PREVIOUS_SECRETS"}
             restore(binary,missing,root,source,first,ok=False)
         print(f"PASS {kind} restored both cuts in {elapsed[0]:.3f}/{elapsed[1]:.3f} s with the suspended owner and zero deleted markers", flush=True)

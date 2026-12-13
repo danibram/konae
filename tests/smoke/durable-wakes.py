@@ -6,21 +6,22 @@ All application effects are checked through normal app actions/download routes;
 the durable deadline and receipt rows are read back from their owning stores.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-from pathlib import Path
-import runpy
-import signal
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.error import HTTPError
 
-smoke = runpy.run_path(str(Path(__file__).with_name("app-recovery.py")))
-cut = smoke["cut"]
+from support import app as smoke
+from support import installation
+from support.s3 import S3Gate
+
 APP = "durable_wakes"
 OWNER_HOST = "app.localhost"
 OWNER_EMAIL = "owner@durable-wakes.test"
@@ -51,11 +52,11 @@ def wake_rows(root, resource):
 
 
 def health(port):
-    return cut["request"](port, "/_konae/health")[0]
+    return installation.request(port, "/_konae/health")[0]
 
 
 def wait_for_copy_idle(port):
-    cut["wait"](
+    installation.wait(
         lambda: (targets := health(port)["copies"]["targets"])
         and all(not target["inProgress"] for target in targets),
         "startup copy did not become idle",
@@ -63,7 +64,7 @@ def wait_for_copy_idle(port):
 
 
 def rpc(port, name, arguments, cookie=None, *, owner=False, host=None):
-    return smoke["call"](port, OWNER_HOST if owner else (host or OWNER_HOST), name,
+    return smoke.call(port, OWNER_HOST if owner else (host or OWNER_HOST), name,
                          arguments, cookie, owner=owner)
 
 
@@ -72,7 +73,7 @@ def read_action(port, name, cookie=None, *, host=None):
 
 
 def published_payload():
-    payload = smoke["published_build"](False)
+    payload = smoke.published_build(False)
     actions = {
         "notices.create": {
             "kind": "mutation", "access": "authenticated",
@@ -202,16 +203,16 @@ def published_payload():
 def publish(port, owner):
     rpc(port, "project_create", {"projectId": APP, "name": "Durable wake drill", "slug": "durable-wakes"}, owner, owner=True)
     payload = json.dumps(published_payload()).encode()
-    transfer = smoke["upload"](port, OWNER_HOST, owner, payload, APP)
+    transfer = smoke.upload(port, OWNER_HOST, owner, payload, APP)
     try:
         observed = rpc(port, "project_inspect", {"projectId": APP}, owner, owner=True)
-        plan = smoke["call"](port, OWNER_HOST, "release_plan", {
+        plan = smoke.call(port, OWNER_HOST, "release_plan", {
             "transferId": transfer, "observedSourcesRevision": observed["sourcesRevision"],
         }, owner, owner=True)
-        return smoke["call"](port, OWNER_HOST, "release_apply", {"planId": plan["planId"]},
+        return smoke.call(port, OWNER_HOST, "release_apply", {"planId": plan["planId"]},
                              owner, owner=True)["hostname"]
     finally:
-        smoke["call"](port, OWNER_HOST, "transfer_cancel", {"transferId": transfer}, owner, owner=True)
+        smoke.call(port, OWNER_HOST, "transfer_cancel", {"transferId": transfer}, owner, owner=True)
 
 
 def crash_live_request(gate, port, process, pool, at, invoke, root, resource, log_path):
@@ -258,23 +259,23 @@ def start_notice_case(binary, env, root, gate, host, member_cookie, phase, evide
     crash_log = root.parent / f"notice-{phase}-crash.log"
     restart_log = root.parent / f"notice-{phase}-restart.log"
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with cut["server"](binary, env, log_path=crash_log) as (port, process):
-            member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+        with installation.server(binary, env, log_path=crash_log) as (port, process):
+            member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
             crash_events = crash_live_request(
                 gate, port, process, pool, phase,
                 lambda: rpc(port, "actions_invoke", {"name": "notices.create", "input": {"id": marker}}, member_cookie, host=host),
                 root, "notices", crash_log)
-    with cut["server"](binary, env, log_path=restart_log) as (port, _):
+    with installation.server(binary, env, log_path=restart_log) as (port, _):
         # The Kernel can rotate a deployment cookie while recovering app identity.
         # Log in over the same public route used by the synthetic app client.
-        member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+        member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
         if phase == "before":
-            cut["wait"](lambda: not wake_rows(root, "notices"), "abandoned notice wake was not retired")
+            installation.wait(lambda: not wake_rows(root, "notices"), "abandoned notice wake was not retired")
             visible = read_action(port, "notices.read", member_cookie, host=host)
             assert not any(row["id"] == marker for row in visible), visible
             assert not any(marker in line for line in (root / "mailbox.jsonl").read_text().splitlines()) if (root / "mailbox.jsonl").exists() else True
         else:
-            cut["wait"](lambda: not wake_rows(root, "notices") and
+            installation.wait(lambda: not wake_rows(root, "notices") and
                         rows(app_db(root), "SELECT state FROM __konae_notify_intents WHERE id=(SELECT id FROM __konae_notify_intents ORDER BY created_at DESC LIMIT 1)") == [("handed_off",)],
                         "committed notice did not hand off and retire its wake")
             visible = read_action(port, "notices.read", member_cookie, host=host)
@@ -293,24 +294,24 @@ def start_document_case(binary, env, root, gate, host, member_cookie, phase, evi
     crash_log = root.parent / f"documents-{phase}-crash.log"
     restart_log = root.parent / f"documents-{phase}-restart.log"
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with cut["server"](binary, env, log_path=crash_log) as (port, process):
-            member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+        with installation.server(binary, env, log_path=crash_log) as (port, process):
+            member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
             crash_events = crash_live_request(
                 gate, port, process, pool, phase,
                 lambda: rpc(port, "actions_invoke", {"name": "invoices.issue", "input": {"id": invoice}}, member_cookie, host=host),
                 root, "documents", crash_log)
-    with cut["server"](binary, env, log_path=restart_log) as (port, _):
-        member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+    with installation.server(binary, env, log_path=restart_log) as (port, _):
+        member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
         if phase == "before":
-            cut["wait"](lambda: not wake_rows(root, "documents"), "abandoned Documents wake was not retired")
+            installation.wait(lambda: not wake_rows(root, "documents"), "abandoned Documents wake was not retired")
             assert rows(app_db(root), "SELECT state FROM __konae_documents WHERE issue_key=?", (invoice,)) == []
             assert next(item for item in read_action(port, "invoices.list", member_cookie, host=host) if item["id"] == invoice)["issued"] == 0
         else:
-            cut["wait"](lambda: rows(app_db(root), "SELECT state FROM __konae_documents WHERE issue_key=?", (invoice,)) == [("ready",)],
+            installation.wait(lambda: rows(app_db(root), "SELECT state FROM __konae_documents WHERE issue_key=?", (invoice,)) == [("ready",)],
                         "committed Document did not render")
             assert not wake_rows(root, "documents"), wake_rows(root, "documents")
             assert next(item for item in read_action(port, "invoices.list", member_cookie, host=host) if item["id"] == invoice)["issued"] == 1
-            body, headers = smoke["app_request"](port, host, f"/_konae/documents/{invoice}", cookie=member_cookie)
+            body, headers = smoke.app_request(port, host, f"/_konae/documents/{invoice}", cookie=member_cookie)
             assert headers.get_content_type() == "application/pdf" and body.startswith(b"%PDF-"), headers
         evidence.append({"case": f"documents-{phase}",
                          "document": rows(app_db(root), "SELECT state FROM __konae_documents WHERE issue_key=?", (invoice,)),
@@ -378,14 +379,14 @@ def start_intake_case(binary, kernel_binary, env, root, gate, host, member_cooki
                       baseline_versions):
     command, log, crash_events = run_intake(kernel_binary, env, root, gate, phase)
     log_path = root.parent / f"intake-restart-{phase}.log"
-    with cut["server"](binary, env, log_path=log_path) as (port, _):
-        member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+    with installation.server(binary, env, log_path=log_path) as (port, _):
+        member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
         recovery_error = None
         if phase == "before":
-            cut["wait"](lambda: not wake_rows(root, "file-intake"), "abandoned File intake wake was not retired")
+            installation.wait(lambda: not wake_rows(root, "file-intake"), "abandoned File intake wake was not retired")
         else:
             try:
-                cut["wait"](lambda: len(rows(app_db(root), "SELECT id FROM __konae_intake_versions WHERE path=?",
+                installation.wait(lambda: len(rows(app_db(root), "SELECT id FROM __konae_intake_versions WHERE path=?",
                                                 (f"{phase}.bin",))) == 1 and
                             not wake_rows(root, "file-intake"),
                             "committed File intake job did not run and retire its wake")
@@ -422,9 +423,9 @@ def seed_intake_schema(binary, kernel_binary, env, root, host):
     accepted = json.loads(result.stdout)
     version_id = accepted.get("version_id", accepted.get("versionId"))
     assert isinstance(version_id, str) and version_id, accepted
-    with cut["server"](binary, env) as (port, _):
-        member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
-        cut["wait"](lambda: rows(app_db(root),
+    with installation.server(binary, env) as (port, _):
+        member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
+        installation.wait(lambda: rows(app_db(root),
                                  "SELECT state,attempts FROM __konae_intake_jobs WHERE version_id=?",
                                  (version_id,)) == [("done", 1)] and not wake_rows(root, "file-intake"),
                     "File intake schema seed did not finish before the crash cases")
@@ -510,9 +511,9 @@ def rebuild_recovered_app(kernel_binary, env, root, source_builder, bun):
 def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie, evidence, failures,
                      source_builder, bun):
     usage = root / "apps" / APP / "data" / "usage.sqlite"
-    with cut["server"](binary, env, log_path=root.parent / "cron-enable.log") as (port, _):
+    with installation.server(binary, env, log_path=root.parent / "cron-enable.log") as (port, _):
         rpc(port, "actions_invoke", {"name": "cron.enable", "input": {}}, host=host)
-        member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+        member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
         status = rpc(port, "actions_invoke", {"name": "cron.status", "input": {}},
                      member_cookie, host=host)
         assert status == [{"enabled": 1}], status
@@ -520,11 +521,11 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
     # the Kernel after taking this lock would let boot materialization replace
     # the locked inode and would not exercise the cron claim transaction.
     before_log = root.parent / "cron-before-claim.log"
-    with cut["server"](binary, env, log_path=before_log) as (port, process):
+    with installation.server(binary, env, log_path=before_log) as (port, process):
         wait_for_copy_idle(port)
         # Materialize the app before locking its usage database; a lazy open
         # after the lock could replace the inode under test.
-        member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+        member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
         assert rpc(port, "actions_invoke", {"name": "cron.status", "input": {}},
                    member_cookie, host=host) == [{"enabled": 1}]
         slot_before = align_before_minute()
@@ -536,10 +537,10 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
             blocker.rollback()
     lease_wait = wait_for_installation_lease(env)
     same_slot = int(time.time() // 60)
-    with cut["server"](binary, env, log_path=root.parent / "cron-before-retry.log") as (port, _):
+    with installation.server(binary, env, log_path=root.parent / "cron-before-retry.log") as (port, _):
         wait_for_copy_idle(port)
         expected_slot = same_slot
-        cut["wait"](lambda: rows(app_db(root), "SELECT slot FROM cron_runs WHERE slot=?", (expected_slot,)) == [(expected_slot,)],
+        installation.wait(lambda: rows(app_db(root), "SELECT slot FROM cron_runs WHERE slot=?", (expected_slot,)) == [(expected_slot,)],
                     "cron did not run once after a kill before claim")
         actual = rows(app_db(root), "SELECT slot FROM cron_runs WHERE slot=?", (expected_slot,))
         build_retained = not (root / "apps" / APP / ".konae" / "rebuild-pending.json").exists() and \
@@ -559,9 +560,9 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
         gate.arm(lambda path: path.split("?")[0].endswith(f"/{APP}/head"), stage,
                  after_puts=(f"/{APP}/segments/",))
         label = f"cron-{stage}-head"
-        with cut["server"](binary, env, log_path=root.parent / f"{label}-crash.log") as (port, process):
+        with installation.server(binary, env, log_path=root.parent / f"{label}-crash.log") as (port, process):
             wait_for_copy_idle(port)
-            member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+            member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
             if not gate.reached.wait(35):
                 if process.poll() is None:
                     process.send_signal(signal.SIGKILL); process.wait(timeout=10)
@@ -601,11 +602,11 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
                 assert any(event[2] is None for event in app_heads), app_heads
         lease_wait = wait_for_installation_lease(env)
         restart_log = root.parent / f"{label}-restart.log"
-        with cut["server"](binary, env, log_path=restart_log) as (port, _):
+        with installation.server(binary, env, log_path=restart_log) as (port, _):
             wait_for_copy_idle(port)
-            member_cookie = smoke["app_login"](port, host, MEMBER_EMAIL)[1]
+            member_cookie = smoke.app_login(port, host, MEMBER_EMAIL)[1]
             expected = [(slot,)]
-            cut["wait"](lambda: rows(app_db(root), "SELECT slot FROM cron_runs WHERE slot=?", (slot,)) == expected
+            installation.wait(lambda: rows(app_db(root), "SELECT slot FROM cron_runs WHERE slot=?", (slot,)) == expected
                         and cron_claim_state(root) == [(slot, 1)]
                         and cron_run_count(root) == scheduled_runs_before + 1,
                         f"cron slot {slot} was not replayed and finalized once")
@@ -692,11 +693,11 @@ def main():
                                              e.get("response_dropped"))],
                              "runDirectory": str(directory)})
         persist()
-    with smoke["S3Gate"](os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
+    with S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         root = directory / "live"
-        env = dict(cut["setting"](root), KONAE_DOMAIN="localhost",
+        env = dict(installation.setting(root), KONAE_DOMAIN="localhost",
                    KONAE_PUBLIC_ORIGIN=f"http://{OWNER_HOST}",
-                   KONAE_SETUP_KEY=smoke["SETUP_KEY"],
+                   KONAE_SETUP_KEY=smoke.SETUP_KEY,
                    KONAE_STORAGE_SECRET="durable wake failure fixture secret 123456",
                    KONAE_STORAGE_S3_ENDPOINT=gate.endpoint,
                    KONAE_STORAGE_LEASE_SECONDS="15", KONAE_STORAGE_REVALIDATE_SECONDS="1",
@@ -716,10 +717,10 @@ def main():
         for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):
             env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
         env["KONAE_STORAGE_BOOTSTRAP"] = "1"
-        with cut["server"](binary, env) as (port, _):
-            owner = smoke["owner_cookie"](port)
+        with installation.server(binary, env) as (port, _):
+            owner = smoke.owner_cookie(port)
             host = publish(port, owner)
-            _, member_cookie = smoke["app_account"](port, host, MEMBER_EMAIL)
+            _, member_cookie = smoke.app_account(port, host, MEMBER_EMAIL)
             for invoice in ("invoice-before", "invoice-after"):
                 rpc(port, "actions_invoke", {"name": "invoices.create", "input": {"id": invoice}}, member_cookie, host=host)
             wait_for_copy_idle(port)
@@ -731,9 +732,9 @@ def main():
         shutil.rmtree(root / "apps" / APP)
         rebuild = rebuild_recovered_app(kernel_binary, env, root, source_builder, bun)
         assert rebuild["rebuilt"], rebuild
-        with cut["server"](binary, env, log_path=root.parent / "cron-build-recovery.log") as (port, _):
+        with installation.server(binary, env, log_path=root.parent / "cron-build-recovery.log") as (port, _):
             wait_for_copy_idle(port)
-            _, recovered_member = smoke["app_login"](port, host, MEMBER_EMAIL)
+            _, recovered_member = smoke.app_login(port, host, MEMBER_EMAIL)
             invoices = rpc(port, "actions_invoke", {"name": "invoices.list", "input": {}},
                            recovered_member, host=host)
             assert {row["id"] for row in invoices} == {"invoice-before", "invoice-after"}, invoices

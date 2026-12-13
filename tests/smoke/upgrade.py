@@ -3,16 +3,16 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import runpy
 import tempfile
 import time
+from pathlib import Path
 from urllib.error import HTTPError
 
+from support import app, assertions, fixtures, installation
+
 HERE = Path(__file__).resolve().parent
-restart = runpy.run_path(str(HERE / "durable-restart.py"))
-app, cut, fixture = (restart[key] for key in ("app", "cut", "fixture"))
-HOST, OTHER = restart["HOST"], restart["SLEEPER"]
+HOST, OTHER = fixtures.HOST, fixtures.SLEEPER
 install = runpy.run_path(str(HERE.parents[1] / "ops/install-editor.py"))["install"]
 verification = runpy.run_path(str(HERE.parents[1] / "ops/verify-deployment.py"))
 
@@ -36,12 +36,12 @@ def switch_editor(work, port, proc):
     for version in ("next", "previous"):
         digest = install(work / version, active)
         def get(path):
-            return app["app_request"](port, fixture["APP_HOST"], path)[0]
+            return app.app_request(port, fixtures.APP_HOST, path)[0]
         assert sha(get("/")) == digest
         for tab in ("previous", "next"):
             assert get(f"/assets/{tab}.js") == tab.encode()
         assert proc.poll() is None
-        restart["assert_page"](port)
+        assertions.assert_page(port)
     (work / "next/assets/previous.js").write_bytes(b"changed")
     try:
         install(work / "next", active)
@@ -63,15 +63,8 @@ def scenario(args, work, report):
     data.mkdir()
     editor_build(work, "next")
     install(editor_build(work, "previous"), work / "editor")
-    env = dict(os.environ, **cut["setting"](data))
-    env.update(KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
-               KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
-               KONAE_SETUP_KEY=app["SETUP_KEY"], KONAE_STORAGE_LEASE_SECONDS="15",
-               KONAE_EDITOR_DIR=str(work / "editor"), RUST_MIN_STACK="16777216")
-    for key in ("ENDPOINT", "BUCKET", "ACCESS_KEY", "SECRET_KEY"):
-        env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
-    if not env["KONAE_STORAGE_S3_ENDPOINT"].startswith("http://127.0.0.1:"):
-        raise ValueError("use with-minio.py")
+    env = fixtures.storage(data, os.environ["KONAE_TEST_S3_ENDPOINT"])
+    env["KONAE_EDITOR_DIR"] = str(work / "editor")
     rows = []
     steps = [("baseline", args.previous), ("candidate", args.candidate), ("rollback", args.previous)]
     for phase, binary in steps:
@@ -83,23 +76,19 @@ def scenario(args, work, report):
         report["steps"].append(result)
         boot = dict(env, KONAE_STORAGE_BOOTSTRAP="1") if not rows else env
         start = time.monotonic()
-        with cut["server"](binary, boot) as (port, proc):
+        with installation.server(binary, boot) as (port, proc):
             result["startupMs"] = round((time.monotonic() - start) * 1000)
             if not rows:
-                _, headers = cut["request"](port, "/_konae/owner/signup", {
-                    "email": app["OWNER_EMAIL"], "password": app["OWNER_PASSWORD"],
-                    "setupKey": app["SETUP_KEY"]}, {"Host": fixture["APP_HOST"]})
-                owner = headers["Set-Cookie"].split(";")[0]
-                assert app["call"](port, fixture["APP_HOST"], "session_inspect", {}, owner, owner=True)["can"]["publish"]
-                fixture["seed_two_apps"](port, owner)
+                owner = fixtures.create_owner(port)
+                fixtures.seed_two_apps(port, owner)
                 pages = {}
                 for host in (HOST, OTHER):
-                    body = app["app_request"](port, host, "/")[0]
+                    body = app.app_request(port, host, "/")[0]
                     assert host.split(".")[0].replace("-", "_").encode() in body
                     pages[host] = sha(body)
-                for email in app["ACCOUNTS"]:
-                    app["app_account"](port, HOST, email)
-            session, second = [app["app_login"](port, HOST, email)[1] for email in app["ACCOUNTS"]]
+                for email in app.ACCOUNTS:
+                    app.app_account(port, HOST, email)
+            session, second = [app.app_login(port, HOST, email)[1] for email in app.ACCOUNTS]
             os.environ["UPGRADE_TEST_COOKIE"] = session
             checks = probes(port, pages)
             checks.append({"kind": "query", "name": "confirmed rows", "host": HOST,
@@ -110,20 +99,20 @@ def scenario(args, work, report):
             if phase == "candidate" and not args.image:
                 switch_editor(work, port, proc)
             if not rows:
-                private = app["upload_private"](port, HOST, session, "test.txt", b"private")
-            assert app["app_request"](port, HOST, "/_konae/files/" + private, cookie=session)[0] == b"private"
+                private = app.upload_private(port, HOST, session, "test.txt", b"private")
+            assert app.app_request(port, HOST, "/_konae/files/" + private, cookie=session)[0] == b"private"
             try:
-                app["app_request"](port, HOST, "/_konae/files/" + private, cookie=second)
+                app.app_request(port, HOST, "/_konae/files/" + private, cookie=second)
             except HTTPError as error:
                 assert error.code in (403, 404)
             else:
                 raise AssertionError("a second account read a private file")
             change = {"key": phase, "body": phase, "fileId": private}
             for _ in range(2):
-                app["runtime_call"](port, HOST, session, "entries.add", change)
+                app.runtime_call(port, HOST, session, "entries.add", change)
             rows.append({"idempotency_key": phase, "body": phase, "file_id": private})
-            assert restart["entries"](port, session) == rows
-            assert restart["entries"](port, second) == []
+            assert assertions.entries(port, session) == rows
+            assert assertions.entries(port, second) == []
             result["confirmed"] = len(rows)
             stop = time.monotonic()
         result["shutdownMs"] = round((time.monotonic() - stop) * 1000)
@@ -131,7 +120,7 @@ def scenario(args, work, report):
     if not args.image:
         dist = data / "apps/startup_idle_alpha/dist"
         dist.rename(work / "withheld")
-        with cut["server"](args.previous, env) as (port, _):
+        with installation.server(args.previous, env) as (port, _):
             negative = verification["diagnose"](probes(port, pages))
             assert [r["ok"] for r in negative["checks"]] == [True, False, True], negative
             report["missingBuildDetected"] = True

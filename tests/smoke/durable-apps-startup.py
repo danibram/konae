@@ -5,37 +5,30 @@ phase 3 Konae binary. The same local volume and MinIO bucket are reused for
 the baseline, migration/backfill startup, and post-migration startup.
 """
 import argparse
-from contextlib import closing
 import json
 import os
-from pathlib import Path
-import runpy
 import sqlite3
 import time
-from urllib.parse import urlsplit
+from contextlib import closing
+from pathlib import Path
 from urllib.error import HTTPError
 
-smoke = runpy.run_path(str(Path(__file__).with_name("app-recovery.py")))
-cut = smoke["cut"]
+from support import app as smoke
+from support import installation
+from support.fixtures import (
+    APP_HOST,
+    APPS,
+    app_head_gets,
+    seed_two_apps,
+)
+from support.s3 import S3Gate
+
 RESOURCES = ("calls", "notices", "documents", "file-intake")
-APPS = ("startup_idle_alpha", "startup_idle_beta")
-APP_HOST = "app.localhost"
 
 
 def sql_rows(path, query, args=()):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         return db.execute(query, args).fetchall()
-
-
-def app_head_gets(events):
-    found = []
-    for event in events:
-        path = urlsplit(event["path"]).path
-        parts = path.strip("/").split("/")
-        if event["method"] == "GET" and len(parts) >= 2 and parts[-1] == "head" and parts[-2] in APPS:
-            found.append({"app": parts[-2], "method": event["method"], "path": event["path"],
-                          "status": event.get("status")})
-    return found
 
 
 def recovery_lines(path):
@@ -44,46 +37,9 @@ def recovery_lines(path):
             if any(term in line.lower() for term in terms)]
 
 
-def seed_two_apps(port, owner, *, css=False, private_beta=False, unused=0):
-    seed_apps(port, owner, APPS, css=css, private_beta=private_beta, unused=unused)
-
-
-def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0):
-    for index, app_id in enumerate(apps):
-        visibility = "private" if private_beta and index == 1 else "public"
-        name = f"Idle startup fixture {index + 1}"
-        slug = app_id.replace("_", "-")
-        smoke["call"](port, APP_HOST, "project_create", {
-            "projectId": app_id, "name": name, "slug": slug,
-            "manifest": {"version": 1, "visibility": visibility},
-        }, owner, owner=True)
-        payload = smoke["published_build"](False)
-        payload["visibility"] = visibility
-        payload["project"]["manifest"]["visibility"] = visibility
-        payload["project"].update(id=app_id, name=name, slug=slug)
-        payload["project"]["files"]["index.html"] = f"<!doctype html><main>{app_id}</main>"
-        payload["artifact"]["files"]["index.html"] = payload["project"]["files"]["index.html"]
-        if index == 0:
-            payload["artifact"]["files"].update({f"unused-{i}.css": f"/* {i} */" for i in range(unused)})
-        if css:
-            payload["artifact"]["files"]["site.css"] = f"/* {app_id} */"
-        payload["initialModules"] = {"actions": {"on": True}, "auth": {"on": True},
-                                     "files": {"on": True}}
-        transfer = smoke["upload"](port, APP_HOST, owner, json.dumps(payload).encode(), app_id)
-        try:
-            inspected = smoke["call"](port, APP_HOST, "project_inspect", {"projectId": app_id},
-                                       owner, owner=True)
-            plan = smoke["call"](port, APP_HOST, "release_plan", {
-                "transferId": transfer, "observedSourcesRevision": inspected["sourcesRevision"],
-            }, owner, owner=True)
-            smoke["call"](port, APP_HOST, "release_apply", {"planId": plan["planId"]}, owner, owner=True)
-        finally:
-            smoke["call"](port, APP_HOST, "transfer_cancel", {"transferId": transfer}, owner, owner=True)
-
-
 def start_and_observe(binary, env, gate, log_path, label):
     start = len(gate.observe())
-    with cut["server"](binary, env, log_path=log_path) as (_port, _proc):
+    with installation.server(binary, env, log_path=log_path) as (_port, _proc):
         # Include asynchronous startup workers, while keeping the measured
         # process free of HTTP requests that could open an app.
         time.sleep(1.0)
@@ -130,11 +86,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     live = out / "live-volume"
     live.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, **cut["setting"](live))
+    env = dict(os.environ, **installation.setting(live))
     env.update(
         KONAE_DOMAIN="localhost", KONAE_PUBLIC_ORIGIN="http://app.localhost",
         KONAE_STORAGE_SECRET="synthetic durable startup fixture key",
-        KONAE_SETUP_KEY=smoke["SETUP_KEY"], KONAE_STORAGE_REVALIDATE_SECONDS="1",
+        KONAE_SETUP_KEY=smoke.SETUP_KEY, KONAE_STORAGE_REVALIDATE_SECONDS="1",
         KONAE_STORAGE_LEASE_SECONDS="15", TOKIO_WORKER_THREADS="4", RUST_MIN_STACK="16777216",
     )
     env["KONAE_STORAGE_S3_ENDPOINT"] = os.environ["KONAE_TEST_S3_ENDPOINT"]
@@ -150,14 +106,14 @@ def main():
         "disk_eviction_enabled": False,
         "measurements": [],
     }
-    with smoke["S3Gate"](env["KONAE_STORAGE_S3_ENDPOINT"]) as gate:
+    with S3Gate(env["KONAE_STORAGE_S3_ENDPOINT"]) as gate:
         env["KONAE_STORAGE_S3_ENDPOINT"] = gate.endpoint
         bootstrap_env = dict(env, KONAE_STORAGE_BOOTSTRAP="1")
-        with cut["server"](baseline, bootstrap_env, log_path=out / "bootstrap.log") as (port, _proc):
+        with installation.server(baseline, bootstrap_env, log_path=out / "bootstrap.log") as (port, _proc):
             try:
-                _, headers = cut["request"](port, "/_konae/owner/signup", {
-                    "email": smoke["OWNER_EMAIL"], "password": smoke["OWNER_PASSWORD"],
-                    "setupKey": smoke["SETUP_KEY"],
+                _, headers = installation.request(port, "/_konae/owner/signup", {
+                    "email": smoke.OWNER_EMAIL, "password": smoke.OWNER_PASSWORD,
+                    "setupKey": smoke.SETUP_KEY,
                 }, {"Host": APP_HOST})
             except HTTPError as error:
                 raise AssertionError(f"Owner signup returned HTTP {error.code}: {error.read().decode(errors='replace')}") from error
@@ -177,8 +133,8 @@ def main():
         copy_env = dict(env, KONAE_COPY_INTERVAL_SECONDS="2")
         copy_log = out / "phase3-dormant-copy.log"
         copy_start = len(gate.observe())
-        with cut["server"](phase3, copy_env, log_path=copy_log):
-            cut["wait"](lambda: copy_log.exists() and "sent to the s3 target" in copy_log.read_text(errors="replace"),
+        with installation.server(phase3, copy_env, log_path=copy_log):
+            installation.wait(lambda: copy_log.exists() and "sent to the s3 target" in copy_log.read_text(errors="replace"),
                         "legacy copy did not complete from dormant apps", seconds=30)
         copy_events = gate.observe()[copy_start:]
         copy_heads = app_head_gets(copy_events)
