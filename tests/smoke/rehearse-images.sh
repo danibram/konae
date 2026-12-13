@@ -16,7 +16,11 @@ for role in previous candidate; do
 done
 export PATH="$work:$PATH"
 docker pull "$PREVIOUS_IMAGE"
-docker pull "$CANDIDATE_IMAGE"
+if [[ $# == 1 && -z "${KONAE_RELEASE_EVIDENCE:-}" && "$CANDIDATE_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+  docker image inspect "$CANDIDATE_IMAGE" --format '{{.Id}}'
+else
+  docker pull "$CANDIDATE_IMAGE"
+fi
 python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py \
   "$work/previous" "$work/candidate" --image --report "$report"
 if [[ $# == 4 ]]; then

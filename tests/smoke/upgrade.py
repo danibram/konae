@@ -65,6 +65,9 @@ def scenario(args, work, report):
     install(editor_build(work, "previous"), work / "editor")
     env = fixtures.storage(data, os.environ["KONAE_TEST_S3_ENDPOINT"])
     env["KONAE_EDITOR_DIR"] = str(work / "editor")
+    if args.image:
+        env.update(KONAE_STORAGE_LEASE_SECONDS="60", KONAE_APP_IDLE_SECONDS="0")
+        report.update(leaseSeconds=60, idleSeconds=0)
     rows = []
     steps = [("baseline", args.previous), ("candidate", args.candidate), ("rollback", args.previous)]
     for phase, binary in steps:

@@ -43,10 +43,12 @@ def trial(args, gate, root, report):
     with installation.server(args.binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
         owner = fixtures.create_owner(port)
         idle_apps = {f"idle_{index:05d}" for index in range(args.dormant)}
-        for app_id in sorted(idle_apps):
+        for number, app_id in enumerate(sorted(idle_apps), 1):
             fixtures.seed_apps(port, owner, [app_id])
             with gate.lock:
                 gate.events.clear()
+            if number % 100 == 0:
+                print(f"Published {number} of {args.dormant} dormant apps", flush=True)
         fixtures.seed_apps(port, owner, fixtures.APPS, record_attempts=True)
         _, writer = app.app_account(port, alpha, app.ACCOUNTS[0])
         _, reader = app.app_account(port, beta, app.ACCOUNTS[1])
