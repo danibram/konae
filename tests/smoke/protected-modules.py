@@ -1,13 +1,10 @@
 """Interrupt combined blob and SQLite publication through the live Kernel."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import ftplib
 import io
 import json
 import os
-from pathlib import Path
 import re
-import runpy
 import shutil
 import sqlite3
 import ssl
@@ -15,9 +12,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.error import HTTPError
 
-smoke = runpy.run_path(str(Path(__file__).with_name("app-recovery.py")))
+from support import app as smoke
+from support import installation
+from support.s3 import S3Gate
+
 APP = "modules_drill"
 LEGACY = {"username": "drill-intake", "password": "synthetic-intake-password",
           "appId": APP, "sourceId": "camera"}
@@ -25,7 +27,7 @@ PAYLOAD = b"verified bytes from a synthetic sender\n"
 
 
 def publish(port, owner):
-    call = smoke["call"]
+    call = smoke.call
     call(port, "localhost", "project_create", {
         "projectId": APP, "name": "Protected modules", "slug": "protected-modules",
     }, owner, owner=True)
@@ -73,7 +75,7 @@ def publish(port, owner):
                                   ("auth", "actions", "files", "documents", "file-intake")},
                "artifact": {"version": 1, "entrypoint": "index.html",
                             "files": {"index.html": "<!doctype html><main>Protected modules</main>"}}}
-    transfer = smoke["upload"](port, "localhost", owner, json.dumps(release).encode(), APP)
+    transfer = smoke.upload(port, "localhost", owner, json.dumps(release).encode(), APP)
     try:
         observed = call(port, "localhost", "project_inspect", {"projectId": APP}, owner, owner=True)
         plan = call(port, "localhost", "release_plan", {
@@ -101,7 +103,7 @@ def install_ftps(root):
 
 def ftps_control_port(log):
     listener = re.compile(r"explicit FTPS listener is accepting connections at 127\.0\.0\.1:(\d+),")
-    match = smoke["cut"]["wait"](lambda: listener.search(log.read_text()), "FTPS listener did not start")
+    match = installation.wait(lambda: listener.search(log.read_text()), "FTPS listener did not start")
     return int(match.group(1))
 
 
@@ -121,10 +123,10 @@ def query(root, sql, params=()):
 
 
 def verify_scope(port, host, route, owner, other, expected):
-    data, _ = smoke["app_request"](port, host, route, cookie=owner)
+    data, _ = smoke.app_request(port, host, route, cookie=owner)
     assert expected(data), data[:100]
     try:
-        smoke["app_request"](port, host, route, cookie=other)
+        smoke.app_request(port, host, route, cookie=other)
     except HTTPError as error:
         assert error.code == 404, error.code
     else:
@@ -132,8 +134,8 @@ def verify_scope(port, host, route, owner, other, expected):
 
 
 def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucket):
-    _, owner = smoke["app_login"](port, host, smoke["ACCOUNTS"][0])
-    _, other = smoke["app_login"](port, host, smoke["ACCOUNTS"][1])
+    _, owner = smoke.app_login(port, host, smoke.ACCOUNTS[0])
+    _, other = smoke.app_login(port, host, smoke.ACCOUNTS[1])
     app = root / "apps" / APP / "data"
     if kind == "documents":
         assert query(root, "SELECT issued FROM invoices WHERE id='invoice'") == [(1,)]
@@ -142,7 +144,7 @@ def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucke
         if not kept:
             assert states[0][0] != "ready" and states[0][1] is None, states
             render_gate.touch()
-        smoke["cut"]["wait"](
+        installation.wait(
             lambda: query(root, "SELECT count(*) FROM __konae_documents WHERE state='ready'") == [(1,)],
             "Recovered document did not finish its render.",
         )
@@ -155,7 +157,7 @@ def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucke
             with sqlite3.connect((app / "secrets.sqlite").as_uri() + "?mode=ro", uri=True) as db:
                 assert db.execute("SELECT count(*) FROM __konae_ftps_credentials WHERE kind='member'").fetchone() == (0,)
 
-            receipt = smoke["call"](port, host, "ftps_upload_status", {"uploadId": ticket["uploadId"]}, owner)
+            receipt = smoke.call(port, host, "ftps_upload_status", {"uploadId": ticket["uploadId"]}, owner)
             assert receipt["status"] == "complete" and receipt["fileId"] == files[0]["id"], receipt
             verify_scope(port, host, f"/_konae/files/{receipt['fileId']}", owner, other, lambda data: data == PAYLOAD)
     else:
@@ -174,7 +176,7 @@ def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucke
                 stored = subprocess.check_output(["mc", "cat", f"lab/{live_bucket}/{APP}/{versions[0][0]}"])
                 assert stored == PAYLOAD
             if kind == "file-intake":
-                smoke["cut"]["wait"](
+                installation.wait(
                     lambda: query(root, "SELECT version_id FROM photos") == versions,
                     "Recovered Intake job did not write exactly one row.",
                 )
@@ -214,26 +216,26 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
                        f"os.execv({str(typst)!r}, [{str(typst)!r}, *sys.argv[1:]])\n")
     wrapper.chmod(0o700)
     ticket = None
-    with smoke["S3Gate"](base["KONAE_TEST_S3_ENDPOINT"]) as gate:
-        bootstrap = smoke["durability_settings"](base, app_id=APP, bootstrap=True, endpoint=gate.endpoint)
+    with S3Gate(base["KONAE_TEST_S3_ENDPOINT"]) as gate:
+        bootstrap = smoke.durability_settings(base, app_id=APP, bootstrap=True, endpoint=gate.endpoint)
         writer_log = root / "writer.log"
-        with smoke["server"](args.binary, bootstrap, log_path=writer_log) as (port, process):
-            _, member = smoke["app_login"](port, host, smoke["ACCOUNTS"][0])
+        with installation.server(args.binary, bootstrap, log_path=writer_log) as (port, process):
+            _, member = smoke.app_login(port, host, smoke.ACCOUNTS[0])
             if kind == "ftps-member":
-                ticket = smoke["call"](port, host, "ftps_upload_create", {"destination": "photos"}, member)
+                ticket = smoke.call(port, host, "ftps_upload_create", {"destination": "photos"}, member)
             if kind == "ftps-device":
-                first = smoke["call"](port, "localhost", "ftps_device_create", {
+                first = smoke.call(port, "localhost", "ftps_device_create", {
                     "projectId": APP, "destination": "meter", "label": "drill",
                 }, owner, owner=True)
-                ticket = smoke["call"](port, "localhost", "ftps_device_rotate", {
+                ticket = smoke.call(port, "localhost", "ftps_device_rotate", {
                     "projectId": APP, "credentialId": first["credentialId"],
                 }, owner, owner=True)
                 assert ticket["password"] != first["password"]
-            pointer = smoke["last_confirmed_pointer"](gate.observe())
+            pointer = smoke.last_confirmed_pointer(gate.observe())
             gate.arm(pointer, phase, after_puts=("/app-cuts/", "/segments/"))
             if kind == "documents":
                 def submit():
-                    return smoke["call"](port, host, "actions_invoke", {
+                    return smoke.call(port, host, "actions_invoke", {
                         "name": "invoices.issue", "input": {"id": "invoice"},
                     }, member)
             else:
@@ -258,19 +260,19 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
                         assert time.monotonic() < deadline, [(event["method"], event["path"]) for event in gate.observe()[-20:]]
                     if kind != "documents":
                         assert not reply.done(), "FTPS acknowledged while its S3 confirmation was paused."
-                    smoke["terminate"](process)
+                    smoke.terminate(process)
                 finally:
                     gate.abort()
                 try:
                     reply.result(timeout=10)
                 except (OSError, EOFError, ftplib.Error, AssertionError):
                     pass
-    recovery = smoke["durability_settings"](base, app_id=APP)
+    recovery = smoke.durability_settings(base, app_id=APP)
     if args.s3_files:
         recovery = active_files(recovery, f"{bucket}-replacement")
     if kind == "documents":
         recovery["KONAE_DOCUMENTS_TYPST_BIN"] = str(wrapper)
-    with smoke["start_after_takeover"](args.binary, recovery, recovered) as (port, _):
+    with smoke.start_after_takeover(args.binary, recovery, recovered) as (port, _):
         verify_restore(kind, phase == "after", recovered, port, host, ticket, render_gate,
                        recovery.get("KONAE_S3_BUCKET"))
     return {"module": kind, "cut": phase, "recovered": phase == "after", "activeFiles": "s3" if args.s3_files else "disk"}
@@ -288,15 +290,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="konae-protected-modules-") as directory:
         root = Path(directory)
         source = root / "original"
-        env = smoke["cut"]["setting"](source)
+        env = installation.setting(source)
         env.update({key: value for key, value in os.environ.items()
                     if key.startswith(("KONAE_TEST_S3_", "MC_"))})
-        env.update(KONAE_SETUP_KEY=smoke["SETUP_KEY"], KONAE_DOCUMENTS_TYPST_BIN=str(typst))
-        with smoke["server"](args.binary, env) as (port, _):
-            owner = smoke["owner_cookie"](port)
+        env.update(KONAE_SETUP_KEY=smoke.SETUP_KEY, KONAE_DOCUMENTS_TYPST_BIN=str(typst))
+        with installation.server(args.binary, env) as (port, _):
+            owner = smoke.owner_cookie(port)
             host = publish(port, owner)
-            member, _ = smoke["app_account"](port, host, smoke["ACCOUNTS"][0])
-            smoke["app_account"](port, host, smoke["ACCOUNTS"][1])
+            member, _ = smoke.app_account(port, host, smoke.ACCOUNTS[0])
+            smoke.app_account(port, host, smoke.ACCOUNTS[1])
         with sqlite3.connect(source / "apps" / APP / "data" / "database.sqlite") as db:
             db.execute("INSERT INTO invoices(id,owner_id,total) VALUES('invoice',?,17)", [member])
         cases = (args.case,) if args.case else ("documents", "file-intake", "ftps-member", "ftps-device")

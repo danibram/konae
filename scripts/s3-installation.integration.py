@@ -7,31 +7,32 @@ The JSON report lists failures and unexecuted cases separately.
 """
 import argparse
 import base64
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
-import runpy
 import shutil
-import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = runpy.run_path(str(ROOT / 'tests/smoke/app-recovery.py'))
-CUT = APP['cut']
+sys.path.insert(0, str(ROOT / "tests/smoke"))
+from support import app as smoke
+from support import installation
+from support.s3 import S3Gate
+
 LEGACY = ('owners.sqlite', 'mcp.sqlite', 'mail.sqlite', 'transfers.sqlite', 'mcp-app-oauth.sqlite')
-EMAIL, PASSWORD = APP['OWNER_EMAIL'], APP['OWNER_PASSWORD']
+EMAIL, PASSWORD = smoke.OWNER_EMAIL, smoke.OWNER_PASSWORD
 PROJECT = 'installation_draft'
 CONVERSATION = 'installation_conversation'
 CONTENT = 'Confirmed draft, á ñ 漢字, never published.'
@@ -48,7 +49,7 @@ class ServerExited(AssertionError):
 
 @contextmanager
 def server(binary, env):
-    port = APP['reserve_port']()
+    port = smoke.reserve_port()
     root = Path(env['KONAE_DATA_DIR'])
     log_path = root.parent / (root.name + '-server.log')
     with log_path.open('ab') as log:
@@ -66,7 +67,7 @@ def server(binary, env):
             except OSError:
                 return False
         try:
-            CUT['wait'](ready, 'Server did not start', 30)
+            installation.wait(ready, 'Server did not start', 30)
             yield port, proc
         except Exception as error:
             error.add_note(log_path.read_text(errors='replace')[-6000:])
@@ -84,17 +85,17 @@ def server(binary, env):
 def env_for(root):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('KONAE_', 'AWS_', 'MC_', 'MINIO_'))}
-    env.update(CUT['setting'](root), KONAE_SETUP_KEY=APP['SETUP_KEY'],
+    env.update(installation.setting(root), KONAE_SETUP_KEY=smoke.SETUP_KEY,
                TOKIO_WORKER_THREADS='2', AWS_EC2_METADATA_DISABLED='true')
     return env
 
 
 def rpc(port, cookie, name, args):
-    return APP['call'](port, 'localhost', name, args, cookie, owner=True)
+    return smoke.call(port, 'localhost', name, args, cookie, owner=True)
 
 
 def login(port):
-    _, headers = CUT['request'](port, '/_konae/owner/login',
+    _, headers = installation.request(port, '/_konae/owner/login',
                                 {'email': EMAIL, 'password': PASSWORD})
     cookie = headers['Set-Cookie'].split(';')[0]
     permissions = rpc(port, cookie, 'session_inspect', {})['can']
@@ -103,7 +104,7 @@ def login(port):
 
 
 def conversation_request(port, cookie, suffix='', body=None):
-    return CUT['request'](port, f'/_konae/projects/{PROJECT}/conversations{suffix}', body,
+    return installation.request(port, f'/_konae/projects/{PROJECT}/conversations{suffix}', body,
                           {'Host': 'localhost', 'Origin': 'http://localhost', 'Cookie': cookie})[0]
 
 
@@ -128,7 +129,7 @@ def save_sources(port, cookie, text=CONTENT, project=PROJECT):
     source = {'id': project, 'name': 'Installation draft', 'slug': 'installation-draft',
               'files': {'index.html': '<main>' + text + '</main>'}, 'directories': [],
               'manifest': {'version': 1, 'visibility': 'private'}, 'updatedAt': 1700000000000}
-    transfer = APP['upload'](port, 'localhost', cookie, json.dumps(source).encode(), project)
+    transfer = smoke.upload(port, 'localhost', cookie, json.dumps(source).encode(), project)
     rpc(port, cookie, 'project_sources_save', {'projectId': project, 'transferId': transfer,
                                              'expectedRevision': before['sourcesRevision']})
     observed, revision = read_sources(port, cookie, project)
@@ -138,7 +139,7 @@ def save_sources(port, cookie, text=CONTENT, project=PROJECT):
 
 
 def seed(port):
-    cookie = APP['owner_cookie'](port)
+    cookie = smoke.owner_cookie(port)
     require(rpc(port, cookie, 'session_inspect', {})['can']['write'], 'Owner cannot write')
     rpc(port, cookie, 'project_create', {'projectId': PROJECT, 'name': 'Installation draft', 'slug': 'installation-draft'})
     require(rpc(port, cookie, 'project_inspect', {'projectId': PROJECT})['deployment'] is None, 'Draft published')
@@ -157,7 +158,7 @@ def seed(port):
                             'model': [{'role': 'user', 'content': CONTENT, 'timestamp': 1000}]}}]]})
     records = conversation_request(port, cookie, '/' + CONVERSATION + '/records')
     require(CONTENT in json.dumps(records, ensure_ascii=False), 'Conversation record read-back')
-    CUT['request'](port, '/_konae/owner/recover', {'email': EMAIL},
+    installation.request(port, '/_konae/owner/recover', {'email': EMAIL},
                    {'Host': 'localhost', 'Origin': 'http://localhost', 'Cookie': cookie})
     return {'source': source, 'revision': revision, 'token_id': credential['tokenId']}
 
@@ -311,7 +312,7 @@ def migrate(binary, fixture, model, root):
         if binary.name == 'konae':
             cookie = verify(port, model)
             save_sources(port, cookie, CONTENT + ' after restart')
-            CUT['request'](port, '/_konae/owner/recover', {'email': EMAIL},
+            installation.request(port, '/_konae/owner/recover', {'email': EMAIL},
                            {'Host': 'localhost', 'Cookie': cookie})
     require(not any((root / name).exists() for name in LEGACY), 'Restart recreated a legacy database')
 
@@ -327,7 +328,7 @@ def interrupted(binary, fixture, model, root):
         with open(root.parent / (root.name + '.log'), 'wb') as log:
             proc = subprocess.Popen([str(binary)], env=env_for(root), stdout=log, stderr=log)
             try:
-                CUT['wait'](lambda: (root / '.konae-migration.sqlite').exists() or proc.poll() is not None,
+                installation.wait(lambda: (root / '.konae-migration.sqlite').exists() or proc.poll() is not None,
                             'Migration did not create its temporary database', 15)
                 require(proc.poll() is None, 'Process exited before migration interruption')
                 proc.kill()
@@ -364,23 +365,23 @@ def publish_app(port, cookie, app_id, *, save_draft=True):
     inspected = rpc(port, cookie, 'project_inspect', {'projectId': app_id})
     project = {'id': app_id, 'name': app_id, 'slug': app_id.replace('_', '-'),
                'manifest': {'version': 1, 'visibility': 'public'},
-               'files': {'schema.sql': APP['SCHEMA'], 'actions.json': json.dumps(APP['ACTION_DOCUMENT']),
+               'files': {'schema.sql': smoke.SCHEMA, 'actions.json': json.dumps(smoke.ACTION_DOCUMENT),
                          'index.html': '<!doctype html><html><head><script type="module" src="./app.js"></script></head><body><main>Published ' + app_id + '</main></body></html>',
                          'app.js': 'document.body.dataset.ready = "true";'}}
     release = {'project': project, 'visibility': 'public',
                'initialModules': {'actions': {'on': True}, 'auth': {'on': True}, 'files': {'on': True}},
                'artifact': {'version': 1, 'entrypoint': 'index.html',
                             'files': {'index.html': '<main>Published ' + app_id + '</main>'}}}
-    transfer = APP['upload'](port, 'localhost', cookie, json.dumps(release).encode(), app_id)
+    transfer = smoke.upload(port, 'localhost', cookie, json.dumps(release).encode(), app_id)
     plan = rpc(port, cookie, 'release_plan', {'transferId': transfer,
                                            'observedSourcesRevision': inspected['sourcesRevision']})
     receipt = rpc(port, cookie, 'release_apply', {'planId': plan['planId']})
     require(rpc(port, cookie, 'project_inspect', {'projectId': app_id})['deployment'], 'Publish has no deployment')
     host = receipt['hostname']
-    sessions = [APP['app_account'](port, host, email)[1] for email in APP['ACCOUNTS']]
+    sessions = [smoke.app_account(port, host, email)[1] for email in smoke.ACCOUNTS]
     body = ('Private bytes ' + app_id).encode()
-    file_id = APP['upload_private'](port, host, sessions[0], app_id + '.txt', body)
-    APP['runtime_call'](port, host, sessions[0], 'entries.add',
+    file_id = smoke.upload_private(port, host, sessions[0], app_id + '.txt', body)
+    smoke.runtime_call(port, host, sessions[0], 'entries.add',
                         {'key': app_id, 'fileId': file_id, 'body': app_id})
     if save_draft:
         draft, revision = save_sources(port, cookie, 'Unpublished ' + app_id, app_id)
@@ -394,34 +395,34 @@ def verify_apps(port, models, owner=False):
     sessions = []
     for model in models:
         host, app_id = model['host'], model['id']
-        first = APP['app_login'](port, host, APP['ACCOUNTS'][0])[1]
-        second = APP['app_login'](port, host, APP['ACCOUNTS'][1])[1]
-        rows = APP['runtime_call'](port, host, first, 'entries.mine', {})
+        first = smoke.app_login(port, host, smoke.ACCOUNTS[0])[1]
+        second = smoke.app_login(port, host, smoke.ACCOUNTS[1])[1]
+        rows = smoke.runtime_call(port, host, first, 'entries.mine', {})
         require(sorted(r['idempotency_key'] for r in rows) == sorted(model.get('keys', [app_id])),
                 'App rows crossed an isolation boundary')
-        require(APP['runtime_call'](port, host, second, 'entries.mine', {}) == [], 'Different app user read a row')
-        require(APP['app_request'](port, host, '/_konae/files/' + model['file'], cookie=first)[0] == model['body'],
+        require(smoke.runtime_call(port, host, second, 'entries.mine', {}) == [], 'Different app user read a row')
+        require(smoke.app_request(port, host, '/_konae/files/' + model['file'], cookie=first)[0] == model['body'],
                 'Private file bytes changed')
         for cookie in (None, second):
             try:
-                APP['app_request'](port, host, '/_konae/files/' + model['file'], cookie=cookie)
+                smoke.app_request(port, host, '/_konae/files/' + model['file'], cookie=cookie)
             except HTTPError as error:
                 require(error.code in (401, 403, 404), 'File denial returned an unrelated status')
             else:
                 raise AssertionError('Private file readable by guest or another user')
-        page = APP['app_request'](port, host, '/')[0]
+        page = smoke.app_request(port, host, '/')[0]
         require(('Published ' + app_id).encode() in page, 'Published build changed')
         require(b'Unpublished ' not in page, 'Recovery activated the draft')
         if model.get('late_user'):
             late = model['late_user']
-            identity, session = APP['app_login'](port, host, late['email'])
+            identity, session = smoke.app_login(port, host, late['email'])
             require(identity == late['id'], 'Recovery changed the account created after S3 enrollment')
-            rows = APP['runtime_call'](port, host, session, 'entries.mine', {})
+            rows = smoke.runtime_call(port, host, session, 'entries.mine', {})
             require([r['idempotency_key'] for r in rows] == [app_id + '_late'], 'Late account lost its row')
-            require(APP['app_request'](port, host, '/_konae/files/' + late['file'], cookie=session)[0] == late['body'],
+            require(smoke.app_request(port, host, '/_konae/files/' + late['file'], cookie=session)[0] == late['body'],
                     'Recovery lost private bytes uploaded after S3 enrollment')
             try:
-                APP['app_request'](port, host, '/_konae/files/' + late['file'], cookie=first)
+                smoke.app_request(port, host, '/_konae/files/' + late['file'], cookie=first)
             except HTTPError as error:
                 require(error.code in (401, 403, 404), 'Late private file denial returned unrelated status')
             else:
@@ -429,7 +430,7 @@ def verify_apps(port, models, owner=False):
         sessions.append(first)
     for i, model in enumerate(models if len(models) == 2 else []):
         try:
-            APP['app_request'](port, model['host'], '/_konae/files/' + model['file'], cookie=sessions[1-i])
+            smoke.app_request(port, model['host'], '/_konae/files/' + model['file'], cookie=sessions[1-i])
         except HTTPError as error:
             require(error.code in (401, 403, 404), 'Cross-app denial returned unrelated status')
         else:
@@ -448,27 +449,27 @@ def app_campaign(args, root, report):
     live = root / 'two-apps'
     live.mkdir()
     models = []
-    gate = APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']).start() if args.s3_app_profile else None
+    gate = S3Gate(os.environ['KONAE_TEST_S3_ENDPOINT']).start() if args.s3_app_profile else None
     def published():
         env = s3_env(live, gate.endpoint, True) if gate else env_for(live)
         with server(args.konae, env) as (port, proc):
-            cookie = APP['owner_cookie'](port)
+            cookie = smoke.owner_cookie(port)
             require(rpc(port, cookie, 'session_inspect', {})['can']['publish'], 'Owner cannot publish')
             for app_id in ('installation_alpha', 'installation_beta'):
                 models.append(publish_app(port, cookie, app_id))
             verify_apps(port, models, owner=True)
             if gate:
                 for model in models:
-                    session = APP['app_login'](port, model['host'], APP['ACCOUNTS'][0])[1]
+                    session = smoke.app_login(port, model['host'], smoke.ACCOUNTS[0])[1]
                     key = model['id'] + '_after_s3'
-                    APP['runtime_call'](port, model['host'], session, 'entries.add',
+                    smoke.runtime_call(port, model['host'], session, 'entries.add',
                                         {'key': key, 'fileId': model['file'], 'body': key})
                     model['keys'] = [model['id'], key]
                     email = 'late@recovery.test'
-                    identity, late_session = APP['app_account'](port, model['host'], email)
+                    identity, late_session = smoke.app_account(port, model['host'], email)
                     payload = ('Private bytes after S3 enrollment ' + model['id']).encode()
-                    file_id = APP['upload_private'](port, model['host'], late_session, 'late.txt', payload)
-                    APP['runtime_call'](port, model['host'], late_session, 'entries.add',
+                    file_id = smoke.upload_private(port, model['host'], late_session, 'late.txt', payload)
+                    smoke.runtime_call(port, model['host'], late_session, 'entries.add',
                                         {'key': model['id'] + '_late', 'fileId': file_id, 'body': model['id']})
                     model['late_user'] = {'email': email, 'id': identity, 'file': file_id, 'body': payload}
             if args.module_change:
@@ -556,7 +557,7 @@ def second_writer(binary, env, root):
     root.mkdir()
     with (root.parent / 'second-writer.log').open('wb') as log:
         proc = subprocess.Popen([str(binary)], env=dict(env, KONAE_DATA_DIR=str(root),
-                                  KONAE_KERNEL_PORT=str(APP['reserve_port']())), stdout=log, stderr=log)
+                                  KONAE_KERNEL_PORT=str(smoke.reserve_port())), stdout=log, stderr=log)
         try:
             proc.wait(timeout=40)
             require(proc.returncode != 0, 'Second writer exited successfully')
@@ -579,7 +580,7 @@ def historical(binary, root):
         db.commit()
     env = dict(env_for(live), KONAE_COPY_DIR=str(copies), KONAE_COPY_INTERVAL_SECONDS='3600')
     with server(binary, env) as (port, _):
-        reports = CUT['wait'](lambda: CUT['complete'](port), 'Historical copy did not finish', 45)
+        reports = installation.wait(lambda: installation.complete(port), 'Historical copy did not finish', 45)
         copy_id = reports[0]['lastCopyId']
         cookie = login(port)
         save_sources(port, cookie, 'Later source which must not enter the earlier copy')
@@ -621,22 +622,22 @@ def s3_history(args, root):
     binary = getattr(args, args.history_profile)
     live = root / 'history-live'
     live.mkdir()
-    with APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
+    with S3Gate(os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
         target = s3_env(live, gate.endpoint, True)
         target["KONAE_COPY_INTERVAL_SECONDS"] = "5"
         with server(args.konae, target) as (port, _):
             model = seed(port)
-            first = CUT['wait'](lambda: CUT['complete'](port), 'First S3 copy did not finish', 60)
+            first = installation.wait(lambda: installation.complete(port), 'First S3 copy did not finish', 60)
             previous = next(item['lastCopyId'] for item in first if item['kind'] == 's3')
         target.pop("KONAE_STORAGE_BOOTSTRAP")
         with start_recovered(args.konae, target, live) as (port, _):
             cookie = verify(port, model)
             def next_copy():
-                complete = CUT['complete'](port)
+                complete = installation.complete(port)
                 if complete and any(item['kind'] == 's3' and item['lastCopyId'] != previous for item in complete):
                     return complete
                 return None
-            reports = CUT['wait'](next_copy, 'S3 historical copy did not finish after fixture writes', 60)
+            reports = installation.wait(next_copy, 'S3 historical copy did not finish after fixture writes', 60)
             target = next(item for item in reports if item['kind'] == 's3')
             copy_id = target['lastCopyId']
             save_sources(port, cookie, 'Later source in the live S3 head')
@@ -660,7 +661,7 @@ def s3_history(args, root):
                     projects = rpc(port, cookie, 'projects_list', {})['projects']
                     require(later['id'] not in {p['project']['id'] for p in projects}, 'Historical catalog retained a newer app')
                 try:
-                    body, _ = APP['app_request'](port, later['host'], '/')
+                    body, _ = smoke.app_request(port, later['host'], '/')
                 except HTTPError as error:
                     require(error.code in (404, 421), 'Orphan app returned an unrelated refusal')
                 else:
@@ -705,7 +706,7 @@ def start_recovered(binary, env, root):
 
 
 def s3_campaign(args, root, report):
-    gate = APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']).start()
+    gate = S3Gate(os.environ['KONAE_TEST_S3_ENDPOINT']).start()
     first = root / 's3-original'
     first.mkdir()
     model = None
@@ -716,7 +717,7 @@ def s3_campaign(args, root, report):
                 model = seed(port)
                 verify(port, model)
                 proc.kill()
-            require(any(APP['conditional_put'](e) for e in gate.observe()), 'No conditional S3 write observed')
+            require(any(smoke.conditional_put(e) for e in gate.observe()), 'No conditional S3 write observed')
         ok, _ = report.run('s3/konae/confirmed_owner_project_conversation_sources', initial)
         if not ok:
             for name in ('empty_directory', 'outage', 'ambiguous', 'second_writer', 'kernel_empty_directory'):
@@ -731,7 +732,7 @@ def s3_campaign(args, root, report):
                 report.record('s3/konae/empty_directory', 'passed')
                 report.run('s3/konae/second_writer', lambda: second_writer(
                     args.konae, s3_env(root / 'second-writer', gate.endpoint), root / 'second-writer'))
-                pointer = APP['last_confirmed_pointer'](gate.observe())
+                pointer = smoke.last_confirmed_pointer(gate.observe())
                 start = len(gate.observe())
                 gate.arm(pointer, 'unavailable')
                 refused = False
@@ -756,7 +757,7 @@ def s3_campaign(args, root, report):
                 cookie = verify(port, model)
                 observed = rpc(port, cookie, 'projects_list', {})['projects']
                 require('outage_write' not in {p['project']['id'] for p in observed}, 'Rejected outage write persisted')
-                pointer = APP['last_confirmed_pointer'](gate.observe())
+                pointer = smoke.last_confirmed_pointer(gate.observe())
                 gate.arm(pointer, 'after', require_other_put=True)
                 with ThreadPoolExecutor(1) as executor:
                     write = executor.submit(conversation_request, port, cookie, '',
@@ -804,7 +805,7 @@ def s3_campaign(args, root, report):
 
 
 def source_outage(args, root, report):
-    with APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
+    with S3Gate(os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
         live = root / 'source-outage'
         live.mkdir()
         with server(args.konae, s3_env(live, gate.endpoint, True)) as (port, proc):
@@ -852,16 +853,16 @@ def storage_conversion(args, root):
     target = s3_env(live, endpoint)
     legacy = dict(env_for(live), KONAE_COPY_DIR=str(history), KONAE_COPY_INTERVAL_SECONDS='1')
     with server(args.konae, legacy) as (port, _):
-        cookie = APP['owner_cookie'](port)
+        cookie = smoke.owner_cookie(port)
         model = publish_app(port, cookie, app_id, save_draft=False)
         verify = lambda: any((copy / 'apps' / app_id / 'data/database.sqlite').is_file()
                              for copy in history.iterdir() if (copy / 'manifest.json').is_file())
-        CUT['wait'](verify, 'No original copy includes the fixture app', 60)
+        installation.wait(verify, 'No original copy includes the fixture app', 60)
     original_copy = next(copy for copy in history.iterdir()
                          if (copy / 'manifest.json').is_file()
                          and (copy / 'apps' / app_id / 'data/database.sqlite').is_file())
     fixture_settings = {key: value for key, value in os.environ.items() if key.startswith('KONAE_TEST_S3_')}
-    legacy = APP['durability_settings'](dict(legacy, **fixture_settings), app_id=app_id, bootstrap=False)
+    legacy = smoke.durability_settings(dict(legacy, **fixture_settings), app_id=app_id, bootstrap=False)
     target['KONAE_STORAGE_SECRET'] = legacy['KONAE_DURABILITY_SECRET']
     with server(args.konae, dict(legacy, KONAE_DURABILITY_BOOTSTRAP='1')) as (port, _):
         cookie = login(port)
@@ -904,19 +905,19 @@ def publication_import(args, root):
     target['KONAE_COPY_INTERVAL_SECONDS'] = '5'
     app_id = 'import_publication'
     with server(args.konae, target) as (port, _):
-        reports = CUT['wait'](lambda: CUT['complete'](port), 'First copy after bootstrap did not finish', 60)
+        reports = installation.wait(lambda: installation.complete(port), 'First copy after bootstrap did not finish', 60)
         require(any(report['kind'] == 's3' for report in reports), 'Bootstrap did not write an S3 copy')
-        cookie = APP['owner_cookie'](port)
+        cookie = smoke.owner_cookie(port)
         model = publish_app(port, cookie, app_id, save_draft=False)
         release = model['release']
         release.pop('initialModules')
         release['project']['name'] = 'Imported publication'
         release['project']['files']['index.html'] = '<main>Imported publication</main>'
         release['artifact']['files']['index.html'] = '<main>Imported publication</main>'
-        transfer = APP['upload'](port, 'localhost', cookie, json.dumps(release).encode(), app_id)
+        transfer = smoke.upload(port, 'localhost', cookie, json.dumps(release).encode(), app_id)
         receipt = rpc(port, cookie, 'project_import', {'projectId': app_id, 'replace':'sources', 'transferId':transfer})
         require(receipt['imported'], 'Import did not confirm')
-        require(b'Imported publication' in APP['app_request'](port, model['host'], '/')[0],
+        require(b'Imported publication' in smoke.app_request(port, model['host'], '/')[0],
                 'The previous build is still served after import')
         source, revision = read_sources(port, cookie, app_id)
         require(source['files']['index.html'] == release['project']['files']['index.html'] and revision > model['revision'],
@@ -940,7 +941,7 @@ def publication_import(args, root):
         release['project']['files']['schema.sql'] += ' CREATE TABLE IF NOT EXISTS imported_table (value TEXT);'
         release['project']['files']['index.html'] = '<main>Combined import</main>'
         release['artifact']['files']['index.html'] = '<main>Combined import</main>'
-        transfer = APP['upload'](port, 'localhost', cookie, json.dumps(release).encode(), app_id)
+        transfer = smoke.upload(port, 'localhost', cookie, json.dumps(release).encode(), app_id)
         package = {'manifest': {'format': 'konae-package', 'version': 1, 'visibility': 'public',
                                 'projectId': app_id, 'deploymentId': app_id, 'contents': [content]},
                    'components': {'database': upload['transferId']}}
@@ -948,10 +949,10 @@ def publication_import(args, root):
                                                        'transferId': transfer, 'package': package})
         require(receipt['imported'], 'Combined import did not confirm')
         backup_id = receipt['backup']['id']
-        require(b'Combined import' in APP['app_request'](port, model['host'], '/')[0],
+        require(b'Combined import' in smoke.app_request(port, model['host'], '/')[0],
                 'Combined import did not serve its build')
-        session = APP['app_login'](port, model['host'], APP['ACCOUNTS'][0])[1]
-        rows = APP['runtime_call'](port, model['host'], session, 'entries.mine', {})
+        session = smoke.app_login(port, model['host'], smoke.ACCOUNTS[0])[1]
+        rows = smoke.runtime_call(port, model['host'], session, 'entries.mine', {})
         require(len(rows) == 1 and rows[0]['body'] == 'Imported rows', 'Combined import did not activate its rows')
         source, revision = read_sources(port, cookie, app_id)
     cold = root / 'import-empty'
@@ -960,7 +961,7 @@ def publication_import(args, root):
     recovered_env = dict(s3_env(cold, os.environ['KONAE_TEST_S3_ENDPOINT']),
                          KONAE_COPY_DIR=str(copies), KONAE_COPY_INTERVAL_SECONDS='5')
     with start_recovered(args.konae, recovered_env, cold) as (port, _):
-        reports = CUT['wait'](lambda: CUT['complete'](port), 'First copy after recovery did not finish', 60)
+        reports = installation.wait(lambda: installation.complete(port), 'First copy after recovery did not finish', 60)
         directory = next(report for report in reports if report['kind'] == 'directory')
         backup = copies / directory['lastCopyId'] / 'apps' / app_id / '.konae' / 'backups' / backup_id / 'database.sqlite'
         with closing(sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)) as db:
@@ -992,9 +993,9 @@ def publication_recovery(args, root):
     live.mkdir()
     recovered.mkdir()
     app_id = 'resume_publication'
-    with APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
+    with S3Gate(os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
         with server(args.konae, s3_env(live, gate.endpoint, True)) as (port, proc):
-            cookie = APP['owner_cookie'](port)
+            cookie = smoke.owner_cookie(port)
             model = publish_app(port, cookie, app_id, save_draft=False)
             release = model['release']
             release.pop('initialModules')
@@ -1002,7 +1003,7 @@ def publication_recovery(args, root):
             release['project']['name'] = 'Recovered publication'
             release['project']['files']['index.html'] = page
             release['artifact']['files']['index.html'] = page
-            transfer = APP['upload'](port, 'localhost', cookie, json.dumps(release).encode(), app_id)
+            transfer = smoke.upload(port, 'localhost', cookie, json.dumps(release).encode(), app_id)
             plan = rpc(port, cookie, 'release_plan', {'transferId': transfer,
                 'observedSourcesRevision': model['revision']})
             app_scope = f'/sqlite-wal/v1/{app_id}'
