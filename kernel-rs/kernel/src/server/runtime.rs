@@ -153,20 +153,24 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
     let headers = request.headers().clone();
     let caller = runtime_caller(&state, &headers, crate::request_peer(&request)).await?;
     let actor = caller.credential.upload_actor()?;
-    let direct = crate::transfers::transfer(&state, &caller.principal, &json!({"transferId":id}))
-        .is_ok_and(|transfer| transfer["directUpload"] == true)
-        || crate::transfers::store(&state).ok().is_some_and(|database| {
-            database.query_row(
-                "SELECT EXISTS(SELECT 1 FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND request_hash='direct')",
-                rusqlite::params![id, caller.principal],
-                |row| row.get::<_, bool>(0),
-).unwrap_or(false) });
-    let body = request.into_body();
-    let result = if direct {
-        receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, body).await
-    } else {
-        crate::transfers::receive_body(&state, &caller.principal, &id, body).await
-.map_err(|failure| error(StatusCode::BAD_REQUEST, &failure.to_string())) };
+    use crate::transfers::DirectUpload;
+    crate::transfers::transfer_path(&state, &id)
+        .map_err(|failure| error(StatusCode::BAD_REQUEST, &failure.to_string()))?;
+    let guard = database_lock(&state, &format!("transfer:{id}")).await;
+    let direct = crate::transfers::direct_upload(&state, &caller.principal, &id).await
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Transfer storage unavailable."))?;
+    let result = match direct {
+        Some(DirectUpload::Receipt(value)) => Ok(value),
+        Some(DirectUpload::Pending(transfer)) => {
+            receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id,
+                                  &headers, request.into_body(), transfer).await
+        }
+        None => {
+            drop(guard);
+            crate::transfers::receive_body(&state, &caller.principal, &id, request.into_body()).await
+                .map_err(|failure| error(StatusCode::BAD_REQUEST, &failure.to_string()))
+        }
+    };
     Ok(crate::security::no_store(result.map(|value| Json(json!({"result": value}))).into_response()))
 }
 
@@ -178,25 +182,8 @@ async fn receive_direct_upload(
     id: &str,
     headers: &HeaderMap,
     body: axum::body::Body,
+    transfer: Value,
 ) -> Result<Value, Response> {
-    let _guard = database_lock(state, &format!("transfer:{id}")).await;
-    let database = crate::transfers::store(state)
-        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    let previous: Option<String> = database.query_row(
-        "SELECT body FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND request_hash='direct'",
-        rusqlite::params![id, principal],
-        |row| row.get(0),
-    ).optional().map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    drop(database);
-    if let Some(stored) = previous {
-        return serde_json::from_str(&stored)
-            .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()));
-    }
-    let transfer = crate::transfers::transfer(state, principal, &json!({"transferId":id}))
-        .map_err(|failure| error(StatusCode::NOT_FOUND, &failure.to_string()))?;
-    if transfer["directUpload"] != true {
-        return Err(error(StatusCode::NOT_FOUND, "Transfer not found or expired."));
-    }
     let size = transfer["size"].as_u64().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Invalid upload size."))?;
     let sha256 = transfer["sha256"].as_str().unwrap_or_default();
     let upload = files::Upload {
@@ -212,18 +199,8 @@ async fn receive_direct_upload(
             return Err(refused);
         }
     };
-    let record = |database: &mut rusqlite::Connection| -> rusqlite::Result<()> {
-        let transaction = database.transaction()?;
-        transaction.execute(
-            "INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,'direct',?3)",
-            rusqlite::params![id, principal, result.to_string()],
-        )?;
-        transaction.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", rusqlite::params![id, principal])?;
-        transaction.commit() };
-    let mut database = crate::transfers::store(state)
+    crate::transfers::confirm_direct(state, principal, id, &result).await
         .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    record(&mut database).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    drop(database);
     if counted(state, &deployment.id, headers).await {
         crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Upload);
     }

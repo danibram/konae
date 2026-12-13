@@ -1,5 +1,6 @@
 """Measure continuous HTTP traffic across clean handoffs with an inherited listener."""
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from pathlib import Path
 
 from support import app, assertions, fixtures, installation
@@ -33,9 +35,9 @@ def exercise(binary, root, gate, cycles, report):
                 done.wait(0.05)
 
         def mutations():
-            while not done.is_set() and len(writes) < 49:
+            while not done.is_set():
                 started = time.monotonic()
-                key = f"op-{len(writes):03}"
+                key = f"op-{len(writes):08}"
                 app.runtime_call(port, host, session, "entries.add",
                                     {"key": key, "fileId": private, "body": key})
                 writes.append(time.monotonic() - started)
@@ -46,7 +48,7 @@ def exercise(binary, root, gate, cycles, report):
             try:
                 with installation.server(binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1"), listener=listener):
                     owner = fixtures.create_owner(port)
-                    fixtures.seed_two_apps(port, owner)
+                    fixtures.seed_apps(port, owner, fixtures.APPS, record_attempts=True)
                     _, session = app.app_account(port, host, app.ACCOUNTS[0])
                     private = app.upload_private(port, host, session, "test.txt", b"private")
                     reading, writing = pool.submit(traffic), pool.submit(mutations)
@@ -55,30 +57,45 @@ def exercise(binary, root, gate, cycles, report):
                 for cycle in range(cycles):
                     down = time.monotonic()
                     offset = len(gate.observe())
+                    key = f"handoff-{cycle:03}"
+                    queued = HTTPConnection("127.0.0.1", port, timeout=15)
+                    queued.request("POST", "/_konae/mcp", json.dumps({
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "actions_invoke", "arguments": {"name": "entries.add",
+                                   "input": {"key": key, "fileId": private, "body": key}}},
+                    }), {"Host": host, "Cookie": session, "Content-Type": "application/json"})
                     with installation.server(binary, env, listener=listener):
                         ready = time.monotonic()
+                        try:
+                            reply = queued.getresponse()
+                            assert reply.status == 200 and not json.load(reply)["result"].get("isError")
+                        finally:
+                            queued.close()
                         assertions.assert_page(port)
-                        rows = assertions.entries(port, session)
+                        rows = app.runtime_call(port, host, session, "entries.page", {"after": f"handoff-{cycle-1:03}" if cycle else "!"})
                         now = time.monotonic()
-                        assert rows
+                        assert rows and rows[0]["body"] == key and rows[0]["file_id"] == private
                         events = gate.observe()[offset:]
                         assert not any(private in e["path"] or "/startup_idle_beta/" in e["path"] for e in events)
                         assert not any(e["method"] == "GET" and any(s in e["path"] for s in
                                        ("/segments/", "/snapshots/")) for e in events)
                         report["cycles"].append({"shutdownMs": round((down-stop)*1000),
                             "startupMs": round((ready-down)*1000), "totalMs": round((now-stop)*1000),
-                            "operations": len(events)})
+                            "queuedWrite": key, "operations": len(events)})
                         if cycle + 1 == cycles:
                             done.set()
                             reading.result(timeout=15)
                             writing.result(timeout=15)
-                            rows = assertions.entries(port, session)
-                            assert [r["body"] for r in rows] == [f"op-{i:03}" for i in range(len(writes))]
+                            rows = assertions.all_entries(port, session)
+                            expected = [f"handoff-{i:03}" for i in range(cycles)]
+                            expected.extend(f"op-{i:08}" for i in range(len(writes)))
+                            assert [r["idempotency_key"] for r in rows] == expected
+                            assert all(r["body"] == r["idempotency_key"] and r["file_id"] == private for r in rows)
                         stop = time.monotonic()
             finally:
                 done.set()
                 listener.close()
-        report.update(reads=len(reads), confirmed=len(writes), maxReadMs=round(max(reads)*1000),
+        report.update(reads=len(reads), confirmed=len(writes) + cycles, maxReadMs=round(max(reads)*1000),
                       maxWriteMs=round(max(writes)*1000))
         assert len(writes) >= cycles and len(reads) >= cycles
         report["p95Ms"] = sorted(r["totalMs"] for r in report["cycles"])[math.ceil(cycles*0.95)-1]
@@ -95,7 +112,9 @@ if __name__ == "__main__":
     parser.add_argument("--cycles", type=int, choices=[3, 30], default=3)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    report = {"ok": False, "cycles": []}
+    with args.binary.open("rb") as binary:
+        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    report = {"ok": False, "cycles": [], "binarySha256": digest}
     try:
         with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
             gate.delay = 0.030
