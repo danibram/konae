@@ -105,9 +105,11 @@ Para limpiar S3, marcar referencias de publicaciones activas y anteriores, borra
 
 ### 4. Recuperar sin perjudicar a las demás apps
 
-Hoy [restaurar una app desde una copia v3](../operate.md#restore-one-app-from-a-split-v3-copy) exige parar el Kernel. Primero preparar la restauración en otro volumen con efectos externos desactivados. Comprobar fuentes, publicación, cuatro bases, cuentas, revocaciones, permisos y un archivo borrado después de la copia. Repetir con las claves del [repositorio independiente](../recovery-drill.md). Una copia existente solo cuenta como recuperable cuando pasa la prueba.
+La [restauración en caliente](../operate.md#restore-one-running-app) permite volver a un punto firmado de la misma publicación y dominio. El operador activa el control local en un directorio privado. El comando prepara el punto, comprueba los datos y la publicación, toma una copia de seguridad y drena la app elegida. Revisa las versiones de las fuentes y las cuatro historias SQLite al bloquearla. Si cambiaron, cancela la restauración.
 
-Después, bloquear solo la app afectada, drenar sus operaciones y tareas, tomar una copia de seguridad actual y verificar que el punto de partida sigue vigente. Sustituir sus referencias con un registro reanudable, invalidar sus sesiones y comprobar la nueva revisión antes de reabrir. Interrumpir cada paso mientras otra app escribe. Mantener el procedimiento con parada hasta probar que ningún escritor antiguo puede volver a confirmar y que la otra app conserva sus sesiones y datos.
+La prueba escribe una fila mientras la copia está en curso y comprueba que se conserva al cancelar. En el siguiente intento verifica la fila del punto elegido, el archivo privado, el cierre de la sesión anterior y la continuidad de otra app. Repite las lecturas después de reiniciar. El ensayo usa un directorio v3 y MinIO con un repositorio v3 en S3.
+
+Un cambio de publicación o dominio, una reconstrucción pendiente o una identidad de proyecto distinta requieren el [procedimiento con parada](../operate.md#restore-one-app-from-a-split-v3-copy). Si la sustitución queda interrumpida después de registrar la operación, la app afectada queda cerrada. Reiniciar el Kernel permite reanudarla. Comprobar la [copia independiente](../recovery-drill.md) en un volumen aislado antes de confiar en ella.
 
 | Fallo | Pérdida admisible propuesta | Tiempo objetivo inicial en el escenario pequeño |
 | --- | --- | --- |

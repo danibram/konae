@@ -123,7 +123,7 @@ pub async fn publish_app(
     source_references: super::source_objects::ConfigurationReferences,
 ) -> Result<()> {
     let config = StorageConfig::from_env()?.context("App restore needs installation storage.")?;
-    publish_app_configured(&state, staged_root, app, source_references, &config, test_stop_after()).await
+    publish_app_configured(&state, staged_root, app, source_references, &config, test_stop_after(), None).await
 }
 
 async fn publish_configured(
@@ -140,7 +140,19 @@ async fn publish_configured(
     );
     let staging = RestoreStaging::check(&state.data_root, staged_root)?;
     let plan = staging.prepare(config).await?;
-    register_and_apply(state, &staging.0, plan, config, stop_after).await
+    register_and_apply(state, &staging.0, plan, config, stop_after, None).await
+}
+
+#[cfg(unix)]
+pub(crate) async fn publish_live(
+    state: &AppState,
+    staged: &Path,
+    app: &str,
+    references: super::source_objects::ConfigurationReferences,
+    config: &StorageConfig,
+    admission: &mut crate::app_lifecycle::InstallGuard,
+) -> Result<()> {
+    publish_app_configured(state, staged, app, references, config, test_stop_after(), Some(admission)).await
 }
 
 async fn publish_app_configured(
@@ -150,6 +162,7 @@ async fn publish_app_configured(
     source_references: super::source_objects::ConfigurationReferences,
     config: &StorageConfig,
     stop_after: Option<InterruptAfter>,
+    admission: Option<&mut crate::app_lifecycle::InstallGuard>,
 ) -> Result<()> {
     require_writer(&state.data_root, &state.app_recovery).await?;
     ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before restoring a historical app.");
@@ -168,7 +181,7 @@ async fn publish_app_configured(
     super::app_catalog::check_import(&database, &staging.0, app)?;
     database.verify_read()?;
     drop(database);
-    register_and_apply(state, &staging.0, plan, config, stop_after).await
+    register_and_apply(state, &staging.0, plan, config, stop_after, admission).await
 }
 
 async fn register_and_apply(
@@ -177,6 +190,7 @@ async fn register_and_apply(
     plan: Plan,
     config: &StorageConfig,
     stop_after: Option<InterruptAfter>,
+    admission: Option<&mut crate::app_lifecycle::InstallGuard>,
 ) -> Result<()> {
     let operation = plan.operation.clone();
     let fingerprint = crate::digest(serde_json::to_vec(&plan)?.as_slice());
@@ -197,6 +211,9 @@ async fn register_and_apply(
         package,
     };
 
+    if let Some(admission) = admission {
+        admission.suspend_for_restore();
+    }
     let confirmed = ConfirmedRestore::register(&state.data_root, pending)?;
     apply(
         &state.data_root,
@@ -948,6 +965,7 @@ mod tests {
             app_sources,
             &config,
             Some(InterruptAfter::Store(1)),
+            None,
         )
         .await
         .unwrap_err();
