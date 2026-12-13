@@ -135,7 +135,15 @@ fn delete_existing_rows(
     let mut removed = 0;
     for table in tables {
         if table_exists(db, table)? {
-            let sql = format!("DELETE FROM {}{predicate}", quote_identifier(table));
+            let name = quote_identifier(table);
+            // SQLite can write a full set of root pages when truncating an empty
+            // table. Only skip the DELETE when both statements share a transaction.
+            if predicate.is_empty() && !db.is_autocommit()
+                && !db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {name})"), [], |r| r.get::<_, bool>(0))?
+            {
+                continue;
+            }
+            let sql = format!("DELETE FROM {name}{predicate}");
             removed += db.execute(&sql, params)?;
         }
     }

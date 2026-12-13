@@ -153,6 +153,14 @@ def main(binary):
                 assert sorted(row["body"] for row in entries(port, recovered)) == ["confirmed", "queued"]
                 print(f"Served 12 queued pages and one write in {time.monotonic()-start:.3f}s", flush=True)
 
+        # Drain pending work once. Another boot should only claim the installation lease.
+        with installation.server(binary, env):
+            pass
+        offset = len(gate.observe())
+        with installation.server(binary, env):
+            writes = [urlsplit(e["path"]).path for e in gate.observe()[offset:] if e["method"] == "PUT"]
+            assert writes and all(path.endswith("/installation/head") for path in writes), writes
+
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]).resolve(strict=True))
