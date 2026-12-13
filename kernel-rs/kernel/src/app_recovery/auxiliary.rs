@@ -189,8 +189,16 @@ async fn start_app(
             }
             begin_enrollment(root, app_id)?;
         }
-        for kind in KINDS {
-            start_one(root, stores, config, app_id, kind, start, claim).await?;
+        if start == Start::Enroll {
+            for kind in KINDS {
+                start_one(root, stores, config, app_id, kind, start, claim).await?;
+            }
+        } else {
+            // Finish every open before the caller can tear down a failed group.
+            let opens = KINDS.map(|kind| start_one(root, stores, config, app_id, kind, start, claim));
+            for result in futures_util::future::join_all(opens).await {
+                result?;
+            }
         }
         if !crate::import::has_pending(root, app_id)? {
             super::repository::verify_file_owners_against_identity(root, app_id)?;
@@ -261,6 +269,7 @@ async fn start_one(
         SqliteSnapshot::pin(&destination)?.materialize(&seed, || Ok(()))?;
         repository.seed_database_recovery(&seed, &restored).await? };
     recovery.verify_lease().await?;
+    let keep_sessions = stores.resumed_database(&recovery);
     // During an ordinary wake the verified remote head supersedes the
     // closed working image. Only crash recovery keeps a persistent quarantine.
     let previous = if start == Start::Reopen { staging.as_path() } else { root };
@@ -269,7 +278,7 @@ async fn start_one(
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(id, destination, repository, database)?;
     if start == Start::Recover {
-        invalidate_recovered_credentials(root, app_id, kind)?;
+        invalidate_recovered_credentials(root, app_id, kind, keep_sessions)?;
     }
     if state.as_deref() != Some("confirmed") {
         record(root, app_id, kind, "confirmed")?;
@@ -277,9 +286,10 @@ async fn start_one(
     Ok(())
 }
 
-fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind) -> Result<()> {
+fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind, keep_sessions: bool) -> Result<()> {
     let tables: &[&str] = match kind {
         Kind::Usage => return Ok(()),
+        Kind::Identity if keep_sessions => &["account_challenges", "entry_links"],
         Kind::Identity => &crate::app_accounts::SESSION_AND_LINK_TABLES,
         Kind::Secrets => &["__konae_ftps_credentials"],
     };

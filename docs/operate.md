@@ -137,13 +137,21 @@ The installation keeps the routing catalog, deadlines and shared services availa
 
 After a clean idle close or shutdown, the Kernel can reuse closed SQLite images in `$KONAE_DATA_DIR/.s3-sqlite-cache-v1/`. Protect that directory like the app data. The images contain local SQLite data, including accounts and secrets. The Kernel authenticates each receipt, verifies the image hash and checks the current S3 head before opening. If only new WAL segments are needed it fetches those segments. A missing or invalid image, different snapshot or divergent history triggers recovery from S3. Without a verified remote head the app stays unavailable.
 
-`KONAE_STORAGE_CACHE_BYTES` limits the sum of idle SQLite images and receipts across the installation. The default is 20 GiB. Set it to `0` to discard closed images and recover from S3 on every wake. The least recently closed databases go first. Allow additional space for running apps, WAL files, builds, uploads, recovery staging and quarantine. This limit has no effect on a disk-only installation or a bucket used only for files or backups.
+`KONAE_STORAGE_CACHE_BYTES` limits the total size of cached app databases, the cached copy of `konae.sqlite` and their receipts. The default is 20 GiB. Set it to `0` to discard closed images and recover from S3 on every wake. The least recently closed databases go first. Allow additional space for running apps, WAL files, builds, uploads, recovery staging and quarantine. This limit has no effect on a disk-only installation or a bucket used only for files or backups.
 
 Keep the bucket credentials and encryption secret outside the local directory. The configuration snapshot includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`. Supply the server's environment settings, provider credentials and the TLS certificate and key files separately on the replacement.
 
 Choose the operation by the state you need. To recover the latest confirmed state after disk loss, start the server with the same bucket and secret. To rewind to a named scheduled copy, run [Restore an earlier S3 copy](#restore-an-earlier-s3-copy).
 
-A normal wake preserves sessions. Recovery after a process restart and historical restore have separate sign-out rules. Use the export command to move an app. Copying its sleeping folder directly may leave out its databases.
+Use the export command to move an app. Copying its sleeping folder directly may leave out its databases.
+
+#### Restart on the same volume
+
+Send `SIGTERM` and let the old process exit before starting its replacement. Keep the same data directory and storage settings. The Kernel drains requests and Usage, closes up to four apps at once and saves a verified copy of `konae.sqlite` last. The original stays in place for offline commands. A single server stops answering while the process changes.
+
+A clean restart checks the installation head in S3. If it matches the receipt, startup can skip downloading the installation history and the sources of published apps with existing folders and builds. Each app still checks its own heads, files, permissions, schema and build when opened. Editing a draft reads its confirmed sources. The first upgrade from a version without installation receipts takes the full recovery path.
+
+An idle wake preserves app sessions. Across a restart, app users stay signed in only when the installation and identity receipts match the same sequence of clean shutdowns and their exact S3 heads. A crash, a missing receipt or a failed check requires a new sign-in. Restart still retires one-time links. Historical restore keeps its own sign-out rules.
 
 #### Enable installation storage
 

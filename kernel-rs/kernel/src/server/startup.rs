@@ -283,7 +283,9 @@ async fn state_from_configuration(
             installation::database::retire_recovered_work(&data_root, &state.installation)?;
             crate::import::resume_pending(&state).await?;
             let deleted = installation::app_catalog::deleted_apps(&state).await?;
-            installation::source_objects::restore_all(&data_root, &deleted).await?;
+            installation::source_objects::restore_all(
+                &data_root, &deleted, state.app_recovery.resumed_installation(),
+            ).await?;
             quarantine_unlisted_publications(&data_root, &catalog)?;
             crate::copies::operation::retire_recovered_publications(&data_root)?;
             let unreconciled = installation::app_catalog::pending_changes(&state).await?
@@ -598,7 +600,8 @@ async fn finish_recovery(
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
-    let local = if ordinary_reopen {
+    let reuse_folder = ordinary_reopen || state.app_recovery.resumed_database(&recovery);
+    let local = if reuse_folder {
         recovery.reuse_app_cut(|package, database| {
             crate::app_recovery::repository::validate_reopened(
                 &state.data_root, &config.app_id, package, database,
@@ -622,7 +625,7 @@ async fn finish_recovery(
         ).await?,
         _ => None,
     };
-    if !ordinary_reopen {
+    if !ordinary_reopen && !reused {
         crate::app_recovery::repository::invalidate_ftps_tickets(
             &crate::layout::secrets(&materialized, &config.app_id),
         )?;
@@ -631,13 +634,13 @@ async fn finish_recovery(
         let replayed_database = recovery.destination().to_owned();
         crate::app_recovery::repository::publish_file_blobs(
             &materialized, &config.app_id, &replayed_database, &package,
-            state.files.store.as_ref(), Some(&mut recovery), ordinary_reopen,
+            state.files.store.as_ref(), Some(&mut recovery), reuse_folder,
         ).await?;
     }
 
     let _installing = state.app_lifecycle.install_guard(&config.app_id).await?;
     let app_folder = crate::layout::folder(&state.data_root, &config.app_id);
-    let keep_folder = ordinary_reopen && crate::app_recovery::repository::matches_reopened_cut(
+    let keep_folder = reuse_folder && crate::app_recovery::repository::matches_reopened_cut(
         &state.data_root, &config.app_id, &package,
     ).unwrap_or(false);
     ensure!(!reused || keep_folder, "The installed app changed while reopening. Retry recovery.");

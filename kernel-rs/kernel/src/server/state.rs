@@ -44,21 +44,32 @@ impl AppState {
         // A bootstrap or enrollment can install writers before the first
         // request creates a lifecycle slot. Seal admission, drain all handles,
         // then close the actual resident databases after a single Usage flush.
+        let mut drained = true;
         if let Err(error) = self.app_lifecycle.drain_all(|_| async { Ok(()) }).await {
+            drained = false;
             eprintln!("Could not drain durable apps during shutdown: {error:#}");
         }
         if let Err(error) = drain_usage().await {
+            drained = false;
             eprintln!("Could not drain remaining Usage during shutdown: {error:#}");
         }
-        for app in self.app_recovery.resident_apps() {
+        use futures_util::{stream, StreamExt};
+        let mut closing = stream::iter(self.app_recovery.resident_apps()).map(|app| async move {
             let closed = if self.app_recovery.ensure_available(&app).is_ok() {
                 self.release_resident_app(&app).await
             } else {
                 self.app_recovery.uninstall_app(&app).await
             };
+            (app, closed)
+        }).buffer_unordered(4);
+        while let Some((app, closed)) = closing.next().await {
             if let Err(error) = closed {
+                drained = false;
                 eprintln!("Could not close durable app {app} during shutdown: {error:#}");
             }
+        }
+        if drained && let Err(error) = self.app_recovery.close_installation().await {
+            eprintln!("Could not cache the installation at shutdown: {error:#}");
         }
         if let Some(exporter) = &self.otlp { exporter.shutdown().await; }
     }
