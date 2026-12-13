@@ -1,18 +1,30 @@
 import { autocompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { sql } from "@codemirror/lang-sql";
-import { EditorState } from "@codemirror/state";
+import { sql, SQLite } from "@codemirror/lang-sql";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { useEffect, useRef } from "react";
+
+const sqliteColors = syntaxHighlighting(HighlightStyle.define([
+  {tag: tags.keyword, color: "#c5b3ff", fontWeight: "600"},
+  {tag: tags.string, color: "#bfe88d"},
+  {tag: tags.number, color: "#ffbc88"},
+  {tag: tags.comment, color: "#9da8ba", fontStyle: "italic"},
+  {tag: tags.special(tags.string), color: "#84d9ef"},
+]));
 
 type Props = {
   value: string;
   schema: Record<string, string[]>;
   onChange: (value: string) => void;
   onExecute: () => void;
+  onSelection: (sql: string) => void;
 };
 
-export function SqlEditor({ value, schema, onChange, onExecute }: Props) {
+export function SqlEditor({ value, schema, onChange, onExecute, onSelection }: Props) {
+  const language = useRef(new Compartment());
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -22,6 +34,7 @@ export function SqlEditor({ value, schema, onChange, onExecute }: Props) {
 
   useEffect(() => {
     if (!containerRef.current) return;
+    onSelection("");
     const view = new EditorView({
       parent: containerRef.current,
       state: EditorState.create({
@@ -29,7 +42,9 @@ export function SqlEditor({ value, schema, onChange, onExecute }: Props) {
         extensions: [
           lineNumbers(),
           history(),
-          sql({ schema }),
+          language.current.of(sql({schema, dialect: SQLite})),
+          sqliteColors,
+          EditorView.contentAttributes.of({ "aria-label": "SQL statement" }),
           autocompletion(),
           keymap.of([
             { key: "Mod-Enter", run: () => { onExecuteRef.current(); return true; } },
@@ -38,11 +53,15 @@ export function SqlEditor({ value, schema, onChange, onExecute }: Props) {
           ]),
           EditorView.lineWrapping,
           EditorView.updateListener.of((update) => {
+            if (update.selectionSet || update.docChanged) {
+              const {from, to} = update.state.selection.main;
+              onSelection(update.state.sliceDoc(from, to));
+            }
             if (update.docChanged) onChangeRef.current(update.state.doc.toString());
           }),
           EditorView.theme({
-            "&": { height: "100%", backgroundColor: "#20232b", color: "#dce0e9", fontSize: "11px" },
-            ".cm-content": { caretColor: "#a4abff", fontFamily: "var(--ds-mono)", padding: "12px 0" },
+            "&": { height: "100%", backgroundColor: "#20232b", color: "#dce0e9", fontSize: "13px" },
+            ".cm-content": { caretColor: "#a4abff", fontFamily: "var(--db-mono)", padding: "12px 0" },
             ".cm-line": { padding: "0 10px" },
             ".cm-gutters": { backgroundColor: "#1b1e25", color: "#858c9c", borderRight: "1px solid #2a2e39" },
             ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "#272b35" },
@@ -53,6 +72,10 @@ export function SqlEditor({ value, schema, onChange, onExecute }: Props) {
           })] }) });
     viewRef.current = view;
     return () => { view.destroy(); viewRef.current = null; };
+  }, []);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({effects: language.current.reconfigure(sql({schema, dialect: SQLite}))});
   }, [schema]);
 
   useEffect(() => {

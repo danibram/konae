@@ -1,3 +1,4 @@
+import { quoteIdentifier } from "../runtime/preview-sqlite";
 import type { AgentTool } from "./contracts";
 import { sdkContract, type SdkModuleOption } from "../sdk/contract";
 import { agentSqlHasBoundedLimit } from "../lib/sql-checks";
@@ -21,6 +22,7 @@ export type PublishOutcome =
   | { status: "failed"; error: string };
 
 export type AgentPlatformBinding = {
+  queryTestRows?(sql: string): Promise<unknown>;
   listTools(signal?: AbortSignal): Promise<McpToolDefinition[]>;
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   callAgent?(name: string, args: Record<string, unknown>, callId: string, signal?: AbortSignal, observesCallId?: string): Promise<unknown>;
@@ -57,7 +59,7 @@ export const platformToolPolicy: Readonly<Record<string, Policy>> = {
   domain_set: "confirm",
   domain_clear: "confirm", path_set: "confirm", path_clear: "confirm", module_set: "confirm" };
 
-const readOnlyDatabaseOperations = new Set(["inspect", "browse", "list-backups"]);
+const readOnlyDatabaseOperations = new Set(["inspect", "browse", "query", "list-backups"]);
 
 export function databaseCallWrites(args: Record<string, unknown>): boolean {
   const operation = args.operation;
@@ -88,6 +90,19 @@ function requiredScope(name: string, args: Record<string, unknown>): string {
   if (name === "module_set") return sdkContract.modules.find((item) => item.name === String(args.module))?.permission ?? "publish";
   if (["release_apply", "project_import", "api_keys_create", "api_keys_revoke", "hostname_set", "domain_set", "domain_clear", "path_set", "path_clear"].includes(name)) return "publish";
   return needsConfirmation(name, args) ? "write" : "read";
+}
+
+function cellReadback(args: Record<string, unknown>) {
+  const { tableName, edits } = (args.input ?? {}) as { tableName?: string; edits?: Record<string, unknown>[] };
+  const id = edits?.[0]?.rowId;
+  if (typeof tableName !== "string" || !Array.isArray(edits) || !Number.isSafeInteger(id) ||
+      !edits.every(edit => edit?.rowId === id && typeof edit.columnName === "string" && "expected" in edit && "value" in edit)) {
+    throw new Error("Use input.tableName and input.edits for one row at a time. Include rowId, columnName, expected and value in every edit.");
+  }
+  const columns = [...new Set(edits.map(edit => quoteIdentifier(String(edit.columnName))))];
+  const sql = `SELECT rowid, ${columns.join(", ")} FROM ${quoteIdentifier(tableName)} WHERE rowid = ${id} LIMIT 1`;
+  if (!isBoundedReadOnlySelect(sql)) throw new Error("Cannot verify this edit with a single SELECT.");
+  return { operation: "query", input: { sql } };
 }
 
 export function describeCall(name: string, args: Record<string, unknown>): string {
@@ -124,9 +139,17 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
       return `The agent will ${turn} this app's path address${named}.${shared}`;
     }
     case "path_clear": return "The agent will turn off this app's path address and remove its name. The generated address and any custom domain keep working.";
-    case "database_execute": return args.operation === "sql"
-      ? `The agent will run this SQL on the published app's data: ${String((args.input as { sql?: unknown } | undefined)?.sql ?? "")}`
-      : `The agent will ${String(args.operation)} on the published app's data.`;
+    case "database_execute": {
+      const input = args.input as { sql?: string; tableName?: string; edits?: Record<string, unknown>[] } | undefined;
+      if (args.operation === "update-cell") {
+        const edits = input?.edits ?? [];
+        const changes = edits.map(edit => `${JSON.stringify(edit.columnName)} from ${JSON.stringify(edit.expected)} to ${JSON.stringify(edit.value)}`);
+        return `The agent will change row ${edits[0]?.rowId} in the live table ${JSON.stringify(input?.tableName)} and send the saved fields to the model.\n${changes.join("\n")}`;
+      }
+      if (args.operation === "sql" || args.operation === "query") return `The agent will run this SQL on the live app. The model will receive the results. ${input?.sql ?? ""}`;
+      if (args.operation === "browse") return `The model will receive rows from the live table ${JSON.stringify(input?.tableName)}. ${JSON.stringify(input)}`;
+      return `The agent will ${String(args.operation)} on the published app's data.`;
+    }
     default: return `The agent will run ${name}.`;
   }
 }
@@ -175,6 +198,28 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
   const listed = await binding.listTools(signal);
   const tools = listed
 .filter((tool) => tool.name in platformToolPolicy).sort((a, b) => a.name.localeCompare(b.name)).map(platformTool);
+  if (binding.queryTestRows) {
+    const query = binding.queryTestRows;
+    tools.push({
+      name: "preview_query",
+      label: "Query test rows",
+      description: "Read this browser's applied test rows with one SELECT and a numeric LIMIT from 1 to 1000. The owner approves sending the result to the model. This never queries the published app.",
+      parameters: { type: "object", properties: { sql: { type: "string" } }, required: ["sql"], additionalProperties: false } as never,
+      executionMode: "sequential",
+      execute: async (_id, params, signal) => {
+        check(signal);
+        const sql = (params as { sql?: unknown })?.sql;
+        if (typeof sql !== "string" || !isBoundedReadOnlySelect(sql)) throw new Error("Use one SELECT with a numeric LIMIT from 1 to 1000.");
+        const approved = await binding.confirm({ projectId, tool: "preview_query", arguments: { sql },
+          summary: `The agent will query test rows in this browser. The model will receive the results. ${sql}` });
+        check(signal);
+        if (!approved) throw new Error("The owner declined the test query.");
+        const result = await query(sql);
+        check(signal);
+        return { content: [{ type: "text", text: text(result) }], details: result };
+      },
+    });
+  }
   if (binding.publish) tools.push(publishTool(binding.publish));
   return tools;
 
@@ -188,7 +233,8 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
     return {
       name: tool.name,
       label: tool.name.replaceAll("_", " "),
-      description: `${tool.description ?? tool.name} The open project and its deployment are filled in for you.`,
+      description: `${tool.description ?? tool.name} The open project and its deployment are filled in for you.` +
+        (tool.name === "database_execute" ? " The editor asks before sharing results. For update-cell, send edits for one row at a time. Compare observation.rows with the requested values. If verification fails, query again before any retry." : ""),
       parameters: modelSchema(tool.inputSchema) as never,
       executionMode: needsConfirmationAtAll(tool.name) ? "sequential" : undefined,
       execute: async (_id, params, signal) => {
@@ -200,10 +246,19 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
         const args: Record<string, unknown> = { ...given };
         if (takesProject) args.projectId = projectId;
         const needsDeployment = publishedProjectTools.has(tool.name);
-        if (needsDeployment && !binding.deploymentForProject(projectId)) {
+        const deployment = needsDeployment ? binding.deploymentForProject(projectId) : null;
+        if (needsDeployment && !deployment) {
           throw new Error(`Publish this project first. ${tool.name} reads or changes the published app.`);
         }
-        const confirm = needsConfirmation(tool.name, given);
+        const database = tool.name === "database_execute";
+        const repair = database && given.operation === "update-cell" ? cellReadback(given) : undefined;
+        const write = needsConfirmation(tool.name, given);
+        if (database && !write && (given.operation === "query" || given.operation === "sql")) {
+          const sql = (given.input as { sql?: unknown })?.sql;
+          if (typeof sql !== "string" || !isBoundedReadOnlySelect(sql)) throw new Error("Use one SELECT with a numeric LIMIT from 1 to 1000.");
+          args.operation = "query";
+        }
+        const confirm = write || (database && ["query", "browse", "sql"].includes(String(given.operation)));
         if (confirm) {
           if (tool.name === "module_set") {
             const module = sdkContract.modules.find((item) => item.name === String(given.module));
@@ -217,15 +272,19 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
             throw new Error(`The owner declined ${tool.name}. Nothing was changed.`);
           }
           context.onCallBoundary?.(_id, { arguments: given, effectiveArguments: args, confirmation: "approved" });
-          if (needsDeployment && !binding.deploymentForProject(projectId)) {
+          if (needsDeployment && binding.deploymentForProject(projectId) !== deployment) {
             throw new Error("This project's deployment changed while waiting for the owner. Read it again before changing it.");
           }
         }
         if (!confirm) context.onCallBoundary?.(_id, { arguments: given, effectiveArguments: args, confirmation: "not-required" });
-        if (binding.callAgent && needsConfirmation(tool.name, given)) {
-          const inspect = await binding.callAgent("session_inspect", {}, `${_id}-permissions`, signal);
+        if (confirm && (binding.callAgent || database)) {
+          const inspect = await (binding.callAgent
+            ? binding.callAgent("session_inspect", {}, `${_id}-permissions`, signal)
+            : binding.call("session_inspect", {}, signal));
+          check(signal);
           const session = inspect as { can?: Record<string, unknown>; projectIds?: unknown; ownerId?: unknown };
           const scope = requiredScope(tool.name, given);
+          if (repair && session.can?.read !== true) throw new Error("The agent needs read permission to verify a field change.");
           if (session.can?.[scope] !== true) throw new Error(`Permission changed while the confirmation was open. session_inspect.can.${scope} is not granted; ${tool.name} was not sent.`);
           if (Array.isArray(session.projectIds) && session.projectIds.length > 0 && !session.projectIds.includes(projectId)) throw new Error(`Project access changed while the confirmation was open. ${tool.name} was not sent.`);
         }
@@ -238,17 +297,19 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
             throw new Error(`${explain(error).message}${current ? ` Current modules_read state: ${text(current)}` : ""}`);
           }
           const transport = error as { status?: number; refusal?: unknown } | null;
-          if (binding.callAgent && confirm && transport?.status === undefined && !transport?.refusal) {
+          if (binding.callAgent && write && transport?.status === undefined && !transport?.refusal) {
             throw new Error(`The response to ${tool.name} was lost after dispatch may have begun. Its outcome is unknown. Read it back through platform_guide rules before taking a deliberate follow-up; Konae will not replay it.`);
           }
           throw explain(error);
         }
         const moduleWrite = tool.name === "module_set";
-        const readTool = moduleWrite ? "modules_read" : readBackMap[tool.name];
-        if (readTool && readTool !== "database_execute" && (moduleWrite || (binding.callAgent && needsConfirmation(tool.name, given)))) {
+        const readTool = repair ? "database_execute" : moduleWrite ? "modules_read" : readBackMap[tool.name];
+        const automaticRead = repair || moduleWrite || (binding.callAgent && write && readTool !== "database_execute");
+        if (readTool && automaticRead) {
           const writeResponse = result;
-          const readArgs = readTool === "auth_session" || readTool === "mail_status" ? {} : { projectId };
+          const readArgs = repair ? { projectId, ...repair } : readTool === "auth_session" || readTool === "mail_status" ? {} : { projectId };
           try {
+            check(signal);
             const observation = await (binding.callAgent
               ? binding.callAgent(readTool, readArgs, `${_id}-readback`, signal, _id)
               : binding.call(readTool, readArgs, signal));
@@ -261,7 +322,7 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
           }
         }
         check(signal);
-        if (confirm) binding.onChanged?.(tool.name);
+        if (write) binding.onChanged?.(tool.name);
         return { content: [{ type: "text" as const, text: text(result) }], details: result };
       } };
   }

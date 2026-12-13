@@ -84,7 +84,7 @@ const READ_TOOLS_SUFFIX: [&str; 2] = ["_list", "_read"];
 
 
 pub(super) fn database_read_operation(operation: &str) -> bool {
-    matches!(operation, "inspect" | "browse" | "list-backups")
+    matches!(operation, "inspect" | "browse" | "query" | "list-backups")
 }
 
 fn admin_guard(state: &Konae, name: &str, a: &Value, app: Option<&str>) -> Result<()> {
@@ -470,8 +470,8 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         tool("project_sources_read", "Download the saved project sources, or cancel a pending source read with cancelRequestId. metadataOnly returns id, name, slug and manifest without creating a source transfer. Pass requestId to make an in-progress download cancelable on page departure.", json!({"projectId":text,"metadataOnly":{"type":"boolean"},"requestId":text,"cancelRequestId":text}), &["projectId"], true),
         tool(
             "database_execute",
-            "Administer a deployment database. Mutations require write permission.",
-            json!({"projectId":text,"operation":{"type":"string","enum":["inspect","browse","sql","update-cell","insert-row","delete-row","list-backups","create-backup","restore-backup"]},"input":{"type":"object"}}),
+            "Work on the published app's SQLite database. With read permission, inspect lists tables, browse takes input.tableName, and query takes input.sql with one SELECT and a numeric LIMIT from 1 to 1000. Query returns columns and rows up to 2 MiB. Select only the fields needed. General sql and mutations require write permission. To correct fields after owner approval, use update-cell with input.tableName and input.edits containing rowId, columnName, expected and value for each cell. Use query to verify the affected rows before reporting success.",
+            json!({"projectId":text,"operation":{"type":"string","enum":["inspect","browse","query","sql","update-cell","insert-row","delete-row","list-backups","create-backup","restore-backup"]},"input":{"type":"object"}}),
             &["projectId", "operation"],
             false,
         ),
@@ -1415,6 +1415,7 @@ mod recovery_write_tests {
         }
         assert!(matches!(protected_write("database_execute", &json!({"operation":"sql"})), Some(ProtectedWrite::Store)));
         assert!(protected_write("database_execute", &json!({"operation":"inspect"})).is_none());
+        assert!(protected_write("database_execute", &json!({"operation":"query"})).is_none());
         for tool in ["project_delete", "project_inspect", "release_plan", "ftps_device_create", "ftps_device_rotate", "ftps_credential_revoke"] {
             assert!(protected_write(tool, &json!({})).is_none(), "{tool}");
         }
@@ -2387,6 +2388,41 @@ mod tests {
         let again = call("project_delete", json!({"projectId": draft, "name": "Draft"})).await.unwrap_err();
         assert_eq!(again.to_string(), "Project not found or access denied.");
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn owner_database_query_respects_read_grants_and_verifies_cell_repairs() {
+        let root = std::env::temp_dir().join(format!("konae-query-{}", Uuid::new_v4()));
+        let (kernel, _) = kernel::tests::login_test_state(&root, "public").await;
+        let state = Konae::for_test(kernel);
+        let id = state.deployments.read().await.values().next().unwrap().id.clone();
+        store(&state).unwrap().execute("INSERT INTO projects(id,owner,body) VALUES(?1,'o','{}')", [&id]).unwrap();
+        rusqlite::Connection::open(crate::layout::database(&root, &id)).unwrap()
+            .execute_batch("CREATE TABLE notes(title TEXT); INSERT INTO notes VALUES ('before');").unwrap();
+        let reader = Owner { id: "o".into(), display: None, scopes: vec!["read".into()], projects: vec![id.clone()], session: false };
+        let request = json!({"projectId":id,"operation":"query","input":{"sql":"SELECT rowid, title FROM notes LIMIT 1"}});
+        let edit = json!({"projectId":id,"operation":"update-cell","input":{"tableName":"notes","edits":[
+            {"columnName":"title","rowId":1,"expected":"before","value":"after"}
+        ]}});
+        let call = |owner: Owner, args: Value| {
+            let state = state.clone();
+            async move { Box::pin(admin_call(&state, &owner, "owner:o", "database_execute", args)).await }
+        };
+        let other = Owner { projects: vec!["another".into()], ..reader.clone() };
+        assert!(call(other, request.clone()).await.is_err());
+        assert!(call(reader.clone(), edit.clone()).await.is_err());
+        for operation in ["query", "sql"] {
+            let delete = json!({"projectId":id,"operation":operation,"input":{"sql":"DELETE FROM notes"}});
+            assert!(call(reader.clone(), delete).await.is_err());
+        }
+        let before = call(reader.clone(), request.clone()).await.unwrap();
+        assert_eq!(before["rows"], json!([{"rowid":1,"title":"before"}]));
+        let writer = Owner { scopes: vec!["read".into(), "write".into()], ..reader.clone() };
+        call(writer.clone(), edit.clone()).await.unwrap();
+        let after = call(reader, request).await.unwrap();
+        assert_eq!(after["rows"], json!([{"rowid":1,"title":"after"}]));
+        assert!(call(writer, edit).await.is_err());
+        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
     #[tokio::test]

@@ -1,0 +1,145 @@
+use super::{require_columns, value_to_sql};
+use crate::quote_identifier;
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, types::Value as SqlValue};
+use serde_json::Value;
+
+pub(super) fn predicate(
+    filter: Option<&Value>,
+    columns: &[Value],
+) -> Result<(String, Vec<SqlValue>)> {
+    let Some(filter) = filter else {
+        return Ok((String::new(), vec![]));
+    };
+    let column = filter["column"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("Choose a filter column."))?;
+    require_columns(columns, [column])?;
+    let name = quote_identifier(column);
+    let mut params = vec![];
+    let condition = match filter["operator"].as_str() {
+        Some("isNull") => format!("{name} IS NULL"),
+        Some("notNull") => format!("{name} IS NOT NULL"),
+        Some(op @ ("contains" | "=" | "!=" | "<" | ">" | "<=" | ">=")) => {
+            let text = filter["value"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Enter a filter value."))?;
+            params.push(SqlValue::Text(text.to_owned()));
+            if op == "contains" {
+                format!("instr(lower(CAST({name} AS TEXT)), lower(?)) > 0")
+            } else {
+                format!("{name} {op} ?")
+            }
+        }
+        _ => anyhow::bail!("Unknown filter operator."),
+    };
+    Ok((format!(" WHERE {condition}"), params))
+}
+
+pub(super) fn update(
+    db: &Connection,
+    table: &str,
+    columns: &[Value],
+    edits: &Value,
+) -> Result<usize> {
+    let edits = edits
+        .as_array()
+        .filter(|list| (1..=500).contains(&list.len()))
+        .ok_or_else(|| anyhow::anyhow!("Save between 1 and 500 cells at once."))?;
+    ensure!(
+        !columns.iter().any(|c| c["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case("rowid"))),
+        "The table has a column named rowid. Use SQL to edit it."
+    );
+    let tx = db.unchecked_transaction()?;
+    for edit in edits {
+        let column = edit["columnName"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Unknown column."))?;
+        require_columns(columns, [column])?;
+        ensure!(
+            !columns.iter().any(|c| c["name"] == column && c["primaryKey"] == true),
+            "Use SQL to change a primary key."
+        );
+        ensure!(
+            edit.get("expected").is_some() && edit.get("value").is_some(),
+            "Missing cell value."
+        );
+        let name = quote_identifier(column);
+        let id = edit["rowId"]
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("Invalid row ID."))?;
+        let sql =
+            format!("UPDATE {table} SET {name}=?1 WHERE rowid=?2 AND {name} IS ?3 COLLATE BINARY");
+        let matches = tx.execute(
+            &sql,
+            (
+                value_to_sql(edit.get("value"))?,
+                id,
+                value_to_sql(edit.get("expected"))?,
+            ),
+        )?;
+        ensure!(
+            matches == 1,
+            "The row changed. Discard edits and refresh the table."
+        );
+    }
+    tx.commit()?;
+    Ok(edits.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{browse_table, table_columns, tests::TempRoot};
+    use serde_json::json;
+
+    #[test]
+    fn owner_query_only_returns_bounded_reads() {
+        let root = TempRoot::new("konae-query");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("database.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE notes(title TEXT); INSERT INTO notes VALUES ('one'),('two');").unwrap();
+        let query = |sql| super::super::run_admin_query(&path, sql);
+        for sql in [
+            "UPDATE notes SET title='changed' RETURNING title",
+            "SELECT title FROM notes",
+            "SELECT title FROM notes LIMIT 1001",
+            "SELECT title FROM notes LIMIT 1; DELETE FROM notes",
+            "SELECT title FROM notes -- LIMIT 1",
+        ] {
+            assert!(query(sql).is_err(), "{sql}");
+        }
+        let result = query("SELECT title FROM notes ORDER BY rowid LIMIT 1 OFFSET 1;").unwrap();
+        assert_eq!(result["columns"], json!(["title"]));
+        assert_eq!(result["rows"], json!([{"title":"two"}]));
+    }
+
+    #[test]
+    fn grid_filters_before_paging_and_commits_edits_together() {
+        let root = TempRoot::new("konae-grid");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("database.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE notes(title TEXT); INSERT INTO notes VALUES ('skip'),('A%'),('b%'),(NULL);").unwrap();
+        let mut args = json!({"tableName":"notes","pageSize":1,"page":1,"filter":{"column":"title","operator":"contains","value":"%"}});
+        let page = browse_table(&path, &args).unwrap();
+        assert_eq!(page["totalRows"], 2);
+        assert_eq!(page["rows"][0]["values"]["title"], "b%");
+        args["filter"]["operator"] = json!("isNull");
+        assert_eq!(browse_table(&path, &args).unwrap()["totalRows"], 1);
+        args["filter"]["column"] = json!("missing");
+        assert!(browse_table(&path, &args).is_err());
+        let columns = table_columns(&db, "notes").unwrap();
+        let mut edits = json!([
+            {"columnName":"title","rowId":2,"expected":"A%","value":""},
+            {"columnName":"title","rowId":3,"expected":"stale","value":null}
+        ]);
+        assert!(update(&db, "notes", &columns, &edits).is_err());
+        edits[1]["expected"] = json!("b%");
+        assert_eq!(update(&db, "notes", &columns, &edits).unwrap(), 2);
+        let page = browse_table(&path, &json!({"tableName":"notes"})).unwrap();
+        assert_eq!(page["rows"][1]["values"]["title"], "");
+        assert!(page["rows"][2]["values"]["title"].is_null());
+    }
+}
