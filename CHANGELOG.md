@@ -6,6 +6,11 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Installed apps leave uploads in S3 when opening. The Kernel reuses verified SQLite images on clean restarts and can replay only newer installation writes after a crash.
+- Unix supervisors can keep new HTTP connections queued across upgrades with `KONAE_LISTEN_FD`. See [Restart on the same volume](docs/operate.md#restart-on-the-same-volume).
+
 ## [0.19.0] - 2026-12-12
 
 ### Added

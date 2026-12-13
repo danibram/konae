@@ -781,7 +781,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
     let (mut result, transfer) = if name.starts_with("transfer_") {
         owner_transfer(&state, &owner, &principal, name, &arguments).await
     } else {
-        let result = admin_call(&state, &owner, &principal, name, arguments.clone()).await;
+        let result = Box::pin(admin_call(&state, &owner, &principal, name, arguments.clone())).await;
         (result, None) };
     if let Some(admitted) = execution {
         let definitive_refusal = result.as_ref().err().is_some_and(|error| {

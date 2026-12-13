@@ -27,6 +27,7 @@ pub struct RestoredBlob {
 pub(crate) struct BlobChange<'a> {
     pub new_blob: Option<modules::BlobReference>,
     pub files_index: Option<&'a [Value]>,
+    pub staged: Option<(&'a str, &'a Path)>,
 }
 
 pub async fn prepare(
@@ -90,6 +91,7 @@ pub(crate) async fn prepare_with_blob_change(
         &layout::files(&scratch.0, app_id),
         previous.as_ref(),
         change.files_index,
+        change.staged,
 ).await?;
 
     let metadata = json!({
@@ -124,25 +126,49 @@ pub(crate) async fn materialize_validated_cut(
     Ok(package)
 }
 
+fn upload_path(relative: &str) -> bool {
+    relative.strip_prefix("data/files/").and_then(|name| name.strip_suffix(".blob"))
+        .is_some_and(crate::files::valid_file_id)
+}
+
+pub(crate) async fn materialize_publication(
+    recovery: &mut Recovery, target: &Path, app: &str,
+) -> Result<AppCutPackage> {
+    let prefix = format!("apps/{app}/");
+    let package = recovery.materialize_app_cut_where(target, |path| {
+        !path.strip_prefix(&prefix).is_some_and(upload_path)
+    }).await?;
+    validate_contents(target, app, &package, recovery.destination(), Opening::Publication)?;
+    Ok(package)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Opening {
+    Restore,
+    Publication,
+    Installed,
+}
+
 pub fn validate_restored(
     staging_root: &Path,
     app_id: &str,
     package: &AppCutPackage,
     replayed_database: &Path,
 ) -> Result<()> {
-    validate_contents(staging_root, app_id, package, replayed_database, false)
+    validate_contents(staging_root, app_id, package, replayed_database, Opening::Restore)
 }
 
 pub(crate) fn validate_reopened(
     root: &Path, app: &str, package: &AppCutPackage, database: &Path,
 ) -> Result<()> {
     ensure!(matches_reopened_cut(root, app, package)?, "Installed folder differs from the app cut.");
-    validate_contents(root, app, package, database, true)
+    validate_contents(root, app, package, database, Opening::Installed)
 }
 
 fn validate_contents(
-    staging_root: &Path, app_id: &str, package: &AppCutPackage, replayed_database: &Path, reused: bool,
+    staging_root: &Path, app_id: &str, package: &AppCutPackage, replayed_database: &Path, opening: Opening,
 ) -> Result<()> {
+    let reused = opening == Opening::Installed;
     ensure!(crate::runtime::valid_app_id(app_id), "App ID is invalid.");
     ensure!(package.version == 1, "App-cut package version is not supported.");
     ensure!(package.metadata["appId"].as_str() == Some(app_id), "App-cut manifest names a different app.");
@@ -187,7 +213,7 @@ fn validate_contents(
     // A verified reopen uses the independent auxiliary heads. Their
     // current accounts and file ownership are checked in auxiliary::start_app.
     if !reused {
-        validate_package_files(staging_root, app_id, package)?;
+        validate_package_files(staging_root, app_id, package, opening)?;
         validate_identity(
             &layout::identity(staging_root, app_id),
             &layout::files(staging_root, app_id),
@@ -195,7 +221,7 @@ fn validate_contents(
         )?;
     }
     validate_database(replayed_database, &released.schema_sql)?;
-    validate_files(staging_root, app_id, replayed_database, package)?;
+    validate_files(staging_root, app_id, replayed_database, package, opening)?;
     if !reused && package.metadata["buildsOmitted"].as_bool() == Some(true) {
         fs::create_dir_all(app_folder.join(".konae"))?;
         fs::write(
@@ -226,12 +252,12 @@ pub(crate) fn matches_reopened_cut(root: &Path, app: &str, package: &AppCutPacka
     for file in &package.files {
         let path = file.path.strip_prefix(&prefix).context("App cut names another app.")?;
         ensure!(crate::safe_relative_path(&file.path), "Invalid path in app cut.");
-        if !database(path) {
+        if !database(path) && !upload_path(path) {
             ensure!(expected.insert(path, file).is_none(), "Repeated file in app cut.");
         }
     }
     for relative in app_files(&dir)? {
-        if database(&relative) || relative.starts_with(".konae/backups/") || relative == ".konae/function-traces.jsonl" {
+        if database(&relative) || upload_path(&relative) || relative.starts_with(".konae/backups/") || relative == ".konae/function-traces.jsonl" {
             continue;
         }
         if omitted && (relative.starts_with("dist/") || relative.starts_with("server/")) {
@@ -274,10 +300,16 @@ pub fn verified_file_blobs(
     replayed_database: &Path,
     package: &AppCutPackage,
 ) -> Result<Vec<RestoredBlob>> {
+    file_inventory(root, app_id, replayed_database, package, Opening::Restore)
+}
+
+fn file_inventory(
+    root: &Path, app_id: &str, replayed_database: &Path, package: &AppCutPackage, opening: Opening,
+) -> Result<Vec<RestoredBlob>> {
     let files_dir = layout::files(root, app_id);
     let references = references_for_database(replayed_database, &files_dir)?;
     let versions = package.metadata["fileStoreVersions"]
-.as_object().context("App-cut manifest has no Files version inventory.")?;
+        .as_object().context("App-cut manifest has no Files version inventory.")?;
     ensure!(
         versions.len() == references.len(),
         "App-cut Files version inventory does not match its referenced blobs.");
@@ -286,16 +318,18 @@ pub fn verified_file_blobs(
     for reference in references {
         ensure!(versions.contains_key(&reference.id), "App-cut manifest omits a Files object version.");
         let path = files_dir.join(format!("{}.blob", reference.id));
-        let (size, sha256) = copies::checksum_file(&path)
-            .with_context(|| format!("Restored Files blob {} is missing.", reference.id))?;
-        ensure!(size == reference.size, "Restored Files blob {} has the wrong size.", reference.id);
         let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
         let manifest_file = package_files.get(relative.as_str()).with_context(|| {
             format!("App-cut manifest does not include Files blob {}.", reference.id) })?;
-        ensure!(
-            manifest_file.size == size && manifest_file.sha256 == sha256,
-            "Restored Files blob {} differs from its authenticated object.",
-            reference.id);
+        ensure!(manifest_file.size == reference.size, "Restored Files blob {} has the wrong size.", reference.id);
+        let size = manifest_file.size;
+        let sha256 = manifest_file.sha256.clone();
+        if opening == Opening::Restore {
+            let actual = copies::checksum_file(&path)
+                .with_context(|| format!("Restored Files blob {} is missing.", reference.id))?;
+            ensure!(actual.0 == size && actual.1 == sha256,
+                "Restored Files blob {} differs from its authenticated object.", reference.id);
+        }
         blobs.push(RestoredBlob {
             id: reference.id,
             path,
@@ -314,7 +348,7 @@ pub async fn publish_verified_file_blobs(
     package: &AppCutPackage,
     files: &dyn FileStore,
 ) -> Result<()> {
-    publish_file_blobs(root, app_id, replayed_database, package, files, None, false).await
+    publish_file_blobs(root, app_id, replayed_database, package, files, None).await
 }
 
 pub(crate) async fn publish_file_blobs(
@@ -324,30 +358,8 @@ pub(crate) async fn publish_file_blobs(
     package: &AppCutPackage,
     files: &dyn FileStore,
     mut recovery: Option<&mut Recovery>,
-    ordinary_reopen: bool,
 ) -> Result<()> {
-    use futures_util::{stream, StreamExt};
-    let blobs = verified_file_blobs(root, app_id, replayed_database, package)?;
-    let checks = stream::iter(blobs).map(|blob| async move {
-        // Waking an unchanged app must not upload every private file again.
-        if ordinary_reopen {
-            if let Some(version) = package.metadata["fileStoreVersions"][&blob.id].as_str()
-                && files.confirms_version(app_id, &blob.id, version, blob.size).await
-            {
-                return Ok::<_, anyhow::Error>(None);
-            }
-            if let Some(stored) = files.get(app_id, &blob.id, None).await?
-                && stored.length == blob.size
-            {
-                let (size, digest) = crate::file_store::blob_digest(stored).await?;
-                if size == blob.size && digest == blob.sha256 { return Ok(None); }
-            }
-        }
-        Ok(Some(blob))
-    }).buffered(4);
-    futures_util::pin_mut!(checks);
-    while let Some(checked) = checks.next().await {
-        let Some(blob) = checked? else { continue };
+    for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
         if let Some(recovery) = recovery.as_deref_mut() {
             recovery.renew().await?;
         }
@@ -599,6 +611,7 @@ async fn capture_files(
     directory: &Path,
     previous: Option<&AppCutReuse>,
     next_index: Option<&[Value]>,
+    staged: Option<(&str, &Path)>,
 ) -> Result<(BTreeMap<String, Option<String>>, Vec<String>)> {
     fs::create_dir_all(directory)?;
     let index: Vec<Value> = if let Some(index) = next_index {
@@ -638,11 +651,21 @@ async fn capture_files(
             reused.push(relative);
             continue;
         }
+        let path = directory.join(format!("{}.blob", reference.id));
+        if let Some((_, source)) = staged.filter(|(id, _)| *id == reference.id) {
+            let source = source.to_owned();
+            let (size, digest) = tokio::task::spawn_blocking(move || {
+                konae_backup::copy_file_with_checksum(&source, &path)
+            }).await??;
+            ensure!(size == reference.size && indexed_hashes.get(reference.id.as_str())
+                .is_none_or(|expected| *expected == digest), "Upload changed during capture.");
+            versions.insert(reference.id.clone(), None);
+            continue;
+        }
         let (mut blob, version) = files
             .get_for_copy(app_id, &reference.id)
 .await?.with_context(|| format!("App Files blob {} is missing.", reference.id))?;
         ensure!(blob.length == reference.size, "App Files blob {} changed size during capture.", reference.id);
-        let path = directory.join(format!("{}.blob", reference.id));
         let mut output = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await?;
         let copied = tokio::io::copy(&mut blob.reader, &mut output).await?;
         output.flush().await?;
@@ -667,11 +690,14 @@ fn source_digest_sync(source: &Path) -> Result<String> {
     ))
 }
 
-fn validate_package_files(root: &Path, app_id: &str, package: &AppCutPackage) -> Result<()> {
+fn validate_package_files(root: &Path, app_id: &str, package: &AppCutPackage, opening: Opening) -> Result<()> {
     let app_prefix = format!("apps/{app_id}/");
     let mut expected = HashSet::new();
     for file in &package.files {
         ensure!(file.path.starts_with(&app_prefix), "App-cut manifest contains another app's files.");
+        if opening == Opening::Publication && upload_path(&file.path[app_prefix.len()..]) {
+            continue;
+        }
         ensure!(expected.insert(file.path.as_str()), "App-cut manifest repeats a file path.");
         let path = root.join(&file.path);
         ensure!(crate::safe_relative_path(&file.path), "App-cut manifest contains an unsafe path.");
@@ -737,17 +763,17 @@ fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Resul
     let users = crate::table_exists(&db, "app_users")?;
     ensure!(!required || users, "Auth is enabled but app identity has no accounts table.");
     if users {
-        for file in index {
+        let mut owners = HashSet::new();
+        let mut exists = db.prepare("SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1)")?;
+        for file in &index {
             ensure!(
                 file.get("ownerId").is_none_or(Value::is_string),
                 "Restored Files entry has an invalid owner ID.");
-            if let Some(owner) = file.get("ownerId").and_then(Value::as_str) {
+            if let Some(owner) = file.get("ownerId").and_then(Value::as_str)
+                && owners.insert(owner)
+            {
                 ensure!(
-                    db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1)",
-                        [owner],
-                        |row| row.get::<_, bool>(0)
-                    )?,
+                    exists.query_row([owner], |row| row.get::<_, bool>(0))?,
                     "Restored Files entry names an account that is absent from app identity.");
             }
         }
@@ -776,20 +802,13 @@ fn validate_files(
     app_id: &str,
     replayed_database: &Path,
     package: &AppCutPackage,
+    opening: Opening,
 ) -> Result<()> {
-    let blobs = verified_file_blobs(root, app_id, replayed_database, package)?;
-    let expected = references_for_database(replayed_database, &layout::files(root, app_id))?;
-    ensure!(blobs.len() == expected.len(), "Restored Files inventory is incomplete.");
-    let expected_ids = expected.iter().map(|reference| reference.id.clone()).collect::<HashSet<_>>();
-    let mut actual_ids = HashSet::new();
-    for entry in fs::read_dir(layout::files(root, app_id))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".blob")) {
-            ensure!(actual_ids.insert(id.to_owned()), "Restored Files directory repeats a blob ID.");
-        }
-    }
-    ensure!(actual_ids == expected_ids, "Restored Files directory contains missing or unreferenced blobs.");
+    let inventory = file_inventory(root, app_id, replayed_database, package, opening)?;
+    let blobs: HashMap<_, _> = inventory.iter().map(|blob| (blob.id.as_str(), blob)).collect();
+    let prefix = format!("apps/{app_id}/data/files/");
+    let count = package.files.iter().filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".blob")).count();
+    ensure!(blobs.len() == count, "Restored Files directory contains missing or unreferenced blobs.");
     let index_path = layout::files(root, app_id).join("index.json");
     let index: Vec<Value> = serde_json::from_slice(&fs::read(index_path)?)?;
     let limits = crate::file_store::FileLimits::from_env()?;
@@ -799,8 +818,7 @@ fn validate_files(
         let id = file["id"].as_str().context("Restored Files index has an invalid ID.")?.to_owned();
         ensure!(crate::files::valid_file_id(&id), "Restored Files index has an invalid ID.");
         ensure!(listed.insert(id.clone()), "Restored Files index repeats a file ID.");
-        let blob = blobs
-.iter().find(|blob| blob.id == id).context("Restored Files index points to a missing blob.")?;
+        let blob = blobs.get(id.as_str()).context("Restored Files index points to a missing blob.")?;
         ensure!(file["size"].as_u64() == Some(blob.size), "Restored Files index has a wrong blob size.");
         ensure!(blob.size <= limits.max_file_bytes, "Restored Files blob exceeds the configured per-file limit.");
         total = total.saturating_add(blob.size);

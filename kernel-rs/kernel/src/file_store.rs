@@ -55,10 +55,7 @@ pub trait FileStore: Send + Sync {
         stream: UploadStream<'a>,
     ) -> BoxFuture<'a, Result<(), UploadStreamError>> {
         Box::pin(async move {
-            let (staged, mut output) = receive_stream(staging, file, stream)
-.await.map_err(UploadStreamError::Receive)?;
-            output.flush().await.map_err(UploadStreamError::Flush)?;
-            drop(output);
+            let staged = stage_upload(staging, file, stream).await?;
             self.put(deployment, file, staged.path()).await.map_err(UploadStreamError::Store)
         })
     }
@@ -128,6 +125,15 @@ async fn commit_blob(staged: TemporaryFile, file: tokio::fs::File, target: &Path
         }
         Ok::<_, std::io::Error>(()) }).await??;
     Ok(())
+}
+
+pub(crate) async fn stage_upload(
+    directory: &Path, file: &str, stream: UploadStream<'_>,
+) -> Result<TemporaryFile, UploadStreamError> {
+    let (staged, mut output) = receive_stream(directory, file, stream)
+        .await.map_err(UploadStreamError::Receive)?;
+    output.flush().await.map_err(UploadStreamError::Flush)?;
+    Ok(staged)
 }
 
 async fn receive_stream(
