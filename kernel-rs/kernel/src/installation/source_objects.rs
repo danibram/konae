@@ -259,6 +259,9 @@ pub(crate) async fn verify_publication(
 
 fn check_candidate(settings: &Settings, installed: Option<&Installed>, version: &Version) -> Result<()> {
     let mut observed_settings = version.settings.clone();
+    if crate::modules::same_recovered_state(&settings.modules, &observed_settings.modules) {
+        observed_settings.modules.clone_from(&settings.modules);
+    }
     let mut observed_installed = version.installed.clone();
     if settings.released.as_ref().is_some_and(|release| release.artifact_digest.is_none()) {
         if let Some(release) = observed_settings.released.as_mut() {
@@ -1045,6 +1048,33 @@ mod tests {
         let version = capture_version(&root, id).await.unwrap();
         assert!(released_document(&version).is_err());
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn publication_check_accepts_only_missing_disabled_module_defaults() -> Result<()> {
+        let root = root();
+        let id = "app_before_search";
+        seed(&root, id).await;
+        published(&root, id).await;
+        let mut saved = capture_version(&root, id).await?;
+        let mut restored = saved.settings.clone();
+        for name in ["ocr", "search"] {
+            assert_eq!(saved.settings.modules.remove(name), Some(json!({"on": false})));
+        }
+        let check = |settings: &Settings| check_candidate(settings, saved.installed.as_ref(), &saved);
+        check(&restored)?;
+        for changed in [json!({"on": true}), json!({"on": false, "extra": true})] {
+            restored.modules.insert("search".into(), changed);
+            assert!(check(&restored).is_err());
+        }
+        restored.modules.insert("search".into(), json!({"on": false}));
+        restored.modules.insert("unknown".into(), json!({"on": false}));
+        assert!(check(&restored).is_err());
+        restored.modules.remove("unknown");
+        restored.name.push('!');
+        assert!(check(&restored).is_err());
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]
