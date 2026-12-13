@@ -24,6 +24,8 @@ def measure(work, name, test, binary, *args):
 
 
 def qualify(work, upgrade, architecture, release=False):
+    if not release and upgrade.get("requiresSignIn"):
+        return {"architecture": architecture, "upgrade": upgrade, "maintenanceRequired": True}
     images = [step["image"] for step in upgrade["steps"][:2]]
     binaries = {}
     for role, image in zip(("baseline", "candidate"), images):
@@ -64,5 +66,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         report = qualify(Path(tmp), json.loads(args.upgrade.read_text()), args.architecture, args.release)
         args.report.write_text(json.dumps(report, indent=2) + "\n")
+        if report.get("maintenanceRequired"):
+            print("Schedule maintenance. Sign-in required on " + ", ".join(report["upgrade"]["requiresSignIn"]),
+                  file=sys.stderr)
+            raise SystemExit(3)
         if not report["traffic"]["ok"] or any(not run["ok"] for run in report["capacity"]):
             raise SystemExit("The candidate failed qualification. Check the traffic and capacity reports.")
