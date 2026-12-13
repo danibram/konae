@@ -261,6 +261,8 @@ struct HistoryFingerprint<'a> {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PreparedAppCut {
+    #[serde(skip)]
+    metadata: serde_json::Value,
     scope: String,
     object: Object,
     published_revision: u64,
@@ -327,6 +329,10 @@ fn matches_cut_metadata(metadata: &serde_json::Value, revision: u64, permissions
 }
 
 impl PreparedAppCut {
+    pub fn metadata(&self) -> &serde_json::Value {
+        &self.metadata
+    }
+
     pub fn sha256(&self) -> &str {
         &self.object.sha256
     }
@@ -910,6 +916,7 @@ impl Repository {
             APP_CUT_BYTES / (1024 * 1024));
         let object = self.put_object("app-cuts", manifest).await?;
         Ok(PreparedAppCut {
+            metadata: package.metadata,
             scope: self.scope.clone(),
             object,
             published_revision,

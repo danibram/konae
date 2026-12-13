@@ -1,6 +1,7 @@
 pub mod auxiliary;
 mod cache;
 pub(crate) mod config;
+pub(crate) mod build;
 pub mod repository;
 pub mod storage;
 pub use storage::{StorageConfig, start_installation};
@@ -568,6 +569,10 @@ impl AppRecovery {
         }
         ensure!(registry.protected.contains_key(app_id), "App {app_id} is not registered for history capture.");
         registry.ensure_available(app_id)
+    }
+
+    pub(crate) fn dormant(&self, app: &str) -> bool {
+        matches!(self.registry().offline.get(app), Some(Offline::Dormant | Offline::Evicted))
     }
 
     pub(crate) fn mark_dormant(&self, app_id: &str) {

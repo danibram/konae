@@ -1010,3 +1010,33 @@ python3 ops/install-editor.py ./dist /srv/konae/editor
 ```
 
 The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.
+
+## Keep exact published artifacts in installation storage
+
+Set `KONAE_STORAGE_PUBLISHED_BUILDS` to a comma-separated list of app IDs on the writer. Start with a synthetic app. Use `*` only after testing the storage and transfer costs. This affects new cuts for the selected apps. It does not scan or rebuild old publications on startup. A later cut that inherits an existing build reference keeps recording the publication even after removal from the list. Keep the bucket private and protect access to server bundles as you would protect application sources.
+
+A cut records the verified web manifest, its static digest and the server artifact digest. The writer confirms each changed object before the publication. Readers check the published cut against the installation catalog. The first dynamic request can reinstall an absent build using the original bytes. Legacy publications still need the rebuild procedure. Preserve source files, dependencies and independent copies. A split historical copy that omits builds can still require reconstruction. Keep objects referenced by active and historical cuts. Do not apply age-based expiration to the storage prefix.
+
+While the app sleeps, the Kernel can answer GET and HEAD for a declared public CSS, JS, PNG, JPG, WebP or WOFF2 asset on the primary hostname. It reads the manifest and the requested object. The first version excludes Functions and HTTP actions, private apps, aliases and navigation routes. It admits up to six asset downloads per app and 32 per installation. SQL uses a separate pool.
+
+## Check storage pressure
+
+Set `KONAE_STORAGE_RESERVE_BYTES` to a minimum free-space target. The default is zero. When opening the SQLite cache or adding a closed image, Konae evicts the oldest closed images until the target is met or the cache is empty. This cannot free active databases, backups or quarantine folders.
+
+Run `python3 ops/storage-budget.py "$KONAE_DATA_DIR" limits.json` outside the restart path. Schedule it separately on the operator host. An example file follows.
+
+```json
+{"freeBytes":1073741824,"freeInodes":10000,"quarantine":2147483648,"journals":536870912}
+```
+
+The two free-space values are minima. The rest are maxima for allocated disk bytes. The command reports hard links once, skips symlinks and exits nonzero for an incomplete walk or exceeded budget. Set thresholds from the volume size and the largest expected staging operation. Investigate quarantine before removing any files.
+
+## Verify one app while other apps run
+
+Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable MinIO bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
+
+```sh
+konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOURCE"
+```
+
+This checks the signed point, replays the app histories into scratch storage, checks files and sources, invalidates the staged sessions and reconciles the signed revocation record. It does not acquire the live volume or activate the staged app. It prints the two point IDs and elapsed time. Discard the isolated bucket and scratch storage after the drill. Actual activation still requires the offline procedure, a current safety copy and a fresh verification.

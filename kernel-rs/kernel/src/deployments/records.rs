@@ -169,9 +169,11 @@ pub(crate) async fn load_catalogued_deployments(
 ) -> HashMap<String, Deployment> {
     let mut deployments = HashMap::new();
     for app in apps {
-        if layout::private(root, app).join(crate::installation::source_objects::REBUILD_PENDING).exists()
-            || !layout::record(root, app).is_file()
-        {
+        let pending = layout::private(root, app).join(crate::installation::source_objects::REBUILD_PENDING);
+        let held = pending.exists() && (!crate::installation::app_catalog::has_recoverable_build(root, app).unwrap_or(false)
+            || std::fs::read(&pending).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_none_or(|value| !value.is_object() || value["sourceVersionMismatch"] == true));
+        if !layout::record(root, app).is_file() || held {
             continue;
         }
         // The local record is only a lookup hint. The lifecycle verifies the
