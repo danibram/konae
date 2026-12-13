@@ -1040,3 +1040,22 @@ konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOUR
 ```
 
 This checks the signed point, replays the app histories into scratch storage, checks files and sources, invalidates the staged sessions and reconciles the signed revocation record. It does not acquire the live volume or activate the staged app. It prints the two point IDs and elapsed time. Discard the isolated bucket and scratch storage after the drill. Actual activation still requires the offline procedure, a current safety copy and a fresh verification.
+
+## Measure two apps on the same writer
+
+Build the release binary. Install MinIO and mc on the test host. The helper starts a temporary loopback bucket and the test creates two synthetic apps with separate accounts. Run this on a test volume with room for the publications and their recovery histories.
+
+```sh
+cargo build --manifest-path kernel-rs/Cargo.toml --release --locked --bin konae
+TOKIO_WORKER_THREADS=2 python3 tests/smoke/with-minio.py \
+  python3 tests/smoke/operating-capacity.py kernel-rs/target/release/konae \
+  --delay-ms 30 --dormant 1 --report capacity.json
+```
+
+The test compares eight sequential mutations with a burst of 32 across eight clients. It repeats a browser upload, then uploads and reads back 32 KiB and 1 MiB private files. It checks the exact set of 41 rows after restart, including the warm-up mutation. A second app reads its own empty result throughout. A missing row, unexpected file read, dormant app request on restart or failed HTTP request fails the run.
+
+Read `alphaHeadPuts` alongside `writesPerHeadPut`. A head update confirms a batch. Counts for all S3 operations include installation work and the second app. Use `neighborP95Ratio` to compare each phase with the idle sample in that run. Compare multiple runs on the same hardware before changing capacity. The 25 reads per phase include time after short bursts finish. They measure a request window and can miss brief stalls.
+
+CI keeps the report with the recovery artifacts. The weekly run adds 100 dormant publications. Use `--dormant 1000` or `--dormant 10000` on a dedicated volume for larger tests. `--enforce` also fails when the idle p95 reaches 10 ms or a loaded p95 reaches 120% of the idle p95. Shared CI runners record these violations in `budgetFailures` without enforcing timing. Check `budgetFailures` even when `ok` is true.
+
+Two more uploads isolate the source of a stall. The first stops one private object PUT until another app finishes a read. The second stops a PUT to the shared installation head for at least 250 ms. Inspect `installationProbe.readCompletedDuringHold` and `neighborMs` together. This probe captures a shared publication during the upload. A background operation could also write that head. Both probes release the gate on failure.

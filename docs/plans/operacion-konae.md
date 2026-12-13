@@ -151,3 +151,32 @@ Registrar [latencia, tráfico, errores y saturación](https://sre.google/sre-boo
 ## Primera entrega verificable
 
 Convertir el [404 reproducible](evidence/reinicios-2026-12-13.md#falta-el-directorio-publicado) en una prueba del verificador de despliegue. Hacer que la prueba falle si el verificador aprueba solo por salud, y que pase tras recuperar la revisión. Conectar después la prueba al artefacto de release y publicar el informe de ida y vuelta. El cambio del editor puede salir de forma independiente en cuanto demuestre que conserva el proceso y las sesiones. Ninguno de estos pasos requiere migrar todas las apps a un formato nuevo.
+
+## Resultado de los ensayos del 13 de diciembre
+
+El [procedimiento](../operate.md#measure-two-apps-on-the-same-writer) usa un binario optimizado, dos hilos de Tokio, MinIO local y 30 ms de retraso por petición. Publica dos apps activas y añade las que se indican en la tabla. Cada columna recoge una ejecución. Los tiempos dependen del equipo. No son percentiles de una flota.
+
+| Medida | [1 dormida](evidence/capacity-1.json) | [100 dormidas](evidence/capacity-100.json) |
+| --- | ---: | ---: |
+| Proceso listo tras reinicio limpio | 734 ms | 729 ms |
+| Ambas apps leídas con sus sesiones | 1.898 ms | 1.598 ms |
+| Solicitudes a las apps dormidas | 0 | 0 |
+| Descargas de instantáneas, datos de app o segmentos WAL | 0 | 0 |
+| Escrituras comprobadas tras el reinicio | 41 de 41 | 41 de 41 |
+| Escrituras por segundo con un cliente | 14,25 | 10,42 |
+| Escrituras por segundo con ocho clientes | 55,85 | 44,37 |
+| p95 de lectura de B en reposo | 6,84 ms | 9,70 ms |
+| p95 de B durante las transferencias | 47,71 ms | 71,42 ms |
+| Lectura de B con la subida del objeto retenida | 1,57 ms | 95,94 ms |
+| Lectura de B con la confirmación compartida retenida 250 ms | 369,54 ms | 275,80 ms |
+
+### Decisiones
+
+1. Mantener el límite de ocho acciones por lote. En ambas ejecuciones, ocho escrituras en serie necesitaron ocho confirmaciones de la app. Las 32 concurrentes también necesitaron ocho. El ensayo de fallo exige que el escritor confirme en S3 antes de responder y que impida lecturas tras una publicación fallida.
+2. Priorizar el trabajo compartido de las transferencias. Dos archivos provocaron diez u once actualizaciones de la referencia de la instalación. Cada objeto tuvo un PUT y un GET solicitado por el lector. B pudo leer durante la pausa del objeto y esperó durante la de la instalación. El p95 de B incumple el objetivo del 20 %. Una URL firmada dejaría intacta esa espera. Antes de cambiar el protocolo, separar las escrituras de cuota, recibo, auditoría y catálogo en la medición. Probar cualquier reducción de confirmaciones con reenvío del mismo identificador, cancelación, pérdida de respuesta y cambio de permisos. Mantener las comprobaciones de borrado y de vigencia del escritor.
+3. Mantener el relevo con el puerto abierto y medirlo en el supervisor real. El [ensayo de 30 ciclos](evidence/traffic-p0.json) cubre el proceso local. Aún hay que probar la cola y el proxy de la instalación durante una actualización real.
+4. Mantener un nodo mientras se mide el límite de las apps activas. La prueba con 100 dormidas no demuestra el coste de 1.000 o 10.000. Las pruebas grandes necesitan un volumen de ensayo con espacio para todas las publicaciones.
+
+### Límites pendientes
+
+La copia de 129 apps con 518 bases abrió 388 lectores y dejó entrar a los escritores a los 1.088 y 621 ms. Cumple el límite de seguridad de dos segundos y supera el objetivo de 100 ms. La activación de una restauración sigue requiriendo detener la instalación. Verificar la copia aparte permite detectar errores antes de la parada. Conservar los objetos históricos mientras no exista una prueba de alcance que cubra copias, cortes pendientes y publicaciones concurrentes.
