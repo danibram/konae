@@ -368,7 +368,8 @@ Run `kernel restore` the same way on an installation of the `kernel` binary.
 
 #### Restore one app from a split v3 copy
 
-Stop the Kernel first. Keep the installation storage settings and the signed
+For a data rollback on the same release, see [Restore one running app](#restore-one-running-app).
+For the offline procedure, stop the Kernel first. Keep the installation storage settings and the signed
 copy source configured, with bootstrap unset. The selected installation point
 contains the exact app point and released/draft source references. The command
 checks that point, takes and verifies a complete safety copy, validates the
@@ -390,6 +391,22 @@ Start the Kernel after success; sign in again and check the selected app's rows,
 private files, published build and revoked credentials.
 
 From S3 with `KONAE_COPY_SECRET` set, restore takes the newest complete copy whose manifest is encrypted and carries a signature that verifies under the secret. It prints a line for each copy it skips and why. It stops after 50 skipped copies, or at the first copy it cannot read. So with a secret set and no `--copy`, a copy someone else planted in the bucket neither restores nor hides the genuine ones. A manifest over 4 MiB is refused.
+
+#### Restore one running app
+
+On Unix, the running Kernel can replace one app's four databases and folder while other apps serve requests. This discards changes made after the selected point and signs out the selected app's users. Use a signed split v3 target configured on the running Kernel. Keep installation storage enabled and bootstrap unset. Use the offline procedure when the project and app IDs differ, the publication or hostname changed, or the build requires reconstruction.
+
+Set `KONAE_LIVE_RESTORE_DIR` on the service and the local command to the same absolute private directory. Use a separate directory for each installation, owned by its service account with mode 0700, for example `/run/konae-restore`. Only the service account should control that directory or its parents. The Kernel creates a local Unix socket there on startup. Treat access to the socket as permission to replace data. Leave the variable unset to disable the listener. Test the procedure on a disposable installation before enabling it on a live volume.
+
+Run as the service account. Use the installation copy ID from the configured directory or S3 repository.
+
+```sh
+konae restore --live --app "$APP_ID" --copy "$INSTALLATION_POINT" --from "$COPY_SOURCE"
+```
+
+The Kernel stages and verifies the point, checks the current build, takes a fresh safety copy, then drains the selected app. It compares all four confirmed histories and source versions with the state before the safety copy. A change cancels activation. Arrange a quiet period for that app before retrying. Other apps can keep serving. The selected app may queue requests or time out during the swap.
+
+Save the returned safety copy ID. Confirm the selected app's page, a new sign-in, a known row and a private file. Check a sibling app with its original session. If the command loses its connection, inspect the Kernel and the app before repeating it. If the Kernel reports that activation paused the app, resolve the storage error and restart the Kernel to resume the durable restore record. An interruption can still require an installation restart.
 
 #### What restore refuses and checks
 
@@ -1039,7 +1056,7 @@ Use an isolated recovery host with temporary disk space, read access to a signed
 konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOURCE"
 ```
 
-This checks the signed point, replays the app histories into scratch storage, checks files and sources, invalidates the staged sessions and reconciles the signed revocation record. It does not acquire the live volume or activate the staged app. It prints the two point IDs and elapsed time. Discard the isolated bucket and scratch storage after the drill. Actual activation still requires the offline procedure, a current safety copy and a fresh verification.
+This checks the signed point, replays the app histories into scratch storage, checks files and sources, invalidates the staged sessions and reconciles the signed revocation record. It does not acquire the live volume or activate the staged app. It prints the two point IDs and elapsed time. Discard the isolated bucket and scratch storage after the drill. Activation requires a new safety copy and fresh checks. Use the live procedure for a data rollback on the same publication, or the offline procedure for a release change.
 
 ## Measure two apps on the same writer
 
