@@ -47,7 +47,7 @@ def seed_two_apps(port, owner, *, css=False, private_beta=False, unused=0):
     seed_apps(port, owner, APPS, css=css, private_beta=private_beta, unused=unused)
 
 
-def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0):
+def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, record_attempts=False):
     for index, app_id in enumerate(apps):
         visibility = "private" if private_beta and index == 1 else "public"
         name = f"Idle startup fixture {index + 1}"
@@ -57,6 +57,17 @@ def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0):
             "manifest": {"version": 1, "visibility": visibility},
         }, owner, owner=True)
         payload = app.published_build(False)
+        if record_attempts:
+            files = payload["project"]["files"]
+            files["schema.sql"] = app.SCHEMA.replace(
+                "idempotency_key TEXT PRIMARY KEY", "attempt INTEGER PRIMARY KEY, idempotency_key TEXT NOT NULL")
+            document = json.loads(files["actions.json"])
+            actions = document["actions"]
+            actions["entries.add"]["statement"] = "INSERT INTO entries VALUES (NULL, ?1, ?2, ?3, ?4)"
+            actions["entries.page"]["statement"] = (
+                "SELECT idempotency_key, file_id, body, COUNT(*) AS attempts FROM entries "
+                "WHERE owner_id=?1 AND idempotency_key>?2 GROUP BY idempotency_key ORDER BY idempotency_key LIMIT 50")
+            files["actions.json"] = json.dumps(document)
         payload["visibility"] = visibility
         payload["project"]["manifest"]["visibility"] = visibility
         payload["project"].update(id=app_id, name=name, slug=slug)

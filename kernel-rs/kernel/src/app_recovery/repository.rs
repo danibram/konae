@@ -65,7 +65,9 @@ pub(crate) async fn prepare_with_blob_change(
     let released = published_settings(&settings, &installed)?;
     let release_at = released_at(&installed, released);
     let published_build = if app_folder.join("dist").is_dir() {
-        let hashes = artifact_digests(&app_folder, released)?;
+        let folder = app_folder.clone();
+        let publication = released.clone();
+        let hashes = tokio::task::spawn_blocking(move || artifact_digests(&folder, &publication)).await??;
         let enabled = std::env::var("KONAE_STORAGE_PUBLISHED_BUILDS").unwrap_or_default();
         let retained = previous.as_ref().is_some_and(|cut| cut.metadata()["publishedBuild"].is_object());
         if (retained || enabled.split(',').any(|entry| matches!(entry.trim(), "*" ) || entry.trim() == app_id))
@@ -89,10 +91,14 @@ pub(crate) async fn prepare_with_blob_change(
         file_refs.push(blob);
     }
 
-    let scratch = TemporaryDirectory::create_with_parents(root, ".app-cut-")?;
-    let captured_app = layout::folder(&scratch.0, app_id);
-    copy_app_tree(&app_folder, &captured_app)?;
-    snapshot_app_databases(&layout::data(root, app_id), &layout::data(&scratch.0, app_id))?;
+    let source = root.to_path_buf();
+    let app = app_id.to_owned();
+    let scratch = tokio::task::spawn_blocking(move || -> Result<_> {
+        let scratch = TemporaryDirectory::create_with_parents(&source, ".app-cut-")?;
+        copy_app_tree(&app_folder, &layout::folder(&scratch.0, &app))?;
+        snapshot_app_databases(&layout::data(&source, &app), &layout::data(&scratch.0, &app))?;
+        Ok(scratch)
+    }).await??;
     let (file_versions, reused_files) = capture_files(
         files,
         app_id,
