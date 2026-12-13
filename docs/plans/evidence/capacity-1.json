@@ -1,0 +1,114 @@
+{
+  "ok": true,
+  "delayMs": 30,
+  "binarySha256": "29ce4c7802fa2a67df9981177f12045673a02260e69fa8ae0182707bc3d3919b",
+  "neighborIdle": {
+    "count": 25,
+    "p50Ms": 1.556,
+    "p95Ms": 6.841,
+    "maxMs": 8.75
+  },
+  "writers1": {
+    "alpha": {
+      "count": 8,
+      "p50Ms": 67.697,
+      "p95Ms": 75.873,
+      "maxMs": 75.873
+    },
+    "neighbor": {
+      "count": 25,
+      "p50Ms": 1.681,
+      "p95Ms": 2.818,
+      "maxMs": 3.327
+    },
+    "elapsedMs": 561,
+    "writesPerSecond": 14.25,
+    "s3": {
+      "PUT": 16,
+      "putBytes": 74552,
+      "segmentPuts": 8,
+      "alphaHeadPuts": 8
+    },
+    "writesPerHeadPut": 1.0
+  },
+  "writers8": {
+    "alpha": {
+      "count": 32,
+      "p50Ms": 137.726,
+      "p95Ms": 156.961,
+      "maxMs": 157.197
+    },
+    "neighbor": {
+      "count": 25,
+      "p50Ms": 1.706,
+      "p95Ms": 3.489,
+      "maxMs": 5.262
+    },
+    "elapsedMs": 573,
+    "writesPerSecond": 55.85,
+    "s3": {
+      "PUT": 25,
+      "putBytes": 324349,
+      "segmentPuts": 13,
+      "alphaHeadPuts": 8
+    },
+    "writesPerHeadPut": 4.0
+  },
+  "files": {
+    "objects": [
+      {
+        "bytes": 32768,
+        "uploadMs": 950,
+        "downloadMs": 34
+      },
+      {
+        "bytes": 1048576,
+        "uploadMs": 811,
+        "downloadMs": 46
+      }
+    ],
+    "neighbor": {
+      "count": 25,
+      "p50Ms": 1.733,
+      "p95Ms": 47.714,
+      "maxMs": 49.69
+    },
+    "s3": {
+      "PUT": 69,
+      "putBytes": 2953433,
+      "segmentPuts": 27,
+      "installationHeadPuts": 11,
+      "GET": 6,
+      "alphaHeadPuts": 2
+    }
+  },
+  "neighborDuringBlockedPutMs": 1.571,
+  "installationProbe": {
+    "minimumHoldMs": 250,
+    "readCompletedDuringHold": false,
+    "neighborMs": 369.537
+  },
+  "restart": {
+    "additionalDormantApps": 1,
+    "dormantRequests": 0,
+    "historyGets": 0,
+    "readyMs": 734,
+    "bothReadMs": 1898,
+    "s3": {
+      "GET": 32,
+      "PUT": 7,
+      "putBytes": 52287,
+      "installationHeadPuts": 4,
+      "segmentPuts": 3
+    }
+  },
+  "confirmedAfterRestart": 41,
+  "neighborP95Ratio": {
+    "writers1": 0.412,
+    "writers8": 0.51,
+    "files": 6.975
+  },
+  "budgetFailures": [
+    "files"
+  ]
+}
