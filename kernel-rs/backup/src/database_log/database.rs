@@ -519,7 +519,16 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 }
             } => match job {
                 Some(Job::Run(work)) => work(&mut writer).await,
-                Some(Job::RefreshCachedHead(deadline)) => writer.refresh_cached_head(deadline).await,
+                Some(Job::RefreshCachedHead(deadline)) => {
+                    tokio::select! {
+                        biased;
+                        job = requests.recv() => {
+                            let Some(job) = job else { break };
+                            next_job = Some(job);
+                        }
+                        _ = writer.refresh_cached_head(deadline) => {}
+                    }
+                }
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
                     let result = writer.verify_read_head().await.map_err(|failure| Arc::from(format!("{failure:#}")));
@@ -530,6 +539,9 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 Some(Job::Shutdown(cache, reply)) => {
                     let result = writer.close(cache).await;
                     drop(writer);
+                    // Restore can immediately close a second handle from the registry.
+                    // It must see a stopped worker before the first caller wakes up.
+                    drop(requests);
                     let _ = reply.send(result);
                     return;
                 }
