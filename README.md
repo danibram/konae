@@ -152,7 +152,7 @@ docker run -d --name konae -p 127.0.0.1:8787:8787 -v konae-data:/data \
 Open [http://localhost:8787](http://localhost:8787), press **Create owner account** and enter that setup key.
 
 - **Version tag.** Pin a version tag such as `0.18.2` on a long-running server. Images ship for `linux/amd64` and `linux/arm64`.
-- **Persistence.** App data stays in the `konae-data` volume (or an S3 bucket with `KONAE_STORAGE_*`).
+- **Persistence.** Keep the `konae-data` volume across [upgrades](./docs/operate.md#verify-an-upgrade). SQLite runs locally even with [installation storage in S3](./docs/operate.md#installation-storage-in-s3).
 - **Email.** Without `KONAE_MAIL_TRANSPORT`, the container refuses app invitations; set `KONAE_MAIL_TRANSPORT=development` to write links to `mailbox.jsonl` in the volume.
 - **Public access.** Before exposing the installation, configure a domain, a TLS proxy and email as [Operate an installation](./docs/operate.md#before-a-kernel-is-reachable) describes.
 
@@ -234,7 +234,7 @@ Konae runs as a self-hosted installation. A version tag publishes `ghcr.io/danib
 - Quotas shown to owners, alerts and account closing.
 - `"access": "granted"` on an action. Both doors refuse it until the Kernel supports deployment grants.
 
-The S3 file store is tested against RustFS only.
+The local stack uses RustFS. The [recovery tests](./.github/workflows/recovery.yml) run against MinIO.
 
 ## License
 
