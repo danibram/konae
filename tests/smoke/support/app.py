@@ -42,6 +42,13 @@ ACTION_DOCUMENT = {
             ],
             "statement": "INSERT INTO entries VALUES (?1, ?2, ?3, ?4) ON CONFLICT(idempotency_key) DO NOTHING",
         },
+        "entries.page": {
+            "kind": "query", "access": "authenticated", "bindings": [
+                {"source": "actor", "field": "id"},
+                {"source": "input", "key": "after", "type": "string", "maxLength": 100},
+            ],
+            "statement": "SELECT idempotency_key, file_id, body FROM entries WHERE owner_id=?1 AND idempotency_key>?2 ORDER BY idempotency_key LIMIT 50",
+        },
         "entries.mine": {
             "kind": "query", "access": "authenticated", "bindings": [
                 {"source": "actor", "field": "id"},

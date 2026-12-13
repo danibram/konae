@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+if [[ $# == 4 ]]; then
+  export PREVIOUS_IMAGE="$1" CANDIDATE_IMAGE="$2"
+  report="$work/upgrade.json"
+elif [[ $# == 1 ]]; then
+  report="$1"
+else
+  exit 2
+fi
 server=RELEASE.2025-09-07T16-13-09Z
 client=RELEASE.2025-08-13T08-35-41Z
 case "$(uname -m)" in
@@ -25,4 +34,8 @@ export PATH="$work:$PATH"
 docker pull "$PREVIOUS_IMAGE"
 docker pull "$CANDIDATE_IMAGE"
 python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py \
-  "$work/previous" "$work/candidate" --image --report "$1"
+  "$work/previous" "$work/candidate" --image --report "$report"
+if [[ $# == 4 ]]; then
+  [[ "$arch" == "$3" ]]
+  python3 tests/smoke/qualify-images.py "$report" "$arch" "$4"
+fi
