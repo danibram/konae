@@ -25,6 +25,7 @@ type ReadCheck = oneshot::Sender<std::result::Result<(), Arc<str>>>;
 enum Job {
     Run(Work),
     VerifyResponse(ReadCheck),
+    RefreshCachedHead(tokio::time::Instant),
     Shutdown(bool, oneshot::Sender<Result<Option<super::ClosedImage>>>),
 }
 
@@ -224,6 +225,9 @@ impl Database {
 
     pub async fn verify_read_response(&self) -> Result<()> {
         if self.external.fresh() {
+            if let Some(deadline) = self.external.schedule_refresh(tokio::time::Instant::now()) {
+                let _ = self.requests.try_send(Job::RefreshCachedHead(deadline));
+            }
             self.external.record_skipped();
             return Ok(());
         }
@@ -515,6 +519,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 }
             } => match job {
                 Some(Job::Run(work)) => work(&mut writer).await,
+                Some(Job::RefreshCachedHead(deadline)) => writer.refresh_cached_head(deadline).await,
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
                     let result = writer.verify_read_head().await.map_err(|failure| Arc::from(format!("{failure:#}")));
@@ -608,4 +613,28 @@ fn completed_responses(
         }
     }
     batch
+}
+
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_queue_skips_speculation_but_cannot_extend_a_read_window() {
+        let (requests, mut queue) = mpsc::channel(1);
+        let external = Arc::new(ExternalState::default());
+        let database = Database { requests, external };
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(75);
+        database.external.set_cached(deadline);
+        let (reply, _response) = oneshot::channel();
+        database.requests.try_send(Job::VerifyResponse(reply)).unwrap();
+        database.verify_read_response().await.unwrap();
+        assert!(matches!(queue.try_recv(), Ok(Job::VerifyResponse(_))));
+        database.verify_read_response().await.unwrap();
+        assert!(queue.try_recv().is_err());
+        tokio::time::advance(Duration::from_millis(76)).await;
+        assert!(tokio::time::timeout(Duration::from_millis(10), database.verify_read_response()).await.is_err());
+        assert!(matches!(queue.try_recv(), Ok(Job::VerifyResponse(_))));
+    }
 }

@@ -238,6 +238,7 @@ jobs:
         if: matrix.image == 'konae'
         env:
           GH_TOKEN: ${{ github.token }}
+          KONAE_RELEASE_EVIDENCE: ${{ runner.temp }}/capacity.json
           CANDIDATE_IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/konae@${{ steps.build.outputs.digest }}
         run: |
           repo="${REGISTRY}/${OWNER}/konae"
@@ -253,7 +254,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: upgrade-${{ matrix.arch }}
-          path: ${{ runner.temp }}/upgrade.json
+          path: |
+            ${{ runner.temp }}/upgrade.json
+            ${{ runner.temp }}/capacity.json
           if-no-files-found: error
 
       - name: Keep the digest for the merge job
