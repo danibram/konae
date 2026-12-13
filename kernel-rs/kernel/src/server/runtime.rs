@@ -180,13 +180,14 @@ async fn receive_direct_upload(
     body: axum::body::Body,
 ) -> Result<Value, Response> {
     let _guard = database_lock(state, &format!("transfer:{id}")).await;
-    let mut database = crate::transfers::store(state)
+    let database = crate::transfers::store(state)
         .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
     let previous: Option<String> = database.query_row(
         "SELECT body FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND request_hash='direct'",
         rusqlite::params![id, principal],
         |row| row.get(0),
     ).optional().map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+    drop(database);
     if let Some(stored) = previous {
         return serde_json::from_str(&stored)
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()));
@@ -219,7 +220,10 @@ async fn receive_direct_upload(
         )?;
         transaction.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", rusqlite::params![id, principal])?;
         transaction.commit() };
+    let mut database = crate::transfers::store(state)
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
     record(&mut database).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+    drop(database);
     if counted(state, &deployment.id, headers).await {
         crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Upload);
     }

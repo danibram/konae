@@ -143,7 +143,7 @@ impl Cut {
         let raw = target.with_extension("copy-image");
         let wal = if pin.wal {
             self.budget.reader()?;
-            Some(pin) } else { pin.materialize(&raw, || self.budget.check())?;
+            Some(pin) } else { pin.stage_for_vacuum(&raw, || self.budget.check())?;
             None };
         self.images.push(Image { raw, target, wal });
         Ok(())
@@ -1091,7 +1091,7 @@ impl PinnedImages {
         let mut paths = Vec::new();
         for image in self.images.drain(..) {
             if let Some(pin) = image.wal {
-                pin.materialize(&image.raw, || {
+                pin.stage_for_vacuum(&image.raw, || {
                     ensure!(
                         stopped.try_recv() == Err(tokio::sync::oneshot::error::TryRecvError::Empty),
                         "The copy was cancelled.");
