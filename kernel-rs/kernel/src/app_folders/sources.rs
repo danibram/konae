@@ -210,7 +210,7 @@ pub async fn materialize_version(
         tokio::fs::remove_dir_all(layout::sources(root, id)).await?;
     }
     settings.write(root).await?;
-    let record = installed.map(serde_json::to_vec).transpose()?;
+    let record = installed.map(serde_json::to_vec_pretty).transpose()?;
     crate::write_optional(&layout::record(root, id), record.as_deref()).await?;
     Ok(())
 }
