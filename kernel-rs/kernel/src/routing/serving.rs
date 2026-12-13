@@ -101,15 +101,23 @@ async fn serve_deployment(
         return response;
     }
     if let Some(address) = &address {
-        if path == "robots.txt" {
-            return seo::robots_response(&deployment, &path, read_artifact(&state, &deployment, &path).await.ok(), address, &headers, &cache, navigation).unwrap();
-        }
-        if path == "sitemap.xml" {
-            return seo::sitemap_response(&state, &deployment, &path, read_artifact(&state, &deployment, &path).await.ok(), address, &headers, &cache).await.unwrap();
+        if matches!(path.as_str(), "robots.txt" | "sitemap.xml") {
+            let resource = read_artifact(&state, &deployment, &path).await;
+            if let Err(failure) = &resource && remote_failure(failure) {
+                return error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable.");
+            }
+            if path == "robots.txt" {
+                return seo::robots_response(&deployment, &path, resource.ok(), address, &headers, &cache, navigation).unwrap();
+            }
+            return seo::sitemap_response(&state, &deployment, &path, resource.ok(), address, &headers, &cache).await.unwrap();
         }
     }
     for candidate in candidates {
-        if let Ok(bytes) = read_artifact(&state, &deployment, &candidate).await {
+        let result = read_artifact(&state, &deployment, &candidate).await;
+        if let Err(failure) = &result && remote_failure(failure) {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable.");
+        }
+        if let Ok(bytes) = result {
             count_page_view(&state, &deployment, &headers, &candidate).await;
             if let Some(response) = address.as_ref().and_then(|address| {
                 seo::html_response(&deployment, &candidate, &bytes, address, &headers, &cache)
@@ -140,7 +148,9 @@ async fn serve_deployment(
                 count_page_view(&state, &deployment, &headers, "index.html").await;
                 let mut response = cache.respond(&headers, bytes, "index.html");
                 if address.is_some() { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
-                response } Err(_) => { let mut response = error(StatusCode::NOT_FOUND, "Artifact not found.");
+                response }
+            Err(failure) if remote_failure(&failure) => error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable."),
+            Err(_) => { let mut response = error(StatusCode::NOT_FOUND, "Artifact not found.");
                 if is_private(&deployment) {
                     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
                 }
@@ -151,6 +161,7 @@ async fn serve_deployment(
             Ok(bytes) => {
                 not_found_response(Some(bytes), is_private(&deployment), false)
             }
+            Err(failure) if remote_failure(&failure) => error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable."),
             Err(_) => not_found_response(None, is_private(&deployment), false),
         },
     }
@@ -181,12 +192,37 @@ pub async fn count_page_view(state: &AppState, deployment: &Deployment, headers:
     usage::count(&state.data_root, &deployment.id, usage::Operation::PageView(served_file.to_owned()));
 }
 
+#[derive(Debug)]
+struct RemoteUnavailable;
+
+impl std::fmt::Display for RemoteUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Published asset unavailable.")
+    }
+}
+
+pub(crate) fn remote_failure(failure: &anyhow::Error) -> bool {
+    failure.is::<RemoteUnavailable>()
+}
+
 pub async fn read_artifact(state: &AppState, deployment: &Deployment, path: &str) -> Result<Vec<u8>> {
     if !safe_relative_path(path) {
         anyhow::bail!("invalid artifact path");
     }
-    let local = layout::dist(&state.data_root, &deployment.id).join(path);
-    Ok(tokio::fs::read(local).await?)
+    let dist = layout::dist(&state.data_root, &deployment.id);
+    match tokio::fs::read(dist.join(path)).await {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            && state.files.store.kind() == "s3" && !tokio::fs::try_exists(dist).await? =>
+        {
+            match crate::app_recovery::build::installed_asset(state, deployment, path).await {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) => Err(error.into()),
+                Err(failure) => Err(failure.context(RemoteUnavailable)),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(crate) async fn require_page_session(

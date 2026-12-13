@@ -29,6 +29,7 @@ def category(path):
 def measure(root):
     device = root.stat().st_dev
     stack, seen, sizes = [root], set(), Counter()
+    apps, databases = Counter(), Counter()
     skipped = 0
     while stack:
         directory = stack.pop()
@@ -46,12 +47,22 @@ def measure(root):
                         stack.append(Path(entry.path))
                     elif stat.S_ISREG(info.st_mode) and info.st_ino not in seen:
                         seen.add(info.st_ino)
-                        sizes[category(Path(entry.path).relative_to(root))] += info.st_blocks * 512
+                        relative = Path(entry.path).relative_to(root)
+                        kind = category(relative)
+                        allocated = info.st_blocks * 512
+                        sizes[kind] += allocated
+                        if len(relative.parts) > 2 and relative.parts[0] == "apps":
+                            app = relative.parts[1]
+                            apps[app] += allocated
+                            if kind in ("sqlite", "journals"):
+                                databases[app] += allocated
         except FileNotFoundError:
             skipped += 1
     volume = os.statvfs(root)
     return {"bytes": dict(sizes), "freeBytes": volume.f_bavail * volume.f_frsize,
-            "freeInodes": volume.f_favail, "skipped": skipped}
+            "freeInodes": volume.f_favail, "skipped": skipped,
+            "maxAppBytes": max(apps.values(), default=0),
+            "maxAppSQLiteBytes": max(databases.values(), default=0)}
 
 
 def evaluate(report, limits):
@@ -63,6 +74,8 @@ def evaluate(report, limits):
             raise ValueError("budgets must be non-negative integers")
         if key in ("freeBytes", "freeInodes"):
             failed = report[key] < threshold
+        elif key in ("maxAppBytes", "maxAppSQLiteBytes"):
+            failed = report[key] > threshold
         elif key in ("closedSQLite", "quarantine", "copies", "journals", "sqlite", "builds", "work", "other"):
             failed = report["bytes"].get(key, 0) > threshold
         else:

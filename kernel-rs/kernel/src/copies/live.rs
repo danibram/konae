@@ -180,9 +180,19 @@ async fn activate(
     );
     let folder = layout::folder(&staged.0, app);
     if !folder.join("dist").is_dir() {
+        let source = layout::folder(&state.data_root, app);
+        let portable = crate::app_recovery::build::portable_build(state, &current).await?;
+        if let Some(tmp) = &portable {
+            tokio::fs::create_dir_all(tmp.0.join(".konae")).await?;
+            for path in [layout::SETTINGS_FILE, ".konae/deployment.json"] {
+                tokio::fs::copy(source.join(path), tmp.0.join(path)).await?;
+            }
+            let server = crate::functions::read_artifact(&source.join("server"))?;
+            crate::functions::stage(&tmp.0.join("server"), server.as_ref()).await?;
+        }
         ensure!(
             crate::deployments::retain_recovered_build(
-                &layout::folder(&state.data_root, app),
+                portable.as_ref().map(|tmp| tmp.0.as_path()).unwrap_or(&source),
                 &folder,
                 app
             )

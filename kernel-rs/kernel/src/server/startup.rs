@@ -286,7 +286,7 @@ async fn state_from_configuration(
             let catalog = crate::app_recovery::storage::list_apps(&data_root)?;
             installation::app_catalog::backfill_legacy(&state, &catalog).await?;
             let mut catalog = prepare_catalogued_apps(&state).await?;
-            installation::database::retire_recovered_work(&data_root, &state.installation)?;
+            installation::database::retire_recovered_work(&data_root, &state.installation, &state.pending_views)?;
             crate::import::resume_pending(&state).await?;
             let deleted = installation::app_catalog::deleted_apps(&state).await?;
             installation::source_objects::restore_all(

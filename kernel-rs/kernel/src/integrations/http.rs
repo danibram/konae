@@ -506,7 +506,13 @@ pub(crate) async fn serve_page_path(
     let Some(file) = page.get("file").and_then(Value::as_str) else {
         return Some(page_not_found(state, deployment).await);
     };
-    let Ok(bytes) = read_artifact(state, deployment, file).await else { return Some(page_not_found(state, deployment).await); };
+    let bytes = match read_artifact(state, deployment, file).await {
+        Ok(bytes) => bytes,
+        Err(failure) if crate::routing::remote_failure(&failure) => {
+            return Some(crate::error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable."));
+        }
+        Err(_) => return Some(page_not_found(state, deployment).await),
+    };
     let seo_on = modules::is_on(&deployment.modules, "seo");
     let address = seo_on.then(|| seo::address(state, deployment));
     let canonical = address.as_ref().and_then(|address| {

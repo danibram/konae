@@ -283,12 +283,15 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
     Ok(OfflineStore { _lock: lock, _recovery: recovery })
 }
 
-pub fn retire_recovered_work(root: &Path, installation: &super::Installation) -> Result<()> {
+pub(crate) fn retire_recovered_work(
+    root: &Path, installation: &super::Installation, views: &crate::usage::PendingViews,
+) -> Result<()> {
     let mut db = open(root)?;
     let tx = db.transaction()?;
     crate::app_data::clear_existing_tables(&tx, &["transfers", "app_oauth_codes", "app_oauth_tokens"])?;
     (installation.retire_work)(&tx)?;
     super::mail::retire_inflight_after_recovery(&tx)?;
+    views.resume(&tx)?;
     tx.commit()?;
     db.verify_read()
 }

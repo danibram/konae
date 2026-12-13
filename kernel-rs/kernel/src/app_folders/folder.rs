@@ -306,13 +306,15 @@ pub(crate) fn read_dist(dist: &Path) -> Result<HashMap<String, Vec<u8>>> {
 }
 
 pub(crate) fn version_of(files: &HashMap<String, Vec<u8>>) -> String {
-    let mut paths = files.keys().collect::<Vec<_>>();
-    paths.sort();
+    version_of_digests(&files.iter().map(|(path, bytes)| (path.clone(), crate::digest(bytes))).collect())
+}
+
+pub(crate) fn version_of_digests(files: &std::collections::BTreeMap<String, String>) -> String {
     let mut all = Vec::new();
-    for path in paths {
+    for (path, digest) in files {
         all.extend_from_slice(path.as_bytes());
         all.push(0);
-        all.extend_from_slice(crate::digest(&files[path]).as_bytes());
+        all.extend_from_slice(digest.as_bytes());
     }
     crate::digest(&all)
 }

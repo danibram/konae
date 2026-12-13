@@ -193,6 +193,44 @@ impl PendingViews {
         *counts.entry(key).or_default() += 1;
     }
 
+    pub(crate) async fn checkpoint(&self, state: &crate::AppState) -> Result<()> {
+        let views = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if views.is_empty() {
+            return Ok(());
+        }
+        crate::installation::database::transaction(state, move |tx| {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS pending_page_views(
+                app TEXT NOT NULL, revision INTEGER NOT NULL, day INTEGER NOT NULL,
+                path TEXT NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(app,day,path)
+            )")?;
+            let mut save = tx.prepare(
+                "INSERT INTO pending_page_views(app,revision,day,path,total)
+                 SELECT app_id,publication_revision,?2,?3,?4 FROM installation_app_catalog
+                 WHERE app_id=?1 AND deleted_at_ms IS NULL AND pending_cut IS NULL
+                    AND publication_revision IS NOT NULL
+                 ON CONFLICT(app,day,path) DO UPDATE SET revision=excluded.revision,total=excluded.total"
+            )?;
+            for ((app, day, path), total) in views {
+                save.execute(rusqlite::params![app, day, path, total])?;
+            }
+            Ok(())
+        }).await
+    }
+
+    pub(crate) fn resume(&self, tx: &rusqlite::Transaction<'_>) -> Result<()> {
+        if !crate::table_exists(tx, "pending_page_views")? {
+            return Ok(());
+        }
+        let rows = crate::query_rows(tx,
+            "SELECT app,day,path,total FROM pending_page_views p
+             JOIN installation_app_catalog c ON c.app_id=p.app AND c.publication_revision=p.revision
+             WHERE c.deleted_at_ms IS NULL AND c.pending_cut IS NULL AND total>0 LIMIT ?1",
+            [QUEUE], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)))?;
+        tx.execute("DELETE FROM pending_page_views", [])?;
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).extend(rows);
+        Ok(())
+    }
+
     pub fn flush(&self, root: &Path, app: &str) {
         let mut counts = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for ((_, day, name), total) in counts.extract_if(|(id, _, _), _| id == app) {
