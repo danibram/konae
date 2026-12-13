@@ -350,10 +350,12 @@ pub(crate) async fn restore_unpublished(root: &Path, id: &str, bytes: &[u8]) -> 
 }
 
 async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
-    restore_version(root, id, version, true).await
+    restore_version(root, id, version, true, false).await
 }
 
-async fn restore_version(root: &Path, id: &str, version: &Version, inspect_database: bool) -> Result<()> {
+async fn restore_version(
+    root: &Path, id: &str, version: &Version, inspect_database: bool, stored_build: bool,
+) -> Result<()> {
     validate(version, id)?;
     let existing = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
         .map(|bytes| serde_json::from_slice::<Installed>(&bytes)).transpose()?;
@@ -363,8 +365,7 @@ async fn restore_version(root: &Path, id: &str, version: &Version, inspect_datab
         return Ok(());
     };
     let installed = existing.as_ref().or(version.installed.as_ref());
-    let missing_build = installed.is_some() && !layout::dist(root, id).is_dir()
-        && (inspect_database || !super::app_catalog::has_recoverable_build(root, id)?);
+    let missing_build = installed.is_some() && !stored_build && !layout::dist(root, id).is_dir();
     if mismatch || missing_build {
         tokio::fs::create_dir_all(layout::private(root, id)).await?;
         let reason = if mismatch {
@@ -418,10 +419,12 @@ pub(crate) async fn restore_all(
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(());
     };
-    let entries = {
+    let (entries, builds) = {
         let db = open_catalogue(root)?;
-        crate::query_rows(&db, "SELECT project,kind,reference FROM source_versions ORDER BY project,kind",
-            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))? };
+        let entries = crate::query_rows(&db, "SELECT project,kind,reference FROM source_versions ORDER BY project,kind",
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+        (entries, super::app_catalog::recoverable_builds(&db)?)
+    };
     let pending = crate::app_recovery::storage::pending_app_enrollments(root)?
         .into_iter().collect::<std::collections::HashSet<_>>();
     let mut entries = entries.into_iter()
@@ -433,7 +436,7 @@ pub(crate) async fn restore_all(
         if resumed && layout::settings(root, &id).is_file()
             && layout::record(root, &id).is_file()
             && (layout::dist(root, &id).is_dir()
-                || super::app_catalog::has_recoverable_build(root, &id).unwrap_or(false))
+                || builds.contains(&id))
         {
             continue;
         }
@@ -445,7 +448,7 @@ pub(crate) async fn restore_all(
                 released_document(&version)?;
                 entries.next();
             }
-            restore_version(root, &id, &version, false).await?;
+            restore_version(root, &id, &version, false, builds.contains(&id)).await?;
         } else {
             released_document(&version)?;
         }
@@ -769,7 +772,7 @@ mod tests {
         std::fs::create_dir_all(database.parent().unwrap())?;
         std::fs::write(&database, b"not SQLite")?;
         assert!(restore(&root, id, &version).await.is_err());
-        restore_version(&root, id, &version, false).await?;
+        restore_version(&root, id, &version, false, false).await?;
         assert_eq!(std::fs::read(&database)?, b"not SQLite");
         assert_eq!(std::fs::read(layout::record(&root, id))?, published_record);
         assert_eq!(sources::read(&root, id).await?, version.source);
