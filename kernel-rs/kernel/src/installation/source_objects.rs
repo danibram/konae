@@ -363,7 +363,9 @@ async fn restore_version(root: &Path, id: &str, version: &Version, inspect_datab
         return Ok(());
     };
     let installed = existing.as_ref().or(version.installed.as_ref());
-    if mismatch || installed.is_some() && !layout::dist(root, id).is_dir() {
+    let missing_build = installed.is_some() && !layout::dist(root, id).is_dir()
+        && (inspect_database || !super::app_catalog::has_recoverable_build(root, id)?);
+    if mismatch || missing_build {
         tokio::fs::create_dir_all(layout::private(root, id)).await?;
         let reason = if mismatch {
             "The recovered app data and the saved published source version differ. Reconcile their published versions before serving this app."

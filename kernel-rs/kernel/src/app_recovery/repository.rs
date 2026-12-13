@@ -78,6 +78,15 @@ pub(crate) async fn prepare_with_blob_change(
                 hashes.static_sha256, hashes.server_sha256, previous.as_ref(),
             ).await?)
         } else { None }
+    } else if let Some(metadata) = previous.as_ref().map(|cut| &cut.metadata()["publishedBuild"])
+        && metadata.is_object()
+    {
+        let reference: super::build::Reference = serde_json::from_value(metadata.clone())?;
+        verify_remote_build(root, app_id, &reference)?;
+        Some(super::build::capture(
+            repository, &app_folder, &settings, &installed,
+            reference.static_digest, reference.server_digest, previous.as_ref(),
+        ).await?)
     } else { None };
     let permissions_sha256 = permissions_digest(&settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
@@ -290,7 +299,12 @@ pub(crate) fn matches_reopened_cut(root: &Path, app: &str, package: &AppCutPacka
     if omitted {
         let settings = Settings::read(root, app)?;
         let installed: Installed = serde_json::from_slice(&fs::read(layout::record(root, app))?)?;
-        artifact_digests(&dir, published_settings(&settings, &installed)?)?;
+        if dir.join("dist").try_exists()? || !package.metadata["publishedBuild"].is_object() {
+            artifact_digests(&dir, published_settings(&settings, &installed)?)?;
+        } else {
+            let reference = serde_json::from_value(package.metadata["publishedBuild"].clone())?;
+            verify_remote_build(root, app, &reference)?;
+        }
     }
     Ok(true)
 }
@@ -401,10 +415,17 @@ pub(crate) async fn publish_file_blobs(
     Ok(())
 }
 
-pub(super) fn verify_build(root: &Path, app: &str) -> Result<()> {
+pub(super) fn verify_remote_build(
+    root: &Path, app: &str, reference: &super::build::Reference,
+) -> Result<()> {
     let settings = Settings::read(root, app)?;
     let installed: Installed = serde_json::from_slice(&fs::read(layout::record(root, app))?)?;
-    artifact_digests(&layout::folder(root, app), published_settings(&settings, &installed)?)?;
+    let released = published_settings(&settings, &installed)?;
+    ensure!(settings.id == app && released.artifact_digest.as_ref() == Some(&reference.static_digest),
+            "Remote static artifact differs from its Deployment record.");
+    let hashes = server_digests(&layout::folder(root, app), released, reference.static_digest.clone())?;
+    ensure!(hashes.server_sha256 == reference.server_digest,
+            "Remote server artifact differs from its Deployment record.");
     Ok(())
 }
 
@@ -421,6 +442,10 @@ fn artifact_digests(app_folder: &Path, released: &ReleasedSettings) -> Result<Ar
     ensure!(
         released.artifact_digest.as_deref() == Some(static_sha256.as_str()),
         "Published static artifact digest differs from its Deployment record.");
+    server_digests(app_folder, released, static_sha256)
+}
+
+fn server_digests(app_folder: &Path, released: &ReleasedSettings, static_sha256: String) -> Result<ArtifactDigests> {
     let published = match (
         &released.server,
         crate::functions::read_artifact(&app_folder.join("server"))?,

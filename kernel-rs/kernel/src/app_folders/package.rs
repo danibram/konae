@@ -238,9 +238,11 @@ pub async fn export(
             sources_ahead |= saved != released;
         }
         let modules = deployment.modules.clone();
+        let portable = crate::app_recovery::build::portable_build(state, &deployment).await?;
         let components = file_store::BlockingFiles::run(state.files.store.clone(), &deployment.id, move |blobs| {
             let components = capture(&source, &target, &blobs, &modules)?;
-            write_folder_tar(&app_folder, &target.join("folder.tar"), &export_settings)?;
+            let assets = portable.as_ref().map(|tmp| tmp.0.as_path()).unwrap_or(&app_folder);
+            write_folder_tar(&app_folder, assets, &target.join("folder.tar"), &export_settings)?;
             Ok::<_, anyhow::Error>(components) }).await?;
         components.map(|components| {
             (
@@ -520,11 +522,12 @@ pub(crate) fn folder_files_tar_with_references(
     })
 }
 
-fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()> {
+fn write_folder_tar(folder: &Path, assets: &Path, target: &Path, settings: &[u8]) -> Result<()> {
     let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
     let mut entries = vec![crate::layout::SETTINGS_FILE.to_owned()];
     crate::functions::read_artifact(&folder.join("server"))?;
     for top in ["app", "dist", "server"] {
+        let folder = if top == "dist" { assets } else { folder };
         let mut pending = vec![folder.join(top)];
         while let Some(directory) = pending.pop() {
             let Ok(listing) = std::fs::read_dir(&directory) else {
@@ -552,7 +555,8 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
                 settings.len() as u64,
             )
         } else {
-            let file = std::fs::File::open(folder.join(&relative))
+            let root = if relative.starts_with("dist/") { assets } else { folder };
+            let file = std::fs::File::open(root.join(&relative))
                 .with_context(|| format!("{relative} is not readable."))?;
             let size = file.metadata()?.len();
             (Box::new(file), size) };

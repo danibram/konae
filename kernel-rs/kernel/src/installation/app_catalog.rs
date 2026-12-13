@@ -331,27 +331,34 @@ pub(crate) async fn recover(state: &AppState, apps: &[String]) -> Result<()> {
             .app_cut_ref()
             .await?
             .context("Recovered app has no confirmed cut.")?;
+        let id = app.clone();
+        let digest = cut.sha256.clone();
+        let expected = serde_json::to_string(&cut)?;
+        let current = database::read(state, move |db| Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM installation_app_catalog
+             WHERE app_id=?1 AND deleted_at_ms IS NULL AND pending_cut IS NULL
+             AND publication_cut=?2 AND (build_reference IS NULL OR build_cut=?3))",
+            params![id, expected, digest], |row| row.get::<_, bool>(0),
+        )?)).await?;
+        if current { continue; }
         let publication = Publication::read(&state.data_root, app)?;
-        publications.push((app.clone(), publication, cut));
+        let build = state.app_recovery.recovered_build(app, &cut).await?;
+        publications.push((app.clone(), publication, cut, build));
     }
+    if publications.is_empty() { return Ok(()); }
     database::transaction(state, move |tx| {
         install(tx)?;
         // Clear the routes of all changed projections before installing any
         // replacement. Historical restore can swap addresses between apps.
-        let mut changed = Vec::new();
-        for (app, publication, cut) in publications {
-            let current: Option<String> = tx.query_row(
-                "SELECT publication_cut FROM installation_app_catalog WHERE app_id=?1 AND pending_cut IS NULL",
-                [&app], |row| row.get(0),
-            ).optional()?.flatten();
-            if current.as_deref() == Some(serde_json::to_string(&cut)?.as_str()) {
-                continue;
-            }
-            tx.execute("DELETE FROM installation_app_routes WHERE app_id=?1", [&app])?;
-            changed.push((app, publication, cut));
+        for (app, _, _, _) in &publications {
+            tx.execute("DELETE FROM installation_app_routes WHERE app_id=?1", [app])?;
         }
-        for (app, publication, cut) in changed {
+        for (app, publication, cut, build) in publications {
             reconcile(tx, &app, &publication, &cut)?;
+            tx.execute(
+                "UPDATE installation_app_catalog SET build_reference=?2,build_cut=?3 WHERE app_id=?1",
+                params![app, build, cut.sha256],
+            )?;
         }
         Ok(())
     }).await

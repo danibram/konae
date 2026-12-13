@@ -54,6 +54,9 @@ impl AppState {
             drained = false;
             eprintln!("Could not drain remaining Usage during shutdown: {error:#}");
         }
+        if let Err(error) = self.pending_views.checkpoint(self).await {
+            eprintln!("Could not checkpoint deferred page views: {error:#}");
+        }
         use futures_util::{stream, StreamExt};
         let mut closing = stream::iter(self.app_recovery.resident_apps()).map(|app| async move {
             let closed = if self.app_recovery.ensure_available(&app).is_ok() {
