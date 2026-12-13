@@ -77,7 +77,12 @@ The Gate does not check that every file a page names exists. A missing file fail
 
 ## Data and republishing
 
-Data shows the published app's live rows once the app is published, and this browser's test rows before that. Use it to switch between the two, browse and edit rows, run SQL, and make and restore backups.
+Open **Data** to browse the test rows in this browser. Once you publish, Data opens **Live app** by default. Switch to **Test rows in this browser** to try a change first. Switching databases closes the SQL tabs and clears their history.
+
+- In **Rows**, choose a table and click a column heading to sort. **Filter** searches the whole table. Click **CSV** to download the whole table in the current sort order. With a filter, the download includes every matching row across pages. Konae reads each page in turn, so edits made during the download can affect the file. The menu also offers the current page as CSV or JSON and the database as a SQLite file.
+- Click a cell and press Enter to stage an edit. **Save changes** or **Save to live app** writes all staged edits together. If another edit changed one of those cells, discard your edits and refresh before trying again. Insert and delete have their own confirmation buttons.
+- **Open in SQL** opens a new query with the current filter, sort order and page. Select part of a query to run only that part. Ctrl+Enter or Cmd+Enter runs the selection or the whole query. Click **CSV** above the results to save those rows as CSV or JSON without running the statement again. The tabs and history stay open when you return to Rows.
+- **Schema** lists columns, indexes and foreign keys. **Backups** lets you create and restore snapshots.
 
 `schema.sql` is the only model of the database. A publish changes the published database to match it, and asks before it deletes a table or a column. The preview keeps its own test rows and does not change a table it already has, so try a changed table on the published app or with `konae dev`. A republish keeps the app's URL and database, and stops serving files the new artifact no longer holds.
 

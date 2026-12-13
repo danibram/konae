@@ -1,3 +1,5 @@
+mod grid;
+
 use std::path::Path;
 
 use anyhow::Result;
@@ -33,7 +35,7 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
     let operation = body.get("operation").and_then(Value::as_str).unwrap_or("");
     let admission = if matches!(operation, "sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup") {
         state.app_recovery.allow_store_change(&deployment.id, "change app rows")
-    } else if !matches!(operation, "inspect" | "browse" | "list-backups") {
+    } else if !matches!(operation, "inspect" | "browse" | "query" | "list-backups") {
         state.app_recovery.reject_cut_change(&deployment.id, "change app data through the Owner database door")
     } else { Ok(()) };
     if let Err(failure) = admission { return error(StatusCode::CONFLICT, &failure.to_string()); }
@@ -59,6 +61,10 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
     match operation {
         "inspect" => database_result(inspect_database(&path), StatusCode::BAD_REQUEST),
         "browse" => database_result(browse_table(&path, &body), StatusCode::BAD_REQUEST),
+        "query" => database_result(
+            run_admin_query(&path, body["sql"].as_str().unwrap_or("")),
+            StatusCode::BAD_REQUEST,
+        ),
         "sql" => database_result(
             run_admin_sql(&path, body.get("sql").and_then(Value::as_str).unwrap_or("")),
             StatusCode::BAD_REQUEST,
@@ -163,8 +169,9 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
 .and_then(Value::as_str).filter(|s| names.contains(s)).map(quote_identifier).unwrap_or_else(|| "rowid".into());
     let direction = if body.get("sortDirection").and_then(Value::as_str) == Some("DESC") {
         "DESC" } else { "ASC" };
+    let (predicate, params) = grid::predicate(body.get("filter"), &columns)?;
     let sql = format!(
-        "SELECT rowid AS __konae_rowid, * FROM {} ORDER BY {sort} {direction} LIMIT ?1 OFFSET ?2",
+        "SELECT rowid AS __konae_rowid, * FROM {}{predicate} ORDER BY {sort} {direction}, rowid LIMIT ? OFFSET ?",
         quote_identifier(table));
     let mut statement = db.prepare(&sql)?;
     let col_names = statement.column_names().iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -172,8 +179,10 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
     let metadata_bytes = columns.iter().fold(128usize, |bytes, column| {
         bytes.saturating_add(browse_column_json_cost(column)) });
     anyhow::ensure!(budget.reserve(metadata_bytes), "{QUERY_RESULT_TOO_LARGE}");
+    let paging = [SqlValue::Integer(page_size), SqlValue::Integer(page.saturating_mul(page_size))];
+    let bindings = params_from_iter(params.iter().chain(&paging));
     let rows = bounded_rows(statement
-        .query_map([page_size, page.saturating_mul(page_size)], |row| {
+        .query_map(bindings, |row| {
             let mut values = serde_json::Map::new();
             let mut row_id = Value::Null;
             let mut first_value = true;
@@ -197,10 +206,46 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
                 }
             }
             Ok(json!({"rowId": row_id, "values": values})) })?)?;
-    let count_sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(table));
-    let total: i64 = db.query_row(&count_sql, [], |row| row.get(0))?;
+    let count_sql = format!("SELECT COUNT(*) FROM {}{predicate}", quote_identifier(table));
+    let total: i64 = db.query_row(&count_sql, params_from_iter(params), |row| row.get(0))?;
     Ok(
         json!({"columns": columns, "rows": rows, "totalRows": total, "page": page, "pageSize": page_size}),
+    )
+}
+
+fn run_admin_query(path: &Path, sql: &str) -> Result<Value> {
+    anyhow::ensure!(sql.len() <= 100_000, "SQL script is too large.");
+    anyhow::ensure!(crate::agent_sql_is_bounded_read(sql), "Use one SELECT with a numeric LIMIT from 1 to 1000.");
+    anyhow::ensure!(super::search::references(sql).is_empty(), "Search indexes are managed through app/search.json.");
+    let db = crate::app_recovery::open_read_only(path)?;
+    restrict_database(&db)?;
+    let started = std::time::Instant::now();
+    let statement = db.prepare(sql)?;
+    anyhow::ensure!(statement.readonly(), "Only a read-only SELECT is allowed.");
+    query_result(statement, "SELECT", started)
+}
+
+fn query_result(mut statement: rusqlite::Statement<'_>, first: &str, started: std::time::Instant) -> Result<Value> {
+    let names = statement.column_names().iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut rows = statement.query([])?;
+    let mut values = Vec::new();
+    let mut result_bytes = 0;
+    let mut budget = ResultBudget::default();
+    while let Some(row) = rows.next()? {
+        let Some(record) = bounded_row(row, &names, &mut budget)? else {
+            anyhow::bail!("SQL result exceeds 2 MiB.");
+        };
+        values.push(record);
+        result_bytes += serde_json::to_vec(values.last().unwrap())?.len();
+        if result_bytes > 2 * 1024 * 1024 {
+            anyhow::bail!("SQL result exceeds 2 MiB.");
+        }
+        if values.len() > 1000 {
+            anyhow::bail!("SQL returned more than 1000 rows.");
+        }
+    }
+    Ok(
+        json!({"columns": names, "rows": values, "changes": 0, "elapsedMs": started.elapsed().as_millis(), "statement": first}),
     )
 }
 
@@ -221,28 +266,9 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     let started = std::time::Instant::now();
     let first = sql.trim().split_whitespace().next().unwrap_or("SQL").to_ascii_uppercase();
     if ["SELECT", "PRAGMA", "EXPLAIN", "WITH"].contains(&first.as_str()) {
-        let mut statement = db.prepare(sql)?;
-        let names = statement.column_names().iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let mut rows = statement.query([])?;
-        let mut values = Vec::new();
-        let mut result_bytes = 0;
-        let mut budget = ResultBudget::default();
-        while let Some(row) = rows.next()? {
-            let Some(record) = bounded_row(row, &names, &mut budget)? else {
-                anyhow::bail!("SQL result exceeds 2 MiB.");
-            };
-            values.push(record);
-            result_bytes += serde_json::to_vec(values.last().unwrap())?.len();
-            if result_bytes > 2 * 1024 * 1024 {
-                anyhow::bail!("SQL result exceeds 2 MiB.");
-            }
-            if values.len() > 1000 {
-                anyhow::bail!("SQL returned more than 1000 rows.");
-            }
-        }
-        Ok(
-            json!({"columns": names, "rows": values, "changes": 0, "elapsedMs": started.elapsed().as_millis(), "statement": first}),
-) } else { let mut db = db;
+        query_result(db.prepare(sql)?, &first, started)
+    } else {
+        let mut db = db;
         let tx = db.transaction()?;
         let protected_schema = if crate::app_recovery::protects_path(path) {
             Some(crate::schema_transform::fingerprint(&tx)?) } else { None };
@@ -266,6 +292,9 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
 
 pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
     mutate_row(path, body, |db, table, columns| {
+        if let Some(edits) = body.get("edits") {
+            return grid::update(db, table, columns, edits);
+        }
         let column = body.get("columnName").and_then(Value::as_str).unwrap_or("");
         require_columns(columns, [column])?;
         let sql = format!("UPDATE {table} SET {}=?1 WHERE rowid=?2", quote_identifier(column));
