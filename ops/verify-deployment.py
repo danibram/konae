@@ -70,8 +70,12 @@ def verify(probes):
     if not isinstance(probes, list) or not all(isinstance(p, dict) for p in probes):
         raise ValueError("expected a list of probes")
     kinds = {p["kind"] for p in probes}
-    if not {"health", "page"} <= kinds:
-        raise ValueError("require installation health and a published page")
+    if not {"health", "page", "query"} <= kinds:
+        raise ValueError("require installation health, a published page and an authenticated query")
+    return diagnose(probes)
+
+
+def diagnose(probes):
     results = []
     for probe in probes:
         start = time.monotonic()

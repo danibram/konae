@@ -148,8 +148,8 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
     let deployment = crate::deployment_for(&state, request.headers()).await;
     let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
     if let Some(app) = &deployment
-        && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|p| p.as_str() == "/{*path}")
-        && let Ok(Some(response)) = crate::app_recovery::build::public_asset(
+        && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|p| matches!(p.as_str(), "/" | "/{*path}"))
+        && let Ok(Some(response)) = crate::routing::public_asset(
             &state, request.method(), request.headers(), request.uri().path(), app,
         ).await
     {

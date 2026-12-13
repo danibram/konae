@@ -8,14 +8,14 @@ verify = runpy.run_path(str(Path(__file__).parents[1] / "verify-deployment.py"))
 
 
 class Verification(unittest.TestCase):
-    def test_refuse_empty_or_health_only(self):
-        for probes in ([], [{"kind": "health"}]):
+    def test_require_authenticated_query_for_promotion(self):
+        for probes in ([], [{"kind": "health"}], [{"kind": "health"}, {"kind": "page"}]):
             with self.assertRaises(ValueError):
                 verify(probes)
 
     def test_refuse_untrusted_transport(self):
         for url in ("http://example.org", "https://user:token@example.org", "file:///tmp/x"):
-            result = verify([{"kind": kind, "url": url, "name": kind} for kind in ("page", "health")])
+            result = verify([{"kind": kind, "url": url, "name": kind} for kind in ("page", "health", "query")])
             self.assertFalse(result["ok"])
             self.assertNotIn("token", str(result))
 

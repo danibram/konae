@@ -97,9 +97,8 @@ async fn serve_deployment(
                 && (!safe_relative_path(&path) || tokio::fs::metadata(layout::dist(&state.data_root, &deployment.id).join(&path)).await.is_err()))
     } else {
         false };
-    let tag = cache.version_tag();
-    if !navigation && !seo_document && etag_matches(&headers, &tag) {
-        return cache.not_modified(tag);
+    if !navigation && !seo_document && let Some(response) = cache.conditional(&headers) {
+        return response;
     }
     if let Some(address) = &address {
         if path == "robots.txt" {
@@ -162,17 +161,18 @@ pub(super) fn is_html_file(path: &str) -> bool {
     path.ends_with(".html") || path.ends_with(".htm")
 }
 
-fn is_document_navigation(headers: &HeaderMap) -> bool {
+pub(super) fn is_document_navigation(headers: &HeaderMap) -> bool {
     crate::server::header_text(headers, "sec-fetch-dest")
         .is_some_and(|value| value.eq_ignore_ascii_case("document"))
 }
 
+pub(super) fn prefetch(headers: &HeaderMap) -> bool {
+    let header = |name| crate::server::header_text(headers, name).unwrap_or("");
+    header("sec-purpose").contains("prefetch") || header("purpose").contains("prefetch")
+}
+
 pub async fn count_page_view(state: &AppState, deployment: &Deployment, headers: &HeaderMap, served_file: &str) {
-    if !is_html_file(served_file) || !is_document_navigation(headers) {
-        return;
-    }
-    let header = |name: &str| crate::server::header_text(headers, name).unwrap_or("");
-    if header("sec-purpose").contains("prefetch") || header("purpose").contains("prefetch") {
+    if !is_html_file(served_file) || !is_document_navigation(headers) || prefetch(headers) {
         return;
     }
     if headers.contains_key(header::COOKIE) && enter::entered_request(state, deployment, headers).await {
@@ -288,11 +288,16 @@ impl ArtifactCache {
         response
     }
 
-    pub fn respond(&self, headers: &HeaderMap, bytes: Vec<u8>, path: &str) -> Response {
+    pub(super) fn conditional(&self, headers: &HeaderMap) -> Option<Response> {
         let tag = self.version_tag();
-        if etag_matches(headers, &tag) {
-            return self.not_modified(tag);
+        etag_matches(headers, &tag).then(|| self.not_modified(tag))
+    }
+
+    pub fn respond(&self, headers: &HeaderMap, bytes: Vec<u8>, path: &str) -> Response {
+        if let Some(response) = self.conditional(headers) {
+            return response;
         }
+        let tag = self.version_tag();
         let mut response = artifact_response(bytes, path);
         if let Ok(value) = HeaderValue::from_str(&tag) {
             response.headers_mut().insert(header::ETAG, value);
