@@ -137,11 +137,11 @@ test("module_set accepts each public app card file and serves its image URL", as
     await kernel.owner.call("module_set", { projectId: receipt.id, module: "seo", on: true, options: { image: "card.png" }, expected: offState.modules.seo.state });
     const html = await curlApp(receipt.hostname, "/");
     expect(html).toContain(`property="og:image" content="${receipt.url}/card.png"`);
-    expect(html).toContain(app.id === "issue10_home" ? "Describe an app." : "Konae");
+    expect(html).toContain(app.id === "issue10_home" ? "Your app,<br>ready to go." : "Konae");
     if (app.spanishHtml) {
       const spanishHtml = await curlApp(receipt.hostname, "/es/");
       expect(spanishHtml).toContain('<html lang="es"');
-      expect(spanishHtml).toContain("Describe una app.");
+      expect(spanishHtml).toContain("Tu app, lista<br>para llevar.");
     }
     const image = await appFetch(kernel, receipt.hostname, "/card.png");
     expect(image.headers.get("content-type")).toContain("image/png");
