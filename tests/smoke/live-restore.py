@@ -51,12 +51,14 @@ def exercise(binary, root, gate, remote):
         repo = "s3://" + env["KONAE_STORAGE_S3_BUCKET"] + "/copies-v3/" + repo.name + "/"
     else:
         env["KONAE_COPY_V3_DIR"] = str(repo)
-    env.update(KONAE_COPY_INTERVAL_SECONDS="6",
-               KONAE_LIVE_RESTORE_DIR=str(control))
-    with cut["server"](binary, env) as (port, proc):
-        assert restart["entries"](port, writer) == expected
+    # Create the signed point first. During restore only the safety copy should hit the gate.
+    with cut["server"](binary, dict(env, KONAE_COPY_INTERVAL_SECONDS="20")) as (port, _):
         result = cut["wait"](lambda: cut["complete"](port), "No signed safety target", 90)
         point = next(target["lastCopyId"] for target in result if target["kind"] == kind)
+
+    env["KONAE_LIVE_RESTORE_DIR"] = str(control)
+    with cut["server"](binary, env) as (port, proc):
+        assert restart["entries"](port, writer) == expected
         app["runtime_call"](port, alpha, writer, "entries.add", {"key":"b", "fileId":file, "body":"new"})
         assert len(restart["entries"](port, writer)) == 2
 
