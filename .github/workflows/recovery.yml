@@ -78,6 +78,11 @@ jobs:
           --manifest-path kernel-rs/Cargo.toml -p kernel --lib
           v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_is_lost
           -- --test-threads=1 --nocapture
+      - name: Exercise warm admission and dormant catalogs up to 10000 routes
+        run: >-
+          cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --
+          app_lifecycle::tests:: large_catalogs_resolve_routes_without_opening_sleeping_apps
+          installation_rejections_carry_isolation_headers --nocapture --test-threads=1
       - name: Check confirmed group writes and read fencing on failed publication
         run: >-
           python3 tests/smoke/with-minio.py cargo test --release --locked

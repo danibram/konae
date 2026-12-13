@@ -797,6 +797,51 @@ mod bind_tests {
     }
 
     #[tokio::test]
+    async fn large_catalogs_resolve_routes_without_opening_sleeping_apps() -> anyhow::Result<()> {
+        for count in [1, 100, 1_000, 10_000] {
+            let root = std::env::temp_dir().join(format!("konae-catalog-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root)?;
+            let state = AppState::for_test(&root);
+            crate::installation::app_catalog::tombstone(&state, "previously-deleted").await?;
+            let mut db = rusqlite::Connection::open(root.join("konae.sqlite"))?;
+            let tx = db.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE installation_storage_apps(app_id TEXT PRIMARY KEY NOT NULL);
+                 CREATE TABLE installation_storage_pending_apps(app_id TEXT PRIMARY KEY NOT NULL);",
+            )?;
+            tx.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+                 INSERT INTO installation_storage_apps SELECT printf('idle_%05d', i) FROM n",
+                [count],
+            )?;
+            tx.execute_batch(
+                "INSERT INTO installation_app_catalog(app_id, hostname, publication_revision, publication_cut)
+                 SELECT app_id, replace(app_id,'_','-') || '.test', 1, 'fixture' FROM installation_storage_apps;
+                 INSERT INTO installation_app_routes(kind,address,app_id,pending,serves)
+                 SELECT 'host', hostname, app_id, 0, 1 FROM installation_app_catalog WHERE deleted_at_ms IS NULL;",
+            )?;
+            tx.commit()?;
+            drop(db);
+            let start = std::time::Instant::now();
+            let catalog = prepare_catalogued_apps(&state).await?;
+            let prepared = start.elapsed();
+            assert_eq!(catalog.len(), count as usize);
+            assert!(catalog.iter().all(|id| state.app_recovery.dormant(id)));
+            assert!(crate::installation::app_catalog::timed_apps(&state, crate::now_ms()).await?.is_empty());
+            for index in [1, count] {
+                let host = format!("idle-{index:05}.test");
+                let route = crate::installation::app_catalog::route(&state, "host", &host).await?;
+                assert_eq!(route, Some(format!("idle_{index:05}")));
+            }
+            assert_eq!(state.app_lifecycle.startup_observation(), (0, 0));
+            println!("catalog rows={count} preparation_us={} opens=0 head_reads=0", prepared.as_micros());
+            drop(state);
+            std::fs::remove_dir_all(&root)?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn catalog_preparation_leaves_populated_apps_dormant_without_head_reads() {
         let root = std::env::temp_dir().join(format!("konae-idle-startup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();

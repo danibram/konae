@@ -1,0 +1,581 @@
+{
+  "trials": [
+    {
+      "ok": true,
+      "delayMs": 30,
+      "binarySha256": "b412fae5961bf84aa9feef73e11a56a80e5f09d36f36d8a8f1bf0c073e265773",
+      "neighborIdle": {
+        "count": 25,
+        "p50Ms": 1.298,
+        "p95Ms": 1.417,
+        "maxMs": 1.421
+      },
+      "writers1": {
+        "alpha": {
+          "count": 8,
+          "p50Ms": 80.632,
+          "p95Ms": 87.173,
+          "maxMs": 87.173
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 1.531,
+          "p95Ms": 1.905,
+          "maxMs": 2.124
+        },
+        "elapsedMs": 646,
+        "writesPerSecond": 12.38,
+        "s3": {
+          "PUT": 16,
+          "putBytes": 74552,
+          "segmentPuts": 8,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 1.0
+      },
+      "writers8": {
+        "alpha": {
+          "count": 32,
+          "p50Ms": 154.962,
+          "p95Ms": 168.036,
+          "maxMs": 172.244
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 1.475,
+          "p95Ms": 2.384,
+          "maxMs": 2.838
+        },
+        "elapsedMs": 634,
+        "writesPerSecond": 50.46,
+        "s3": {
+          "PUT": 28,
+          "putBytes": 338132,
+          "segmentPuts": 14,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 4.0
+      },
+      "files": {
+        "objects": [
+          {
+            "bytes": 32768,
+            "uploadMs": 744,
+            "downloadMs": 47
+          },
+          {
+            "bytes": 1048576,
+            "uploadMs": 1273,
+            "downloadMs": 49
+          }
+        ],
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 2.07,
+          "p95Ms": 6.175,
+          "maxMs": 7.8
+        },
+        "s3": {
+          "PUT": 66,
+          "putBytes": 2939648,
+          "segmentPuts": 26,
+          "installationHeadPuts": 11,
+          "GET": 10,
+          "alphaHeadPuts": 2
+        }
+      },
+      "neighborDuringBlockedPutMs": 86.894,
+      "installationProbe": {
+        "minimumHoldMs": 250,
+        "readCompletedDuringHold": true,
+        "neighborMs": 6.58
+      },
+      "restart": {
+        "additionalDormantApps": 1,
+        "dormantRequests": 0,
+        "historyGets": 0,
+        "readyMs": 640,
+        "bothReadMs": 1473,
+        "s3": {
+          "GET": 32,
+          "PUT": 7,
+          "putBytes": 52287,
+          "installationHeadPuts": 4,
+          "segmentPuts": 3
+        }
+      },
+      "confirmedAfterRestart": 41,
+      "neighborP95Ratio": {
+        "writers1": 1.344,
+        "writers8": 1.682,
+        "files": 4.358
+      },
+      "budgetFailures": [
+        "writers1",
+        "writers8",
+        "files"
+      ]
+    },
+    {
+      "ok": true,
+      "delayMs": 30,
+      "binarySha256": "b412fae5961bf84aa9feef73e11a56a80e5f09d36f36d8a8f1bf0c073e265773",
+      "neighborIdle": {
+        "count": 25,
+        "p50Ms": 1.695,
+        "p95Ms": 2.956,
+        "maxMs": 3.73
+      },
+      "writers1": {
+        "alpha": {
+          "count": 8,
+          "p50Ms": 79.042,
+          "p95Ms": 84.971,
+          "maxMs": 84.971
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 1.678,
+          "p95Ms": 3.202,
+          "maxMs": 3.44
+        },
+        "elapsedMs": 631,
+        "writesPerSecond": 12.68,
+        "s3": {
+          "PUT": 32,
+          "putBytes": 167548,
+          "segmentPuts": 16,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 1.0
+      },
+      "writers8": {
+        "alpha": {
+          "count": 32,
+          "p50Ms": 157.228,
+          "p95Ms": 165.428,
+          "maxMs": 165.882
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 1.719,
+          "p95Ms": 4.193,
+          "maxMs": 8.97
+        },
+        "elapsedMs": 635,
+        "writesPerSecond": 50.42,
+        "s3": {
+          "PUT": 32,
+          "putBytes": 376765,
+          "segmentPuts": 16,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 4.0
+      },
+      "files": {
+        "objects": [
+          {
+            "bytes": 32768,
+            "uploadMs": 744,
+            "downloadMs": 44
+          },
+          {
+            "bytes": 1048576,
+            "uploadMs": 888,
+            "downloadMs": 48
+          }
+        ],
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 1.666,
+          "p95Ms": 15.209,
+          "maxMs": 15.876
+        },
+        "s3": {
+          "PUT": 86,
+          "putBytes": 2559342,
+          "segmentPuts": 15,
+          "installationHeadPuts": 10,
+          "GET": 10,
+          "alphaHeadPuts": 2
+        }
+      },
+      "neighborDuringBlockedPutMs": 1.917,
+      "installationProbe": {
+        "minimumHoldMs": 250,
+        "readCompletedDuringHold": true,
+        "neighborMs": 66.148
+      },
+      "restart": {
+        "additionalDormantApps": 100,
+        "dormantRequests": 0,
+        "historyGets": 0,
+        "readyMs": 1027,
+        "bothReadMs": 2018,
+        "s3": {
+          "GET": 32,
+          "PUT": 7,
+          "putBytes": 52319,
+          "installationHeadPuts": 4,
+          "segmentPuts": 3
+        }
+      },
+      "confirmedAfterRestart": 41,
+      "neighborP95Ratio": {
+        "writers1": 1.083,
+        "writers8": 1.418,
+        "files": 5.145
+      },
+      "budgetFailures": [
+        "writers8",
+        "files"
+      ]
+    },
+    {
+      "ok": true,
+      "delayMs": 30,
+      "binarySha256": "b412fae5961bf84aa9feef73e11a56a80e5f09d36f36d8a8f1bf0c073e265773",
+      "neighborIdle": {
+        "count": 25,
+        "p50Ms": 2.739,
+        "p95Ms": 5.493,
+        "maxMs": 5.883
+      },
+      "writers1": {
+        "alpha": {
+          "count": 8,
+          "p50Ms": 84.618,
+          "p95Ms": 108.21,
+          "maxMs": 108.21
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 3.163,
+          "p95Ms": 15.876,
+          "maxMs": 24.305
+        },
+        "elapsedMs": 704,
+        "writesPerSecond": 11.36,
+        "s3": {
+          "PUT": 16,
+          "putBytes": 74552,
+          "segmentPuts": 8,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 1.0
+      },
+      "writers8": {
+        "alpha": {
+          "count": 32,
+          "p50Ms": 166.735,
+          "p95Ms": 227.122,
+          "maxMs": 227.205
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 2.845,
+          "p95Ms": 26.484,
+          "maxMs": 50.395
+        },
+        "elapsedMs": 762,
+        "writesPerSecond": 42.02,
+        "s3": {
+          "PUT": 33,
+          "putBytes": 376997,
+          "segmentPuts": 17,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 4.0
+      },
+      "files": {
+        "objects": [
+          {
+            "bytes": 32768,
+            "uploadMs": 759,
+            "downloadMs": 40
+          },
+          {
+            "bytes": 1048576,
+            "uploadMs": 1133,
+            "downloadMs": 39
+          }
+        ],
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 2.859,
+          "p95Ms": 12.42,
+          "maxMs": 12.665
+        },
+        "s3": {
+          "PUT": 62,
+          "putBytes": 2917419,
+          "segmentPuts": 24,
+          "installationHeadPuts": 11,
+          "GET": 10,
+          "alphaHeadPuts": 2
+        }
+      },
+      "neighborDuringBlockedPutMs": 89.196,
+      "installationProbe": {
+        "minimumHoldMs": 250,
+        "readCompletedDuringHold": true,
+        "neighborMs": 12.127
+      },
+      "restart": {
+        "additionalDormantApps": 1,
+        "dormantRequests": 0,
+        "historyGets": 0,
+        "readyMs": 837,
+        "bothReadMs": 1571,
+        "s3": {
+          "GET": 32,
+          "PUT": 7,
+          "putBytes": 52287,
+          "installationHeadPuts": 4,
+          "segmentPuts": 3
+        }
+      },
+      "confirmedAfterRestart": 41,
+      "neighborP95Ratio": {
+        "writers1": 2.89,
+        "writers8": 4.821,
+        "files": 2.261
+      },
+      "budgetFailures": [
+        "writers1",
+        "writers8",
+        "files"
+      ]
+    },
+    {
+      "ok": true,
+      "delayMs": 30,
+      "binarySha256": "b412fae5961bf84aa9feef73e11a56a80e5f09d36f36d8a8f1bf0c073e265773",
+      "neighborIdle": {
+        "count": 25,
+        "p50Ms": 1.516,
+        "p95Ms": 3.38,
+        "maxMs": 3.821
+      },
+      "writers1": {
+        "alpha": {
+          "count": 8,
+          "p50Ms": 93.667,
+          "p95Ms": 98.127,
+          "maxMs": 98.127
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 3.74,
+          "p95Ms": 7.08,
+          "maxMs": 7.335
+        },
+        "elapsedMs": 750,
+        "writesPerSecond": 10.66,
+        "s3": {
+          "PUT": 16,
+          "putBytes": 74552,
+          "segmentPuts": 8,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 1.0
+      },
+      "writers8": {
+        "alpha": {
+          "count": 32,
+          "p50Ms": 170.793,
+          "p95Ms": 179.559,
+          "maxMs": 180.126
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 1.915,
+          "p95Ms": 4.372,
+          "maxMs": 9.829
+        },
+        "elapsedMs": 682,
+        "writesPerSecond": 46.95,
+        "s3": {
+          "PUT": 30,
+          "putBytes": 351294,
+          "segmentPuts": 15,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 4.0
+      },
+      "files": {
+        "objects": [
+          {
+            "bytes": 32768,
+            "uploadMs": 833,
+            "downloadMs": 38
+          },
+          {
+            "bytes": 1048576,
+            "uploadMs": 740,
+            "downloadMs": 40
+          }
+        ],
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 1.473,
+          "p95Ms": 2.266,
+          "maxMs": 2.6
+        },
+        "s3": {
+          "PUT": 64,
+          "putBytes": 2926488,
+          "segmentPuts": 25,
+          "installationHeadPuts": 11,
+          "GET": 6,
+          "alphaHeadPuts": 2
+        }
+      },
+      "neighborDuringBlockedPutMs": 1.317,
+      "installationProbe": {
+        "minimumHoldMs": 250,
+        "readCompletedDuringHold": true,
+        "neighborMs": 82.44
+      },
+      "restart": {
+        "additionalDormantApps": 1,
+        "dormantRequests": 0,
+        "historyGets": 0,
+        "readyMs": 623,
+        "bothReadMs": 1392,
+        "s3": {
+          "GET": 32,
+          "PUT": 7,
+          "putBytes": 52287,
+          "installationHeadPuts": 4,
+          "segmentPuts": 3
+        }
+      },
+      "confirmedAfterRestart": 41,
+      "neighborP95Ratio": {
+        "writers1": 2.095,
+        "writers8": 1.293,
+        "files": 0.67
+      },
+      "budgetFailures": [
+        "writers1",
+        "writers8"
+      ]
+    },
+    {
+      "ok": true,
+      "delayMs": 30,
+      "binarySha256": "b412fae5961bf84aa9feef73e11a56a80e5f09d36f36d8a8f1bf0c073e265773",
+      "neighborIdle": {
+        "count": 25,
+        "p50Ms": 3.085,
+        "p95Ms": 12.876,
+        "maxMs": 34.912
+      },
+      "writers1": {
+        "alpha": {
+          "count": 8,
+          "p50Ms": 87.136,
+          "p95Ms": 125.825,
+          "maxMs": 125.825
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 3.141,
+          "p95Ms": 17.599,
+          "maxMs": 17.746
+        },
+        "elapsedMs": 754,
+        "writesPerSecond": 10.61,
+        "s3": {
+          "PUT": 16,
+          "putBytes": 74552,
+          "segmentPuts": 8,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 1.0
+      },
+      "writers8": {
+        "alpha": {
+          "count": 32,
+          "p50Ms": 163.287,
+          "p95Ms": 169.227,
+          "maxMs": 170.229
+        },
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 3.105,
+          "p95Ms": 6.903,
+          "maxMs": 9.712
+        },
+        "elapsedMs": 655,
+        "writesPerSecond": 48.85,
+        "s3": {
+          "PUT": 32,
+          "putBytes": 364609,
+          "segmentPuts": 16,
+          "alphaHeadPuts": 8
+        },
+        "writesPerHeadPut": 4.0
+      },
+      "files": {
+        "objects": [
+          {
+            "bytes": 32768,
+            "uploadMs": 811,
+            "downloadMs": 38
+          },
+          {
+            "bytes": 1048576,
+            "uploadMs": 1166,
+            "downloadMs": 46
+          }
+        ],
+        "neighbor": {
+          "count": 25,
+          "p50Ms": 2.476,
+          "p95Ms": 3.682,
+          "maxMs": 4.146
+        },
+        "s3": {
+          "PUT": 60,
+          "putBytes": 2904248,
+          "segmentPuts": 23,
+          "installationHeadPuts": 11,
+          "GET": 10,
+          "alphaHeadPuts": 2
+        }
+      },
+      "neighborDuringBlockedPutMs": 85.862,
+      "installationProbe": {
+        "minimumHoldMs": 250,
+        "readCompletedDuringHold": true,
+        "neighborMs": 1.779
+      },
+      "restart": {
+        "additionalDormantApps": 1,
+        "dormantRequests": 0,
+        "historyGets": 0,
+        "readyMs": 747,
+        "bothReadMs": 1528,
+        "s3": {
+          "GET": 32,
+          "PUT": 7,
+          "putBytes": 52287,
+          "installationHeadPuts": 4,
+          "segmentPuts": 3
+        }
+      },
+      "confirmedAfterRestart": 41,
+      "neighborP95Ratio": {
+        "writers1": 1.367,
+        "writers8": 0.536,
+        "files": 0.286
+      },
+      "budgetFailures": [
+        "writers1",
+        "neighborIdle"
+      ]
+    }
+  ]
+}

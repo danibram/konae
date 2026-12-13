@@ -180,3 +180,11 @@ El [procedimiento](../operate.md#measure-two-apps-on-the-same-writer) usa un bin
 ### Límites pendientes
 
 La copia de 129 apps con 518 bases abrió 388 lectores y dejó entrar a los escritores a los 1.088 y 621 ms. Cumple el límite de seguridad de dos segundos y supera el objetivo de 100 ms. La activación de una restauración sigue requiriendo detener la instalación. Verificar la copia aparte permite detectar errores antes de la parada. Conservar los objetos históricos mientras no exista una prueba de alcance que cubra copias, cortes pendientes y publicaciones concurrentes.
+
+### Aislamiento después de cambiar la admisión
+
+La app abierta ya comprueba su estado bajo el mismo bloqueo que protege la eliminación. En frío y tras un intento de eliminación dudoso sigue consultando el catálogo. Las comprobaciones de vigencia de SQLite y de permisos siguen activas.
+
+En [cinco ensayos posteriores](evidence/warm-admission.json) B terminó la lectura mientras la instalación mantenía la confirmación retenida 250 ms. Conservó las 41 filas de A en cada reinicio. Con 100 apps dormidas B leyó en 66,1 ms durante la retención y su p95 durante las transferencias fue de 15,2 ms. La muestra anterior dio 275,8 y 71,4 ms. El objetivo relativo del 20 % sigue sin cumplirse en todas las fases.
+
+El ensayo de catálogo ejecuta la preparación del Kernel con tablas de instalación, rutas y vencimientos sintéticos. Con 1.000 y 10.000 registros tardó 2,26 y 4,21 ms respectivamente, sin abrir apps ni leer sus referencias remotas. La medición excluye el arranque del proceso, la creación de las publicaciones y el acceso a S3. El ensayo integral con publicaciones reales llegó a 100 dormidas.
