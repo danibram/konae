@@ -1,0 +1,105 @@
+{
+  "ok": true,
+  "steps": [
+    {
+      "phase": "baseline",
+      "sha256": "2bdc9ca82ea963645bbe9bce40164e79a6e6ed5942ed34dc7be596ee1097ef61",
+      "ok": true,
+      "startupMs": 1622,
+      "verification": {
+        "ok": true,
+        "checks": [
+          {
+            "name": "process",
+            "ok": true,
+            "ms": 2
+          },
+          {
+            "name": "startup-idle-alpha.localhost",
+            "ok": true,
+            "ms": 1
+          },
+          {
+            "name": "startup-idle-beta.localhost",
+            "ok": true,
+            "ms": 1
+          },
+          {
+            "name": "confirmed rows",
+            "ok": true,
+            "ms": 2
+          }
+        ]
+      },
+      "confirmed": 1,
+      "shutdownMs": 42
+    },
+    {
+      "phase": "candidate",
+      "sha256": "123ff488946186855ac2c310ad38f45ed0887c6a74193ebc4d5ba175dbae0ac8",
+      "ok": true,
+      "startupMs": 1494,
+      "verification": {
+        "ok": true,
+        "checks": [
+          {
+            "name": "process",
+            "ok": true,
+            "ms": 3
+          },
+          {
+            "name": "startup-idle-alpha.localhost",
+            "ok": true,
+            "ms": 1
+          },
+          {
+            "name": "startup-idle-beta.localhost",
+            "ok": true,
+            "ms": 138
+          },
+          {
+            "name": "confirmed rows",
+            "ok": true,
+            "ms": 4
+          }
+        ]
+      },
+      "confirmed": 2,
+      "shutdownMs": 80
+    },
+    {
+      "phase": "rollback",
+      "sha256": "2bdc9ca82ea963645bbe9bce40164e79a6e6ed5942ed34dc7be596ee1097ef61",
+      "ok": true,
+      "startupMs": 551,
+      "verification": {
+        "ok": true,
+        "checks": [
+          {
+            "name": "process",
+            "ok": true,
+            "ms": 2
+          },
+          {
+            "name": "startup-idle-alpha.localhost",
+            "ok": true,
+            "ms": 2
+          },
+          {
+            "name": "startup-idle-beta.localhost",
+            "ok": true,
+            "ms": 137
+          },
+          {
+            "name": "confirmed rows",
+            "ok": true,
+            "ms": 3
+          }
+        ]
+      },
+      "confirmed": 3,
+      "shutdownMs": 40
+    }
+  ],
+  "missingBuildDetected": true
+}

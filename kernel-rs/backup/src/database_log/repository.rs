@@ -544,6 +544,7 @@ pub struct Recovery {
     destination: PathBuf,
     readiness: CutReadiness,
     cached_cut: bool,
+    resumed_generation: Option<[u8; 16]>,
 }
 
 enum CutReadiness {
@@ -554,6 +555,11 @@ enum CutReadiness {
 }
 
 impl Recovery {
+    /// The authenticated receipt matched the complete head before any startup claim.
+    pub fn resumed_generation(&self) -> Option<[u8; 16]> {
+        self.resumed_generation
+    }
+
     pub(super) fn heartbeat_interval(&self) -> Duration {
         self.repository.heartbeat_interval()
     }
@@ -635,9 +641,18 @@ impl Recovery {
     }
 
     pub async fn materialize_app_cut(&mut self, destination: &Path) -> Result<AppCutPackage> {
+        self.materialize_app_cut_where(destination, |_| true).await
+    }
+
+    /// Check the entire manifest. The caller validates externally stored files
+    /// against that manifest before marking the cut ready.
+    pub async fn materialize_app_cut_where(
+        &mut self, destination: &Path, include: impl Fn(&str) -> bool + Sync,
+    ) -> Result<AppCutPackage> {
         let package = self.checked_manifest()?;
-        let package = self.repository
-.materialize_package(package, destination, Some(&mut self.lease), u64::MAX).await?;
+        let package = self.repository.materialize_package(
+            package, destination, Some(&mut self.lease), u64::MAX, &include,
+        ).await?;
         self.cut_materialized()?;
         Ok(package)
     }
@@ -918,7 +933,7 @@ impl Repository {
         max_bytes: u64,
     ) -> Result<AppCutPackage> {
         let package = self.checked_package(prepared).await?;
-        self.materialize_package(package, destination, None, max_bytes).await
+        self.materialize_package(package, destination, None, max_bytes, &|_| true).await
     }
 
     async fn materialize_package(
@@ -927,6 +942,7 @@ impl Repository {
         destination: &Path,
         mut lease: Option<&mut Lease>,
         max_bytes: u64,
+        include: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<AppCutPackage> {
         ensure!(!destination.try_exists()?, "App-cut materialization needs an empty staging path.");
         let mut paths = HashSet::new();
@@ -968,6 +984,7 @@ impl Repository {
         std::fs::create_dir_all(destination)?;
         let mut cleanup = RemoveDirectory(destination.to_owned(), false);
         for file in &package.files {
+            if !include(&file.path) { continue; }
             let target = destination.join(&file.path);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -1022,7 +1039,10 @@ impl Repository {
 
     /// A node-scoped head can replace a live lease only from the same locked volume.
     pub async fn claim_at_startup(&self) -> Result<Lease> {
-        let version = self.versioned_head().await?;
+        self.claim_startup_version(self.versioned_head().await?).await
+    }
+
+    async fn claim_startup_version(&self, version: VersionedHead) -> Result<Lease> {
         let mut proposed = version.head;
         let previous_until = proposed.until_ms;
         let now = now_ms()?;
@@ -1075,9 +1095,15 @@ impl Repository {
             .unwrap_or(self.scope.as_str())
     }
 
-    pub(super) async fn release_app_lease(&self, lease: &mut Lease) -> Result<()> {
+    pub(super) fn installation_store(&self) -> bool {
+        self.app_read_window.is_none() && self.store_label() == "installation"
+    }
+
+    pub(super) async fn release_lease(
+        &self, lease: &mut Lease, candidate: Option<&mut ClosedImage>,
+    ) -> Result<()> {
         ensure!(
-            self.app_read_window.is_some()
+            (self.app_read_window.is_some() || self.installation_store())
                 && lease.scope == self.scope
                 && lease.is_reclaimable()
                 && lease.pending().is_none(),
@@ -1096,7 +1122,11 @@ impl Repository {
                     "Could not verify durable database lease release after the update failed: {failure:#}"
                 )),
             },
+        }?;
+        if let Some(image) = candidate {
+            image.head = proposed;
         }
+        Ok(())
     }
 
     pub async fn renew(&self, lease: &mut Lease) -> Result<()> {
@@ -1418,7 +1448,7 @@ impl Repository {
         std::fs::create_dir_all(parent)?;
         let temporary = parent.join(format!(".app-cut-{}", id()));
         let mut cleanup = RemoveDirectory(temporary.clone(), false);
-        self.materialize_package(package, &temporary, None, u64::MAX).await?;
+        self.materialize_package(package, &temporary, None, u64::MAX, &|_| true).await?;
         std::fs::rename(&temporary, destination)?;
         cleanup.1 = true;
         Ok(())
@@ -1977,6 +2007,7 @@ impl Repository {
             destination: destination.to_owned(),
             readiness,
             cached_cut: false,
+            resumed_generation: None,
         })
     }
 

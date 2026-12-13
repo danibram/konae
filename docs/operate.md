@@ -137,13 +137,43 @@ The installation keeps the routing catalog, deadlines and shared services availa
 
 After a clean idle close or shutdown, the Kernel can reuse closed SQLite images in `$KONAE_DATA_DIR/.s3-sqlite-cache-v1/`. Protect that directory like the app data. The images contain local SQLite data, including accounts and secrets. The Kernel authenticates each receipt, verifies the image hash and checks the current S3 head before opening. If only new WAL segments are needed it fetches those segments. A missing or invalid image, different snapshot or divergent history triggers recovery from S3. Without a verified remote head the app stays unavailable.
 
-`KONAE_STORAGE_CACHE_BYTES` limits the sum of idle SQLite images and receipts across the installation. The default is 20 GiB. Set it to `0` to discard closed images and recover from S3 on every wake. The least recently closed databases go first. Allow additional space for running apps, WAL files, builds, uploads, recovery staging and quarantine. This limit has no effect on a disk-only installation or a bucket used only for files or backups.
+`KONAE_STORAGE_CACHE_BYTES` limits the total size of cached app databases, the cached copy of `konae.sqlite` and their receipts. The default is 20 GiB. Set it to `0` to discard closed images and recover from S3 on every wake. The least recently closed databases go first. Allow additional space for running apps, WAL files, builds, uploads, recovery staging and quarantine. This limit has no effect on a disk-only installation or a bucket used only for files or backups.
 
 Keep the bucket credentials and encryption secret outside the local directory. The configuration snapshot includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`. Supply the server's environment settings, provider credentials and the TLS certificate and key files separately on the replacement.
 
 Choose the operation by the state you need. To recover the latest confirmed state after disk loss, start the server with the same bucket and secret. To rewind to a named scheduled copy, run [Restore an earlier S3 copy](#restore-an-earlier-s3-copy).
 
-A normal wake preserves sessions. Recovery after a process restart and historical restore have separate sign-out rules. Use the export command to move an app. Copying its sleeping folder directly may leave out its databases.
+Use the export command to move an app. Copying its sleeping folder directly may leave out its databases.
+
+#### Restart on the same volume
+
+Send `SIGTERM` and let the old process exit before starting its replacement. Keep the same data directory and storage settings. The Kernel drains requests and Usage, closes up to four apps at once and saves a verified copy of `konae.sqlite` last. The original stays in place for offline commands. With a process-owned port, new connections can fail during the change. To queue them, keep the listener open outside the server process.
+
+A clean restart checks the installation head in S3. If it matches the receipt, startup can skip downloading the installation history and the sources of published apps with existing folders and builds. Each installed app checks its own heads, file index, permissions, schema and build when opened. The Kernel leaves uploads in S3. A missing or corrupt upload fails when requested. A full restore can recover its bytes from the confirmed package. Editing a draft reads its confirmed sources. The first upgrade from a version without installation receipts takes the full recovery path.
+
+An idle wake preserves app sessions. Across a restart, app users stay signed in only when the installation and identity receipts match the same sequence of clean shutdowns and their exact S3 heads. A crash, a missing receipt or a failed check requires a new sign-in. Restart still retires one-time links. Historical restore keeps its own sign-out rules.
+
+If the installed database matches the authenticated image, the cache retains the previous closed copy. After a crash the Kernel can apply only the newer WAL segments to that copy. A changed snapshot, a missing cache entry or a failed integrity check requires full SQLite recovery.
+
+#### Keep HTTP connections queued during an upgrade
+
+On a Unix host, a supervisor can hold a listening TCP socket while Konae drains and restarts. The kernel queues new connections until the replacement accepts them. The old process completes admitted requests and releases the volume lock first. A full queue, client timeout or failed startup can still cause errors. An established stream cannot move between processes. FTPS and SMTP use separate listeners.
+
+For a native `konae.service` behind a local TLS proxy, the repository includes [konae.socket](../ops/systemd/konae.socket) and a [service drop-in](../ops/systemd/konae.service.d/listener.conf). The example uses one listener on `127.0.0.1:8787`. Check the address against the proxy and the service environment. A container needs a launcher that passes the open descriptor to the binary. Publishing a container port alone does not pass it.
+
+Switching an existing process-owned port to the socket unit takes one stop. First install a binary that supports `KONAE_LISTEN_FD`. Run these commands from the repository root on the service host with administrator privileges.
+
+```sh
+install -Dm644 ops/systemd/konae.socket /etc/systemd/system/konae.socket
+install -Dm644 ops/systemd/konae.service.d/listener.conf /etc/systemd/system/konae.service.d/listener.conf
+systemctl daemon-reload
+systemctl stop konae.service
+systemctl enable --now konae.socket
+systemctl start konae.service
+curl -fsS http://127.0.0.1:8787/_konae/health
+```
+
+For later upgrades, stage the new binary before running `systemctl restart konae.service`. Leave `konae.socket` running. Check health and request an app page through the proxy. For offline maintenance stop both units so incoming traffic cannot restart the service.
 
 #### Enable installation storage
 
@@ -801,6 +831,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | --- | --- | --- |
 | `KONAE_KERNEL_PORT` | `8787` (`8790` under `bun run dev:local`, `8796` under `konae dev`) | Port the Kernel listens on. |
 | `KONAE_EXECUTION_MODE` | `live` | Set to `test` for a loopback Kernel that records test effects and disables installation copies. Test mode requires a loopback `KONAE_BIND`. |
+| `KONAE_LISTEN_FD` | unset | Unix TCP listener inherited from a supervisor. The numeric bind address and port must match. |
 | `KONAE_BIND` | `127.0.0.1` (`0.0.0.0` in both images) | Address the Kernel listens on. |
 | `KONAE_DATA_DIR` | `/data` (`/kernel` in the `kernel` image, `data/kernel-local` under `bun run dev:local` and `bun run kernel`) | Data directory. See [Data directory and copies](#data-directory-and-copies). |
 | `KONAE_FUNCTIONS_RUNNER` | The packaged runner for the selected kind, when installed | Absolute path to the operator-installed function worker. |
@@ -946,3 +977,36 @@ To populate a cache on a staging host, point `KONAE_CACHE_DIR` at it and run `ko
 - [Recover a published app from S3](./app-recovery.md)
 - [Owner sign-in with Clerk](./clerk-owner-access.md)
 - [Konae architecture](./architecture.md)
+
+## Verify an upgrade
+
+Keep an operator-owned list of critical routes outside the served tree. Include a stable page for each critical hostname. Use the SHA-256 of the expected HTTP response body with identity encoding. Keep a separate synthetic account for the query. Only configure a named read action that you have checked. The verifier sends the configured action to the app. It cannot infer whether an action mutates rows.
+
+```json
+[
+  {"kind":"health","name":"process","url":"https://editor.example.org/_konae/health"},
+  {"kind":"page","name":"calendar","url":"https://calendar.example.org/","sha256":"REPLACE_WITH_PAGE_SHA256"},
+  {"kind":"query","name":"private rows","url":"https://probe.example.org/_konae/mcp","cookieEnv":"PROBE_COOKIE","action":"entries.mine","expected":[]}
+]
+```
+
+Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
+
+Rehearse the two binaries on a disposable volume first. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report. Clean restart sessions have a separate regression in `durable-restart.py`.
+
+```sh
+python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
+python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
+```
+
+Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback MinIO. The standalone Kernel image has no owner project API and uses the separate recovery tests.
+
+## Update the editor independently
+
+Run the Editor artifact workflow for a compatible UI. Unpack its trusted artifact outside the web root. On first installation set `KONAE_EDITOR_DIR` to a persistent directory and mount it into the container. Use the same path for each activation. A container that only has the embedded UI needs one replacement to adopt this layout.
+
+```sh
+python3 ops/install-editor.py ./dist /srv/konae/editor
+```
+
+The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.

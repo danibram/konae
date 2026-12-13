@@ -126,10 +126,11 @@ async fn publish_upload(
     owner_id: &str,
     size: u64,
     metadata: Value,
+    staged: Option<&Path>,
 ) -> Result<Value, Response> {
     let index = WritableFileIndex::open(state, deployment).await?;
     index.check_room(size).await?;
-    publish_index_entry(index, deployment, owner_id, metadata).await
+    publish_index_entry(index, deployment, owner_id, metadata, staged).await
 }
 
 pub(super) async fn publish_index_entry(
@@ -137,10 +138,12 @@ pub(super) async fn publish_index_entry(
     deployment: &Deployment,
     owner_id: &str,
     metadata: Value,
+    staged: Option<&Path>,
 ) -> Result<Value, Response> {
     let view = file_view(deployment, &metadata, Some(owner_id));
+    let id = metadata["id"].as_str().expect("Upload has a file ID").to_owned();
     index.files.insert(0, metadata);
-    index.publish().await?;
+    index.publish_upload(staged.map(|path| (id.as_str(), path))).await?;
     Ok(view)
 }
 
@@ -172,8 +175,16 @@ pub async fn upload_body(
     }
     use crate::file_store::{UploadStream, UploadStreamError};
     let stream = UploadStream { body, size, sha256 };
-    state.files.store.put_stream(&deployment.id, id, &directory, stream).await
-        .map_err(|failure| match failure {
+    let staged = async {
+        if state.app_recovery.protects(&deployment.id) && state.files.store.kind() == "s3" {
+            let file = crate::file_store::stage_upload(&directory, id, stream).await?;
+            state.files.store.put(&deployment.id, id, file.path()).await.map_err(UploadStreamError::Store)?;
+            Ok(Some(file))
+        } else {
+            state.files.store.put_stream(&deployment.id, id, &directory, stream).await?;
+            Ok(None)
+        }
+    }.await.map_err(|failure| match failure {
             UploadStreamError::Receive(failure) => error(StatusCode::BAD_REQUEST, &failure.to_string()),
             UploadStreamError::Flush(failure) => error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()),
             UploadStreamError::Store(failure) => error(
@@ -182,7 +193,7 @@ pub async fn upload_body(
             ),
         })?;
     let metadata = upload.metadata(id, &actor.user_id, size, sha256);
-    publish_upload(state, deployment, &actor.user_id, size, metadata).await
+    publish_upload(state, deployment, &actor.user_id, size, metadata, staged.as_ref().map(|file| file.path())).await
 }
 
 pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upload<'_>, source: &Path) -> Response {
@@ -210,6 +221,6 @@ async fn upload_staged_file(state: &AppState, headers: &HeaderMap, upload: Uploa
     state.files.store.put(&deployment.id, &id, source).await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The file could not be stored: {e:#}")))?;
     let metadata = upload.metadata(&id, &actor.user_id, size, &sha256);
-    let view = publish_upload(state, &deployment, &actor.user_id, size, metadata).await?;
+    let view = publish_upload(state, &deployment, &actor.user_id, size, metadata, Some(source)).await?;
     Ok(Json(json!({"result": view})))
 }

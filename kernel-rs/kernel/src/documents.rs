@@ -166,6 +166,9 @@ async fn download(
     {
         return Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not read the stored document.").into_response());
     }
+    if state.app_recovery.verify_blob_digest(&deployment.id, &file, &bytes).await.is_err() {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Could not verify the stored document.").into_response());
+    }
     Ok(([
         (header::CONTENT_TYPE, "application/pdf"),
         (header::CONTENT_DISPOSITION, "attachment; filename=\"document.pdf\""),
@@ -662,8 +665,10 @@ async fn store_rendered(
                 module: "documents".to_owned(),
             }),
             files_index: None,
+            staged: Some((&blob, pdf.path())),
         };
         let attempt = attempt.clone();
+        let blob = blob.clone();
         return state.app_recovery.commit_blob_change(
             &state.data_root, app, state.files.store.as_ref(), change,
             move |tx| {

@@ -32,7 +32,7 @@ A check on every read would add network round trips to each query. The verificat
 
 ### Open apps on demand
 
-Startup recovers the installation database, configuration, sources and routing catalog. Bootstrap, migrations, unresolved publications, imports and due work can require individual opens. Otherwise the first HTTP request, runtime MCP call, owner operation, upload or scheduled job opens the app. Concurrent callers share one open. A failed recovery leaves that app unavailable with HTTP 503.
+Startup recovers the installation database, configuration and routing catalog. On a verified restart it defers source downloads for installed publications until needed. Bootstrap, migrations, unresolved publications, imports and due work can require individual opens. Otherwise the first HTTP request, runtime MCP call, owner operation, upload or scheduled job opens the app. Concurrent callers share one open. A failed recovery leaves that app unavailable with HTTP 503.
 
 The catalog holds routes, revision, app cut, schedules, cron declarations, next wake and deletion state. The Kernel stages catalog changes before publication and reconciles them against the confirmed cut after a crash. It reserves a wake before confirming queued work in an app. Restart reconciles incomplete reservations. The app's rows determine what runs.
 
@@ -44,9 +44,15 @@ A shared sweep closes idle connections and Function resources after `KONAE_APP_I
 
 On clean close the Kernel drains Usage, releases connections and conditionally releases owned heads. Only a confirmed close can produce an authenticated receipt binding a closed image's size and SHA-256 to its bucket, database and confirmed history. Checkpointing consolidates confirmed commits. A receipt grants no ownership or extra read time.
 
-Every wake requires the current authenticated head for each database. A missing or unreadable head blocks opening. If the snapshot and exact tail at the recorded sequence match, recovery can reuse the verified image and replay a contiguous WAL suffix in private staging. A missing or invalid receipt, changed snapshot or divergent chain requires full reconstruction. The Kernel checks SQLite integrity and rechecks the head before serving. It installs the verified staging image by rename. It also checks installed files, permissions, schema and artifact digests.
+Every wake requires the current authenticated head for each database. A missing or unreadable head blocks opening. If the snapshot and exact tail at the recorded sequence match, recovery can reuse the verified image and replay a contiguous WAL suffix in private staging. A missing or invalid receipt, changed snapshot or divergent chain requires full reconstruction. The Kernel checks SQLite integrity and rechecks the head before serving. It installs the verified staging image by rename. It also checks the installed publication, permissions, schema and artifact digests.
 
-The cache rebuilds its index at startup, removes checked-out images and evicts the least recently used closed images first. `KONAE_STORAGE_CACHE_BYTES` covers only idle app images and receipts. It defaults to 20 GiB. Zero retains none. Active files, the installation database, WAL, builds, uploads, quarantine and staging still need disk space.
+An installed S3 publication validates the authenticated upload inventory against SQLite and the file index. Opening a page needs no upload bytes or object version probes. New uploads supply their staged bytes to the recovery package. A download checks access and verifies the requested content. Disk replacement and historical restore still materialize the complete package.
+
+On a matching installation restart the Kernel returns the previous closed database to the bounded cache. After a crash that image can supply a verified WAL prefix. The newer ownership epoch prevents the old receipt from preserving sessions.
+
+At shutdown the Kernel copies the closed installation database into the same cache after draining the apps. The installation and app receipts carry a shared random identifier. Only an authenticated receipt matching the entire released S3 head before takeover can pass this identifier to the next process. Otherwise the Kernel generates a new identifier. An app session survives restart only when the identity receipt also matches its released head and carries the same identifier. This excludes apps that slept through a crash and a later clean shutdown.
+
+The cache rebuilds its index at startup, removes checked-out images and evicts the least recently used closed images first. `KONAE_STORAGE_CACHE_BYTES` covers cached installation and app images and their receipts. It defaults to 20 GiB. Zero retains none. Active files, the original installation database, WAL, builds, uploads, quarantine and staging still need disk space.
 
 ### Recovery after disk loss
 

@@ -634,11 +634,12 @@ pub(super) async fn accept(
             };
             tokio::spawn(async move {
                 let (_operation, _write, _wake) = (operation, write, wake);
+                let staged_id = blob.id.clone();
                 state.app_recovery.commit_blob_change(
                     &state.data_root,
                     &app,
                     state.files.store.as_ref(),
-                    crate::app_recovery::repository::BlobChange { new_blob: Some(blob), files_index: None },
+                    crate::app_recovery::repository::BlobChange { new_blob: Some(blob), files_index: None, staged: Some((&staged_id, _frozen.path())) },
                     commit,
                 ).await?;
                 if has_jobs {

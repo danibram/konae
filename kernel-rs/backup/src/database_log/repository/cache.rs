@@ -6,6 +6,8 @@ const RECEIPT: &str = "local-sqlite-cache-v1";
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     head: Head,
+    #[serde(default)]
+    generation: Option<[u8; 16]>,
     bytes: u64,
     sha256: String,
 }
@@ -14,7 +16,8 @@ struct Receipt {
 /// The owner must keep the database exclusively locked until staging completes.
 pub struct ClosedImage {
     path: PathBuf,
-    head: Head,
+    installation: bool,
+    pub(super) head: Head,
     scope: String,
     key: Arc<CopyKey>,
 }
@@ -34,6 +37,16 @@ impl ClosedImage {
     /// Move the closed database into an empty private staging directory.
     /// No cache writes or other local changes are needed for S3 durability.
     pub fn stage(self, directory: &Path) -> Result<()> {
+        self.stage_image(directory, None, false)
+    }
+
+    /// Keep konae.sqlite at its usual path for stopped installation commands.
+    pub fn stage_for_restart(self, directory: &Path, generation: [u8; 16]) -> Result<()> {
+        let copy = self.installation;
+        self.stage_image(directory, Some(generation), copy)
+    }
+
+    fn stage_image(self, directory: &Path, generation: Option<[u8; 16]>, copy: bool) -> Result<()> {
         regular(&self.path)?;
         for suffix in ["-wal", "-journal"] {
             let path = crate::sqlite_files::with_suffix(&self.path, suffix);
@@ -42,9 +55,19 @@ impl ClosedImage {
                 "SQLite still has a journal."
             );
         }
-        let (bytes, sha256) = crate::checksum_file(&self.path)?;
+        let image = directory.join("image.sqlite");
+        ensure!(
+            !image.try_exists()?,
+            "SQLite cache staging directory is occupied."
+        );
+        let (bytes, sha256) = if copy {
+            crate::copy_file_with_checksum(&self.path, &image)?
+        } else {
+            crate::checksum_file(&self.path)?
+        };
         let receipt = Receipt {
             head: self.head,
+            generation,
             bytes,
             sha256,
         };
@@ -52,20 +75,17 @@ impl ClosedImage {
             .key
             .seal(&self.scope, RECEIPT, serde_json::to_vec(&receipt)?)?;
         fs::File::create_new(directory.join("receipt"))?.write_all(&sealed)?;
-        let image = directory.join("image.sqlite");
-        ensure!(
-            !image.try_exists()?,
-            "SQLite cache staging directory is occupied."
-        );
-        fs::rename(&self.path, image)?;
-        for path in crate::sqlite_files::sidecars(&self.path) {
-            let _ = fs::remove_file(path);
+        if !copy {
+            fs::rename(&self.path, image)?;
+            for path in crate::sqlite_files::sidecars(&self.path) {
+                let _ = fs::remove_file(path);
+            }
         }
         Ok(())
     }
 }
 
-fn verify(directory: &Path, key: &CopyKey, scope: &str, head: &Head) -> Result<Head> {
+fn verify(directory: &Path, key: &CopyKey, scope: &str, head: &Head) -> Result<Receipt> {
     let receipt = directory.join("receipt");
     ensure!(
         regular(&receipt)? <= (HEAD_BYTES * 2) as u64,
@@ -81,10 +101,10 @@ fn verify(directory: &Path, key: &CopyKey, scope: &str, head: &Head) -> Result<H
     );
     let image = directory.join("image.sqlite");
     ensure!(
-        regular(&image)? == old.bytes && crate::checksum_file(&image)? == (old.bytes, old.sha256),
+        regular(&image)? == old.bytes && crate::checksum_file(&image)? == (old.bytes, old.sha256.clone()),
         "SQLite cache contents differ."
     );
-    Ok(old.head)
+    Ok(old)
 }
 
 impl Repository {
@@ -93,7 +113,7 @@ impl Repository {
         lease: &Lease,
         path: &Path,
     ) -> Option<ClosedImage> {
-        if self.app_read_window.is_none()
+        if (self.app_read_window.is_none() && !self.installation_store())
             || lease.pending().is_some()
             || !(matches!(lease.state, LeaseState::ReadOnly) || lease.is_reclaimable())
         {
@@ -101,6 +121,7 @@ impl Repository {
         }
         Some(ClosedImage {
             path: path.to_owned(),
+            installation: self.installation_store(),
             head: lease.version.head.clone(),
             scope: format!("{}:{}", self.bucket, self.scope),
             key: self.key.clone(),
@@ -118,12 +139,41 @@ impl Repository {
             self.app_read_window.is_some(),
             "Only app volumes support cached recovery."
         );
-        let mut lease = Lease {
+        let version = self.versioned_head().await?;
+        let previous = version.head.clone();
+        let lease = Lease {
             scope: self.scope.clone(),
-            version: self.versioned_head().await?,
+            version,
             state: LeaseState::ReadOnly,
             recovered: false,
         };
+        self.recover_cached(destination, directory, lease, previous)
+            .await
+    }
+
+    pub async fn begin_cached_startup(
+        &self,
+        destination: &Path,
+        directory: &Path,
+    ) -> Result<Recovery> {
+        ensure!(
+            self.installation_store(),
+            "Cached startup requires the installation database."
+        );
+        let version = self.versioned_head().await?;
+        let previous = version.head.clone();
+        let lease = self.claim_startup_version(version).await?;
+        self.recover_cached(destination, directory, lease, previous)
+            .await
+    }
+
+    async fn recover_cached(
+        &self,
+        destination: &Path,
+        directory: &Path,
+        mut lease: Lease,
+        previous: Head,
+    ) -> Result<Recovery> {
         let parent = destination
             .parent()
             .context("Missing recovery directory.")?;
@@ -141,7 +191,8 @@ impl Repository {
             let directory = directory.to_owned();
             tokio::task::spawn_blocking(move || verify(&directory, &key, &scope, &head)).await?
         };
-        if let Ok(base) = candidate {
+        if let Ok(receipt) = candidate {
+            let base = receipt.head;
             let replay = async {
                 fs::rename(directory.join("image.sqlite"), &temporary.0)?;
                 let mut image = fs::OpenOptions::new()
@@ -156,11 +207,19 @@ impl Repository {
             }
             .await;
             if replay.is_ok() {
-                self.keep_recovery_current(&mut lease).await?;
+                if lease.is_read_only() {
+                    self.verify_lease(&mut lease).await?;
+                } else {
+                    self.renew_if_due(&mut lease).await?;
+                    self.require_writer(&lease)?;
+                }
                 fs::hard_link(&temporary.0, destination)?;
                 fs::File::open(parent)?.sync_all()?;
                 lease.recovered = true;
                 let mut recovered = self.recovered_image(lease, destination).await?;
+                if base == previous && base.until_ms == 0 {
+                    recovered.resumed_generation = receipt.generation;
+                }
                 recovered.cached_cut =
                     base.app_cut.is_some() && base.app_cut.as_ref() == recovered.app_cut_ref();
                 return Ok(recovered);

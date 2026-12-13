@@ -252,6 +252,10 @@ impl AuthorizedFile<'_> {
                 "Protected file bytes differ from their published digest.".into(),
             ));
         }
+        if self.metadata["sha256"].as_str().is_none() {
+            self.state.app_recovery.verify_blob_digest(self.deployment, id, &bytes).await
+                .map_err(|error| FileReadError::Unavailable(error.to_string()))?;
+        }
         self.verify_recovery().await?;
         let mut bytes = axum::body::Bytes::from(bytes);
         if let Some(range) = range {
