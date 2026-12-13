@@ -22,6 +22,10 @@ Bytes never change under an ID. An ETag based on ID and size allows revalidation
 
 An upload goes through the Kernel, which verifies size and SHA-256 and writes the object before adding its index entry. A delete removes the entry first. Either interruption can leave an orphan. Offline `files-reconcile` removes unreferenced objects older than one hour. [S3 recovery](0018-s3-holds-the-confirmed-sqlite-history.md#authoritative-wal-history-and-conditional-head) confirms the index and referenced blocks in the app cut. Unchanged IDs with matching size and SHA-256 can reuse blocks.
 
+For an installed app with S3 storage, reopening verifies the index against the confirmed inventory without reading each upload. The Kernel can recover a damaged index separately. If a requested object's digest differs, the download fails with HTTP 503. Reading unrelated rows still works.
+
+At startup, a legacy manifest can repeat `fileAccess: "app-users"`. The Kernel ignores that duplicate when comparing the saved draft with the installed release only if Files is enabled and already grants the same access. It keeps the original deployment record for verification.
+
 `files-store.json` prevents opening the wrong store. Offline `files-migrate` copies and verifies each file before switching stores and deleting old bytes.
 
 ## Consequences

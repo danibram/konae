@@ -35,11 +35,13 @@ Update the existing record when a decision changes. Git keeps the previous text.
 
 ## Transfer and recovery
 
+For a running installation, start with [what stays on disk](../architecture.md#what-stays-on-disk-with-s3) or [how to update the server](../operate.md#update-a-running-installation).
+
 | ADR | Question |
 | --- | --- |
 | [0008](0008-an-app-leaves-by-export-and-returns-by-import.md) | How does one app move between machines? |
-| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | How does S3 confirm SQLite writes and reopen idle apps? |
-| [0021](0021-historical-copies-run-per-app-in-object-storage.md) | How do historical copies restore one app or an installation? |
+| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | How does the Kernel confirm writes, reuse SQLite images and recover a published build? |
+| [0021](0021-historical-copies-run-per-app-in-object-storage.md) | When can an operator restore one app while others run, and when must the Kernel stop? |
 
 ## Proposals
 

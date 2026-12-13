@@ -32,7 +32,7 @@ A check on every read would add network round trips to each query. The verificat
 
 ### Open apps on demand
 
-Startup recovers the installation database, configuration and routing catalog. On a verified restart it defers source downloads for installed publications until needed. Bootstrap, migrations, unresolved publications, imports and due work can require individual opens. Otherwise the first HTTP request, runtime MCP call, owner operation, upload or scheduled job opens the app. Concurrent callers share one open. A failed recovery leaves that app unavailable with HTTP 503.
+Startup recovers the installation database, configuration and routing catalog. On a verified restart it defers source downloads for installed publications until needed. Bootstrap, migrations, unresolved publications, imports and due work can require individual opens. Otherwise the first dynamic request, runtime MCP call, owner operation, upload or scheduled job opens the app. A [public asset from a stored build](#recover-the-published-build) can bypass this step. Concurrent callers share one open. A failed recovery leaves that app unavailable with HTTP 503.
 
 The catalog holds routes, revision, app cut, schedules, cron declarations, next wake and deletion state. The Kernel stages catalog changes before publication and reconciles them against the confirmed cut after a crash. It reserves a wake before confirming queued work in an app. Restart reconciles incomplete reservations. The app's rows determine what runs.
 
@@ -46,19 +46,27 @@ On clean close the Kernel drains Usage, releases connections and conditionally r
 
 Every wake requires the current authenticated head for each database. A missing or unreadable head blocks opening. If the snapshot and exact tail at the recorded sequence match, recovery can reuse the verified image and replay a contiguous WAL suffix in private staging. A missing or invalid receipt, changed snapshot or divergent chain requires full reconstruction. The Kernel checks SQLite integrity and rechecks the head before serving. It installs the verified staging image by rename. It also checks the installed publication, permissions, schema and artifact digests.
 
-An installed S3 publication validates the authenticated upload inventory against SQLite and the file index. Opening a page needs no upload bytes or object version probes. New uploads supply their staged bytes to the recovery package. A download checks access and verifies the requested content. Disk replacement and historical restore still materialize the complete package.
+The Kernel checks the working folder against the confirmed file sizes and hashes. Rewriting `deployment.json` with different whitespace alone would invalidate that check. Startup uses the same serialization as publication. The [upload inventory](0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#storage-and-failure-order) lets the Kernel check the index without downloading the uploads.
 
 On a matching installation restart the Kernel returns the previous closed database to the bounded cache. After a crash that image can supply a verified WAL prefix. The newer ownership epoch prevents the old receipt from preserving sessions.
 
 At shutdown the Kernel copies the closed installation database into the same cache after draining the apps. The installation and app receipts carry a shared random identifier. Only an authenticated receipt matching the entire released S3 head before takeover can pass this identifier to the next process. Otherwise the Kernel generates a new identifier. An app session survives restart only when the identity receipt also matches its released head and carries the same identifier. This excludes apps that slept through a crash and a later clean shutdown.
 
-The cache rebuilds its index at startup, removes checked-out images and evicts the least recently used closed images first. `KONAE_STORAGE_CACHE_BYTES` covers cached installation and app images and their receipts. It defaults to 20 GiB. Zero retains none. Active files, the original installation database, WAL, builds, uploads, quarantine and staging still need disk space.
+The cache rebuilds its index at startup, removes checked-out images and evicts the least recently used closed images first. `KONAE_STORAGE_CACHE_BYTES` covers cached installation and app images and their receipts. It defaults to 20 GiB. Zero retains none. The [free-space target](../operate.md#check-storage-pressure) can trigger earlier eviction. Active databases, WAL, working folders, builds, quarantine and staging use space outside this limit.
 
 ### Recovery after disk loss
 
-Enrollment records a pending marker before the first head. An enrolled directory refuses silent fallback to local storage. Startup verifies confirmed configuration. Draft and published sources have separate immutable objects. Recovery packages omit generated artifacts. A [rebuild](../operate.md#rebuild-a-recovered-publication) must reproduce the published digests before serving.
+Enrollment records a pending marker before the first head. An enrolled directory refuses silent fallback to local storage. Startup verifies confirmed configuration. Draft and published sources have separate immutable objects. A recovery point can restore the databases before the published build is ready.
 
 An ordinary wake preserves sessions. Crash recovery retires uncertain external deliveries. S3 confirmation cannot prove that a mail or HTTP provider accepted a request. [Historical restore](0021-historical-copies-run-per-app-in-object-storage.md) has its own credential rules.
+
+### Recover the published build
+
+A source revision alone cannot reproduce the exact bytes an owner reviewed. For apps selected by [`KONAE_STORAGE_PUBLISHED_BUILDS`](../operate.md#keep-exact-published-artifacts-in-installation-storage), the writer records the verified web manifest and artifact digests in the app cut. A later cut retains an existing reference even if the operator removes the app from the list. Older points gain no artifacts from a configuration change.
+
+The Kernel can reinstall missing artifacts from that reference on demand. A request for an eligible public asset on the primary hostname can read the manifest and object while SQLite stays closed. Private files still require the app's access checks.
+
+If neither a valid local build nor stored artifacts are available, the app waits for an [operator rebuild](../operate.md#rebuild-a-recovered-publication). Rebuilding checks the published source version and Function declarations and records new artifact hashes. It leaves the draft and rows intact.
 
 ## Consequences
 
