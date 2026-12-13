@@ -26,6 +26,8 @@ def editor_build(work, version):
     (root / "assets").mkdir(parents=True)
     (root / "assets" / f"{version}.js").write_text(version)
     (root / "index.html").write_text(f'<script src="/assets/{version}.js"></script>')
+    inventory = {p.relative_to(root).as_posix(): sha(p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+    (root / "editor-sha256.json").write_text(json.dumps(inventory))
     return root
 
 

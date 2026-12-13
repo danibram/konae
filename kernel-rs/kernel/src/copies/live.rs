@@ -102,32 +102,38 @@ async fn handle(state: &AppState, stream: &mut UnixStream) -> Result<serde_json:
     } else {
         std::fs::canonicalize(&request.from).ok()
     };
-    let source = state
+    let (target, source) = state
         .copies
         .ledger_targets()
         .iter()
         .find_map(|target| match target {
             Target::BlocksDirectory(dir) if Some(dir) == directory.as_ref() => {
-                Some(Source::Directory(dir.clone()))
+                Some((target, Source::Directory(dir.clone())))
             }
             Target::BlocksS3 { prefix } => {
                 let (client, bucket) = state.copy_s3.as_ref()?;
                 (format!("s3://{bucket}/{}", prefix.trim_end_matches('/'))
                     == request.from.trim_end_matches('/'))
-                .then(|| Source::S3 {
-                    client: client.clone(),
-                    bucket: bucket.clone(),
-                    prefix: prefix.clone(),
+                .then(|| {
+                    (
+                        target,
+                        Source::S3 {
+                            client: client.clone(),
+                            bucket: bucket.clone(),
+                            prefix: prefix.clone(),
+                        },
+                    )
                 })
             }
             _ => None,
         })
         .context("Use the configured split v3 copy target.")?;
-    activate(state, &source, &request.app, &request.point).await
+    activate(state, target, &source, &request.app, &request.point).await
 }
 
 async fn activate(
     state: &AppState,
+    target: &Target,
     source: &Source,
     app: &str,
     point: &str,
@@ -215,9 +221,7 @@ async fn activate(
             let switch = crate::app_data::lock_release_switch(state, app).await;
             let identity = AppLock::Identity.acquire(state, app, true).await;
             let admission = state.app_lifecycle.install_guard(app).await?;
-            Ok::<_, anyhow::Error>((
-                barrier, locks, generation, switch, identity, admission,
-            ))
+            Ok::<_, anyhow::Error>((barrier, locks, generation, switch, identity, admission))
         })
         .await
         .context("Could not drain the selected app. Its data is unchanged.")??;
@@ -277,22 +281,14 @@ async fn activate(
         .await
         .insert(candidate.hostname.clone(), candidate);
     admission.resume_after_restore();
-    drop((
-        admission,
-        _identity,
-        _switch,
-        _generation,
-        _locks,
-        barrier,
-        worker,
-    ));
+    drop((admission, _identity, _switch, _generation, _locks, barrier));
     let _active = state
         .open_app(app)
         .await
         .context("Restore committed. Could not reopen the app.")?;
     state.app_recovery.verify_available(app).await?;
-    super::health::record_restore(source, &super::status_directory(&state.data_root), point)
-        .await?;
+    state.copies.record_live_restore(target, point).await?;
+    drop(worker);
     Ok(
         serde_json::json!({"app":app,"installationPoint":point,"appPoint":reference.point,"safetyCopy":safety,"restored":true}),
     )

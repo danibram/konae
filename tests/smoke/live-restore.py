@@ -51,8 +51,8 @@ def exercise(binary, root, gate, remote):
         repo = "s3://" + env["KONAE_STORAGE_S3_BUCKET"] + "/copies-v3/" + repo.name + "/"
     else:
         env["KONAE_COPY_V3_DIR"] = str(repo)
-    # Create the signed point first. During restore only the safety copy should hit the gate.
-    with cut["server"](binary, dict(env, KONAE_COPY_INTERVAL_SECONDS="20")) as (port, _):
+    # Create a signed point before introducing competing writes.
+    with cut["server"](binary, dict(env, KONAE_COPY_INTERVAL_SECONDS="3")) as (port, _):
         result = cut["wait"](lambda: cut["complete"](port), "No signed safety target", 90)
         point = next(target["lastCopyId"] for target in result if target["kind"] == kind)
 
@@ -82,18 +82,46 @@ def exercise(binary, root, gate, remote):
             rejected = racing.result()
         assert rejected.returncode and b"changed during the safety copy" in rejected.stderr, rejected.stderr
         assert [row["body"] for row in restart["entries"](port, writer)] == ["old", "new", "concurrent"]
+
+    interval = 5
+    with cut["server"](binary, dict(env, KONAE_COPY_INTERVAL_SECONDS=str(interval))) as (port, proc):
+        def status(target=kind):
+            return next(t for t in cut["targets"](port) if t["kind"] == target)
+
+        assert len(restart["entries"](port, writer)) == 3
         reads = 0
+        gate.arm(lambda path: "/copies/" in path, "before")
         with ThreadPoolExecutor(1) as pool:
             request = pool.submit(restore, repo)
-            while not request.done():
-                assert app["runtime_call"](port, beta, reader, "entries.mine", {}) == []
-                reads += 1
-                time.sleep(.05)
+            try:
+                assert gate.reached.wait(15), "Safety copy did not reach the copy bucket"
+                safety = status()
+                assert status("s3")["inProgress"], safety
+                deadline = safety["lastAttemptAt"] / 1000 + interval + .25
+                while time.time() < deadline:
+                    assert app["runtime_call"](port, beta, reader, "entries.mine", {}) == []
+                    reads += 1
+                    time.sleep(.1)
+                waiting = status()
+                assert status("s3")["inProgress"] and waiting["lastAttemptAt"] == safety["lastAttemptAt"], waiting
+            finally:
+                gate.open()
             completed = request.result()
         assert completed.returncode == 0, completed.stderr
         receipt = json.loads(completed.stdout)
         assert receipt["restored"] and receipt["installationPoint"] == point
         assert receipt["safetyCopy"] != point
+        def scheduled_copy():
+            current = status()
+            if current["lastAttemptAt"] == safety["lastAttemptAt"] or current["inProgress"]:
+                return None
+            assert not current["lastError"], current
+            assert current["lastVerifiedRestoreCopyId"] == point, current
+            assert current["lastAttemptAt"] >= current["lastVerifiedRestoreAt"], current
+            assert current["lastCopyId"] != receipt["safetyCopy"], current
+            return current
+
+        cut["wait"](scheduled_copy, "Scheduled copy did not resume after activation", 30)
         assert proc.poll() is None and reads > 0
         restart["assert_signed_out"](port, alpha, writer)
         _, fresh = app["app_login"](port, alpha, app["ACCOUNTS"][0])
