@@ -539,6 +539,9 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 Some(Job::Shutdown(cache, reply)) => {
                     let result = writer.close(cache).await;
                     drop(writer);
+                    // Restore can immediately close a second handle from the registry.
+                    // It must see a stopped worker before the first caller wakes up.
+                    drop(requests);
                     let _ = reply.send(result);
                     return;
                 }
