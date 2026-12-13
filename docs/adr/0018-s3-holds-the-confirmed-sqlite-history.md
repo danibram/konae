@@ -40,7 +40,7 @@ Deletion records a tombstone before draining work and removing routes or data. A
 
 ### Idle close and verified reuse
 
-The idle sweep closes connections and Function resources. Disk-only installations keep their authoritative files. With installation storage, the Kernel drains Usage, releases owned heads and checkpoints confirmed commits. Only a confirmed close can produce an authenticated receipt binding the image size and SHA-256 to its bucket, database and history. The receipt grants no ownership or extra read time.
+The idle sweep closes connections and Function resources. Disk-only installations keep their authoritative files. With installation storage, the Kernel drains Usage, releases owned heads and checkpoints confirmed commits. Only a confirmed close can produce an authenticated receipt binding the image size and SHA-256 to its bucket, database and history. If an older reader keeps the WAL open after a confirmed close, SQLite copies its latest committed pages into a separate image. The reader keeps its original files. A nonempty rollback journal still prevents caching. The receipt grants no ownership or extra read time.
 
 | On opening | What the Kernel can reuse |
 | --- | --- |

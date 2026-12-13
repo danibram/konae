@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import socket
+import sqlite3
+from contextlib import ExitStack, closing
 import sys
 import tempfile
 import time
@@ -26,12 +28,18 @@ def main(binary):
         root = Path(tmp)
         env = fixtures.storage(root, gate.endpoint)
 
-        with installation.server(binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
+        with ExitStack() as readers, installation.server(
+                binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
             owner = fixtures.create_owner(port)
             fixtures.seed_two_apps(port, owner)
             _, dormant = app.app_account(port, SLEEPER, app.ACCOUNTS[0])
             assert app.runtime_call(port, SLEEPER, dormant, "entries.mine", {}) == []
             assert_page(port)
+            # Hold old snapshots through shutdown, then commit a newer identity.
+            for path in (root / "konae.sqlite", root / "apps" / fixtures.APPS[0] / "data/identity.sqlite"):
+                reader = readers.enter_context(closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)))
+                reader.execute("BEGIN")
+                reader.execute("SELECT COUNT(*) FROM sqlite_schema").fetchone()
             _, session = app.app_account(port, HOST, app.ACCOUNTS[0])
             offset = len(gate.observe())
             private = app.upload_private(port, HOST, session, "private.txt", b"private bytes")
