@@ -129,7 +129,16 @@ def scenario(args, work, report):
             result["confirmed"] = len(rows)
             stop = time.monotonic()
         result["shutdownMs"] = round((time.monotonic() - stop) * 1000)
+        if phase == "candidate":
+            result["restartPreserved"] = False
+            with installation.server(binary, env) as (port, _):
+                assert assertions.entries(port, session) == rows
+                assert assertions.entries(port, second) == []
+                assert app.app_request(port, HOST, "/_konae/files/" + private, cookie=session)[0] == b"private"
+                result["restartPreserved"] = True
         result["ok"] = True
+    report["requiresSignIn"] = [step["phase"] for step in report["steps"]
+                                if step.get("sessionPreserved") is False]
     if not args.image:
         dist = data / "apps/startup_idle_alpha/dist"
         dist.rename(work / "withheld")

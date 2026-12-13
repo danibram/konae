@@ -48,19 +48,30 @@ impl ClosedImage {
 
     fn stage_image(self, directory: &Path, generation: Option<[u8; 16]>, copy: bool) -> Result<()> {
         regular(&self.path)?;
-        for suffix in ["-wal", "-journal"] {
+        let sidecar_bytes = |suffix| -> Result<u64> {
             let path = crate::sqlite_files::with_suffix(&self.path, suffix);
-            ensure!(
-                !path.try_exists()? || regular(&path)? == 0,
-                "SQLite still has a journal."
-            );
-        }
+            match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+                _ => regular(&path),
+            }
+        };
+        ensure!(sidecar_bytes("-journal")? == 0, "SQLite still has a journal.");
+        let pinned = sidecar_bytes("-wal")? > 0;
         let image = directory.join("image.sqlite");
         ensure!(
             !image.try_exists()?,
             "SQLite cache staging directory is occupied."
         );
-        let (bytes, sha256) = if copy {
+        let (bytes, sha256) = if pinned {
+            // A reader can outlive the writer. Let SQLite read the latest committed
+            // pages into a separate file without moving the reader's database.
+            ensure!(generation.is_some(), "SQLite still has a journal.");
+            sidecar_bytes("-shm")?;
+            let snapshot = crate::SqliteSnapshot::pin(&self.path)?;
+            ensure!(snapshot.wal, "Expected a WAL database.");
+            snapshot.materialize(&image, || Ok(()))?;
+            crate::checksum_file(&image)?
+        } else if copy {
             crate::copy_file_with_checksum(&self.path, &image)?
         } else {
             crate::checksum_file(&self.path)?
@@ -75,7 +86,7 @@ impl ClosedImage {
             .key
             .seal(&self.scope, RECEIPT, serde_json::to_vec(&receipt)?)?;
         fs::File::create_new(directory.join("receipt"))?.write_all(&sealed)?;
-        if !copy {
+        if !copy && !pinned {
             fs::rename(&self.path, image)?;
             for path in crate::sqlite_files::sidecars(&self.path) {
                 let _ = fs::remove_file(path);
