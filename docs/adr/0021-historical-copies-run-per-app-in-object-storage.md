@@ -2,7 +2,7 @@
 
 Status: proposed for independent scheduling and provider-side copying. The copy and restore contract below already runs on a single node.
 
-The [live S3 history](0018-s3-holds-the-confirmed-sqlite-history.md) compacts old segments. An operator who needs to undo a deletion must be able to recover an earlier point after compaction. A historical copy preserves the installation's authority. [Export and import](0008-an-app-leaves-by-export-and-returns-by-import.md) transfer an app to a new owner or installation.
+The [live S3 history](0018-s3-holds-the-confirmed-sqlite-history.md) compacts old segments. An operator who needs to undo a deletion must be able to recover an earlier point after compaction. A historical copy preserves the installation's authority. [Export and import](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) transfer an app to a new owner or installation.
 
 ## Current recovery contract
 
@@ -20,7 +20,13 @@ A configured v3 target writes a combined point and separate installation and app
 | --- | --- |
 | [Full restore](../operate.md#restore) | Install into an empty directory. Verify the combined point if present. Corruption fails verification. Only an absent combined point allows split recovery, which requires every named child. Only older manifests without the mapping may select the latest eligible child at or before the cut. |
 | [Historical S3 restore](../operate.md#restore-an-earlier-s3-copy) | Rewind the confirmed state through new head versions. The installation records progress in `konae.sqlite` so an interrupted operation can resume. Apps created after the cut fall outside the selected point. |
-| [One app from split v3](../operate.md#restore-one-app-from-a-split-v3-copy) | Stop the Kernel, select the installation point and verify a safety copy. Check the named child, sources and files, apply revocations and invalidate that app's sessions. Journal the swap of its folder and four stores. Siblings keep their data. |
+| [Verify one app](../operate.md#verify-one-app-while-other-apps-run) | Replay a signed split v3 point in isolated storage. Check sources, files and revocations. Discard the result. The live volume stays untouched. |
+| [Restore one running app](../operate.md#restore-one-running-app) | On Unix with installation storage, require matching project and app IDs, the same hostname and publication, and a usable build. Pause the selected app for the swap. Other apps can continue serving. |
+| [Restore one app offline](../operate.md#restore-one-app-from-a-split-v3-copy) | Stop the Kernel for a different publication, a required rebuild or an installation without live restore. Select the signed installation point and verify its named child and a safety copy. |
+
+Both single-app paths apply revocations, invalidate the selected app's sessions and journal the swap of its folder and four stores. Other apps keep their data. An interrupted swap can require a restart.
+
+Live restore takes a safety copy before draining the app. It cancels the swap if the app's four histories or source versions changed during the copy. This preserves writes made while the copy ran.
 
 ### Preserve revocations
 

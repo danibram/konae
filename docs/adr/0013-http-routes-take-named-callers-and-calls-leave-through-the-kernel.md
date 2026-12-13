@@ -38,4 +38,4 @@ The worker retries transient failures within [delivery limits](../reference/rout
 
 ## Consequences
 
-The [outbox moves with the app](0008-an-app-leaves-by-export-and-returns-by-import.md), including accepted requests and continuations. Maintenance pauses delivery. Preview reports a queued call without sending it. The Action Contract records schemes and fields so `konae conform` can sign its probes.
+The [outbox moves with the app](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import), including accepted requests and continuations. Maintenance pauses delivery. Preview reports a queued call without sending it. The Action Contract records schemes and fields so `konae conform` can sign its probes.

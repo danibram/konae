@@ -38,6 +38,39 @@ In local mode the data directory holds the authoritative state. With [installati
 - On `konae`, the owner tool `mail_status` with `refresh: true` answers `sending: true` once the sender preflight passes.
 - On `konae`, the first owner signs in at `/_konae/owner/login`.
 
+## Verify an upgrade
+
+Keep an operator-owned list of critical routes outside the served tree. Include a stable page for each critical hostname. Use the SHA-256 of the expected HTTP response body with identity encoding. Keep a separate synthetic account for the query. Only configure a named read action that you have checked. The verifier sends the configured action to the app. It cannot infer whether an action mutates rows.
+
+```json
+[
+  {"kind":"health","name":"process","url":"https://editor.example.org/_konae/health"},
+  {"kind":"page","name":"calendar","url":"https://calendar.example.org/","sha256":"REPLACE_WITH_PAGE_SHA256"},
+  {"kind":"query","name":"private rows","url":"https://probe.example.org/_konae/mcp","cookieEnv":"PROBE_COOKIE","action":"entries.mine","expected":[]}
+]
+```
+
+Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
+
+Before a [server restart](#restart-on-the-same-volume), rehearse the two binaries on a disposable volume. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report.
+
+```sh
+python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
+python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
+```
+
+Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback MinIO. The standalone Kernel image has no owner project API and uses the separate recovery tests.
+
+### Update the editor independently
+
+Run the Editor artifact workflow for a compatible UI. Unpack its trusted artifact outside the web root. On first installation set `KONAE_EDITOR_DIR` to a persistent directory and mount it into the container. Use the same path for each activation. A container that only has the embedded UI needs one replacement to adopt this layout.
+
+```sh
+python3 ops/install-editor.py ./dist /srv/konae/editor
+```
+
+The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.
+
 ## Run operator commands
 
 The operator commands on this page, such as `owner-code-create` and `restore`, are commands of these binaries. `bun run konae --` is a different program. It is the TypeScript CLI an app's author uses, and it directs operator commands to the server binary.
@@ -67,6 +100,7 @@ Each app is one app folder in the data directory. `kernel-rs/kernel/src/app_fold
 ```text
 <KONAE_DATA_DIR>/
 ├── konae.sqlite            # internal installation records
+├── .s3-sqlite-cache-v1/    # closed SQLite images and receipts with installation storage
 ├── calls.sqlite            # legacy Calls rows awaiting migration
 ├── transfers/              # the bytes of unfinished MCP uploads and downloads
 ├── mail-key                # private fallback for kernel mail, created by kernel startup or app commands
@@ -145,6 +179,26 @@ Choose the operation by the state you need. To recover the latest confirmed stat
 
 Use the export command to move an app. Copying its sleeping folder directly may leave out its databases.
 
+#### Keep exact published artifacts in installation storage
+
+Set `KONAE_STORAGE_PUBLISHED_BUILDS` to a comma-separated list of app IDs on the writer. Start with a synthetic app. Use `*` only after testing the storage and transfer costs. This affects new cuts for the selected apps. It does not scan or rebuild old publications on startup. A later cut that inherits an existing build reference keeps recording the publication even after removal from the list. Keep the bucket private and protect access to server bundles as you would protect application sources.
+
+A cut records the verified web manifest, its static digest and the server artifact digest. The writer confirms each changed object before the publication. Readers check the published cut against the installation catalog. The first dynamic request can reinstall an absent build using the original bytes. Legacy publications still need the rebuild procedure. Preserve source files, dependencies and independent copies. A split historical copy that omits builds can still require reconstruction. Keep objects referenced by active and historical cuts. Do not apply age-based expiration to the storage prefix.
+
+While the app sleeps, the Kernel can answer GET and HEAD for a declared public CSS, JS, PNG, JPG, WebP or WOFF2 asset on the primary hostname. It reads the manifest and the requested object. The first version excludes Functions and HTTP actions, private apps, aliases and navigation routes. It admits up to six asset downloads per app and 32 per installation. SQL uses a separate pool.
+
+#### Check storage pressure
+
+Set `KONAE_STORAGE_RESERVE_BYTES` to a minimum free-space target. The default is zero. When opening the SQLite cache or adding a closed image, Konae evicts the oldest closed images until the target is met or the cache is empty. This cannot free active databases, backups or quarantine folders.
+
+Run `python3 ops/storage-budget.py "$KONAE_DATA_DIR" limits.json` outside the restart path. Schedule it separately on the operator host. An example file follows.
+
+```json
+{"freeBytes":1073741824,"freeInodes":10000,"quarantine":2147483648,"journals":536870912}
+```
+
+The two free-space values are minima. The rest are maxima for allocated disk bytes. The command reports hard links once, skips symlinks and exits nonzero for an incomplete walk or exceeded budget. Set thresholds from the volume size and the largest expected staging operation. Investigate quarantine before removing any files.
+
 #### Restart on the same volume
 
 Send `SIGTERM` and let the old process exit before starting its replacement. Keep the same data directory and storage settings. The Kernel drains requests and Usage, closes up to four apps at once and saves a verified copy of `konae.sqlite` last. The original stays in place for offline commands. With a process-owned port, new connections can fail during the change. To queue them, keep the listener open outside the server process.
@@ -210,7 +264,7 @@ The command retains the original app repository, bucket and encryption secret. I
 
 #### Rebuild a recovered publication
 
-Recovery preserves saved drafts separately from published sources. New recovery points omit `dist/` and `server/`. An app stays unavailable until its published build is ready. Stop the server and extract the published sources into a new folder.
+Recovery keeps drafts separate from published sources. If the confirmed point references [stored build artifacts](#keep-exact-published-artifacts-in-installation-storage), the Kernel can reinstall the original bytes. Use this procedure when the app is waiting for a build and has no usable artifacts. Stop the server and extract the published sources into a new folder.
 
 ```sh
 kernel rebuild --app <id> --sources-out /tmp/published-app
@@ -365,6 +419,16 @@ Run `kernel restore` the same way on an installation of the `kernel` binary.
 - Restoring from `s3://` reads the dedicated `KONAE_COPY_S3_*` connection settings when present. Otherwise it reads the legacy `KONAE_S3_*` settings.
 - Supply `KONAE_COPY_SECRET` when the copies are encrypted.
 - Without `--copy`, restore takes the newest complete copy.
+
+#### Verify one app while other apps run
+
+Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable MinIO bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
+
+```sh
+konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOURCE"
+```
+
+This checks the signed point, replays the app histories into scratch storage, checks files and sources, invalidates the staged sessions and reconciles the signed revocation record. It does not acquire the live volume or activate the staged app. It prints the two point IDs and elapsed time. Discard the isolated bucket and scratch storage after the drill. Activation requires a new safety copy and fresh checks. Use the live procedure for a data rollback on the same publication, or the offline procedure for a release change.
 
 #### Restore one app from a split v3 copy
 
@@ -910,6 +974,9 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_STORAGE_S3_PATH_STYLE` | `1` | Set to `0` to address the bucket by hostname. |
 | `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to disable this sweep. The Functions worker timeout and legacy single-app writer policy remain independent. |
 | `KONAE_STORAGE_CACHE_BYTES` | `21474836480` | Maximum total bytes of closed SQLite images and receipts for [installation storage](#installation-storage-in-s3). Set `0` to retain none. |
+| `KONAE_STORAGE_RESERVE_BYTES` | `0` | [Free disk space target](#check-storage-pressure) in bytes. The Kernel can evict closed SQLite images until it meets the target or exhausts the cache. |
+| `KONAE_STORAGE_PUBLISHED_BUILDS` | unset | Comma-separated app IDs or `*` to [store exact builds](#keep-exact-published-artifacts-in-installation-storage) with new publications. Existing build references persist. |
+| `KONAE_LIVE_RESTORE_DIR` | unset | Private directory for the optional [single-app restore socket](#restore-one-running-app) on Unix. The service and command must use the same path. |
 | `KONAE_STORAGE_LEASE_SECONDS` | `15` | [Writer lease duration](#writer-leases-in-s3) in seconds, from 15 to 300. App databases under `KONAE_STORAGE_*` claim on demand. The installation database and legacy `KONAE_DURABILITY_*` writer renew periodically. |
 | `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long an app can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
 | `KONAE_STORAGE_BOOTSTRAP` | `0` | Set to `1` for first adoption, then remove it. Recovery uses the existing confirmed state. |
@@ -987,77 +1054,6 @@ Follow the [worker setup guide](../ops/build-worker/README.md) to install and st
 
 To populate a cache on a staging host, point `KONAE_CACHE_DIR` at it and run `konae build-profile --json --verify-toolchain`. Inside the worker sandbox, the launcher sets `KONAE_CACHE_DIR` to the mounted toolchain and `KONAE_BUILD_CACHE_DIR` to the job's npm cache. It sets `KONAE_BUILD_TOOLCHAIN_OFFLINE` to `1` to require cached tools and points `KONAE_BUILD_REGISTRY_SOCKET` at the job's package registry socket.
 
-## Read next
-
-- [Receive files over FTPS](./ftps.md)
-- [Installation store inventory](./reference/store-inventory.md)
-- [Recover a published app from S3](./app-recovery.md)
-- [Owner sign-in with Clerk](./clerk-owner-access.md)
-- [Konae architecture](./architecture.md)
-
-## Verify an upgrade
-
-Keep an operator-owned list of critical routes outside the served tree. Include a stable page for each critical hostname. Use the SHA-256 of the expected HTTP response body with identity encoding. Keep a separate synthetic account for the query. Only configure a named read action that you have checked. The verifier sends the configured action to the app. It cannot infer whether an action mutates rows.
-
-```json
-[
-  {"kind":"health","name":"process","url":"https://editor.example.org/_konae/health"},
-  {"kind":"page","name":"calendar","url":"https://calendar.example.org/","sha256":"REPLACE_WITH_PAGE_SHA256"},
-  {"kind":"query","name":"private rows","url":"https://probe.example.org/_konae/mcp","cookieEnv":"PROBE_COOKIE","action":"entries.mine","expected":[]}
-]
-```
-
-Run `python3 ops/verify-deployment.py /etc/konae/probes.json` through the public proxy before stopping and after starting. Supply the entire app cookie in the named environment variable. The command exits nonzero for missing probes, redirects, failures or changed results. It prints names, durations and outcomes. Keep probe names free of secrets. Stop promotion on failure. A failed baseline calls for investigation before an upgrade. For a failed candidate, check which routes failed and whether the previous binary can read the current data before reverting.
-
-Rehearse the two binaries on a disposable volume first. Install MinIO and mc on PATH. The test signs in again on each version, checks both published apps, exercises a private attachment and repeats an idempotent mutation. It writes one JSON report. Clean restart sessions have a separate regression in `durable-restart.py`.
-
-```sh
-python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py ./previous/konae ./candidate/konae --report upgrade.json
-python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py ./candidate/konae --cycles 30 --report traffic.json
-```
-
-Release automation rehearses both Konae image architectures on Linux against the last published release before moving the tags. For a different installed version run `bash tests/smoke/rehearse-images.sh upgrade.json` on a disposable Linux Docker host with `PREVIOUS_IMAGE` and `CANDIDATE_IMAGE` set to full image references pinned by digest. The test uses host networking to reach loopback MinIO. The standalone Kernel image has no owner project API and uses the separate recovery tests.
-
-## Update the editor independently
-
-Run the Editor artifact workflow for a compatible UI. Unpack its trusted artifact outside the web root. On first installation set `KONAE_EDITOR_DIR` to a persistent directory and mount it into the container. Use the same path for each activation. A container that only has the embedded UI needs one replacement to adopt this layout.
-
-```sh
-python3 ops/install-editor.py ./dist /srv/konae/editor
-```
-
-The installer stages immutable assets, versions the favicon and replaces the index last. It refuses to replace an existing asset with different bytes. Keep the previous artifact and run the same command with it to revert. Retain the assets for open tabs. Monitor disk usage before activation. Upgrade the API first if the new editor requires capabilities that the running Kernel lacks.
-
-## Keep exact published artifacts in installation storage
-
-Set `KONAE_STORAGE_PUBLISHED_BUILDS` to a comma-separated list of app IDs on the writer. Start with a synthetic app. Use `*` only after testing the storage and transfer costs. This affects new cuts for the selected apps. It does not scan or rebuild old publications on startup. A later cut that inherits an existing build reference keeps recording the publication even after removal from the list. Keep the bucket private and protect access to server bundles as you would protect application sources.
-
-A cut records the verified web manifest, its static digest and the server artifact digest. The writer confirms each changed object before the publication. Readers check the published cut against the installation catalog. The first dynamic request can reinstall an absent build using the original bytes. Legacy publications still need the rebuild procedure. Preserve source files, dependencies and independent copies. A split historical copy that omits builds can still require reconstruction. Keep objects referenced by active and historical cuts. Do not apply age-based expiration to the storage prefix.
-
-While the app sleeps, the Kernel can answer GET and HEAD for a declared public CSS, JS, PNG, JPG, WebP or WOFF2 asset on the primary hostname. It reads the manifest and the requested object. The first version excludes Functions and HTTP actions, private apps, aliases and navigation routes. It admits up to six asset downloads per app and 32 per installation. SQL uses a separate pool.
-
-## Check storage pressure
-
-Set `KONAE_STORAGE_RESERVE_BYTES` to a minimum free-space target. The default is zero. When opening the SQLite cache or adding a closed image, Konae evicts the oldest closed images until the target is met or the cache is empty. This cannot free active databases, backups or quarantine folders.
-
-Run `python3 ops/storage-budget.py "$KONAE_DATA_DIR" limits.json` outside the restart path. Schedule it separately on the operator host. An example file follows.
-
-```json
-{"freeBytes":1073741824,"freeInodes":10000,"quarantine":2147483648,"journals":536870912}
-```
-
-The two free-space values are minima. The rest are maxima for allocated disk bytes. The command reports hard links once, skips symlinks and exits nonzero for an incomplete walk or exceeded budget. Set thresholds from the volume size and the largest expected staging operation. Investigate quarantine before removing any files.
-
-## Verify one app while other apps run
-
-Use an isolated recovery host with temporary disk space, read access to a signed split v3 copy and an empty disposable MinIO bucket named `konae-restore-drill` on 127.0.0.1. Set `KONAE_COPY_S3_*` for the copy source, `KONAE_COPY_SECRET` for the copy, the original `KONAE_STORAGE_SECRET` and `KONAE_STORAGE_S3_*` for the disposable bucket. Leave bootstrap unset. Use a private temporary directory and keep the live volume unmounted.
-
-```sh
-konae restore --verify-only --app "$APP_ID" --copy "$COPY_ID" --from "$COPY_SOURCE"
-```
-
-This checks the signed point, replays the app histories into scratch storage, checks files and sources, invalidates the staged sessions and reconciles the signed revocation record. It does not acquire the live volume or activate the staged app. It prints the two point IDs and elapsed time. Discard the isolated bucket and scratch storage after the drill. Activation requires a new safety copy and fresh checks. Use the live procedure for a data rollback on the same publication, or the offline procedure for a release change.
-
 ## Measure two apps on the same writer
 
 Build the release binary. Install MinIO and mc on the test host. The helper starts a temporary loopback bucket and the test creates two synthetic apps with separate accounts. Run this on a test volume with room for the publications and their recovery histories.
@@ -1076,3 +1072,11 @@ Read `alphaHeadPuts` alongside `writesPerHeadPut`. A head update confirms a batc
 CI keeps the report with the recovery artifacts. The weekly run adds 100 dormant publications. Use `--dormant 1000` or `--dormant 10000` on a dedicated volume for larger tests. `--enforce` also fails when the idle p95 reaches 10 ms or a loaded p95 reaches 120% of the idle p95. Shared CI runners record these violations in `budgetFailures` without enforcing timing. Check `budgetFailures` even when `ok` is true.
 
 Two more uploads isolate the source of a stall. The first stops one private object PUT until another app finishes a read. The second stops a PUT to the shared installation head for at least 250 ms. Inspect `installationProbe.readCompletedDuringHold` and `neighborMs` together. This probe captures a shared publication during the upload. A background operation could also write that head. Both probes release the gate on failure.
+
+## Read next
+
+- [Receive files over FTPS](./ftps.md)
+- [Installation store inventory](./reference/store-inventory.md)
+- [Recover a published app from S3](./app-recovery.md)
+- [Owner sign-in with Clerk](./clerk-owner-access.md)
+- [Konae architecture](./architecture.md)
