@@ -1,5 +1,5 @@
 use super::{
-    AppState, Source, Staging, Target, cut, layout, run_copy, stage_app_point,
+    AppState, Source, Staging, Target, cut, layout, run_copy_locked, stage_app_point,
     verify_staged_sessions,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -149,6 +149,8 @@ async fn activate(
         .key()
         .context("Restore requires a copy signing key.")?;
     let staged = Staging(std::env::temp_dir().join(format!("konae-live-{}", uuid::Uuid::new_v4())));
+    // Keep scheduled copies out of the gap between the safety copy and the swap.
+    let mut worker = state.copies.worker.lock().await;
     let reference = stage_app_point(
         source,
         key,
@@ -201,13 +203,12 @@ async fn activate(
     let previous = cut::confirmed_app_histories(state, app)
         .await?
         .fingerprint()?;
-    let safety = run_copy(state, state.copies.ledger_targets())
+    let safety = run_copy_locked(state, state.copies.ledger_targets(), &mut worker)
         .await
         .context("The safety copy failed.")?;
 
-    let (_worker, barrier, _locks, _generation, _switch, _identity, mut admission) =
+    let (barrier, _locks, _generation, _switch, _identity, mut admission) =
         timeout(Duration::from_secs(5), async {
-            let worker = state.copies.worker.lock().await;
             let barrier = state.app_lifecycle.copy_barrier(app).await?;
             let locks = AppLock::lock_project_publication(state, app, app, true).await;
             let generation = state.copies.generations.read().await;
@@ -215,7 +216,7 @@ async fn activate(
             let identity = AppLock::Identity.acquire(state, app, true).await;
             let admission = state.app_lifecycle.install_guard(app).await?;
             Ok::<_, anyhow::Error>((
-                worker, barrier, locks, generation, switch, identity, admission,
+                barrier, locks, generation, switch, identity, admission,
             ))
         })
         .await
@@ -283,7 +284,7 @@ async fn activate(
         _generation,
         _locks,
         barrier,
-        _worker,
+        worker,
     ));
     let _active = state
         .open_app(app)
