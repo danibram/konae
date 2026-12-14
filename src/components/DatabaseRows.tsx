@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, Binary, Check, ChevronLeft, ChevronRight, ChevronsUpDown, Code2, Download, Hash, KeyRound, ListFilter, Plus, RefreshCw, Table2, Trash2, Type, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Binary, Check, ChevronLeft, ChevronRight, ChevronsUpDown, Code2, Download, Hash, KeyRound, ListFilter, Pencil, Plus, RefreshCw, Table2, Trash2, Type, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { SqlValue } from "sql.js";
 import { csvRows, gridQuery, type BrowseOptions, type CellEdit, type RowFilter } from "../runtime/database-grid";
 import type { DatabaseAdminHost, DatabaseColumn, DatabasePage } from "../runtime/host";
@@ -78,7 +78,65 @@ function FilterForm({ columns, filter, onApply, disabled }: {
   </form>;
 }
 
+type TableRow = DatabasePage["rows"][number];
+
+function canEdit(row: TableRow, col: DatabaseColumn, shadowedId: boolean) {
+  return !shadowedId && Number.isSafeInteger(row.rowId) && !col.primaryKey &&
+    !(row.values[col.name] instanceof Uint8Array) && !/BLOB/i.test(col.type);
+}
+
+function hasChange(edit: CellEdit) {
+  return edit.value !== edit.expected && !(typeof edit.expected === "number" && String(edit.expected) === edit.value);
+}
+
+function RowEditor({ row, position, column, columns, edits, onApply, onClose }: {
+  row: TableRow;
+  position: number;
+  column?: string;
+  columns: DatabaseColumn[];
+  edits: CellEdit[];
+  onApply: (next: CellEdit[]) => void;
+  onClose: () => void;
+}) {
+  const focus = useRef<HTMLTextAreaElement>(null);
+  const [draft, setDraft] = useState(() => edits.filter(edit => edit.rowId === row.rowId));
+  const otherRows = edits.filter(edit => edit.rowId !== row.rowId);
+  const next = [...otherRows, ...draft.filter(hasChange)];
+  const setValue = (columnName: string, value: string | null) => {
+    setDraft(current => [...current.filter(edit => edit.columnName !== columnName),
+      { rowId: Number(row.rowId), columnName, expected: row.values[columnName], value }]);
+  };
+  return <Dialog title={`Edit row ${position}`} initialFocus={focus} onClose={onClose}
+    description="Apply edits to the grid, then save them together."
+    footer={<><Button onClick={onClose}>Cancel</Button>
+      <Button variant="primary" disabled={next.length > 500} onClick={() => onApply(next)}>Apply edits</Button></>}>
+    <div className="db-fields">
+      {columns.map(col => {
+        const edit = draft.find(item => item.columnName === col.name);
+        const value = edit ? edit.value : row.values[col.name];
+        const label = <>{col.name} <small>{col.type}{col.primaryKey ? " · PK" : ""}</small></>;
+        if (!canEdit(row, col, false)) return <div key={col.name} className="db-readonly">
+          <span>{label}</span><code>{cellText(value)}</code>
+        </div>;
+        return <div key={col.name}>
+          <label>{label}
+            <textarea ref={column === col.name ? focus : undefined} rows={/TEXT|CHAR|CLOB/i.test(col.type) ? 2 : 1} className="ui-textarea"
+              value={value === null ? "" : String(value)} placeholder={value === null ? "NULL" : "Empty string"}
+              onChange={event => setValue(col.name, event.target.value)} />
+          </label>
+          {!col.notNull && <Select aria-label={`Value mode for ${col.name}`} value={value === null ? "null" : "value"}
+            onChange={event => setValue(col.name, event.target.value === "null" ? null : "")}>
+            <option value="value">Value</option><option value="null">NULL</option>
+          </Select>}
+        </div>;
+      })}
+      {next.length > 500 && <p role="alert" className="db-error">Save the first 500 cells before editing more.</p>}
+    </div>
+  </Dialog>;
+}
+
 type Props = {
+  tablePicker: ReactNode;
   host: DatabaseAdminHost;
   name: string;
   version: number;
@@ -92,12 +150,13 @@ type Props = {
   live: boolean;
 };
 
-export function DatabaseRows({host, name, version, options, setOptions, refresh, onQuery, onExport, onDirty, onBusy, live}: Props) {
+export function DatabaseRows({tablePicker, host, name, version, options, setOptions, refresh, onQuery, onExport, onDirty, onBusy, live}: Props) {
   const [data, setData] = useState<DatabasePage>();
   const [filtering, setFiltering] = useState(!!options.filter);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [rowEditor, setRowEditor] = useState<{row: TableRow; position: number; column?: string}>();
   const [editing, setEditing] = useState<CellEdit>();
   const [edits, setEdits] = useState<CellEdit[]>([]);
   const [deleting, setDeleting] = useState<number>();
@@ -175,7 +234,7 @@ export function DatabaseRows({host, name, version, options, setOptions, refresh,
       return;
     }
     const rest = edits.filter(e => e.rowId !== edit.rowId || e.columnName !== edit.columnName);
-    if (edit.value !== edit.expected && !(typeof edit.expected === "number" && String(edit.expected) === edit.value)) rest.push(edit);
+    if (hasChange(edit)) rest.push(edit);
     setEdits(rest);
     setEditing(undefined);
   };
@@ -197,13 +256,13 @@ export function DatabaseRows({host, name, version, options, setOptions, refresh,
       onBusy(false);
     }
   };
-  const cell = (row: DatabasePage["rows"][number], col: DatabaseColumn) => {
+  const cell = (row: TableRow, col: DatabaseColumn, position: number) => {
     const {rowId, values} = row;
     const expected = values[col.name];
     const changed = edits.find(e => e.rowId === rowId && e.columnName === col.name);
     const value = changed ? changed.value : expected;
     const active = editing && editing.rowId === rowId && editing.columnName === col.name;
-    const readOnly = col.primaryKey || shadowedId || !Number.isSafeInteger(rowId) || expected instanceof Uint8Array || /BLOB/i.test(col.type);
+    const readOnly = !canEdit(row, col, shadowedId);
     return <td key={col.name} data-changed={!!changed} className={active ? "db-editing" : undefined}>
       {active ? <div className="db-cell-input">
         <textarea autoFocus aria-label={`Edit ${col.name}`} rows={1} placeholder={editing.value === null ? "NULL" : ""} value={editing.value ?? ""}
@@ -217,21 +276,25 @@ export function DatabaseRows({host, name, version, options, setOptions, refresh,
         <button aria-label="Stage cell" onClick={() => stage(editing)}><Check size={14} /></button>
         <button aria-label="Cancel cell" onClick={() => setEditing(undefined)}><X size={14} /></button>
       </div> : <button className="db-value" disabled={readOnly || saving || !!editing || exported !== undefined} title={cellText(value)}
-        data-kind={cellKind(value)} onClick={() => setEditing({rowId: Number(rowId), columnName: col.name, expected, value: value === null ? null : String(value)})}>{cellText(value)}</button>}
+        data-kind={cellKind(value)} onClick={() => tablePicker ? setRowEditor({row, position, column: col.name}) : setEditing({rowId: Number(rowId), columnName: col.name, expected, value: value === null ? null : String(value)})}>{cellText(value)}</button>}
     </td>;
   };
 
+  const addRow = <Button size="sm" variant="primary" disabled={locked || !columns.length} onClick={() => setInsert({})}><Plus size={14} /> Insert row</Button>;
   return <section className="db-rows" aria-label={`${name} table editor`}>
-    <div className="db-tools">
-      <strong title={name}><Table2 size={17} />{name}</strong>
-      <Button size="sm" disabled={locked || !columns.length} aria-pressed={filtering} onClick={() => setFiltering(!filtering)}>
-        <ListFilter size={15} />{filter ? "Filter · 1" : "Filter"}
-      </Button>
-      <Button size="sm" disabled={locked} onClick={() => onQuery(gridQuery(name, options).sql)}><Code2 size={14} /> Open in SQL</Button>
-      <IconButton label="Refresh" disabled={locked} onClick={refresh}><RefreshCw size={14} /></IconButton>
-      <ExportRows name={name} columns={columns.map(c => c.name)} rows={data?.rows.map(r => r.values) ?? []} database={onExport}
-        disabled={locked} table={{ filtered: !!filter, multiplePages: pages > 1, exportAll }} />
-      <Button size="sm" variant="primary" disabled={locked || !columns.length} onClick={() => setInsert({})}><Plus size={14} /> Insert row</Button>
+    <div className="db-row-header">
+      {tablePicker && <div className="db-table-heading">{tablePicker}{addRow}</div>}
+      <div className="db-tools">
+        {!tablePicker && <strong title={name}><Table2 size={17} />{name}</strong>}
+        <Button size="sm" disabled={locked || !columns.length} aria-pressed={filtering} onClick={() => setFiltering(!filtering)}>
+          <ListFilter size={15} />{filter ? "Filter · 1" : "Filter"}
+        </Button>
+        <Button size="sm" disabled={locked} onClick={() => onQuery(gridQuery(name, options).sql)}><Code2 size={14} /> Open in SQL</Button>
+        <IconButton label="Refresh" disabled={locked} onClick={refresh}><RefreshCw size={14} /></IconButton>
+        <ExportRows name={name} columns={columns.map(c => c.name)} rows={data?.rows.map(r => r.values) ?? []} database={onExport}
+          disabled={locked} table={{ filtered: !!filter, multiplePages: pages > 1, exportAll }} />
+        {!tablePicker && addRow}
+      </div>
     </div>
     {filter && !columns.length && !loading && <Button onClick={() => setOptions({})}>Clear filter</Button>}
     {filtering && columns.length > 0 && <FilterForm columns={columns} filter={filter} disabled={locked}
@@ -257,8 +320,11 @@ export function DatabaseRows({host, name, version, options, setOptions, refresh,
           </button>
         </th>)}<th aria-label="Row actions" /></tr></thead>
         <tbody>{data.rows.map((row, i) => <tr key={i}>
-          <td>{page * pageSize + i + 1}</td>
-          {columns.map(c => cell(row, c))}
+          <td>{tablePicker && columns.some(c => canEdit(row, c, shadowedId))
+            ? <IconButton label={`Edit row ${page * pageSize + i + 1}`} disabled={saving || !!editing || exported !== undefined}
+                onClick={() => setRowEditor({row, position: page * pageSize + i + 1})}><Pencil size={14} /></IconButton>
+            : page * pageSize + i + 1}</td>
+          {columns.map(c => cell(row, c, page * pageSize + i + 1))}
           <td><IconButton label={`Delete row ${page * pageSize + i + 1}`} disabled={locked || shadowedId || !Number.isSafeInteger(row.rowId)} onClick={() => setDeleting(Number(row.rowId))}><Trash2 size={13} /></IconButton></td>
         </tr>)}</tbody>
       </table>}
@@ -277,6 +343,8 @@ export function DatabaseRows({host, name, version, options, setOptions, refresh,
       <span className="db-position">{page + 1} <span>/</span> {pages}</span>
       <IconButton label="Next page" disabled={locked || page + 1 >= pages} onClick={() => setOptions({...options, page: page + 1})}><ChevronRight size={14} /></IconButton>
     </footer>
+    {rowEditor && <RowEditor {...rowEditor} columns={columns} edits={edits} onClose={() => setRowEditor(undefined)}
+      onApply={next => { setEdits(next); setRowEditor(undefined); setError(""); }} />}
     {insert && <Dialog title={`Insert into ${name}`} description={live ? "This row goes straight into the live app." : "This row stays in the test database."} onClose={() => !saving && setInsert(undefined)}
       footer={<><Button disabled={saving} onClick={() => setInsert(undefined)}>Cancel</Button>
       <Button variant="primary" loading={saving} onClick={() => void save(() => host.insertRow(name, insert))}>Insert row</Button></>}>

@@ -1,10 +1,10 @@
-import { ChevronRight, Clock3, Code2, Database, Download, FileCode2, History, KeyRound, Pencil, Play, Plus, Search, Table2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Clock3, Code2, Database, Download, FileCode2, History, KeyRound, Pencil, Play, Plus, Search, Table2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { byteSizeLabel } from "../lib/size";
 import type { DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
 import { quoteIdentifier } from "../runtime/preview-sqlite";
 import { gridQuery, type BrowseOptions } from "../runtime/database-grid";
-import { Badge, Button, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, Select, TabBar } from "./ui";
+import { Badge, Button, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, TabBar } from "./ui";
 import { DatabaseRows, ExportRows, cellKind, cellText } from "./DatabaseRows";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
@@ -32,6 +32,9 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
   const [ready, setReady] = useState(false);
   const [selected, setSelected] = useState("");
   const [grid, setGrid] = useState<{table: string; options: BrowseOptions}>();
+  const studio = useRef<HTMLElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [search, setSearch] = useState("");
   const [version, setVersion] = useState(0);
@@ -61,6 +64,44 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
     });
     return () => { current = false; };
   }, [host, version]);
+
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      const {width, height} = entry.contentRect;
+      if (width) setCompact(width <= 740 || (width <= 960 && height < 400));
+    });
+    observer.observe(studio.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const panel = studio.current;
+    if (!compact || !viewport || !panel) return;
+    const fitDialog = () => {
+      panel.style.setProperty("--db-visible-top", viewport.offsetTop + "px");
+      panel.style.setProperty("--db-visible-height", viewport.height + "px");
+    };
+    fitDialog();
+    viewport.addEventListener("resize", fitDialog);
+    viewport.addEventListener("scroll", fitDialog);
+    return () => {
+      viewport.removeEventListener("resize", fitDialog);
+      viewport.removeEventListener("scroll", fitDialog);
+    };
+  }, [compact]);
+
+  useEffect(() => {
+    if (tab !== "sql") return;
+    const tabs = studio.current?.querySelector(".db-console [role=tablist]");
+    const current = tabs?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (tabs && current) {
+      const area = tabs.getBoundingClientRect();
+      const item = current.getBoundingClientRect();
+      if (item.right > area.right) tabs.scrollLeft += Math.ceil(item.right - area.right) + 2;
+      if (item.left < area.left) tabs.scrollLeft -= Math.ceil(area.left - item.left) + 2;
+    }
+  }, [active, tab, compact]);
 
   const options = grid?.table === selected ? grid.options : defaultOptions;
 
@@ -96,8 +137,42 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
   };
   const visible = tables.filter(t => t.name.toLowerCase().includes(search.toLowerCase()));
 
+  const tableList = <>
+      <label><Search size={14} /><Input type="search" aria-label="Find table" placeholder="Search tables" value={search} onChange={e => setSearch(e.target.value)} /></label>
+      <div className="db-list">
+        {visible.map(t => {
+          const current = tab !== "sql" && selected === t.name;
+          const expanded = current && !collapsed && !picking;
+          return <div key={t.name}>
+            <button aria-current={current} aria-expanded={current && !picking ? expanded : undefined}
+              title={tab === "sql" ? `Query ${t.name}` : t.name} onClick={() => {
+                if (picking) {
+                  setPicking(false);
+                  setSearch("");
+                  if (current) return;
+                }
+                selectTable(t.name);
+              }}>
+              <Table2 size={15} /><span>{t.name}</span><small>{t.totalRows}</small>
+              {current && !picking && <ChevronRight className="db-disclosure" size={13} />}
+            </button>
+            {expanded && <ul aria-label={`Columns in ${t.name}`}>{t.columns.map(column =>
+              <li key={column} title={column}>{column}</li>)}</ul>}
+          </div>;
+        })}
+        {!!tables.length && !visible.length && <p>No matching tables</p>}
+      </div>
+  </>;
+  const pickerLabel = tab === "sql" ? "Query a table" : "Select table";
+  const tablePicker = compact && tables.length > 0 ? (
+    <Button className="db-table-trigger" aria-haspopup="dialog" aria-label={pickerLabel}
+      disabled={busy} onClick={() => { setSearch(""); setPicking(true); }}>
+      <Table2 size={16} /><span>{tab === "sql" ? pickerLabel : selected}</span><ChevronDown size={15} />
+    </Button>
+  ) : null;
+
   return (
-    <section className="database-studio" aria-label="Database panel">
+    <section ref={studio} className={compact ? "database-studio db-compact" : "database-studio"} aria-label="Database panel">
       <header className="database-studio-header">
         <TabBar label="Database views" className="data-views" value={tab} onChange={changeTab} items={[
           { id: "data", label: "Rows", icon: <Table2 size={14} /> },
@@ -114,44 +189,24 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
         <span>Changes reach <strong>{deployedLabel || "the published app"}</strong> immediately.</span></div>}
       {error && <div role="alert" className="db-error">{error} <button onClick={refresh}>Retry</button></div>}
       <div className="db-workspace" hidden={tab === "backups"}>
-        <aside className="db-sidebar" aria-label="Database tables">
+        {!compact && !picking && <aside className="db-sidebar" aria-label="Database tables">
           <div className="db-table-count">Tables <span>{tables.length}</span></div>
-          <label><Search size={14} /><Input type="search" aria-label="Find table" placeholder="Search tables" value={search} onChange={e => setSearch(e.target.value)} /></label>
-          <div className="db-list">
-            {visible.map(t => {
-              const current = tab !== "sql" && selected === t.name;
-              const expanded = current && !collapsed;
-              return <div key={t.name}>
-                <button aria-current={current} aria-expanded={current ? expanded : undefined}
-                  title={tab === "sql" ? `Query ${t.name}` : t.name} onClick={() => selectTable(t.name)}>
-                  <Table2 size={15} /><span>{t.name}</span><small>{t.totalRows}</small>
-                  {current && <ChevronRight className="db-disclosure" size={13} />}
-                </button>
-                {expanded && <ul aria-label={`Columns in ${t.name}`}>{t.columns.map(column =>
-                  <li key={column} title={column}>{column}</li>)}</ul>}
-              </div>;
-            })}
-            {!!tables.length && !visible.length && <p>No matching tables</p>}
-          </div>
-          <Select aria-label="Select table" value={tab === "sql" ? "" : selected} onChange={e => selectTable(e.target.value)}>
-            {tab === "sql" && <option value="" disabled>Query a table</option>}
-            {tables.map(t => <option key={t.name} value={t.name}>{t.name} · {t.totalRows}</option>)}
-          </Select>
-        </aside>
+          {tableList}
+        </aside>}
         <div className="db-main">
           {tab === "data" && (selected ?
-            <DatabaseRows key={selected} host={host} name={selected} version={version} refresh={refresh} options={options} setOptions={options => setGrid({table: selected, options})}
+            <DatabaseRows tablePicker={tablePicker} key={selected} host={host} name={selected} version={version} refresh={refresh} options={options} setOptions={options => setGrid({table: selected, options})}
               onExport={onExportDatabase} onQuery={openQuery} onDirty={setDirty} onBusy={setBusy} live={live} />
             : !ready ? <LoadingBlock label="Reading tables" /> : !error && <StudioEmpty title="No tables yet" detail="Open Schema to add your first table in schema.sql." />)}
           <div className="db-console" hidden={tab !== "sql"}>
             <TabBar label="SQL queries" value={active} onChange={setActive} items={queries.map(q => ({id:q.id, label:"Query " + q.id}))}
               end={<><IconButton label="New query" onClick={() => openQuery("")}><Plus size={15} /></IconButton>
                 <IconButton label="Close query" disabled={busy} onClick={closeQuery}><X size={15} /></IconButton></>} />
-            {queries.map(q => <SqlConsole key={q.id} host={host} tables={tables} initial={q.initial} visible={active === q.id && tab === "sql"}
+            {queries.map(q => <SqlConsole tablePicker={active === q.id && tab === "sql" ? tablePicker : null} key={q.id} host={host} tables={tables} initial={q.initial} visible={active === q.id && tab === "sql"}
               live={live} history={history} onHistory={item => setHistory(items => [item, ...items].slice(0, 30))}
               onMutated={refresh} busy={busy} onBusy={setBusy} />)}
           </div>
-          {tab === "schema" && <SchemaView key={selected} name={selected} host={host} onEdit={onEditSchema} />}
+          {tab === "schema" && <SchemaView tablePicker={tablePicker} key={selected} name={selected} host={host} onEdit={onEditSchema} />}
         </div>
       </div>
       {tab === "backups" && <BackupsView host={host} tables={tables} deployed={live} onExport={onExportDatabase} onRestored={() => {
@@ -160,6 +215,9 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
         setHistory([]);
         refresh();
       }} />}
+      {picking && <Dialog title={pickerLabel} className="db-picker" onClose={() => { setPicking(false); setSearch(""); }}>
+        {tableList}
+      </Dialog>}
       {leave && <Dialog title="Discard unsaved edits?" description={`Leaving ${selected} will discard your cell edits.`} onClose={() => setLeave(undefined)}
         footer={<><Button onClick={() => setLeave(undefined)}>Keep editing</Button>
           <Button variant="danger" onClick={() => { setDirty(false); setLeave(undefined); leave(); }}>Discard edits</Button></>}>
@@ -169,7 +227,7 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
   );
 }
 
-function SchemaView({name, host, onEdit}: {name: string; host: DatabaseAdminHost; onEdit?: () => void}) {
+function SchemaView({name, host, onEdit, tablePicker}: {tablePicker: ReactNode; name: string; host: DatabaseAdminHost; onEdit?: () => void}) {
   const [info, setInfo] = useState<DatabaseRunResult[]>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -180,7 +238,7 @@ function SchemaView({name, host, onEdit}: {name: string; host: DatabaseAdminHost
     return () => { current = false; };
   }, [host, name]);
   return <section className="db-schema">
-    <div className="db-tools"><strong>{name || "No tables yet"}</strong>
+    <div className="db-tools">{tablePicker ?? <strong>{name || "No tables yet"}</strong>}
       {onEdit && <Button size="sm" onClick={onEdit}><Pencil size={13} />Edit schema.sql</Button>}
     </div>
     <p>Define tables and indexes in schema.sql. Review the changes when you publish.</p>
@@ -188,10 +246,10 @@ function SchemaView({name, host, onEdit}: {name: string; host: DatabaseAdminHost
     {name && !info && !error && <LoadingBlock label="Reading schema" />}
     {info && <>
       <h3>Columns</h3>
-      <table className="data-table"><thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Default</th></tr></thead>
+      <div className="db-schema-columns"><table className="data-table"><thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Default</th></tr></thead>
         <tbody>{info[0].rows.map(c => <tr key={String(c.name)}><td>{!!c.pk && <KeyRound size={12} aria-label="Primary key" />} {String(c.name)}</td>
           <td>{String(c.type || "ANY")}</td><td>{c.notnull ? "Yes" : "No"}</td><td>{String(c.dflt_value ?? "None")}</td></tr>)}</tbody>
-      </table>
+      </table></div>
       <h3>Indexes · {info[1].rows.length}</h3>
       {info[1].rows.map(i => <code key={String(i.name)}>{String(i.name)}{i.unique ? " · unique" : ""}</code>)}
       <h3>Foreign keys · {info[2].rows.length}</h3>
@@ -294,9 +352,10 @@ function backupHolds(holds: string[]) {
   return data && sources ? "data and saved sources" : data ? "data, accounts and files" : "saved sources";
 }
 
-function SqlConsole({ host, tables, initial, visible, live, history, onHistory, onMutated, busy, onBusy }: {
+function SqlConsole({ tablePicker, host, tables, initial, visible, live, history, onHistory, onMutated, busy, onBusy }: {
   host: DatabaseAdminHost;
   tables: DatabaseTable[];
+  tablePicker: ReactNode;
   initial: string;
   visible: boolean;
   live: boolean;
@@ -350,7 +409,7 @@ function SqlConsole({ host, tables, initial, visible, live, history, onHistory, 
     <div className="standalone-sql" hidden={!visible}>
       <div className="sql-surface">
         <div className="sql-query-title">
-          <span>SQLite · Ctrl / ⌘ + Enter</span>
+          {tablePicker ?? <span>SQLite · Ctrl / ⌘ + Enter</span>}
           <button disabled={busy || !query.trim()} onClick={() => void run()} aria-busy={running || undefined}>
             <Play size={12} fill="currentColor" /> {running ? "Running…" : selection.trim() ? "Run selection" : "Run query"}
           </button>

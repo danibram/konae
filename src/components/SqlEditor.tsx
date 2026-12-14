@@ -8,11 +8,11 @@ import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { useEffect, useRef } from "react";
 
 const sqliteColors = syntaxHighlighting(HighlightStyle.define([
-  {tag: tags.keyword, color: "#c5b3ff", fontWeight: "600"},
-  {tag: tags.string, color: "#bfe88d"},
-  {tag: tags.number, color: "#ffbc88"},
-  {tag: tags.comment, color: "#9da8ba", fontStyle: "italic"},
-  {tag: tags.special(tags.string), color: "#84d9ef"},
+  {tag: tags.keyword, color: "var(--ds-keyword)", fontWeight: "600"},
+  {tag: tags.string, color: "var(--ds-code-string)"},
+  {tag: tags.number, color: "var(--ds-code-number)"},
+  {tag: tags.comment, color: "var(--ds-muted)", fontStyle: "italic"},
+  {tag: tags.special(tags.string), color: "var(--ds-info)"},
 ]));
 
 type Props = {
@@ -60,15 +60,15 @@ export function SqlEditor({ value, schema, onChange, onExecute, onSelection }: P
             if (update.docChanged) onChangeRef.current(update.state.doc.toString());
           }),
           EditorView.theme({
-            "&": { height: "100%", backgroundColor: "#20232b", color: "#dce0e9", fontSize: "13px" },
-            ".cm-content": { caretColor: "#a4abff", fontFamily: "var(--db-mono)", padding: "12px 0" },
+            "&": { height: "100%", backgroundColor: "var(--ds-surface)", color: "var(--ds-text)", fontSize: "13px" },
+            ".cm-content": { caretColor: "var(--ds-brand)", fontFamily: "var(--db-mono)", padding: "12px 0" },
             ".cm-line": { padding: "0 10px" },
-            ".cm-gutters": { backgroundColor: "#1b1e25", color: "#858c9c", borderRight: "1px solid #2a2e39" },
-            ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "#272b35" },
-            ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "#3b4170 !important" },
-            ".cm-cursor": { borderLeftColor: "#a4abff" },
+            ".cm-gutters": { backgroundColor: "var(--ds-canvas)", color: "var(--ds-muted)", borderRight: "1px solid var(--ds-line)" },
+            ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--ds-subtle)" },
+            ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--ds-selection) !important" },
+            ".cm-cursor": { borderLeftColor: "var(--ds-brand)" },
             ".cm-tooltip": { backgroundColor: "var(--ds-surface)", color: "var(--ds-text)", border: "1px solid var(--ds-border)", borderRadius: "var(--ds-radius-sm)" },
-            ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--ds-accent)", color: "#ffffff" },
+            ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--ds-accent)", color: "var(--ds-on-accent)" },
           })] }) });
     viewRef.current = view;
     return () => { view.destroy(); viewRef.current = null; };
