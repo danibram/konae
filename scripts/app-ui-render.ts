@@ -82,25 +82,34 @@ a { color: inherit; text-underline-offset: 3px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .ui-button:focus-visible, .ui-input:focus-visible, a:focus-visible { outline: 2px solid var(--ds-blue); outline-offset: 2px; }`;
 
+
+const neutral = () => read("src/ui/neutral.css").replaceAll(', [data-flavor="neutral"]', "");
+const refuge = () => read("src/ui/refugio.css").replaceAll('[data-flavor="refugio"]', ":root");
+
+export function renderAuthTheme() {
+  return neutral() + refuge().split(":root .ui-title")[0];
+}
+
 export function renderBundles() {
   const system = read("src/design-system.css");
-  const ui = read("src/components/ui/ui.css");
-  const clean = read("src/components/ui/variant-clean.css");
-  const common = [
-    filter(section(system, ":root {", ".ui-button {")),
-    filter(section(system, "@keyframes ui-skeleton-shimmer", ".boot-gap")), filter(ui)].join("\n");
-  const cleanOnly = filter([section(clean, "[data-ds=\"clean\"] {", '[data-ds="clean"] .account-home'), section(clean, '[data-ds="clean"] .ui-title')].join("\n").replaceAll('[data-ds="clean"]', ":root"));
-  const brutalFonts = ":root { --ds-font: \"Bricolage Grotesque\", ui-sans-serif, system-ui, sans-serif; --ds-mono: \"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, monospace; }";
-  const header = (fonts: string) => `@import url('https://fonts.googleapis.com/css2?${fonts}&display=swap');\n`;
-  return {
-    brutal: `${header("family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:wght@400..700")}${common}\n${brutalFonts}\n${base}\n`,
-    clean: `/* Konae design: neutral */\n${common}\n${filter(section(system, ".ui-button {", ".ui-dialog-backdrop {"))}\n${cleanOnly}\n${base}\n`,
-  };
+  const controls = read("src/components/ui/variant-clean.css");
+  const clean = [
+    "/* Konae design: neutral */",
+    neutral(), filter(section(system, ":root {", ".ui-dialog-backdrop {")),
+    filter(section(system, "@keyframes ui-skeleton-shimmer", ".boot-gap")),
+    filter(read("src/components/ui/ui.css")),
+    filter([section(controls, '[data-ds="clean"] .ui-button {', '[data-ds="clean"] .account-home'),
+      section(controls, '[data-ds="clean"] .ui-title')].join("\n").replaceAll('[data-ds="clean"]', ":root")),
+    base, "",
+  ].join("\n");
+  const refugio = refuge();
+  const site = clean + refugio + read("src/ui/brand.css").replaceAll('url("./refugio/', 'url("refugio/');
+  return { clean, refugio, site };
 }
 
 export function renderAppUi(): string {
-  const { brutal, clean } = renderBundles();
-  return `export const appUiStyles = {\n  brutal: ${JSON.stringify(brutal)},\n  clean: ${JSON.stringify(clean)},\n} as const;\n\nexport type AppUiVariant = keyof typeof appUiStyles;\n`;
+  const { clean, refugio } = renderBundles();
+  return `export const appUiStyles = { clean: ${JSON.stringify(clean)} } as const;\nexport const refugioRules = ${JSON.stringify(refugio)};\n`;
 }
 
 export async function renderSqlDemo(): Promise<string> {

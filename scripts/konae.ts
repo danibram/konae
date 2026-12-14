@@ -131,7 +131,8 @@ login     --dir <folder> --url <installation URL> [--browser [--no-open]] [--man
           Each flag adds that permission: inviting app users and exporting live data.
           On a Kernel that verifies email, creating the account sends a link; --verify-from reads it from
           a development mailbox on this machine and sets KONAE_PASSWORD, for loopback Kernels only.
-init      --dir <empty folder> [--name <name>] [--template <id>] [--design-system neutral|linear|pasaje] [--accent '#RRGGBB']
+init      --dir <empty folder> [--name <name>] [--template <id>]
+          [--design-system neutral|refugio|linear|pasaje] [--accent '#RRGGBB']
           Writes konae.json, app/, compose.yaml, .env.example, .gitignore, AGENTS.md, action-contract.md,
           actions.d.ts, package.json, tsconfig.json and scripts/build.mjs, scripts/static-artifact.mjs,
           scripts/local-builder.mjs and scripts/runtime.js. Build writes dist/. It needs no

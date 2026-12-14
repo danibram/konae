@@ -12,10 +12,10 @@
   padding: 16px;
 }
 .message { display: flex; gap: 8px; max-width: 88%; font: 400 13px/1.6 var(--ds-font); }
-.message p { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ds-subtle); border: 1px solid var(--ds-border); }
+.message p { border-radius: var(--ds-radius); margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ds-subtle); border: 1px solid var(--ds-border); }
 .message.user { align-self: flex-end; }
 .message.user p { background: var(--ds-text); color: var(--ds-surface); border-color: var(--ds-text); }
-.message-avatar { flex: 0 0 28px; width: 28px; height: 28px; display: grid; place-items: center; background: var(--ds-accent); color: var(--ds-on-accent); border: 1px solid var(--ds-stroke); }
+.message-avatar { border-radius: var(--ds-radius-sm); flex: 0 0 28px; width: 28px; height: 28px; display: grid; place-items: center; background: var(--ds-accent); color: var(--ds-on-accent); border: 1px solid var(--ds-stroke); }
 
 .thinking { margin-left: 36px; display: flex; gap: 3px; }
 .thinking i { width: 4px; height: 4px; border-radius: 50%; background: var(--ds-muted); animation: agent-bounce .8s infinite alternate; }
@@ -30,6 +30,7 @@
 .agent-ready-connect { margin-top: 12px; }
 .agent-examples { display: grid; gap: 6px; margin-top: 8px; }
 .agent-examples button {
+  border-radius: var(--ds-radius);
   width: 100%;
   min-width: 0;
   padding: 10px 12px;
@@ -105,4 +106,4 @@
 @keyframes agent-bounce { to { translate: 0 -4px; } }
 @media (prefers-reduced-motion: reduce) { .agent-caret, .thinking i { animation: none; } }
 .agent-history-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 0; }
-.agent-history-link span { color: var(--muted, #666); font-size: 11px; }
+.agent-history-link span { color: var(--ds-muted); font-size: 11px; }

@@ -1,12 +1,12 @@
-import { ArrowLeft, Box } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { Card } from "./ui";
 
 export function NotFound({ what, path }: { what: "page" | "project"; path: string }) {
   const project = what === "project";
   return (
-    <div className="platform-page">
+    <div className="platform-page" data-flavor="refugio">
       <header className="platform-header">
-        <a className="platform-brand" href="/"><span><Box size={16} /></span>konae</a>
+        <a className="platform-brand" href="/"><img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />Konae</a>
         <a className="ui-button ui-button-sm platform-back" href="/"><ArrowLeft size={14} /> Back to projects</a>
       </header>
       <main className="platform-main">

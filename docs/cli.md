@@ -66,7 +66,7 @@ A saved credential is valid only for the installation it was issued for. To use 
 ## init
 
 ```sh
-bun run konae -- init --dir ./my-app [--name 'My app'] [--template <id>] [--design-system neutral|linear|pasaje] [--accent '#RRGGBB']
+bun run konae -- init --dir ./my-app [--name 'My app'] [--template <id>] [--design-system neutral|refugio|linear|pasaje] [--accent '#RRGGBB']
 ```
 
 Writes an app folder into an empty folder, without a credential or a Kernel. Its first `publish` registers the project on the installation.

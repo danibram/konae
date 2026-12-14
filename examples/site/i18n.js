@@ -14,6 +14,7 @@ export const es = {
   "cta.how": "Ver cómo funciona",
   "cta.guide": "Leer la guía de la primera app",
   "cta.have": "Ya tengo cuenta",
+  "hero.demo": "Ver demo",
   "hero.kicker": "Apps web de código abierto",
   "hero.title": "Tu app, lista<br>para llevar.",
   "hero.lede": "Descríbela o escribe el código. Si cambias de servidor, las cuentas, los datos y los permisos viajan juntos en una carpeta.",
