@@ -93,7 +93,7 @@ function diagramTheme() {
     darkMode: matchMedia("(prefers-color-scheme: dark)").matches,
     background: token("--ds-canvas", "#dedbd0"),
     fontFamily: style.getPropertyValue("--ds-font").trim() || "system-ui, sans-serif",
-    fontSize: "16px",
+    fontSize: "14px",
     primaryColor: surface, primaryTextColor: text, primaryBorderColor: text,
     secondaryColor: token("--ds-subtle", "#e8e5db"), secondaryTextColor: text, secondaryBorderColor: line,
     tertiaryColor: token("--ds-canvas", "#dedbd0"), tertiaryTextColor: text, tertiaryBorderColor: line,
@@ -114,52 +114,32 @@ async function diagrams() {
     const figure = document.createElement("figure");
     figure.className = "diagram";
     figure.dataset.source = code.textContent;
+    figure.setAttribute("role", "img");
     const caption = code.parentElement.nextElementSibling;
-    if (caption?.tagName === "P") { caption.id ||= `diagram-${blocks.indexOf(code) + 1}-text`; figure.dataset.caption = caption.id; }
+    if (caption?.tagName === "P") { caption.id ||= `diagram-${blocks.indexOf(code) + 1}-text`; figure.setAttribute("aria-labelledby", caption.id); }
     code.parentElement.replaceWith(figure);
     return figure;
   });
   let mermaid;
   try { [mermaid] = await Promise.all([loadRenderer(), document.fonts?.ready]); }
   catch (error) { for (const figure of figures) showSource(figure, error.message); return; }
-  const resize = new ResizeObserver((entries) => {
-    for (const { target } of entries) {
-      const overflow = target.scrollWidth > target.clientWidth;
-      target.tabIndex = overflow ? 0 : -1;
-      target.parentElement.querySelector(".scroll-hint").hidden = !overflow;
-    }
-  });
   let drawn = 0;
   const draw = async () => {
-    resize.disconnect();
     mermaid.initialize({
       startOnLoad: false, securityLevel: "strict", theme: "base", themeVariables: diagramTheme(),
-      flowchart: { htmlLabels: true, curve: "basis", padding: 10, nodeSpacing: 20, rankSpacing: 36, wrappingWidth: 280, useMaxWidth: true },
-      sequence: { useMaxWidth: true, mirrorActors: false, messageMargin: 24, boxMargin: 8, actorMargin: 46, wrap: false, width: 108, height: 46 },
+      flowchart: { htmlLabels: true, curve: "basis", padding: 14, nodeSpacing: 28, rankSpacing: 44, wrappingWidth: 280, useMaxWidth: true },
+      sequence: { useMaxWidth: true, mirrorActors: false, messageMargin: 28, boxMargin: 8, actorMargin: 30, wrap: true, width: 200 },
     });
     for (const figure of figures) {
       try {
         const { svg } = await mermaid.render(`diagram-${++drawn}`, figure.dataset.source);
-        const viewport = document.createElement("div");
-        viewport.className = "diagram-scroll";
-        viewport.innerHTML = svg;
-        const drawing = viewport.querySelector("svg");
-        drawing.style.minWidth = `${Math.ceil(drawing.viewBox.baseVal.width * 0.9)}px`;
-        drawing.setAttribute("role", "img");
-        const description = figure.dataset.caption;
-        if (description) drawing.setAttribute("aria-labelledby", description);
-        const hint = document.createElement("span");
-        hint.className = "scroll-hint";
-        hint.textContent = "Scroll sideways for more";
-        hint.hidden = true;
+        figure.innerHTML = svg;
         const enlarge = document.createElement("button");
         enlarge.type = "button";
         enlarge.className = "enlarge";
         enlarge.textContent = "Enlarge";
         enlarge.addEventListener("click", () => zoom(figure));
-        enlarge.setAttribute("aria-haspopup", "dialog");
-        figure.replaceChildren(enlarge, hint, viewport);
-        resize.observe(viewport);
+        figure.append(enlarge);
       } catch (error) {
         showSource(figure, `This diagram did not draw: ${error?.message ?? error}`);
       }
@@ -173,11 +153,6 @@ function zoom(figure) {
   const drawing = figure.querySelector("svg");
   const dialog = document.createElement("dialog");
   dialog.className = "diagram-zoom";
-  dialog.setAttribute("aria-label", "Enlarged diagram");
-  const viewport = drawing.parentElement;
-  const panel = document.createElement("div");
-  panel.className = "diagram-scroll";
-  panel.tabIndex = 0;
   const shown = { maxWidth: drawing.style.maxWidth, width: drawing.style.width };
   figure.style.minHeight = `${figure.offsetHeight}px`;
   drawing.style.maxWidth = "none";
@@ -187,12 +162,11 @@ function zoom(figure) {
   close.className = "enlarge";
   close.textContent = "Close";
   close.addEventListener("click", () => dialog.close());
-  panel.append(drawing);
-  dialog.append(close, panel);
+  dialog.append(close, drawing);
   dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
   dialog.addEventListener("close", () => {
     Object.assign(drawing.style, shown);
-    viewport.append(drawing);
+    figure.prepend(drawing);
     figure.style.minHeight = "";
     dialog.remove();
   });
@@ -224,9 +198,9 @@ if (route) enhance().catch((error) => {
 
 const menu = $(".menu");
 const scrim = $("#scrim");
-const closeNav = () => { document.body.classList.remove("nav-open"); scrim.hidden = true; menu.setAttribute("aria-expanded", "false"); menu.textContent = "Menu"; };
+const closeNav = () => { document.body.classList.remove("nav-open"); scrim.hidden = true; menu.setAttribute("aria-expanded", "false"); menu.setAttribute("aria-label", "Open navigation"); menu.textContent = "Menu"; };
 const openNav = () => {
-  document.body.classList.add("nav-open"); scrim.hidden = false; menu.setAttribute("aria-expanded", "true"); menu.textContent = "Close";
+  document.body.classList.add("nav-open"); scrim.hidden = false; menu.setAttribute("aria-expanded", "true"); menu.setAttribute("aria-label", "Close navigation"); menu.textContent = "Close";
   sidebar.scrollTop = 0;
 };
 menu.addEventListener("click", () => (document.body.classList.contains("nav-open") ? closeNav() : openNav()));

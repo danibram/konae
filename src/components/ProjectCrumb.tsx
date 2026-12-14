@@ -1,3 +1,4 @@
+import { SavedIcon } from "./ProjectIcon";
 import { ChevronDown, LayoutGrid } from "lucide-react";
 import type { MouseEvent } from "react";
 import { Menu } from "./ui";
@@ -13,7 +14,8 @@ export function openPath(path: string) {
 
 const plainClick = (event: MouseEvent) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
-export function ProjectCrumb({ current, projects, onProjects, onOpen, className }: {
+export function ProjectCrumb({ owner, current, projects, onProjects, onOpen, className }: {
+  owner?: string;
   current: CrumbProject;
   projects: CrumbProject[];
   onProjects?: () => void;
@@ -35,11 +37,12 @@ export function ProjectCrumb({ current, projects, onProjects, onOpen, className 
       showsLabel
       align="start"
       triggerClassName="project-crumb-current"
-      trigger={<><span>{current.name}</span><ChevronDown size={14} aria-hidden="true" /></>}
+      trigger={<>{owner && <SavedIcon owner={owner} {...current} />}<span>{current.name}</span><ChevronDown size={14} aria-hidden="true" /></>}
       items={[
         { label: "All projects", icon: <LayoutGrid size={14} aria-hidden="true" />, onSelect: home },
         ...listed.map((item, index) => ({
           label: item.name,
+          icon: owner ? <SavedIcon owner={owner} {...item} /> : undefined,
           current: item.id === current.id,
           detail: item.published === undefined ? undefined : item.published ? "Published" : "Draft",
           separated: index === 0,

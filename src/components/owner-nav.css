@@ -1,11 +1,10 @@
-.account-sidebar.owner-nav { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--ds-border); background: var(--ds-subtle); color: var(--ds-text); font-family: var(--ds-font); }
+.account-sidebar.owner-nav { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--ds-border); background: var(--ds-surface); color: var(--ds-text); font-family: var(--ds-font); }
 .owner-nav .account-brand { height: 64px; flex: 0 0 64px; display: flex; align-items: center; gap: 9px; padding: 0 17px; border-bottom: 1px solid var(--ds-border); color: inherit; text-decoration: none; }
-.owner-nav .account-brand > span { width: 29px; height: 29px; display: grid; place-items: center; border: 1px solid var(--ds-stroke); background: var(--ds-accent); color: var(--ds-on-accent); rotate: -3deg; }
-.owner-nav .account-brand strong { font-size: 16px; letter-spacing: -.04em; }
+.owner-nav .account-brand strong { font: 750 23px/1 var(--ds-display); letter-spacing: -.05em; }
 .owner-nav nav { display: grid; gap: 4px; padding: 16px 10px; }
 .owner-nav nav a { height: 38px; display: flex; align-items: center; gap: 9px; padding: 0 10px; border-radius: var(--ds-radius-sm); color: var(--ds-text); text-decoration: none; font: 500 14px/1 var(--ds-font); }
 .owner-nav nav a:hover { background: var(--ds-surface); }
-.owner-nav nav a.active { background: var(--ds-surface); font-weight: 700; box-shadow: inset 3px 0 0 var(--ds-text); }
+.owner-nav nav a.active { background: var(--ds-accent-soft); color: var(--ds-brand); font-weight: 650; }
 .owner-nav nav a > svg { flex: none; color: var(--ds-muted); }
 .owner-nav nav a.active > svg { color: var(--ds-text); }
 .owner-nav .owner-nav-count { margin-left: auto; color: var(--ds-muted); font: 500 12px/1 var(--ds-font); font-variant-numeric: tabular-nums; }
@@ -16,13 +15,13 @@
 .owner-nav .account-person.is-checking .owner-nav-who { display: grid; }
 
 @media (max-width: 900px) {
-  .account-sidebar.owner-nav > nav > a { display: flex; }
+  .account-sidebar.owner-nav > nav > a { display: flex; border-radius: 0; }
   .account-sidebar.owner-nav { flex: 0 0 auto; flex-direction: row; align-items: center; width: 100%; border-right: 0; border-bottom: 1px solid var(--ds-border); }
   .owner-nav .account-brand { height: 56px; flex: 0 0 auto; padding: 0 14px; border-bottom: 0; }
   .owner-nav nav { display: flex; align-self: stretch; gap: 0; margin-left: 4px; padding: 0; }
-  .owner-nav nav a { height: auto; padding: 0 12px; border-radius: 0; font-size: 14px; }
+  .owner-nav nav a { height: auto; padding: 0 12px; font-size: 14px; }
   .owner-nav nav a > svg { display: none; }
-  .owner-nav nav a.active { background: transparent; box-shadow: inset 0 -3px 0 var(--ds-text); }
+  .account-home .account-sidebar.owner-nav nav a.active { background: transparent; box-shadow: inset 0 -2px 0 var(--ds-accent); }
   .owner-nav nav a:hover { background: transparent; text-decoration: underline; text-underline-offset: 3px; }
   .owner-nav .owner-nav-count { margin-left: 6px; }
   .owner-nav .account-person { margin: 0 10px 0 auto; height: 56px; flex: 0 0 auto; padding: 0; border: 0; }
@@ -31,3 +30,7 @@
 @media (max-width: 360px) {
   .owner-nav .account-brand strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+
+@media (max-width: 620px) { .owner-nav .account-brand strong, .owner-nav .owner-nav-count { display: none; } .owner-nav nav a { font-size: 13px; padding-inline: 8px; } .owner-nav .account-brand { padding: 0 8px; } }
+
+@media (max-width: 360px) { .owner-nav nav a { padding-inline: 5px; font-size: 12px; } .owner-nav .account-brand { padding-inline: 5px; } }

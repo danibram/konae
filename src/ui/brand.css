@@ -1,0 +1,18 @@
+@font-face { font-family: "Bricolage Grotesque Variable"; src: url("./refugio/bricolage-grotesque-latin-wght-normal.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("./refugio/dm-sans.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist"; src: url("./refugio/geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Silkscreen"; src: url("./refugio/silkscreen.woff2") format("woff2"); font-display: swap; }
+:root { --ds-landscape: url("./refugio/dia.webp"); }
+@media (prefers-color-scheme: dark) {
+  :root { --ds-landscape: url("./refugio/noche.webp"); }
+}
+.refugio-banner {
+  background: linear-gradient(90deg, var(--ds-sky) 14%, color-mix(in srgb, var(--ds-sky) 92%, transparent) 36%, transparent 71%),
+    var(--ds-landscape) right 57% / auto 155% no-repeat, var(--ds-sky);
+  border-radius: var(--ds-radius-lg);
+  border: 1px solid var(--ds-line);
+  overflow: hidden;
+}
+@media (max-width: 600px) {
+  .refugio-banner { background: none; border: 0; border-radius: 0; overflow: visible; }
+}

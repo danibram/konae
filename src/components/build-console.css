@@ -1,5 +1,5 @@
 .build-console.ui-dialog {
-  --build-console-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --build-console-mono: var(--ds-mono);
   width: min(1056px, 100%);
 }
 
@@ -218,8 +218,8 @@
 .build-console-log {
   min-height: 6rem;
   max-height: min(32dvh, 18rem);
-  background: #17191c;
-  color: #e8ebee;
+  background: var(--ds-subtle);
+  color: var(--ds-text);
   color-scheme: dark;
 }
 
@@ -240,12 +240,12 @@
 }
 
 .build-console-stream {
-  color: #abb9c5;
+  color: var(--ds-muted);
 }
 
 .build-console-stream[data-stream="stderr"],
 .build-console-stream[data-stream="Gap"] {
-  color: #ffba97;
+  color: var(--ds-brand);
 }
 
 .build-console-diagnostics ul {

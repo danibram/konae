@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { cloneStarter } from "../starter";
-import { renderAppUi, renderBundles, renderSqlDemo } from "../../../scripts/app-ui-render";
+import { renderAppUi, renderAuthTheme, renderBundles, renderSqlDemo } from "../../../scripts/app-ui-render";
 import { accentForeground, styleTemplate, designGuide } from "./design";
 import { appUiStyles } from "./app-ui.generated";
 import { applyTemplate, templateChoices } from "./index";
@@ -10,7 +10,9 @@ import { applyTemplate, templateChoices } from "./index";
 describe("the design system a published app carries", () => {
   test("the published styles and SQL demo match the renderer (run `bun run ui:render`)", async () => {
     expect(readFileSync(path.resolve(import.meta.dir, "app-ui.generated.ts"), "utf8")).toBe(renderAppUi());
-    expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/site/styles.css"), "utf8")).toBe(renderBundles().brutal);
+    expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/site/styles.css"), "utf8")).toBe(renderBundles().site);
+    expect(readFileSync(path.resolve(import.meta.dir, "../../../kernel-rs/kernel/src/own-page/theme.generated.css"), "utf8")).toBe(renderAuthTheme());
+    expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/invitation/styles.css"), "utf8")).toBe(renderBundles().clean + renderBundles().refugio);
     expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/site/public/sql-demo.generated.mjs"), "utf8")).toBe(await renderSqlDemo());
   });
 
@@ -23,7 +25,7 @@ describe("the design system a published app carries", () => {
       expect(css).not.toContain(".ui-dialog");
     }
     expect(appUiStyles.clean).toContain("--ds-bw: 1px");
-    expect(appUiStyles.brutal).not.toContain("--ds-bw: 1px");
+    expect(styleTemplate(appUiStyles.clean, { designSystem: "refugio" })).toContain("--ds-sky: #fff1c7");
     expect(appUiStyles.clean.length).toBeLessThan(40_000);
   });
 

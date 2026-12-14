@@ -127,8 +127,9 @@ function stubValidator(result: ValidationResult) {
       } } };
 }
 
+const starterOrange = starterProject.files["styles.css"]!.match(/--ds-orange: #[0-9a-f]{6};/i)![0];
 const cssEdit = {
-  name: "edit", arguments: { path: "/workspace/styles.css", old_string: "--ds-orange: #f45d35;", new_string: "--ds-orange: #3157d5;" } };
+  name: "edit", arguments: { path: "/workspace/styles.css", old_string: starterOrange, new_string: "--ds-orange: #3157d5;" } };
 
 describe("konae agent", () => {
   test("the browser harness offers the build tool when connected and passes its call identity", async () => {
@@ -190,7 +191,7 @@ describe("konae agent", () => {
     const proposal = agent.proposal();
     expect(proposal?.files["styles.css"]).toContain("#3157d5");
     expect(proposal?.validation?.ok).toBe(true);
-    expect(starterProject.files["styles.css"]).toContain("#f45d35");
+    expect(starterProject.files["styles.css"]).toContain(starterOrange);
   });
 
   test("a failing gate blocks apply", async () => {
@@ -447,7 +448,7 @@ describe("konae agent", () => {
     await agent.send("y ahora otra cosa");
     const seeded = harness.requests[harness.requests.length - 1].lastMessage;
     expect(seeded).toContain("/* v2 applied */");
-    expect(seeded).not.toContain("--ds-orange: #f45d35;");
+    expect(seeded).not.toContain(starterOrange);
   });
 
   test("a hand edit to the same Project drops the proposal instead of validating around it", async () => {

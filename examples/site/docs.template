@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{title}} · Konae docs</title>
   <meta name="description" content="{{description}}">
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="{{assets}}favicon.svg">
   <link rel="alternate" type="text/markdown" href="{{root}}content/{{route}}.md" title="This page as markdown">
   <link rel="stylesheet" href="{{assets}}styles.css?v={{v}}">
   <link rel="stylesheet" href="{{assets}}site.css?v={{v}}">
@@ -14,9 +14,9 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
     <button class="menu" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">Menu</button>
-    <a class="brand" href="{{docs}}">Konae <span>docs</span></a>
+    <a class="brand" href="{{docs}}"><img src="{{assets}}favicon.svg" width="25" height="24" alt="">Konae <span>docs</span></a>
     <div class="search" role="search">
-      <input id="search" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off" spellcheck="false">
+      <input id="search" type="search" placeholder="Search docs" aria-label="Search the docs" autocomplete="off" spellcheck="false">
       <kbd aria-hidden="true">/</kbd>
       <div id="results" class="results" hidden></div>
     </div>

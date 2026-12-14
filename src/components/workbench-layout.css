@@ -12,7 +12,7 @@
 .split-handle { position: absolute; z-index: 6; background: transparent; touch-action: none; }
 .split-handle.row { top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; }
 .split-handle.column { bottom: -3px; left: 0; height: 7px; width: 100%; cursor: row-resize; }
-.split-handle:hover, .split-handle:active { background: var(--orange); }
+.split-handle:hover, .split-handle:active { background: var(--ds-brand); }
 .split-handle:focus-visible { outline: 0; background: var(--ds-accent); }
 
 .group {
@@ -25,7 +25,7 @@
   background: var(--paper);
 }
 
-.group-tabs { position: relative; z-index: 4; display: flex; align-items: stretch; min-width: 0; min-height: 38px; border-bottom: 1px solid var(--ink); background: #eceadf; overflow-x: auto; }
+.group-tabs { position: relative; z-index: 4; display: flex; align-items: stretch; min-width: 0; min-height: 38px; border-bottom: 1px solid var(--ds-line); background: var(--ds-subtle); overflow-x: auto; }
 .group-tabs::-webkit-scrollbar { height: 0; }
 .group-tabs-spacer { flex: 1 1 auto; }
 
@@ -36,15 +36,15 @@
   padding: 0 5px 0 9px;
   border-right: 1px solid var(--line);
   color: var(--muted);
-  font: 700 11px "JetBrains Mono Variable", monospace;
-  letter-spacing: .08em;
+  font: 550 12px var(--ds-font);
+  letter-spacing: 0;
   text-transform: uppercase;
   white-space: nowrap;
   cursor: grab;
   user-select: none;
 }
-.tab:hover { background: #f3f0e6; color: var(--ink); }
-.tab.active { background: var(--paper); color: var(--ink); box-shadow: inset 0 3px var(--acid); }
+.tab:hover { background: var(--ds-canvas); color: var(--ink); }
+.tab.active { background: var(--paper); color: var(--ink); box-shadow: inset 0 -2px var(--ds-brand); }
 .tab.is-dragging { opacity: .4; }
 .tab:active { cursor: grabbing; }
 
@@ -65,7 +65,7 @@
 
 .tab-close { width: 22px; height: 24px; display: grid; place-items: center; border: 0; background: transparent; color: inherit; opacity: 0; cursor: pointer; }
 .tab:hover > .tab-close, .tab.active > .tab-close { opacity: .5; }
-.tab-close:hover, .tab-close:focus-visible { opacity: 1; background: #ded9cc; }
+.tab-close:hover, .tab-close:focus-visible { opacity: 1; background: var(--ds-subtle); }
 
 .group-actions { display: flex; align-items: center; gap: 4px; padding-right: 5px; }
 .group-actions button {
@@ -77,12 +77,12 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--ds-text);
-  font: 700 11px "JetBrains Mono Variable", monospace;
+  font: 700 11px var(--ds-mono);
   white-space: nowrap;
   cursor: pointer;
 }
 .group-actions button:hover { border-color: var(--line); background: var(--ds-subtle); }
-.group-actions button.active { border-color: var(--ink); background: var(--acid); color: var(--ink); }
+.group-actions button.active { border-color: var(--ink); background: var(--ds-accent); color: var(--ds-on-accent); }
 
 .group-body { min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; }
 .group-page[hidden] { display: none; }
@@ -93,12 +93,12 @@
 
 .workbench.is-dragging .group-body { pointer-events: none; }
 
-.drop-shadow { position: absolute; z-index: 5; background: #f0644599; pointer-events: none; }
+.drop-shadow { position: absolute; z-index: 5; background: color-mix(in srgb,var(--ds-brand) 60%,transparent); pointer-events: none; }
 .drop-left { inset: 38px auto 0 0; width: 50%; }
 .drop-right { inset: 38px 0 0 auto; width: 50%; }
 .drop-top { inset: 38px 0 auto 0; height: 50%; }
 .drop-bottom { inset: auto 0 0 0; height: 50%; }
-.drop-center { inset: 0; border: 2px solid var(--orange); background: #f0644522; }
+.drop-center { inset: 0; border: 2px solid var(--ds-brand); background: color-mix(in srgb,var(--ds-brand) 14%,transparent); }
 
 .drag-hint {
   position: absolute;
@@ -109,14 +109,14 @@
   margin: 0;
   padding: 6px 12px;
   border: 1px solid var(--ink);
-  background: #f7f4eb;
-  box-shadow: 3px 3px 0 var(--ink);
-  font: 700 11px "JetBrains Mono Variable", monospace;
+  background: var(--ds-canvas);
+  box-shadow: var(--ds-shadow-sm);
+  font: 700 11px var(--ds-mono);
   letter-spacing: .1em;
   pointer-events: none;
 }
 
 @media (prefers-color-scheme: dark) {
-  .group-tabs, .tab:hover { background: #1c1f28; color: #eceef4; }
-  .tab.active { background: #262a34; color: #f4f2ea; }
+  .group-tabs, .tab:hover { background: var(--ds-surface); color: var(--ds-text); }
+  .tab.active { background: var(--ds-subtle); color: var(--ds-text); }
 }

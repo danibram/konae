@@ -12,7 +12,8 @@
 <link rel="alternate" hreflang="en" href="../">
 <link rel="alternate" hreflang="es" href="./">
 <link rel="icon" href="../favicon.svg?v=2" type="image/svg+xml">
-<link rel="stylesheet" href="../home.css?v=26">
+<link rel="stylesheet" href="../styles.css?v=27">
+<link rel="stylesheet" href="../home.css?v=28">
 <script type="module" src="../home.js?v=28"></script>
 </head>
 <body>
@@ -39,57 +40,16 @@
   <section class="hero" aria-labelledby="title">
     <div class="wrap">
       <div class="travel">
-        <div>
-          <p class="chip" data-t="hero.kicker">Apps web de código abierto</p>
+        <div class="hero-copy">
+          <p class="chip"><svg width="26" height="26" viewBox="0 0 11 11" shape-rendering="crispEdges" aria-hidden="true"><path fill="#40a671" d="M5 5h1v4H5zM2 5h2v1h1v1H3V6H2zm5 0h2v1H8v1H6V6h1z"/><path fill="#db582e" d="M2 0h2v1h1v1h1V1h1V0h2v4H8v1H3V4H2zM3 8h5v2H3z"/><path fill="#ffb534" d="M3 1h1v2h3V1h1v3H3z"/><path fill="#443643" d="M4 10h3v1H4z"/></svg><span data-t="hero.kicker">Apps web de código abierto</span></p>
           <h1 id="title" data-t="hero.title" class="display">Tu app, lista<br>para llevar.</h1>
           <p class="lede hero-lede" data-t="hero.lede">Descríbela o escribe el código. Si cambias de servidor, las cuentas, los datos y los permisos viajan juntos en una carpeta.</p>
           <div class="actions hero-actions">
             <a class="ui-button ui-button-primary btn-lg" href="../p/invitation/" data-link="invite"><span data-t="cta.invite">Pide una invitación</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12H22M14 4L22 12L14 20"/></svg></a>
             <a class="secondary" href="#keep"><span data-t="hero.move">Ver cómo se mueve</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path transform="rotate(90 12 12)" d="M2 12H22M14 4L22 12L14 20"/></svg></a>
+            <a class="secondary demo-link" href="#demo"><span data-t="hero.demo">Ver demo</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path transform="rotate(90 12 12)" d="M2 12H22M14 4L22 12L14 20"/></svg></a>
           </div>
         </div>
-        <svg class="tickets" xmlns="http://www.w3.org/2000/svg" width="560" height="570" viewBox="0 0 560 570" aria-hidden="true">
-          <g transform="translate(25 123) rotate(-14)">
-            <rect x="0" y="0" width="410" height="296" rx="15" fill="#afa2ff" stroke="#171a19" stroke-width="2.4"/>
-            <text x="24" y="36" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2">03</text>
-            <text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" fill="#171a19" letter-spacing="-0.7" data-t="ticket.access">Permisos</text>
-            <path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/>
-            <path d="M356 22h25v21h-25zm5 0v-6a7.5 7.5 0 0 1 15 0v6h-4v-6a3.5 3.5 0 1 0 -7 0v6Z" fill="#171a19"/>
-          </g>
-          <g transform="translate(68 177) rotate(-6)">
-            <rect x="0" y="0" width="410" height="296" rx="15" fill="#e0fa68" stroke="#171a19" stroke-width="2.4"/>
-            <text x="24" y="36" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2">02</text>
-            <text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" fill="#171a19" letter-spacing="-0.7" data-t="ticket.accounts">Cuentas</text>
-            <path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/>
-            <path d="M361 31a9 9 0 1 1 13 0q11 4 11 14h-35q0 -10 11 -14Z" fill="#171a19"/>
-          </g>
-          <g transform="translate(117 216) rotate(7)">
-            <path d="M15 0H395Q410 0 410 15V209A12 12 0 0 0 410 233V281Q410 296 395 296H15Q0 296 0 281V233A12 12 0 0 0 0 209V15Q0 0 15 0Z" fill="#ff5326" stroke="#171a19" stroke-width="2.4"/>
-            <text x="24" y="36" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2">01</text>
-            <text x="68" y="39" font-family="HelveticaNeue-Bold" font-size="23" fill="#171a19" letter-spacing="-0.7" data-t="ticket.data">Datos</text>
-            <g transform="translate(345 9) rotate(0) scale(1.22)">
-              <path d="M0 3H25L40 18 25 33H14L29 18 22 11H8ZM0 14H20L24 18 9 33H0L14 18H4Z" fill="#171a19"/>
-            </g>
-            <path d="M0 60H410" fill="none" stroke="#171a19" stroke-width="2"/>
-            <g transform="translate(318 140) rotate(-14)">
-              <g stroke="#171a19" stroke-width="2.4" fill="none">
-                <circle r="63"/><ellipse rx="32" ry="63"/>
-                <path d="M0 -63V63M-63 0H63M-54 -32H54M-54 32H54"/>
-              </g>
-            </g>
-            <text x="20" y="133" font-family="HelveticaNeue-Bold" font-size="47" fill="#171a19" letter-spacing="-3" data-t="ticket.line1">Fútbol del</text>
-            <text x="20" y="184" font-family="HelveticaNeue-Bold" font-size="47" fill="#171a19" letter-spacing="-3" data-t="ticket.line2">sábado</text>
-            <path stroke="#171a19" stroke-width="2" stroke-dasharray="6 6" d="M12 221H398"/>
-            <path fill="#171a19" d="M23 245h1v28H23ZM26.4 245h1.49v28H26.4ZM29.8 245h2.96v28H29.8ZM33.2 245h2.96v28H33.2ZM36.6 245h1.49v28H36.6ZM40 245h1v28H40ZM43.4 245h1.49v28H43.4ZM46.8 245h2.96v28H46.8ZM50.2 245h2.96v28H50.2ZM53.6 245h1.49v28H53.6ZM57 245h1v28H57ZM60.4 245h1.49v28H60.4ZM63.8 245h2.96v28H63.8ZM67.2 245h2.96v28H67.2ZM70.6 245h1.49v28H70.6ZM74 245h1v28H74ZM77.4 245h1.49v28H77.4ZM80.8 245h2.96v28H80.8ZM84.2 245h2.96v28H84.2ZM87.6 245h1.49v28H87.6ZM91 245h1v28H91ZM94.4 245h1.49v28H94.4ZM97.8 245h2.96v28H97.8ZM101.2 245h2.96v28H101.2ZM104.6 245h1.49v28H104.6ZM108 245h1v28H108ZM111.4 245h1.49v28H111.4ZM114.8 245h2.96v28H114.8ZM118.2 245h2.96v28H118.2ZM121.6 245h1.49v28H121.6ZM125 245h1v28H125ZM128.4 245h1.49v28H128.4ZM131.8 245h2.96v28H131.8ZM135.2 245h2.96v28H135.2ZM138.6 245h1.49v28H138.6ZM142 245h1v28H142ZM145.4 245h1.49v28H145.4ZM148.8 245h2.96v28H148.8ZM152.2 245h2.96v28H152.2ZM155.6 245h1.49v28H155.6ZM159 245h1v28H159ZM162.4 245h1.49v28H162.4ZM165.8 245h2.96v28H165.8ZM169.2 245h2.96v28H169.2ZM172.6 245h1.49v28H172.6ZM176 245h1v28H176ZM179.4 245h1.49v28H179.4ZM182.8 245h2.96v28H182.8Z"/>
-            <text x="309" y="264" font-family="Menlo-Bold" font-size="13" fill="#171a19" letter-spacing="0.2" data-t="ticket.folder">futbol/</text>
-          </g>
-          <g transform="translate(477 158) rotate(13)">
-            <circle cx="0" cy="0" r="53" fill="#fffdfa"/>
-            <circle r="48" stroke="#171a19" fill="none" stroke-width="2"/>
-            <circle r="41" fill="none" stroke="#171a19" stroke-width="6" stroke-dasharray="1.4 6.65"/>
-            <path d="M-25 0 -8 17 24 -17" fill="none" stroke="#171a19" stroke-width="10"/>
-          </g>
-        </svg>
       </div>
       <nav class="route" aria-label="Recorrido de la app" data-t-label="nav.route">
         <a href="#demo"><b>01</b><span data-t="hero.try">Prueba la app</span></a>
@@ -184,7 +144,7 @@
     <div class="wrap">
       <div class="head head-split" data-reveal>
         <div><p class="eyebrow" data-t="gets.eyebrow">En cada app</p><h2 class="h2" id="gets-title" data-t="gets.title">Cuentas, base de datos y dirección web desde la primera publicación.</h2></div>
-        <div><p class="lede" data-t="gets.lede">Sin servidor que configurar ni pantalla de acceso que programar. Empieza con páginas y datos, y enciende archivos, correo, tareas programadas, búsqueda o webhooks solo cuando la app los necesite.</p><a class="more" href="../docs/what-konae-offers" data-link="offers" data-t="gets.more">Ver todo lo que ofrece Konae</a></div>
+        <div><p class="lede" data-t="gets.lede">Sin servidor que configurar ni pantalla de acceso que programar. Empieza con páginas y datos, y enciende archivos, correo, tareas programadas, búsqueda o webhooks solo cuando la app los necesite.</p><a class="more" href="../docs/pieces" data-link="pieces" data-t="gets.more">Ver todo lo que ofrece Konae</a></div>
       </div>
       <ul class="bento" role="list">
         <li class="tile tile-auth" data-reveal>

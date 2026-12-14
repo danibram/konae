@@ -6,16 +6,16 @@ To style an app, read [Variants](#variants), [Foundations](#foundations), [In pu
 
 ## Variants
 
-The design system has two variants on the same tokens. The theme follows the system, light or dark, in both.
+Choose **Refugio** or **Neutral** for a new app. Both follow the device's light or dark setting.
 
-| | Default variant | Clean variant |
+| | Refugio | Neutral |
 | --- | --- | --- |
-| Corners | Square | Rounded |
-| Lines | 2px ink strokes | Hairline borders |
-| Type | Bricolage Grotesque | System type with Inter |
-| Primary color | One lime accent | A black primary |
+| Colors | Cream and rust by day, navy and apricot at night | Grays with black or white actions |
+| Type on Konae | DM Sans and Bricolage Grotesque | Geist and JetBrains Mono |
+| Corners | 7, 10 and 16px | 4, 6 and 10px |
+| Where Konae uses it | Home, docs, projects, invitations and sign-in | The Órbita editor, including SQLite |
 
-In the default variant, primary buttons and dialogs keep hard offset shadows. Fields, secondary buttons and panel content stay flat.
+A project gets a pixel icon from its title. Select the icon in New project or Projects to choose a different motif or return to **Match the title**. This preference stays in the current browser and belongs to the signed-in owner.
 
 ## Foundations
 
@@ -38,9 +38,8 @@ Every color, font, corner, shadow and space is a `--ds-*` token.
 | Spacing | `--ds-space-1`, `--ds-space-2`, `--ds-space-3`, `--ds-space-4`, `--ds-space-6`, `--ds-space-8` |
 
 - Body text is 14px. Controls and secondary text use 11 to 13px.
-- Source code uses JetBrains Mono in the default variant.
+- The editor uses JetBrains Mono for source code.
 - The spacing scale is 4, 8, 12, 16, 24 and 32px.
-- Corners are 0 in the default variant and 4, 6 and 10px in the clean one.
 
 Use the accent for primary actions and selection, and `--ds-blue` for the focus outline. Status colors describe an actual state. Keep decorative color off toolbars and table controls.
 
@@ -51,12 +50,13 @@ In **New project**, choose an app design alongside the template or description. 
 | Design | Use it for | Default accent |
 | --- | --- | --- |
 | Neutral (default) | Everyday forms and lists with comfortable spacing | Black in light mode, off-white in dark mode |
+| Refugio | Personal tools, clubs and shared lists | Rust in light mode, apricot in dark mode |
 | Linear | Compact tables, queues and workspaces | Indigo `#5e56cf` |
-| Pasaje | Bold titles, square controls and offset shadows like the home page | Orange `#ff5326` |
+| Pasaje | Bold titles, square controls and offset shadows | Orange `#ff5326` |
 
-Choose a custom accent or reset it to the design default. Konae chooses black or white text for contrast. New apps use system fonts and keep their rules in `app/styles.css`. Existing projects keep their own CSS. The editor’s appearance is independent of the app.
+Open **More styles** for Linear and Pasaje. Choose a custom accent or reset it to the design default. Konae chooses black or white text for contrast. New apps use system fonts and keep their rules in `app/styles.css`. Existing projects keep their own CSS. The editor’s appearance is independent of the app.
 
-Run `konae init --dir bookings --template form --design-system linear --accent '#146c60'` to start from a folder. Agents can read `platform_guide` topic `design` through MCP or `/reference/design.json` in the editor. Reuse the app's classes and pair `--ds-accent` with `--ds-on-accent`.
+Run `konae init --dir bookings --template form --design-system refugio --accent '#146c60'` to start from a folder. Agents can read `platform_guide` topic `design` through MCP or `/reference/design.json` in the editor. Reuse the app's classes and pair `--ds-accent` with `--ds-on-accent`.
 
 A published app gets the design system as one stylesheet, with the components as `.ui-*` classes, such as `.ui-actions` for `Actions` and `.ui-list.ui-steps` for `Steps`.
 
@@ -69,13 +69,15 @@ A page that stands on its own, such as the installation's home in `examples/site
 
 ## Gallery
 
-Open `/design-system` in the editor to see the tokens, type, the components with their variants, loading and disabled states, validation and an interactive dialog, in either variant. The sidebar links to it while no owner is signed in.
+Open `/design-system` in the editor to see the tokens, type, the components with their variants, loading and disabled states, validation and an interactive dialog, in either variant. Open it from the workspace navigation.
 
 The gallery creates no project, uploads no file and deletes no data. Its dialog and success-state demo change only local component state.
 
 ## For people who change Konae
 
-`src/design-system.css` defines the tokens and the shared rules. `src/components/ui/variant-clean.css` overrides them inside any element with `data-ds="clean"`.
+Edit `src/ui/neutral.css` for the base tokens, `src/ui/refugio.css` for the warm palette and type, and `src/ui/brand.css` for local fonts and landscapes. Shared controls live in `src/design-system.css` and `src/components/ui/`. Keep page layout in the page stylesheet.
+
+Run `bun run ui:render` to update the app styles, site assets, invitation and server-rendered access pages. Run `bun run templates:render` and `bun run sdk:render` to refresh the templates and agent reference. Use `bun run home:site` and `bun run docs:site` to rebuild the Spanish home and docs.
 
 ### Components
 
@@ -143,10 +145,11 @@ A screen renders its navigation, header and title on the first paint and keeps t
 
 ### Write the published stylesheets
 
-`bun run ui:render` writes the stylesheets published apps get, from `src/design-system.css` and `src/components/ui`:
+`bun run ui:render` writes the stylesheets published apps get, from `src/ui`, `src/design-system.css` and `src/components/ui`:
 
-- `src/lib/templates/app-ui.generated.ts`, with one stylesheet per variant for the templates.
-- `examples/site/styles.css`, in the default variant.
+- `src/lib/templates/app-ui.generated.ts`, with the shared components and Refugio overrides.
+- `examples/site/styles.css` and `examples/invitation/styles.css` use Refugio.
+- `kernel-rs/kernel/src/own-page/theme.generated.css` supplies both sign-in pages and authorization forms.
 
 It also bundles the SQL demo as `examples/site/public/sql-demo.generated.mjs`. Run `bun run templates:render` after changing the template CSS or design catalog in `src/lib/templates/design.ts`. `src/lib/templates/app-ui.test.ts` fails when a written file drifts from its source, so run it after changing a token or a component's CSS.
 

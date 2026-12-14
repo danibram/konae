@@ -18,8 +18,8 @@ type LoadedWorkspace = { projects: MiniAppProject[]; missing: ProjectMetadata[];
 
 export function App() {
   const path = window.location.pathname;
-  if (path === "/platform-access") return <Suspense fallback={<main className="platform-page" aria-busy="true" />}><PlatformAccess /></Suspense>;
-  if (path === "/local") return <Suspense fallback={<main className="local-first-run" aria-busy="true">Opening local app…</main>}><LocalFirstRun /></Suspense>;
+  if (path === "/platform-access") return <Suspense fallback={<main className="platform-page" data-flavor="refugio" aria-busy="true" />}><PlatformAccess /></Suspense>;
+  if (path === "/local") return <Suspense fallback={<main className="local-first-run" data-flavor="refugio" aria-busy="true">Opening local app…</main>}><LocalFirstRun /></Suspense>;
   if (path === "/design-system") return <DesignSystemRoute />;
   return <AuthenticatedApp />;
 }
@@ -47,7 +47,7 @@ function AuthenticatedApp() {
     }
   }, [path, session.state]);
 
-  if (session.state === "unavailable") return <main className="platform-page"><div className="platform-main"><section className="platform-card"><h1>Platform unavailable</h1><p role="alert">Could not check your session. {session.message}</p><button onClick={refresh}>Try again</button></section></div></main>;
+  if (session.state === "unavailable") return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card"><h1>Platform unavailable</h1><p role="alert">Could not check your session. {session.message}</p><button onClick={refresh}>Try again</button></section></div></main>;
   if (session.state !== "signed-in") return <BootShell ownerSession={session} />;
   if (path === "/usage") return <Suspense fallback={<BootShell kind="usage" ownerSession={session} />}><UsagePage key={session.ownerId} ownerSession={session} /></Suspense>;
   return <WorkspaceGate key={session.ownerId} ownerSession={session} refreshOwnerSession={refresh} route={route} />;
@@ -73,7 +73,7 @@ function WorkspaceGate({ ownerSession, refreshOwnerSession, route }: {
 
   useEffect(() => { if (route.screen === "editor") setEditorOpened(true); }, [route]);
 
-  if (error) return <main className="platform-page"><div className="platform-main"><section className="platform-card"><h1>Platform unavailable</h1><p role="alert">Could not load projects. {error}</p><button onClick={() => window.location.reload()}>Try again</button></section></div></main>;
+  if (error) return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card"><h1>Platform unavailable</h1><p role="alert">Could not load projects. {error}</p><button onClick={() => window.location.reload()}>Try again</button></section></div></main>;
   if (!loaded) return <BootShell kind={route.screen === "editor" ? "editor" : "projects"} ownerSession={ownerSession} />;
   if (route.screen === "not-found" && !editorOpened) return <Suspense fallback={<BootShell ownerSession={ownerSession} />}><NotFound what={route.what} path={route.path} /></Suspense>;
 

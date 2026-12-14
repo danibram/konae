@@ -18,7 +18,7 @@ To describe the app to the build agent, bring an Anthropic, OpenAI or OpenRouter
 
 ## Steps
 
-1. Press **New project**. Under **App design**, keep **Neutral** or choose **Linear** or **Pasaje**. You can change the **Accent** color with any [app design](../design-system.md#in-published-apps). Choose how to start.
+1. Press **New project**. Under [App design](../design-system.md#variants), choose **Neutral** or **Refugio**. You can change the **Accent** color with any [app design](../design-system.md#in-published-apps). Choose how to start.
     - To describe the app, enter "Make a shared packing list where anyone with the link can add items and tick them off" under **What should it do?** Press **Create**.
     - To use a template, choose **Start from a template instead** > **Shared list**. Press **Create** and skip to step 4.
 

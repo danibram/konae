@@ -1,4 +1,3 @@
-import { Box } from "lucide-react";
 import { type ReactNode } from "react";
 import { WorkspaceNav } from "./WorkspaceNav";
 import type { OwnerSession } from "./owner-session";
@@ -17,7 +16,7 @@ export function bootKindFor(pathname: string): BootKind {
 
 export function BootShell({ kind = bootKindFor(window.location.pathname), ownerSession, label = "Loading Konae" }: { kind?: BootKind; ownerSession: OwnerSession; label?: string }) {
   if (kind === "editor") return <EditorBoot label={label} />;
-  return <div className="account-home">
+  return <div className="account-home" data-flavor="refugio">
     <WorkspaceNav active={kind} ownerSession={ownerSession} />
     <main className="account-main" aria-busy="true">
       {kind === "usage" ? <UsageBoot label={label} /> : kind === "design-system" ? <DesignSystemBoot label={label} /> : <ProjectsBoot label={label} signedIn={ownerSession.state === "signed-in"} />}
@@ -28,7 +27,7 @@ export function BootShell({ kind = bootKindFor(window.location.pathname), ownerS
 function ProjectsBoot({ label, signedIn }: { label: string; signedIn: boolean }) {
   return <section className="account-content project-list">
     {signedIn && <>
-      <header className="project-list-head"><h1>Projects</h1><Skeleton width={128} height={36} /></header>
+      <header className="project-list-head refugio-banner"><h1>Projects</h1><Skeleton width={128} height={36} /></header>
       <LoadingBlock label={label} sinceNavigation className="project-list-boot">
         <div className="project-list-tools"><Skeleton width={320} height={40} /><Skeleton width={180} height={40} /></div>
         <Skeleton width={90} height={18} className="boot-gap" />
@@ -85,8 +84,8 @@ function EditorBoot({ label }: { label: string }): ReactNode {
   return <div className="workshop" aria-busy="true">
     <header className="topbar">
       <span className="brand">
-        <span className="brand-mark"><Box size={17} strokeWidth={2.4} /></span>
-        <span>konae</span>
+        <img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />
+        <span>Konae</span>
       </span>
       <div className="project-switcher"><Skeleton width={107} height={17} /></div>
       <div className="top-actions"><Skeleton width={100} height={31} radius={0} className="boot-wide" /><Skeleton width={100} height={31} radius={0} className="boot-wide" /><Skeleton width={32} height={31} radius={0} /></div>

@@ -167,6 +167,7 @@ A project is born as one of seven templates, each a Capsule that already passes 
 - Current text files are in the first message. Read a file when you need to resolve repeated bindings or verify a later edit. Read the relevant SDK reference before using that capability.
 - Use edit_json for targeted JSON changes, especially repeated bindings in actions.json. Use edit for one exact, uniquely-matching snippet in other text. Use write for a rewrite.
 - Make the smallest change that satisfies the request. Do not reformat, rename or "improve" code the request did not ask about, and do not add comments to Capsule files unless asked.
+- For a new app with no design choice yet, offer Refugio (warm colors and rounded cards) or Neutral (a compact monochrome interface). Respect a choice already made in New project.
 - Preserve the design and accent in /workspace/styles.css when adapting templates. Read /reference/design.json for choices and markup (also in platform_guide topic design). Reuse ui-* classes such as ui-button, ui-input, ui-field, ui-card, ui-list-item, ui-composer and ui-table. Append app rules using --ds-canvas, --ds-surface, --ds-text, --ds-muted and --ds-radius. Pair --ds-accent with --ds-on-accent.
 - Run validate_capsule after changing schema.sql or a JSON declaration. Adding a column also means updating every action that reads or writes it.
 - Read existing cron and Function declarations before editing. For timing, use edit_json on /crons/<id>/cron, then read the edit back.

@@ -223,7 +223,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
         }),
         "development" => json!({
             "commands": [
-                "bun run konae -- init --dir /tmp/my-app --name 'My app' [--template tasks|notes|members|form|webhook|digest|gallery] [--design-system neutral|linear|pasaje] [--accent '#RRGGBB']",
+                "bun run konae -- init --dir /tmp/my-app --name 'My app' [--template tasks|notes|members|form|webhook|digest|gallery] [--design-system neutral|refugio|linear|pasaje] [--accent '#RRGGBB']",
                 "bun run konae -- dev --dir /tmp/my-app [--reset]",
                 "bun run konae -- build --dir /tmp/my-app",
                 "bun run konae -- test --dir /tmp/my-app schedule cron:<id>",
