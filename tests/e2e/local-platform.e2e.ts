@@ -5,8 +5,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, test, type Page } from "playwright/test";
 import { McpClient, McpError } from "../../src/mcp/client";
-import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, isFullSourceRead, logoutOwner, openExplorer, openFile, providerReply, publish, readSavedSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
-import { publishProject } from "../../src/deployments/release";
+import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
+import { publishProject, readRelease } from "../../src/deployments/release";
 
 const runCommand = promisify(execFile);
 test.beforeEach(async ({ page }) => {
@@ -410,26 +410,59 @@ test("long Preview diagnostics leave room for the app on a phone", async ({ page
 
 test("a failed Preview build leaves the mobile workspace usable", async ({ page }) => {
   await createProject(page, "Preview build error");
+  await expect(page.locator('iframe[title="Mini-app preview"]')).toBeVisible();
   const editor = await openFile(page, "app.js");
   await editor.fill(Array.from({ length: 5 }, (_, index) => `import "./${"missing".repeat(36)}-${index}.js";`).join("\n"));
   await page.getByRole("button", { name: "Run", exact: true }).click();
-  const notices = page.getByRole("region", { name: "Workspace notices" });
-  const failure = notices.getByRole("alert").filter({ hasText: "Build failed" });
-  await expect(failure).toBeVisible();
+  const failure = page.getByRole("region", { name: "Preview build" });
+  await expect(failure).toContainText("Showing the previous preview");
+  await expect(failure.getByRole("link")).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
   await showSection(page, "Preview");
-  await expect.poll(async () => (await notices.boundingBox())?.height).toBeLessThan(205);
+  await failure.getByText("Build details").click();
+  const details = failure.getByRole("region", { name: "Build details" });
+  await expect(details).toContainText("missing");
   await expect.poll(async () => (await page.locator('iframe[title="Mini-app preview"]').boundingBox())?.height).toBeGreaterThan(300);
-  await notices.focus();
-  await expect(notices).toBeFocused();
-  await expect.poll(() => notices.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeGreaterThan(0);
-  await notices.evaluate((node) => { node.scrollTop = node.scrollHeight; });
-  const dismiss = failure.getByRole("button", { name: "Dismiss" });
-  await expect.poll(() => dismiss.evaluate((button) => {
-    const rect = button.getBoundingClientRect();
-    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-  })).toBe(true);
-  await dismiss.click();
+  await details.focus();
+  await page.keyboard.press("End");
+  await expect.poll(() => details.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 390);
+});
+
+test("a browser build failure stays in Preview when the app is published through MCP", async ({ page }, testInfo) => {
+  await page.goto("/");
+  const client = await mcpClientFor(page);
+  const session = await client.call<{ can: { publish: boolean } }>("session_inspect");
+  expect(session.can.publish).toBe(true);
+  const id = `external-${crypto.randomUUID()}`;
+  const project = { id, name: "Field notes", slug: "field-notes", manifest: { version: 1, visibility: "public" } };
+  const sources = { files: { "index.html": "<main></main>", "app.js": 'import "react";' } };
+  const artifact = { version: 1, entrypoint: "index.html", files: { "index.html": "<main>Published from a folder</main>" } };
+  const { plan } = await publishProject(client, {
+    project, prepare: () => ({ sources, visibility: "public", artifact, observedSourcesRevision: 0 }), confirm: async () => true,
+  });
+  const published = await readRelease<{ url: string }>(client, plan);
+  expect(published).not.toBeNull();
+  await page.goto(`/app/${id}`);
+  const failure = page.getByRole("region", { name: "Preview build" });
+  await expect(failure).toContainText("The published app is unchanged");
+  await expect(failure).toContainText("packages this preview needs");
+  await expect(failure.getByRole("link", { name: "Open published app" })).toHaveAttribute("href", published!.receipt.url);
+  await page.screenshot({ path: testInfo.outputPath("published-preview.png") });
+  await expect(page.locator('iframe[title="Mini-app preview"]')).toHaveCount(0);
+  const details = failure.getByText(/react is not in package.json/);
+  await expect(details).toBeHidden();
+  await failure.getByText("Build details").click();
+  await expect(details).toBeVisible();
+
+  for (const section of ["Data", "Access", "Uploads"] as const) {
+    await showSection(page, section);
+    await expect(failure).toBeHidden();
+    await expect(page.getByRole("region", { name: "Workspace notices" })).toBeHidden();
+  }
+  await (await openFile(page, "app.js")).fill('document.body.textContent = "Preview restored";');
+  await failure.getByRole("button", { name: "Retry preview" }).click();
+  await expect(page.frameLocator('iframe[title="Mini-app preview"]').locator("body")).toHaveText("Preview restored");
   await expect(failure).toHaveCount(0);
 });
 
@@ -456,7 +489,7 @@ test("Preview runs the local module an HTML page names when there is no app.js",
   await page.goto(`/app/${projectId}`);
   const frame = page.frameLocator('iframe[title="Mini-app preview"]');
   await expect(frame.getByRole("main")).toHaveText("Local module ran");
-  await expect(page.getByRole("alert").filter({ hasText: "Build failed" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Preview build" })).toHaveCount(0);
 });
 
 test("uploads added through the app appear in the editor file list", async ({ page }) => {
@@ -1384,10 +1417,11 @@ test("switching between cached TypeScript projects compiles each selected source
   await expect(preview.getByRole("heading", { name: "First cached app" })).toBeVisible();
   await projects.click();
   await page.locator(`a.project-card-link[href="${secondPath}"]`).click();
-  await expect(page.getByRole("alert").filter({ hasText: "missing-after-switch.js" })).toBeVisible();
+  const failure = page.getByRole("region", { name: "Preview build" });
+  await expect(failure.getByText("Preview unavailable")).toBeVisible();
   await expect(page.locator('iframe[title="Mini-app preview"]')).toHaveCount(0);
-  await page.getByRole("alert").filter({ hasText: "missing-after-switch.js" }).getByRole("button", { name: "Dismiss" }).click();
-  await expect(page.getByText("Preview is unavailable until the build succeeds.")).toBeVisible();
+  await failure.getByText("Build details").click();
+  await expect(failure.getByText(/missing-after-switch.js/)).toBeVisible();
 });
 
 test("Try again compiles sources after a project load fails", async ({ page }) => {

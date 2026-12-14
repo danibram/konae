@@ -143,7 +143,12 @@ pub async fn rebuild_deployment(state: &AppState, id: &str, input: DeployInput) 
     let mut deployment = settings.clone().deployment(installed.clone(), &state.public_origin);
     let (files, server) = checked_build(&deployment, &input)?;
     let artifact_digest = crate::folder::version_of(&files);
-    deployment.artifact_version = format!("v{}", uuid::Uuid::new_v4().simple());
+    let unchanged = installed.released.iter().chain(&settings.released).all(|release| {
+        release.artifact_digest.as_ref() == Some(&artifact_digest) && release.server == server
+    });
+    if !unchanged {
+        deployment.artifact_version = format!("v{}", uuid::Uuid::new_v4().simple());
+    }
     deployment.server = server;
     if let Some(released_source) =
         crate::installation::source_objects::read_released(&state.data_root, id).await?
@@ -177,7 +182,7 @@ async fn install_rebuilt_build(
     let prepared = functions::prepare_artifact(state, build.server.as_ref()).await?;
     let _serve = crate::AppLock::Serving.acquire(state, id, true).await;
     state.app_recovery.verify_available(id).await?;
-    let version = &deployment.artifact_version;
+    let version = &format!("v{}", uuid::Uuid::new_v4().simple());
     remove_staged_dist(state, id, version).await;
     let staged = async {
         stage_local_artifact(state, id, version, &build.files).await?;
@@ -389,6 +394,14 @@ mod tests {
         assert!(marker.is_file());
         assert!(!layout::dist(&root, id).exists());
         assert!(state.deployments.read().await.is_empty());
+
+        rebuild_deployment(&state, id, input.clone()).await?;
+        assert_eq!(state.deployments.read().await.values().next().unwrap().artifact_version, version);
+        assert_eq!(std::fs::read(layout::record(&root, id))?, record_before);
+        assert_eq!(std::fs::read(layout::settings(&root, id))?, settings_before);
+        state.deployments.write().await.clear();
+        std::fs::remove_dir_all(layout::dist(&root, id))?;
+        std::fs::write(&marker, "{}")?;
 
         let build_folder = root.join("rebuild-input");
         std::fs::create_dir_all(build_folder.join("app"))?;

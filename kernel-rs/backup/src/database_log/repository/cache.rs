@@ -231,8 +231,6 @@ impl Repository {
                 if base == previous && base.until_ms == 0 {
                     recovered.resumed_generation = receipt.generation;
                 }
-                recovered.cached_cut =
-                    base.app_cut.is_some() && base.app_cut.as_ref() == recovered.app_cut_ref();
                 return Ok(recovered);
             }
         }
