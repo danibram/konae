@@ -34,6 +34,8 @@ export default defineConfig({
     react(),
     devOwnerPlugin(kernelUrl, process.env.KONAE_DEV_OWNER_FILE),
   ],
+  cacheDir: process.env.KONAE_EDITOR_PORT ? `node_modules/.vite/editor-${process.env.KONAE_EDITOR_PORT}` : "node_modules/.vite",
+  resolve: { dedupe: ["@codemirror/state", "@codemirror/view", "@codemirror/language", "@lezer/highlight"] },
   optimizeDeps: { entries: ["index.html"] },
   preview: { headers: editorFramingHeaders },
   server: {

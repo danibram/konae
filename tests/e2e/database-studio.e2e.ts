@@ -215,3 +215,101 @@ for (const source of ["Test rows", "Live app"]) {
     }
   });
 }
+
+test.describe("SQLite on a phone", () => {
+  test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+
+  test("find a table, edit a row and read it back from a new query", async ({ page }) => {
+    const signup = await signupOwner(page, "198.51.100.97", `db-${crypto.randomUUID()}@example.test`);
+    expect(signup.ok).toBe(true);
+    await createProject(page, "Photo library");
+    await page.getByRole("button", { name: "Tools", exact: true }).tap();
+    await page.getByRole("menuitem", { name: "Data", exact: true }).tap();
+    const studio = page.getByRole("region", { name: "Database panel" });
+    const button = (name: string) => studio.getByRole("button", { name, exact: true });
+    const tab = (name: string) => studio.getByRole("tab", { name, exact: true });
+    const dialog = studio.getByRole("dialog");
+    const editor = studio.getByRole("textbox", { name: "SQL statement" });
+    const fits = async () => {
+      const overflow = await studio.evaluate(panel => [panel, ...panel.querySelectorAll(
+        ".db-main,.db-tools,.db-table-heading,.db-pages,.db-changes,.sql-surface,.sql-result-tabs,.ui-dialog,.db-fields"
+      )].filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className));
+      expect(overflow).toEqual([]);
+    };
+    const table = "photographs_from_the_weekend_in_the_mountains";
+    await tab("SQL").tap();
+    await editor.tap();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, title TEXT NOT NULL, location TEXT, notes TEXT, year INTEGER, author TEXT, rating INTEGER);`);
+    await button("Run query").tap();
+    await dialog.getByRole("button", { name: "Run statement" }).tap();
+    await expect(studio.getByText("Query executed")).toBeVisible();
+    await tab("Rows").tap();
+    await button("Select table").tap();
+    await dialog.getByRole("searchbox").fill("mountains");
+    await dialog.getByRole("button", { name: /photographs_from/ }).tap();
+    await expect(button("Select table")).toContainText(table);
+    await button("Insert row").tap();
+    await dialog.getByRole("textbox", { name: /^title/ }).fill("Sunrise");
+    await dialog.getByRole("textbox", { name: /^location/ }).fill("Bridge");
+    await fits();
+    await dialog.getByRole("button", { name: "Insert row" }).tap();
+    await expect(button("Sunrise")).toBeVisible();
+
+    const scroll = studio.locator(".db-scroll");
+    await scroll.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+    expect(await scroll.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    await expect(button("Edit row 1")).toBeInViewport({ ratio: 1 });
+    await button("Edit row 1").tap();
+    await expect(dialog.getByRole("textbox", { name: /^id/ })).toHaveCount(0);
+    await dialog.getByRole("textbox", { name: /^title/ }).fill("Sunset");
+    await dialog.getByLabel("Value mode for location").selectOption("null");
+    await dialog.getByRole("textbox", { name: /^rating/ }).fill("5");
+    await expect(button("Apply edits")).toBeInViewport({ ratio: 1 });
+    await button("Apply edits").tap();
+    await expect(studio.getByText("3 unsaved cells")).toBeVisible();
+    await fits();
+    await button("Select table").tap();
+    await dialog.getByRole("button", { name: /^tasks/ }).tap();
+    await button("Keep editing").tap();
+    await button("Save changes").tap();
+    await expect(button("Sunset")).toBeVisible();
+    await expect(button("Save changes")).toHaveCount(0);
+    await button("Refresh").tap();
+    await expect(button("Sunset")).toBeVisible();
+
+    await tab("SQL").tap();
+    await button("Query a table").tap();
+    await dialog.getByRole("button", { name: /photographs_from/ }).tap();
+    await expect(editor).toContainText(table);
+    await button("Run query").tap();
+    await expect(studio.getByRole("cell", { name: "Sunset" })).toBeVisible();
+    await expect(studio.getByRole("cell", { name: "5", exact: true })).toBeVisible();
+    await expect(studio.getByRole("cell", { name: "NULL" })).toHaveCount(4);
+    await fits();
+    for (let i = 0; i < 4; i++) await button("New query").tap();
+    await expect(tab("Query 6")).toBeInViewport({ ratio: 1 });
+    await button("Close query").tap();
+    await expect(tab("Query 5")).toHaveAttribute("aria-selected", "true");
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(button("Query a table")).toBeVisible();
+    await expect(studio.getByRole("tab", { name: "Results" })).toBeInViewport();
+    await tab("Rows").tap();
+    await expect(button("Insert row")).toBeInViewport();
+    await fits();
+    await button("Edit row 1").tap();
+    await dialog.getByRole("textbox", { name: /^title/ }).fill("Still editing");
+    await button("Apply edits").tap();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(studio.getByRole("searchbox", { name: "Find table" })).toBeVisible();
+    await expect(button("Still editing")).toBeVisible();
+    await button("Discard").tap();
+    await expect(button("Sunset")).toBeVisible();
+    await tab("SQL").tap();
+    await tab("Query 2").tap();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(button("Query a table")).toBeVisible();
+    await expect(editor).toContainText(table);
+    await expect(studio.getByRole("cell", { name: "Sunset" })).toBeVisible();
+  });
+});
