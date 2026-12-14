@@ -155,14 +155,17 @@ def published_build(function_writes):
     return build
 
 
-def publish(port, cookie, function_writes=False):
+def publish(port, cookie, function_writes=False, *, extra_sources=None):
     call(port, "localhost", "project_create", {
         "projectId": APP_ID, "name": "Recovery drill", "slug": "recovery-drill",
     }, cookie, owner=True)
     modules = {"actions": {"on": True}, "auth": {"on": True}, "files": {"on": True}}
     if function_writes:
         modules["functions"] = {"on": True}
-    payload = json.dumps(dict(published_build(function_writes), initialModules=modules)).encode()
+    build = published_build(function_writes)
+    if extra_sources:
+        build["project"]["files"].update(extra_sources)
+    payload = json.dumps(dict(build, initialModules=modules)).encode()
     transfer = upload(port, "localhost", cookie, payload, APP_ID)
     try:
         observed = call(port, "localhost", "project_inspect", {"projectId": APP_ID}, cookie, owner=True)

@@ -99,6 +99,15 @@ async fn verified_cache_offline() -> Result<()> {
     let cached = root.0.join("cache");
     fs::create_dir(&cached)?;
     db.close_for_cache().await?.unwrap().stage(&cached)?;
+    let mut cold = repo.begin_recovery(&root.0.join("cold.sqlite"), HeadClaim::ReadOnly).await?;
+    assert!(cold.reuse_app_cut(|_, _| false)?.is_none());
+    assert!(cold.mark_app_cut_ready().await.is_err());
+    let repaired = root.0.join("repaired");
+    cold.materialize_app_cut_using(&repaired, |_| {
+        konae_backup::database_log::AppCutSource::Candidate(b"modified")
+    }).await?;
+    assert_eq!(fs::read(repaired.join("rule"))?, b"verified");
+    cold.mark_app_cut_ready().await?;
     let mut recovery = repo.begin_cached_recovery(&path, &cached).await?;
     assert!(recovery.reuse_app_cut(|_, _| false)?.is_none());
     assert!(recovery.mark_app_cut_ready().await.is_err());

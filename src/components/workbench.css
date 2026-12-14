@@ -235,6 +235,45 @@
   .workshop .topbar-changes { justify-content: center; min-width: 24px; gap: 0; font-size: 0; }
 }
 
+.preview-build {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  background: var(--ds-surface);
+  color: var(--ds-text);
+  font: 400 14px/1.5 var(--ds-font);
+}
+.preview-build.is-empty { flex: 1; background: var(--ds-subtle); }
+.preview-build.is-empty .preview-build-content {
+  width: min(100%, 480px);
+  margin: auto;
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius);
+  background: var(--ds-surface);
+}
+.preview-build.is-previous { flex: none; max-height: min(40dvh, 260px); border-bottom: 1px solid var(--ds-border); }
+.preview-build h3 { display: flex; align-items: center; gap: 8px; margin: 0; font: 700 17px/1.35 var(--ds-font); }
+.preview-build p { margin: 6px 0 0; color: var(--ds-muted); }
+.preview-build-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.preview-build-actions a { text-decoration: none; }
+.preview-build summary { width: fit-content; color: var(--ds-muted); font-weight: 600; font-size: 13px; cursor: pointer; }
+.preview-build summary:hover { color: var(--ds-text); }
+.preview-build pre {
+  max-height: min(30dvh, 240px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 8px 0 0;
+  padding: 12px;
+  background: var(--ds-subtle);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.55 var(--ds-mono);
+}
+.editor-status .link-button { min-height: 32px; color: inherit; }
+
 .project-crumb-current .project-icon, .project-crumb .ui-menu-list .project-icon { width: 19px; height: 19px; margin-right: 4px; }
 .workshop .section-bar .ui-tablist [role=tab]:is(:hover,[aria-selected=true]) { color: var(--ds-text); background: var(--ds-subtle); }
 .workshop .describe-rail { background: var(--ds-canvas); }
