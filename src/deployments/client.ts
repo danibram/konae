@@ -1,3 +1,4 @@
+import type { BrowseOptions, CellEdit } from "../runtime/database-grid";
 import type { FtpsDestination, FtpsTransport } from "../kernel/ftps";
 import type { MiniAppProject } from "../lib/types";
 import type { DatabaseAdminHost, DatabaseBackup, DatabasePage, DatabaseRunResult, DatabaseTable } from "../runtime/host";
@@ -279,8 +280,12 @@ export class HostedDatabaseClient implements DatabaseAdminHost {
     return this.request<DatabaseRunResult>({ operation: "sql", sql });
   }
 
-  browseTable(tableName: string, options: { page?: number; pageSize?: number; sortColumn?: string; sortDirection?: "ASC" | "DESC" } = {}) {
+  browseTable(tableName: string, options: BrowseOptions = {}) {
     return this.request<DatabasePage>({ operation: "browse", tableName, ...options });
+  }
+
+  updateCells(tableName: string, edits: CellEdit[]) {
+    return this.request({ operation: "update-cell", tableName, edits });
   }
 
   updateCell(tableName: string, rowId: SqlValue, columnName: string, value: SqlValue) {

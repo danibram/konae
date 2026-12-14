@@ -1,3 +1,4 @@
+import { gridQuery, type BrowseOptions, type CellEdit } from "./database-grid";
 import { isRelativePath } from "../lib/relative-path";
 import { decodeBase64, encodeBase64 } from "../lib/bytes";
 import type { Database, SqlJsStatic, SqlValue } from "sql.js";
@@ -99,7 +100,8 @@ class MemoryRuntimeStorage implements RuntimeStorage {
 export type DatabaseAdminHost = {
   inspectDatabase(): Promise<DatabaseTable[]>;
   runSql(sql: string): Promise<DatabaseRunResult>;
-  browseTable(tableName: string, options?: { page?: number; pageSize?: number; sortColumn?: string; sortDirection?: "ASC" | "DESC" }): Promise<DatabasePage>;
+  browseTable(tableName: string, options?: BrowseOptions): Promise<DatabasePage>;
+  updateCells(tableName: string, edits: CellEdit[]): Promise<unknown>;
   updateCell(tableName: string, rowId: SqlValue, columnName: string, value: SqlValue): Promise<unknown>;
   insertRow(tableName: string, values: Record<string, SqlValue>): Promise<unknown>;
   deleteRow(tableName: string, rowId: SqlValue): Promise<unknown>;
@@ -444,24 +446,42 @@ export class MiniAppRuntimeHost {
 
   async browseTable(
     tableName: string,
-    options: { page?: number; pageSize?: number; sortColumn?: string; sortDirection?: "ASC" | "DESC" } = {},
+    options: BrowseOptions = {},
   ): Promise<DatabasePage> {
     const db = await this.dbPromise;
     const columns = this.describeTable(db, tableName);
     const pageSize = Math.min(Math.max(options.pageSize ?? 50, 1), 100);
     const page = Math.max(options.page ?? 0, 0);
-    const quotedTable = quoteIdentifier(tableName);
-    const sortColumn = options.sortColumn && columns.some((column) => column.name === options.sortColumn)
-      ? quoteIdentifier(options.sortColumn) : null;
-    const order = sortColumn ? ` ORDER BY ${sortColumn} ${options.sortDirection === "DESC" ? "DESC" : "ASC"}` : "";
+    const known = (name: string) => columns.some((column) => column.name === name);
+    if (options.filter && !known(options.filter.column)) throw new Error("Unknown column.");
+    const params: string[] = [];
+    const { from, order } = gridQuery(tableName, {
+      ...options, sortColumn: options.sortColumn && known(options.sortColumn) ? options.sortColumn : undefined,
+    }, params);
     const rows: DatabasePage["rows"] = [];
-    for (const record of queryRows(db, `SELECT rowid AS __konae_rowid, * FROM ${quotedTable}${order} LIMIT ? OFFSET ?`, [pageSize, page * pageSize])) {
+    for (const record of queryRows(db, `SELECT rowid AS __konae_rowid, * ${from} ${order} LIMIT ? OFFSET ?`, [...params, pageSize, page * pageSize])) {
       const rowId = record.__konae_rowid ?? null;
       delete record.__konae_rowid;
       rows.push({ rowId, values: record });
     }
-    const totalRows = Number(db.exec(`SELECT COUNT(*) FROM ${quotedTable}`)[0]?.values[0]?.[0] ?? 0);
+    const totalRows = Number(db.exec(`SELECT COUNT(*) ${from}`, params)[0]?.values[0]?.[0] ?? 0);
     return { columns, rows, totalRows, page, pageSize };
+  }
+
+  updateCells(tableName: string, edits: CellEdit[]) {
+    return this.editTable(tableName, (db, table, hasColumn, columns) => {
+      if (columns.some(c => c.name.toLowerCase() === "rowid")) throw new Error("The table has a column named rowid. Use SQL to edit it.");
+      if (!edits.length || edits.length > 500) throw new Error("Save between 1 and 500 cells at once.");
+      withSavepoint(db, "konae_grid", () => {
+        for (const edit of edits) {
+          if (!hasColumn(edit.columnName)) throw new Error("Unknown column.");
+          if (columns.some(c => c.name === edit.columnName && c.primaryKey)) throw new Error("Use SQL to change a primary key.");
+          const name = quoteIdentifier(edit.columnName);
+          db.run(`UPDATE ${table} SET ${name}=? WHERE rowid=? AND ${name} IS ? COLLATE BINARY`, [edit.value, edit.rowId, edit.expected]);
+          if (db.getRowsModified() !== 1) throw new Error("The row changed. Discard edits and refresh the table.");
+        }
+      });
+    });
   }
 
   updateCell(tableName: string, rowId: SqlValue, columnName: string, value: SqlValue) {
@@ -486,10 +506,10 @@ export class MiniAppRuntimeHost {
     return this.editTable(tableName, (db, table) => { db.run(`DELETE FROM ${table} WHERE rowid = ?`, [rowId]); });
   }
 
-  private async editTable(tableName: string, edit: (db: Database, table: string, hasColumn: (column: string) => boolean) => void) {
+  private async editTable(tableName: string, edit: (db: Database, table: string, hasColumn: (column: string) => boolean, columns: DatabaseColumn[]) => void) {
     const db = await this.dbPromise;
     const columns = this.describeTable(db, tableName);
-    edit(db, quoteIdentifier(tableName), (name) => columns.some((column) => column.name === name));
+    edit(db, quoteIdentifier(tableName), (name) => columns.some((column) => column.name === name), columns);
     await this.persistOrRevert(db);
   }
 
@@ -578,6 +598,10 @@ export class MiniAppRuntimeHost {
     return {
       userId: `${this.previewActor}_${this.actorAppId}`,
       name: this.previewActor === "alice" ? "Alice" : "Bob", role: "member" };
+  }
+
+  async queryTestRows(sql: string) {
+    return { rows: await this.query({ sql }) };
   }
 
   private async query(payload: unknown) {

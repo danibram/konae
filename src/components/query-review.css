@@ -1,0 +1,57 @@
+.ui-dialog.query-review {
+  width: min(920px, 100%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.query-review > p, .query-review-options {
+  flex: none;
+  padding: 12px 20px;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.query-review > [role=alert] { max-height: 18vh; overflow: auto; }
+.query-review pre {
+  padding: 14px 20px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 13px/1.6 "JetBrains Mono Variable", monospace;
+  color: var(--ds-text);
+  background: var(--ds-subtle);
+}
+.query-review-sql { max-height: 14vh; }
+.query-review-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  color: var(--ds-muted);
+}
+.query-review-options [role=status] { margin-left: auto; font-variant-numeric: tabular-nums; }
+.query-review-grid { overflow: auto; max-height: 45vh; border-top: 1px solid var(--ds-line); }
+.query-review-grid table { border-collapse: separate; border-spacing: 0; width: 100%; }
+.query-review-grid :is(th,td) {
+  padding: 9px 16px;
+  border-right: 1px solid var(--ds-line);
+  border-bottom: 1px solid var(--ds-line);
+  text-align: left;
+  font-size: 13px;
+  max-width: 360px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.query-review-grid th { position: sticky; background: var(--ds-subtle); z-index: 1; white-space: nowrap; }
+.query-review-grid thead th { top: 0; min-width: 120px; max-width: none; }
+.query-review-grid th:first-child { left: 0; min-width: 72px; width: 72px; }
+.query-review-grid thead th:first-child { z-index: 2; }
+.query-review-grid td[data-selected=true] { background: var(--ds-accent-soft); color: var(--ds-text); }
+.query-review-grid em { color: var(--ds-muted); }
+.query-review .ui-dialog-footer { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .query-review .ui-dialog-footer, .query-review-options, .query-review > p { padding: 10px 12px; }
+  .query-review .ui-dialog-footer button { padding-inline: 8px; }
+}

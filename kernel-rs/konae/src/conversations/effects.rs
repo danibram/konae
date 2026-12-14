@@ -188,7 +188,7 @@ impl AgentExecution<'_> {
                 }
             }
             if original_tool == "database_execute"
-                && (args["operation"].as_str() != Some("sql")
+                && (!matches!(args["operation"].as_str(), Some("sql" | "query"))
                     || !agent_sql_is_bounded_read(args["input"]["sql"].as_str().unwrap_or("")))
             {
                 return Err("A database effect read-back needs one bounded, read-only SELECT against this project.".into());

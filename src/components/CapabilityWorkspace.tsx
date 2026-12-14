@@ -43,6 +43,7 @@ export function CapabilityWorkspace(props: Props) {
   if (props.view === "database") {
     return (
       <DatabaseStudio
+        key={JSON.stringify([props.projectId, props.databaseTarget, props.deployedLabel])}
         host={props.databaseTarget === "deployed" && props.deployedDatabase ? props.deployedDatabase : props.host}
         onEditSchema={props.onEditSchema}
         onExportDatabase={props.onExportDatabase}
