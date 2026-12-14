@@ -1,7 +1,7 @@
 import { assetDataUrl } from "./asset-data-url";
 import { encodeBase64 } from "../lib/bytes";
 import { functionsForBuild, validateFunctions, validateServerArtifact, FUNCTIONS_ABI, type ServerArtifact } from "../kernel/functions";
-import { refusal } from "../kernel/refusal";
+import { RefusalError, refusal } from "../kernel/refusal";
 import * as esbuild from "esbuild-wasm";
 import wasmUrl from "esbuild-wasm/esbuild.wasm?url";
 import type { MiniAppProject } from "../lib/types";
@@ -63,6 +63,17 @@ export async function compileProjectInBrowser(project: MiniAppProject): Promise<
     return `data:text/javascript;charset=utf-8;base64,${base64}`;
   });
   return { body: previewBody, ...(isDocument(body) ? { styles: "", script: "" } : await pages.compile()) };
+}
+
+export function previewBuildReason(error: unknown): string {
+  if (error instanceof RefusalError && error.code === "build.custom-recipe") {
+    return "This app uses a custom build that the editor can't run in the browser.";
+  }
+  if (error instanceof Error && "errors" in error && Array.isArray(error.errors)
+    && error.errors.some((issue) => issue.pluginName === "konae-packages")) {
+    return "The editor couldn't load all the packages this preview needs.";
+  }
+  return "The editor couldn't build a preview from the current files.";
 }
 
 export async function buildPreviewProject(project: MiniAppProject): Promise<MiniAppProject> {

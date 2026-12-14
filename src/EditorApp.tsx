@@ -36,6 +36,7 @@ import type { AgentProposal, AgentSessionConfig } from "./agent/contracts";
 import type { KonaeAgentHandle, KonaeAgentOptions, PlatformConfirmation, PublishOutcome } from "./agent/harness";
 import { createAgentKeyStore } from "./agent/key-store";
 import { Alert, Button, Dialog, IconButton, LoadingBlock, Menu, TabBar, ToastRegion, type MenuItem, type TabBarItem, type ToastItem } from "./components/ui";
+import { PreviewBuildNotice } from "./components/PreviewBuildNotice";
 import { AppStatus, UndeployedMarker } from "./components/AppStatus";
 import { accessNotDeployed, ownerStorage, releasedAt, sameAsDeployed } from "./deployments/deployed-changes";
 import { useSourceDigest } from "./deployments/source-digest";
@@ -89,7 +90,7 @@ import { message as errorText } from "./components/access-requests";
 import { loadWorkspaceState, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
 import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
 import { createPreviewDocument } from "./runtime/preview";
-import { buildPreviewProject, buildProjectInBrowser } from "./runtime/browser-build";
+import { buildPreviewProject, buildProjectInBrowser, previewBuildReason } from "./runtime/browser-build";
 import { useRuntimeBridge } from "./runtime/useRuntimeBridge";
 import { previewHostSource, ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTICE } from "./runtime/proposal-host";
 
@@ -158,12 +159,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
   }, [loaded]);
   const [project, setProject] = useState(() => initialWorkspace.projects.find((item) => item.id === initialWorkspace.activeProjectId) ?? initialWorkspace.projects[0] ?? cloneStarter());
-  const [previewProject, setPreviewProject] = useState(project);
-  const appliedPreview = previewProject.id === project.id ? previewProject : null;
+  const [previewProject, setPreviewProject] = useState<MiniAppProject | null>(null);
+  const appliedPreview = previewProject?.id === project.id ? previewProject : null;
   const [loadingProjectId, setLoadingProjectId] = useState("");
   const [projectLoadError, setProjectLoadError] = useState("");
   const [previewEpoch, setPreviewEpoch] = useState(0);
-  const [failedPreviewProjectId, setFailedPreviewProjectId] = useState("");
+  const [previewFailure, setPreviewFailure] = useState<{ projectId: string; reason: string; detail: string } | null>(null);
   const [route, setRoute] = useState(() => {
     const requested = parseRoute(window.location.pathname);
     if (requested.screen !== "editor" || loaded.projects.some((item) => item.id === requested.projectId)) return requested;
@@ -643,15 +644,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const compilePreviewSnapshot = async (snapshot: MiniAppProject): Promise<MiniAppProject | null> => {
     const version = ++previewBuildVersion.current;
-    setFailedPreviewProjectId("");
-    setOperationError("");
+    setPreviewFailure(null);
     try {
       const compiled = await buildPreviewProject(snapshot);
       return version === previewBuildVersion.current ? compiled : null;
     } catch (error) {
       if (version === previewBuildVersion.current) {
-        setFailedPreviewProjectId(snapshot.id);
-        setOperationError(`Build failed: ${errorText(error)}`);
+        setPreviewFailure({ projectId: snapshot.id, reason: previewBuildReason(error), detail: errorText(error) });
       }
       return null;
     }
@@ -683,6 +682,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       recordSavedSnapshot(loadedProject);
     }
     setProject(loadedProject);
+    setOperationError("");
     void compilePreviewSnapshot(loadedProject).then((compiled) => {
       if (compiled && activeProjectSelection.current === loadedProject.id
         && isCurrentProjectSelection(loadedProject.id, selectionVersion)
@@ -1290,10 +1290,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return () => window.removeEventListener("popstate", follow);
   }, []);
 
-  useEffect(() => () => {
-    retryLoadController.current?.abort();
-    projectSelectionVersion.current++;
-  }, []);
+  useEffect(() => () => invalidateProjectSelection(), []);
 
   useEffect(() => {
     if (route.screen !== "editor") { invalidateProjectSelection(); return; }
@@ -1542,6 +1539,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setProposalPreview(null);
     setProposalPreparation(null);
     setProject(next);
+    previewBuildVersion.current++;
+    setPreviewFailure(null);
     setPreviewProject(approvedPreview.project);
     agentRef.current?.reseed(next.files, next.encodings);
     if (applied.changedFiles[0] && isEditorFile(applied.changedFiles[0])) {
@@ -1619,6 +1618,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const activeProposalPreview = proposalPreview?.project.id === project.id
     && proposalPreview.proposal === agentThread.state.proposal
     && hostLifecycle.isProposalReady(proposalPreview.id) ? proposalPreview : null;
+  const buildFailure = !activeProposalPreview && previewFailure?.projectId === project.id ? previewFailure : null;
   const activePreviewProject = activeProposalPreview?.project ?? appliedPreview;
   const activeRuntimeHost = activeProposalPreview ? hostLifecycle.proposalHost ?? hostLifecycle.appliedHost : hostLifecycle.appliedHost;
   const hostRef = useRuntimeBridge(previewFrame, activeRuntimeHost);
@@ -1635,6 +1635,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     hostLifecycle.appliedHost.reset();
     void hostLifecycle.discardProposal();
     setProject(fresh);
+    previewBuildVersion.current++;
+    setPreviewFailure(null);
     setPreviewProject(fresh);
     setThreadResetToken((token) => token + 1);
     selectFile("app.js");
@@ -2188,11 +2190,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             />
           </div>}
           <p id="code-editor-keys" className="editor-keys">Tab inserts two spaces. Press Escape, then Tab, to leave the editor.</p>
-          {(runtimeProblems > 0 || schemaProblem) && (
+          {(compact && buildFailure || runtimeProblems > 0 || schemaProblem) && (
             <footer className="editor-status">
-              <span className={schemaProblem ? "is-failing" : ""} title={schemaProblem?.message}>
+              {compact && buildFailure && <button type="button" className="link-button" onClick={() => show("preview")}>View preview build issue</button>}
+              {(runtimeProblems > 0 || schemaProblem) && <span className={schemaProblem ? "is-failing" : ""} title={schemaProblem?.message}>
                 <Wifi size={12} /> {schemaProblem ? "schema.sql failed" : `${runtimeProblems} preview error${runtimeProblems === 1 ? "" : "s"}`}
-              </span>
+              </span>}
             </footer>
           )}
         </div>
@@ -2259,11 +2262,18 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     icon: <Play size={12} />,
     body: (
       <div className="preview-panel-body">
-        <p className="preview-caption">
+        {activePreviewProject && <p className="preview-caption">
           {activeDeployment
             ? <>This preview uses test rows. The live app has {liveRows === null ? "its own rows" : `${liveRows} row${liveRows === 1 ? "" : "s"}`}. <button type="button" className="link-button" onClick={() => { setDatabaseTarget("deployed"); show("data"); }}>See live rows</button></>
             : <>This preview uses test rows. Deploy to give the app its own address and rows.</>}
-        </p>
+        </p>}
+        {buildFailure && <PreviewBuildNotice
+          reason={buildFailure.reason}
+          detail={buildFailure.detail}
+          publishedUrl={activeDeployment?.url}
+          previous={Boolean(activePreviewProject)}
+          onRetry={() => runPreview()}
+        />}
         {previewProblems.length > 0 && (
           <section className="preview-problems" aria-label="Preview problems">
             <header>
@@ -2285,11 +2295,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             </div>
           </section>
         )}
-        <div className={`preview-canvas ${viewport}`}>
+        {(!buildFailure || activePreviewProject) && <div className={`preview-canvas ${viewport}`}>
           {activePreviewProject
             ? <iframe key={`${activePreviewId}:${previewEpoch}:${previewDocumentKey}`} ref={setPreviewFrame} title="Mini-app preview" sandbox="allow-scripts allow-forms" srcDoc={previewDocument} />
-            : <div className="studio-empty" role="status">{failedPreviewProjectId === project.id ? "Preview is unavailable until the build succeeds." : "Preparing preview…"}</div>}
-        </div>
+            : <div className="studio-empty" role="status">Preparing preview…</div>}
+        </div>}
       </div>
 ) };
 
