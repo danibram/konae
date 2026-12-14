@@ -1,10 +1,9 @@
-import { Box } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOwnerSession } from "./owner-session";
 import { safeReturnPath } from "./return-path";
 import { Card, LoadingBlock, Skeleton } from "./ui";
 
-type ClerkBrowser = { load: (options: object) => Promise<void>; session: { getToken: () => Promise<string | null> } | null; mountSignIn: (element: HTMLElement) => void; unmountSignIn: (element: HTMLElement) => void; addListener: (listener: () => void) => () => void; signOut: () => Promise<void> };
+type ClerkBrowser = { load: (options: object) => Promise<void>; session: { getToken: () => Promise<string | null> } | null; mountSignIn: (element: HTMLElement, options?: { appearance: { variables: Record<string, string> } }) => void; unmountSignIn: (element: HTMLElement) => void; addListener: (listener: () => void) => () => void; signOut: () => Promise<void> };
 declare global { interface Window { Clerk?: ClerkBrowser; __internal_ClerkUICtor?: unknown } }
 
 export function ownerPageHref(returnTo: string | null): string {
@@ -29,9 +28,9 @@ export function PlatformAccess() {
 
   const clerk = config?.mode === "clerk" && (session.state === "signed-out" || signOut);
   return (
-    <div className="platform-page">
+    <div className="platform-page" data-flavor="refugio">
       <header className="platform-header">
-        <a className="platform-brand" href="/"><span><Box size={16} /></span>konae</a>
+        <a className="platform-brand" href="/"><img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />Konae</a>
       </header>
       <main className="platform-main">
         <Card className="platform-card">
@@ -90,7 +89,17 @@ function ClerkSignIn({ publishableKey, signOut, onError, onComplete }: { publish
         finally { exchanging = false; }
       };
       unsubscribe = clerk.addListener(() => { void exchange(); });
-      if (clerk.session) await exchange(); else if (element.current) clerk.mountSignIn(element.current);
+      if (clerk.session) await exchange();
+      else if (element.current) {
+        clerk.mountSignIn(element.current, { appearance: { variables: {
+          colorPrimary: "var(--ds-accent)", colorPrimaryForeground: "var(--ds-on-accent)",
+          colorBackground: "var(--ds-surface)", colorForeground: "var(--ds-text)",
+          colorMuted: "var(--ds-subtle)", colorMutedForeground: "var(--ds-muted)",
+          colorInput: "var(--ds-field)", colorInputForeground: "var(--ds-text)",
+          colorDanger: "var(--ds-danger)", colorRing: "var(--ds-blue)",
+          fontFamily: "var(--ds-font)", borderRadius: "var(--ds-radius)",
+        } } });
+      }
     };
     void start().catch((cause) => { if (active) onError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { active = false; unsubscribe?.(); if (element.current && window.Clerk) window.Clerk.unmountSignIn(element.current); };

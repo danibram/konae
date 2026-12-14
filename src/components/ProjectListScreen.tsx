@@ -1,3 +1,4 @@
+import type { Motif } from "./project-motif";
 import type { DesignChoice } from "../lib/templates/design";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ProjectDashboard } from "./ProjectDashboard";
@@ -52,12 +53,13 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
     navigationVersion.current++;
     onOpenProject(projectId, entry);
   };
-  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string, design?: DesignChoice) => {
+  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string, design?: DesignChoice, motif?: Motif) => {
     const version = navigationVersion.current;
     try {
-      const { project, entry } = await createSavedProject(workspaceStorage, sources, projectsRef.current, name, template, description, design);
+      const { project, entry, notice } = await createSavedProject(workspaceStorage, sources, projectsRef.current, name, template, description, design, motif);
       projectsRef.current = [...projectsRef.current, project];
       onProjectCreated(project, entry);
+      if (notice) onNotice(notice);
       if (navigationVersion.current === version && window.location.pathname === "/") openProject(project.id, entry);
     } catch (cause) {
       onNotice(cause instanceof Error ? cause.message : String(cause));

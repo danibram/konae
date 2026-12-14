@@ -207,6 +207,9 @@ describe("the MCP walkthrough", () => {
     const rules = await callTool(`${a.url}/mcp`, { authorization: `Bearer ${s.token}` }, "platform_guide", { topic: "rules" });
     expect((rules.result as any).readBack.map.release_apply).toBe("release_read");
     expect((rules.result as any).firstRun.mcp).toHaveLength(3);
+    const design = await callTool(`${a.url}/mcp`, { authorization: `Bearer ${s.token}` }, "platform_guide", { topic: "design" });
+    const choices = (design.result as { choices: { designSystem: string }[] }).choices;
+    expect(choices.map((choice) => choice.designSystem).slice(0, 2)).toEqual(["neutral", "refugio"]);
     r.step("guide");
     await tool("platform_guide", { topic: "credentials" });
   });

@@ -22,7 +22,7 @@ pub(super) fn project_template(args: &Value) -> Result<Value> {
     let design = &all["designs"][name];
     ensure!(
         design.is_object(),
-        "Choose a design system: neutral, linear or pasaje."
+        "Choose a design system: neutral, refugio, linear or pasaje."
     );
     if name == "neutral" && args.get("accent").is_none() {
         return Ok(template);
@@ -44,8 +44,13 @@ pub(super) fn project_template(args: &Value) -> Result<Value> {
         .strip_prefix("/* Konae design: neutral */\n")
         .unwrap_or(base);
     let css = design["css"].as_str().unwrap();
+    let overrides = if name == "refugio" && args.get("accent").is_none() {
+        String::new()
+    } else {
+        format!("{rules}\n")
+    };
     template["files"]["styles.css"] = Value::String(format!(
-        "/* Konae design: {name} {accent} */\n{base}\n{css}\n{rules}\n"
+        "/* Konae design: {name} {accent} */\n{base}\n{css}\n{overrides}"
     ));
     Ok(template)
 }

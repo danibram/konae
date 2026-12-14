@@ -1,8 +1,14 @@
+import { refugioRules } from "./app-ui.generated";
+
 // Only the chosen rules go in the app. No theme registry is needed at runtime.
 export const designs = {
   neutral: {
     name: "Neutral", description: "Quiet surfaces, comfortable spacing and a monochrome accent that follows the system.",
     accent: "#0a0a0a", css: "",
+  },
+  refugio: {
+    name: "Refugio", description: "Warm paper by day, midnight blue after dark. Rounded cards and expressive headings.",
+    accent: "#c64014", css: refugioRules,
   },
   linear: {
     name: "Linear", description: "Compact controls, fine dividers and a cool palette for data-heavy tools.",
@@ -24,7 +30,7 @@ export const designs = {
 :root .ui-table :is(td, th) { padding: 8px 12px; }`,
   },
   pasaje: {
-    name: "Pasaje", description: "Warm paper, bold titles, square controls and offset shadows inspired by Konae’s home page.",
+    name: "Pasaje", description: "Warm paper, bold titles, square controls and offset shadows in the original poster style.",
     accent: "#ff5326",
     css: `:root {
   --ds-font: "Helvetica Neue", Helvetica, Arial, sans-serif; --ds-mono: ui-monospace, Menlo, monospace;
@@ -52,7 +58,7 @@ export const designGuide = {
   choices: Object.entries(designs).map(([designSystem, { name, description, accent }]) => ({ designSystem, name, description, accent })),
   create: { tool: "project_create", arguments: { name: "Bookings", template: "form", designSystem: "linear", accent: "#146c60" } },
   cli: "konae init --dir bookings --template form --design-system linear --accent '#146c60'",
-  usage: "Choose a design independently of the template. An optional #RRGGBB accent sets the primary fill and derives contrasting text. Read app/styles.css first and preserve the selected design and accent when adapting another template. Add app rules at the end. Use --ds-canvas, --ds-surface, --ds-text, --ds-muted, --ds-border and --ds-radius. Pair --ds-accent with --ds-on-accent. Keep focus visible and check both color schemes.",
+  usage: "Offer Refugio for warm, rounded pages or Neutral for a compact monochrome interface. Ask which one the owner prefers when creating an app. Linear and Pasaje remain available by name. An optional #RRGGBB accent sets the primary fill and derives contrasting text. Read app/styles.css first and preserve the selected design and accent when adapting another template. Add app rules at the end. Use --ds-canvas, --ds-surface, --ds-text, --ds-muted, --ds-border and --ds-radius. Pair --ds-accent with --ds-on-accent. Keep focus visible and check both color schemes.",
   example: '<main class="ui-page"><header class="ui-page-header"><h1 class="ui-title">Bookings</h1></header><form class="ui-form"><label class="ui-field">Name<input class="ui-input" required></label><button class="ui-button ui-button-primary">Book</button></form></main>',
   collections: "Use ul.ui-list > li.ui-list-item with .ui-list-main and .ui-list-end, or table.ui-table for tabular data. Use .ui-alert for feedback.",
 };
@@ -75,11 +81,11 @@ export function accentForeground(hex: string) {
 }
 
 export function styleTemplate(css: string, { designSystem = "neutral", accent }: { designSystem?: string; accent?: string } = {}) {
-  if (!Object.hasOwn(designs, designSystem)) throw Error("Choose a design system: neutral, linear or pasaje.");
+  if (!Object.hasOwn(designs, designSystem)) throw Error("Choose a design system: neutral, refugio, linear or pasaje.");
   const design = designs[designSystem as DesignId];
   const color = accent ?? (designSystem === "neutral" ? undefined : design.accent);
   if (color === undefined) return css;
   const text = accentForeground(color);
-  const rules = accentRules.replace("ACCENT", color).replace("FOREGROUND", text).replace("SHADE", text === "#000" ? "#fff" : "#000");
-  return `/* Konae design: ${designSystem} ${color} */\n${css.replace(/^\/\* Konae design: neutral \*\/\n/, "")}\n${design.css}\n${rules}\n`;
+  const rules = designSystem === "refugio" && accent === undefined ? "" : accentRules.replace("ACCENT", color).replace("FOREGROUND", text).replace("SHADE", text === "#000" ? "#fff" : "#000");
+  return `/* Konae design: ${designSystem} ${color} */\n${css.replace(/^\/\* Konae design: neutral \*\/\n/, "")}\n${design.css}\n${rules && rules + "\n"}`;
 }

@@ -1,4 +1,4 @@
-import { BarChart3, Box, LayoutGrid, Palette, UserRound } from "lucide-react";
+import { BarChart3, LayoutGrid, Palette, UserRound } from "lucide-react";
 import { useEffect, useState } from "react";
 import { readOwnerProjectCount } from "../lib/project-sources";
 import { ownerInitials, platformAccessHref, type OwnerSession } from "./owner-session";
@@ -29,19 +29,18 @@ type Props = {
 export function WorkspaceNav({ active, projectCount, ownerSession }: Props) {
   const accessHref = platformAccessHref(window.location.pathname);
   const initials = ownerInitials(ownerSession);
-  const showDesignSystemLink = ownerSession.state !== "signed-in" && ownerSession.state !== "checking";
   const signedIn = ownerSession.state === "signed-in";
   const accountLabel = signedIn ? `Owner account, ${ownerSession.email ?? "signed in"}` : "Owner sign-in";
 
   return (
     <aside className="account-sidebar owner-nav">
-      <a className="account-brand" href="/" aria-label="Konae, projects"><span aria-hidden="true"><Box size={17} /></span><strong>konae</strong></a>
+      <a className="account-brand" href="/" aria-label="Konae, projects"><img className="konae-mark" src="/favicon.svg" alt="" width="28" height="27" /><strong>Konae</strong></a>
       <nav aria-label="Main">
         <a href="/" className={active === "projects" ? "active" : undefined} aria-current={active === "projects" ? "page" : undefined}>
           <LayoutGrid size={16} aria-hidden="true" /> Projects {projectCount !== undefined && <span className="owner-nav-count">{projectCount}</span>}
         </a>
         <a href="/usage" className={active === "usage" ? "active" : undefined} aria-current={active === "usage" ? "page" : undefined}><BarChart3 size={16} aria-hidden="true" /> Usage</a>
-        {showDesignSystemLink && <a className={active === "design-system" ? "active" : undefined} aria-current={active === "design-system" ? "page" : undefined} href="/design-system"><Palette size={16} aria-hidden="true" /> Design system</a>}
+        <a className={active === "design-system" ? "active" : undefined} aria-current={active === "design-system" ? "page" : undefined} href="/design-system"><Palette size={16} aria-hidden="true" /> Design system</a>
       </nav>
       {ownerSession.state === "checking"
         ? <div className="account-person is-checking" aria-hidden="true">

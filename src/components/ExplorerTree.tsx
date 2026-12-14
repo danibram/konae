@@ -4,6 +4,7 @@ import { ancestorsOf, buildTree, type TreeNode } from "./project-tree";
 
 type Props = {
   files: string[];
+  flat?: boolean;
   directories: string[];
   activeFile: string;
   selectedPath: string;
@@ -13,8 +14,10 @@ type Props = {
   onSelect: (path: string) => void;
 };
 
-export function ExplorerTree({ files, directories, activeFile, selectedPath, iconFor, noteFor, onOpenFile, onSelect }: Props) {
-  const nodes = useMemo(() => buildTree(files, directories), [files, directories]);
+export function ExplorerTree({ files, flat, directories, activeFile, selectedPath, iconFor, noteFor, onOpenFile, onSelect }: Props) {
+  const nodes = useMemo<TreeNode[]>(() => flat
+    ? files.map((path) => ({ kind: "file", path, name: path }))
+    : buildTree(files, directories), [flat, files, directories]);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
   const reveal = (path: string) => {

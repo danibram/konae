@@ -2,7 +2,7 @@ import { AppDesignPicker } from "./AppDesignPicker";
 import { designGuide, styleTemplate, type DesignChoice } from "../lib/templates/design";
 import { appStyles } from "../lib/templates/shared";
 import { Download, FolderOpen, Globe2, LockKeyhole, MoreHorizontal, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates";
 import type { OwnerSession } from "./owner-session";
 import { WorkspaceNav, useOwnerProjectCount } from "./WorkspaceNav";
@@ -12,7 +12,7 @@ function Sample({ id, title, note, children }: { id: string; title: string; note
   return <section className="ds-sample" id={id} aria-labelledby={`${id}-title`}><h2 id={`${id}-title`}>{title}</h2>{note && <p className="ds-note">{note}</p>}{children}</section>;
 }
 
-const sections = [["foundations", "Foundations"], ["app-design", "App design"], ["actions", "Actions"], ["fields", "Fields"], ["navigation", "Navigation"], ["feedback", "Feedback"], ["data", "Data"], ["charts", "Charts"], ["patterns", "App patterns"], ["surfaces", "Surfaces"], ["loading", "Loading"], ["dialogs", "Dialogs"]];
+const sections = [["app-design", "App design"], ["foundations", "Foundations"], ["actions", "Actions"], ["fields", "Fields"], ["navigation", "Navigation"], ["feedback", "Feedback"], ["data", "Data"], ["charts", "Charts"], ["patterns", "App patterns"], ["surfaces", "Surfaces"], ["loading", "Loading"], ["dialogs", "Dialogs"]];
 
 const days = Array.from({ length: 30 }, (_, index) => {
   const date = new Date(Date.UTC(2026, 9, 11 + index));
@@ -71,14 +71,17 @@ function ToastDemo() {
   return <><div className="ds-row"><Button onClick={() => push("success", "Published to tiny-tasks.example.com")}>Show success</Button><Button onClick={() => push("danger", "The Kernel refused this change")}>Show error</Button></div><ToastRegion toasts={toasts} onDismiss={(id) => setToasts((list) => list.filter((toast) => toast.id !== id))} /></>;
 }
 
-function AppDesignSample() {
-  const [design, setDesign] = useState<DesignChoice>({ designSystem: "neutral" });
+function AppDesignSample({ variant }: { variant: "refugio" | "neutral" }) {
+  const [design, setDesign] = useState<DesignChoice>({ designSystem: variant });
   const preview = `<!doctype html><html lang="en"><meta charset="utf-8"><style>${styleTemplate(appStyles(), design)}</style>
     <body>${designGuide.example}</body></html>`;
   return (
-    <Sample id="app-design" title="App design" note="Try the styles available in New project. Each app keeps its own stylesheet.">
-      <AppDesignPicker value={design} onChange={setDesign} />
-      <iframe title="App design preview" sandbox="" width="100%" height="320" srcDoc={preview} />
+    <Sample id="app-design" title="Booking form preview">
+      <div className="ds-app-demo">
+        <AppDesignPicker value={design} onChange={setDesign} />
+        <iframe title="App design preview" sandbox="" width="100%" height="300" srcDoc={preview} />
+      </div>
+      <pre className="ds-app-command"><code>konae init --dir bookings --template form --design-system {design.designSystem}{design.accent && ` --accent '${design.accent}'`}</code></pre>
     </Sample>
   );
 }
@@ -88,34 +91,54 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
   const [sampleTemplate, setSampleTemplate] = useState<TemplateId>(defaultTemplate);
   const nameRef = useRef<HTMLInputElement>(null);
   const projectCount = useOwnerProjectCount(ownerSession);
-  const [variant, setVariant] = useState<"brutal" | "clean">(() => {
+  const [variant, setVariant] = useState<"refugio" | "neutral">(() => {
     const requested = new URLSearchParams(window.location.search).get("variant");
-    try { return (requested ?? localStorage.getItem("konae:ds-variant")) === "clean" ? "clean" : "brutal"; }
-    catch { return "brutal"; }
+    if (requested === "neutral" || requested === "clean") return "neutral";
+    if (requested === "refugio") return "refugio";
+    try { return ["neutral", "clean"].includes(localStorage.getItem("konae:ds-variant") ?? "") ? "neutral" : "refugio"; }
+    catch { return "refugio"; }
   });
-  const chooseVariant = (next: "brutal" | "clean") => {
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (!sections.some(([key]) => key === id)) return;
+    const target = document.getElementById(id);
+    void document.fonts.ready.then(() => {
+      if (target?.isConnected && window.location.hash.slice(1) === id) target.scrollIntoView();
+    });
+  }, []);
+
+  const chooseVariant = (next: "refugio" | "neutral") => {
     setVariant(next);
+    const url = new URL(location.href);
+    url.searchParams.set("variant", next);
+    history.replaceState(history.state, "", url);
     try { localStorage.setItem("konae:ds-variant", next); } catch { return; }
   };
 
 
   return (
-    <div className="account-home" data-ds={variant === "clean" ? "clean" : undefined}>
+    <div className="account-home" data-flavor={variant}>
       <WorkspaceNav active="design-system" projectCount={projectCount} ownerSession={ownerSession} />
       <main className="account-main">
         <section className="account-content ds-workspace">
           <header className="account-hero ds-hero">
-            <p className="account-kicker"><span>◆</span> Konae UI</p>
             <h1>Design system</h1>
-            <p>Component examples. These controls do not change projects or upload files. Open a project to work with its files.</p>
-            <div className="ds-variant"><span id="ds-variant-label">Variant</span><Segmented label="Design system variant" value={variant} onChange={chooseVariant} options={[{ value: "brutal", label: "Brutal" }, { value: "clean", label: "Clean" }]} /><small>Same components, different tokens. Clean sets <code>data-ds="clean"</code> on any element.</small></div>
+            <p>Switch the gallery style or try a design on the booking form. Your projects stay unchanged.</p>
+            <div className="ds-variant"><span>Gallery style</span><Segmented label="Design system variant" value={variant} onChange={chooseVariant} options={[{ value: "refugio", label: "Refugio" }, { value: "neutral", label: "Neutral" }]} /></div>
           </header>
           <div className="ds-page-inner">
-            <nav className="ds-index" aria-label="On this page">{sections.map(([id, label]) => <a key={id} href={`#${id}`}>{label}</a>)}</nav>
-            <Sample id="foundations" title="Foundations" note="Every colour is a token. Light and dark come from the same names, so nothing in a component picks a hex. The theme follows the system.">
+            <nav className="ds-index" aria-label="On this page">
+              <Select aria-label="Jump to section" value="" onChange={event => { window.location.hash = event.target.value; }}>
+                <option value="" disabled>Jump to section</option>
+                {sections.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </Select>
+              {sections.map(([id, label]) => <a key={id} href={`#${id}`}>{label}</a>)}
+            </nav>
+            <AppDesignSample key={variant} variant={variant} />
+            <Sample id="foundations" title="Foundations" note="Use these CSS variables for colors that follow the system theme.">
               <div className="ds-swatches">{[["canvas", "Page background"], ["surface", "Cards and dialogs"], ["subtle", "Quiet fill"], ["border", "Hairlines"], ["stroke", "Strokes"], ["text", "Writing"], ["muted", "Secondary writing"], ["accent", "Primary"], ["orange", "Emphasis"], ["success", "Saved"], ["warning", "Careful"], ["danger", "Destructive"], ["info", "Information"]].map(([token, job]) => <div key={token}><i style={{ background: `var(--ds-${token})` }} /><span>{job}</span><code>--ds-{token}</code></div>)}</div>
               <h3 className="ds-sub">Chart series</h3>
-              <p className="ds-note">Five hues in a fixed order, validated for colour-blind readers in both themes. A series keeps its colour when others are filtered out.</p>
+              <p className="ds-note">Each series keeps its color when you filter the chart.</p>
               <ChartLegend items={[1, 2, 3, 4, 5].map((n) => ({ label: `Series ${n}`, color: `var(--ds-s${n})` }))} />
               <div className="ds-shadows">
                 <div className="ds-shadow-chip ds-shadow-sm"><span>Shadow sm</span><code>--ds-shadow-sm</code></div>
@@ -131,10 +154,9 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
                 <div className="ds-type-display">Tiny Tasks</div>
                 <h2>A shared list</h2>
                 <p>Anyone with the link can add a row. The list stops at 100.</p>
-                <small>Brutal sets Bricolage Grotesque with JetBrains Mono labels. Clean uses the system sans for both.</small>
+                <small>Refugio pairs Bricolage Grotesque with DM Sans. Neutral uses Geist. Both use JetBrains Mono for code.</small>
               </div>
             </Sample>
-            <AppDesignSample />
             <Sample id="actions" title="Actions"><div className="ds-row"><Button variant="primary"><Plus size={15} /> Create project</Button><Button>Cancel</Button><Button>View details</Button><Button variant="ghost">Skip for now</Button><Button variant="danger">Delete project</Button><Button disabled>Unavailable</Button><Button variant="primary" loading>Saving</Button><IconButton label="Settings"><Settings2 size={16} /></IconButton></div>
               <div className="ds-row ds-gap"><Button size="sm" variant="primary">Small primary</Button><Button size="sm">Small</Button><Badge tone="accent">Public</Badge><Badge tone="success">Saved</Badge><Badge tone="warning">Stops at 100</Badge><Badge>Starter</Badge><Badge tone="danger">Not saved</Badge></div></Sample>
             <Sample id="fields" title="Fields"><div className="ds-fields"><Field label="Project name" help="Choose a name you can recognize later."><Input placeholder="Weekend planner" /></Field><Field label="Visibility"><Select defaultValue="private"><option value="private">Private</option><option value="public">Public</option></Select></Field><Field label="Search"><Input type="search" placeholder="Search projects" /></Field><Field label="Unavailable field"><Input disabled value="Kept with this app" readOnly /></Field><Field label="Validation error" help="A project name is required."><Input aria-invalid="true" placeholder="Project name" /></Field><Field label="Description"><Textarea rows={3} placeholder="What will this app do?" /></Field></div>

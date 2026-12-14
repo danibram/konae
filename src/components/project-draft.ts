@@ -1,3 +1,4 @@
+import { saveMotif, type Motif } from "./project-motif";
 import { styleTemplate, type DesignChoice } from "../lib/templates/design";
 import { cachedSourceDigest } from "../deployments/source-digest";
 import type { MiniAppProject } from "../lib/types";
@@ -47,7 +48,7 @@ export async function createSavedProject(
   projects: MiniAppProject[],
   name: string,
   template: TemplateId | "scratch", description?: string,
-  design?: DesignChoice,
+  design?: DesignChoice, motif?: Motif,
 ) {
   const base = createWorkspaceProject(name, projects);
   const described = description?.trim() ?? "";
@@ -64,5 +65,6 @@ export async function createSavedProject(
     writeDescribeDraft(storage, project.id, "");
     throw new Error(`Could not create the project. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
-  return { project, entry: template === "scratch" || described ? "agent" as const : "preview" as const };
+  const notice = motif && !saveMotif(storage, project.id, motif) ? "Project created. This browser could not save the icon." : "";
+  return { project, notice, entry: template === "scratch" || described ? "agent" as const : "preview" as const };
 }

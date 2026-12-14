@@ -12,15 +12,18 @@ use sha2::{Digest, Sha256};
 
 use crate::state::Konae;
 
-pub(crate) const CSS: &str = include_str!("login.css");
+pub(crate) const CSS: &str = concat!(
+    include_str!("../../../kernel/src/own-page/theme.generated.css"),
+    include_str!("login.css")
+);
 
 pub(crate) static STYLE_HASH: LazyLock<String> = LazyLock::new(|| {
     use base64::Engine;
     format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(CSS.as_bytes()))) });
 
-pub(crate) const ICON: &str = r#"<link rel=icon href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect x=%273%27 y=%273%27 width=%2726%27 height=%2726%27 fill=%27%23c8f34a%27 stroke=%27%2320231c%27 stroke-width=%273%27/%3E%3C/svg%3E">"#;
+pub(crate) const ICON: &str = r#"<link rel=icon href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2240%22%20height%3D%2238%22%20viewBox%3D%220%200%2040%2038%22%3E%3Cpath%20d%3D%22M0%203H25L40%2018%2025%2033H14L29%2018%2022%2011H8ZM0%2014H20L24%2018%209%2033H0L14%2018H4Z%22%20fill%3D%22%23ff5326%22%20stroke%3D%22none%22%20stroke-width%3D%221%22%2F%3E%3C%2Fsvg%3E">"#;
 
-pub(crate) const HEADER: &str = "<header class=header><a class=brand href=/_konae/owner/login><span class=brand-mark aria-hidden=true><svg width=16 height=16 viewBox=\"0 0 24 24\" fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round><path d=\"M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z\"/><path d=\"m3.3 7 8.7 5 8.7-5\"/><path d=\"M12 22V12\"/></svg></span>konae</a></header>";
+pub(crate) const HEADER: &str = r#"<header class=header><a class=brand href=/_konae/owner/login><svg aria-hidden=true width=28 height=27 viewBox="0 0 40 38" fill="currentColor"><path d="M0 3H25L40 18 25 33H14L29 18 22 11H8ZM0 14H20L24 18 9 33H0L14 18H4Z"/></svg>Konae</a></header>"#;
 
 pub(crate) static LOGIN: LazyLock<String> = LazyLock::new(|| {
     include_str!("login.html")

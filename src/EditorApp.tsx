@@ -3,7 +3,7 @@ import { previewSearchSource } from "./kernel/search-index";
 import {
   Activity,
   BarChart3,
-  Box,
+  ChevronDown,
   CircleAlert,
   Code2,
   Database,
@@ -25,10 +25,11 @@ import {
   RefreshCw,
   Rocket,
   RotateCcw,
+  Search,
   Settings2,
   ShieldCheck,
   Smartphone, Sparkles, Trash2, UserRound, Wifi } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PROVIDERS, defaultSessionConfig } from "./agent/catalog";
 import { applyProposal, materializeScratchProject } from "./agent/apply";
@@ -56,12 +57,13 @@ import { AgentSettingsModal } from "./components/AgentSettingsModal";
 import { useAgentThread } from "./components/useAgentThread";
 import { createSavedProject, forgetCreatedDigest, readCreatedDigest } from "./components/project-draft";
 import { focusPanelTab, WorkbenchLayout, type PanelRender } from "./components/WorkbenchLayout";
-import { panelIds, stack, stageLayout, type LayoutState, type PanelId } from "./ui/layout";
+import { stageLayout, type LayoutState, type PanelId } from "./ui/layout";
 import { inTextEntry, shortcutFor } from "./ui/shortcuts";
 import { QueryReviewDialog, useQueryReview } from "./components/QueryReviewDialog";
 import { DeployDialog } from "./components/DeployDialog";
 import { SchemaChangeDialog } from "./components/SchemaChangeDialog";
 import { isReviewedReleasePlan, publishReviewedProject, readRelease, readReviewedRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type PublishedRelease, type SchemaChange } from "./deployments/release";
+import { SourceEditor, type SourcePosition } from "./components/SourceEditor";
 import { ExplorerTree } from "./components/ExplorerTree";
 import { ActionContractView } from "./components/ActionContractView";
 import { useActionContract } from "./components/useActionContract";
@@ -70,6 +72,7 @@ import { isSignedOutError, ownerInitials, platformAccessHref, type OwnerSession 
 import { heldLazy } from "./components/held-lazy";
 import { filesUnder, renamePath } from "./components/project-tree";
 import { usePreviewProblems } from "./components/usePreviewProblems";
+import type { Motif } from "./components/project-motif";
 import { ProjectDashboard } from "./components/ProjectDashboard";
 import { NotFound } from "./components/NotFound";
 import { deployProject, HostedDatabaseClient, readModuleStates, type DeploymentReceipt, type SignupMode } from "./deployments/client";
@@ -214,7 +217,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [threadResetToken, setThreadResetToken] = useState(0);
   const { reviewQuery, dialog: queryDialog } = useQueryReview(ownerSession.ownerId, project.id, threadResetToken);
   const [keyVersion, setKeyVersion] = useState(0);
-  const codeTabEscape = useRef(false);
   const agentRef = useRef<KonaeAgentHandle | null>(null);
   const agentLoad = useRef<Promise<KonaeAgentHandle | null> | null>(null);
   const durableRecoveryRef = useRef(false);
@@ -280,12 +282,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     };
   }, [workspaceStorage, sources]);
 
-  const gutterRef = useRef<HTMLDivElement>(null);
+  const positions = useMemo(() => new Map<string, SourcePosition>(), [project.id]);
+  const workshop = useRef<HTMLDivElement>(null);
+  const [fileSearch, setFileSearch] = useState("");
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const keyStore = useMemo(() => createAgentKeyStore(undefined, ownerSession.ownerId), [ownerSession.ownerId]);
   const durableKeyReady = Boolean(keyStore.getKey(agentSession.provider));
   const [explorerOpen, setExplorerOpen] = useState(false);
-  const compact = useMediaQuery("(max-width: 900px)");
+  const compact = useMediaQuery("(max-width: 900px), (pointer: coarse) and (max-width: 1199px) and (max-height: 500px)");
   const wide = useMediaQuery("(min-width: 1200px)");
   const [railOpen, setRailOpen] = useState(() => {
     try { return localStorage.getItem("konae:describe-rail") !== "closed"; } catch { return true; }
@@ -297,7 +301,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     try { localStorage.setItem("konae:describe-rail", open ? "open" : "closed"); } catch {}
     requestAnimationFrame(() => document.getElementById(open ? "describe-rail-fold" : "describe-rail-open")?.focus());
   };
-  const [compactPanel, setCompactPanel] = useState<PanelId>("preview");
   const [stage, setStage] = useState<PanelId>("preview");
   const [codeShare, setCodeShare] = useState(() => Number(localStorage.getItem("konae:code-share")) || 50);
   const [visited, setVisited] = useState<ReadonlySet<PanelId>>(() => new Set<PanelId>(["preview", "agent"]));
@@ -328,13 +331,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     };
   }, [project.id]);
 
-  const shownSection: PanelId = compact ? compactPanel : stage === "agent" && wide ? "preview" : stage;
-  const displayedLayout: LayoutState = compact
-    ? { root: stack(workbenchPanels, workbenchPanels.indexOf(compactPanel)), closed: [], focused: compactPanel }
-    : stageLayout(shownSection, { rail, codeShare });
+  const shownSection: PanelId = stage === "agent" && wide ? "preview" : stage;
+  const displayedLayout = stageLayout(shownSection, { rail, codeShare });
   const updateLayout = (next: LayoutState) => {
     if (compact) {
-      if (next.focused) setCompactPanel(next.focused);
+      if (next.focused) setStage(next.focused);
       return;
     }
     if (next.root?.type === "split" && next.root.sizes[0] !== codeShare) {
@@ -345,10 +346,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const show = (panel: PanelId) => {
     if (panel === "explorer") return;
     setVisited((current) => current.has(panel) ? current : new Set(current).add(panel));
-    if (compact) {
-      setCompactPanel(panel);
-      return;
-    }
     if (panel === "agent" && wide) {
       if (!rail) foldRail(true);
       requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById("agent-composer")?.focus()));
@@ -548,10 +545,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   };
 
   useEffect(() => {
-    if (gutterRef.current) gutterRef.current.scrollTop = editorRef.current?.scrollTop ?? 0;
-  }, [activeFile]);
-
-  useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const action = shortcutFor({
         key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, inTextEntry: inTextEntry(event.target) });
@@ -584,13 +577,44 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, [screen]);
 
   useEffect(() => {
-    if (!compact || shownSection !== "code") return;
-    document.querySelector(".compact-file-list [aria-current='page']")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [compact, shownSection, activeFile]);
+    const viewport = window.visualViewport;
+    const root = workshop.current;
+    if (!compact || shownSection !== "code" || !viewport || !root) return;
+    const fitKeyboard = () => {
+      if (viewport.scale !== 1) return;
+      root.style.setProperty("--code-height", viewport.height + "px");
+      root.style.setProperty("--code-top", viewport.offsetTop + "px");
+      root.toggleAttribute("data-short-code", viewport.height < 290);
+      root.toggleAttribute("data-code-strip", viewport.height < 170);
+    };
+    fitKeyboard();
+    viewport.addEventListener("resize", fitKeyboard);
+    viewport.addEventListener("scroll", fitKeyboard);
+    return () => {
+      viewport.removeEventListener("resize", fitKeyboard);
+      viewport.removeEventListener("scroll", fitKeyboard);
+      root.style.removeProperty("--code-top");
+      root.removeAttribute("data-code-strip");
+      root.style.removeProperty("--code-height");
+      root.removeAttribute("data-short-code");
+    };
+  }, [compact, shownSection, screen, project.id]);
+
+  useEffect(() => {
+    if (!compact || !explorerOpen || fileSearch || shownSection !== "code") return;
+    workshop.current?.querySelector(".tree-file[aria-current]")?.scrollIntoView({ block: "nearest" });
+  }, [compact, explorerOpen, fileSearch, shownSection, activeFile]);
+
+  const closeExplorer = () => {
+    setExplorerOpen(false);
+    setFileSearch("");
+    setTreeEdit(null);
+  };
 
   const selectFile = (file: string) => {
     setActiveFile(file);
     setSelectedPath(file);
+    if (compact) closeExplorer();
   };
 
   const updateFile = (value: string) => {
@@ -623,8 +647,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         : kind === "file" ? createFile(tree, path) : createDirectory(tree, path);
       const destination = normalizeProjectPath(path) ?? (kind === "rename" ? selectedPath : "");
       setProject({ ...current, ...next, updatedAt: Date.now() });
-      if (kind === "file") setActiveFile(destination);
-      if (kind === "rename") setActiveFile((file) => renamedPath(file, selectedPath, destination));
+      if (kind === "file") selectFile(destination);
+      if (kind === "rename") {
+        for (const [file, position] of [...positions]) {
+          if (!pathContains(selectedPath, file)) continue;
+          positions.delete(file);
+          positions.set(renamedPath(file, selectedPath, destination), position);
+        }
+        setActiveFile((file) => renamedPath(file, selectedPath, destination));
+      }
       setSelectedPath(destination);
       setTreeEdit(null);
     } catch (error) {
@@ -639,6 +670,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       ...current,
       ...removePath({ files: current.files, directories: current.directories, encodings: current.encodings }, path),
       updatedAt: Date.now() });
+    for (const file of positions.keys()) if (pathContains(path, file)) positions.delete(file);
     if (pathContains(path, activeFile)) setActiveFile("app.js");
     setSelectedPath("app.js");
     setPendingDelete(null);
@@ -672,6 +704,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const resetProjectControls = (file: EditorFile) => {
     setThreadResetToken((token) => token + 1);
+    closeExplorer();
     selectFile(file);
     setDatabaseTarget(null);
   };
@@ -710,11 +743,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const runPreview = ({ show: reveal = false }: { show?: boolean } = {}) => {
     const snapshot = project;
+    if (reveal && compact) show("preview");
     void compilePreviewSnapshot(snapshot)
       .then((compiled) => {
         if (!compiled || !draftStillMatches(snapshot)) return;
         installPreviewFrame(compiled);
-        if (reveal && shownSection !== "code") show("preview");
+        if (reveal && !compact && shownSection !== "code") show("preview");
       });
   };
 
@@ -1328,7 +1362,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const target = arrival.current;
     arrival.current = "preview";
     setStage("preview");
-    setCompactPanel("preview");
     show(target);
     if (compact && target === "agent") requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById("agent-start")?.focus()));
   }, [route]);
@@ -1546,7 +1579,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setPreviewProject(approvedPreview.project);
     agentRef.current?.reseed(next.files, next.encodings);
     if (applied.changedFiles[0] && isEditorFile(applied.changedFiles[0])) {
-      setActiveFile(applied.changedFiles[0]);
+      selectFile(applied.changedFiles[0]);
     }
     return true;
   };
@@ -1605,7 +1638,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           recoveredProposalRef.current = false;
           setOperationError(RECOVERED_PREVIEW_RESET_NOTICE);
         }
-        setStage("preview");
+        if (!compact) setStage("preview");
       } catch (error) {
         if (current) setProposalPreparation({ proposal, error: errorText(error) });
         await hostLifecycle.discardProposal(id);
@@ -1915,11 +1948,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     openEditorRoute(next.id);
   };
 
-  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string, design?: DesignChoice) => {
+  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string, design?: DesignChoice, motif?: Motif) => {
     const selection = projectSelectionVersion.current;
     try {
-      const { project: next, entry } = await createSavedProject(workspaceStorage, sources, projects, name, template, description, design);
-      onWorkspaceNotice("");
+      const { project: next, entry, notice } = await createSavedProject(workspaceStorage, sources, projects, name, template, description, design, motif);
+      onWorkspaceNotice(notice);
       recordSavedSnapshot(next);
       setProjects((current) => [...current, next]);
       if (projectSelectionVersion.current !== selection || routeRef.current.screen !== "projects") return;
@@ -1986,10 +2019,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     </>;
   }
 
-  if (screen === "editor" && missing.some((item) => item.id === route.projectId)) return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>Could not open this app</h1><p role="alert">This app has no readable app/ source folder. The editor did not replace its files.</p><Button onClick={() => window.location.reload()}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></section></div></main>;
+  if (screen === "editor" && missing.some((item) => item.id === route.projectId)) return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>Could not open this app</h1><p role="alert">This app has no readable app/ source folder. The editor did not replace its files.</p><Button onClick={() => window.location.reload()}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></section></div></main>;
 
   if (screen === "editor" && loadingProjectId === route.projectId) {
-    return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button></> : <p>Loading the app files…</p>}<Button variant="secondary" onClick={goToProjects}>Back to Projects</Button></section></div></main>;
+    return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button></> : <p>Loading the app files…</p>}<Button variant="secondary" onClick={goToProjects}>Back to Projects</Button></section></div></main>;
   }
 
   const signInHref = platformAccessHref(window.location.pathname);
@@ -2004,8 +2037,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     { id: "auth", label: "Access", icon: UserRound },
     { id: "files", label: "Uploads", icon: FolderOpen },
     { id: "activity", label: "What happened", icon: Activity }];
+  const compactTool = shownSection === "preview" || shownSection === "agent" ? "code" : shownSection;
   const navItems: TabBarItem<PanelId>[] = sections
-.filter((section) => !(section.id === "agent" && wide)).map((section) => { const Icon = section.icon;
+    .filter((section) => !(section.id === "agent" && wide))
+    .filter(({ id }) => !compact || id === "preview" || id === "agent" || id === compactTool)
+    .map((section) => {
+      const Icon = section.icon;
       return {
         id: section.id,
         label: section.label,
@@ -2045,9 +2082,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const toggleExplorer = ({ focus = false }: { focus?: boolean } = {}) => {
     if (explorerOpen && filesShowing) {
-      setExplorerOpen(false);
+      closeExplorer();
       return;
     }
+    if (compact) setSelectedPath(activeFile);
     setExplorerOpen(true);
     if (!filesShowing) reveal("code");
     if (focus) requestAnimationFrame(() => document.getElementById("explorer-new-file")?.focus());
@@ -2055,38 +2093,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const runtimeProblems = previewProblems.filter((problem) => problem.kind === "error" || problem.kind === "unhandledrejection").length;
   const schemaProblem = previewProblems.find((problem) => problem.kind === "schema");
-
-  const indentWithTab = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Escape") {
-      codeTabEscape.current = true;
-      return;
-    }
-    if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey) {
-      codeTabEscape.current = false;
-      return;
-    }
-    if (codeTabEscape.current) {
-      codeTabEscape.current = false;
-      return;
-    }
-    event.preventDefault();
-    const element = event.currentTarget;
-    const { selectionStart: start, selectionEnd: end, value } = element;
-    let next: string;
-    let caret: [number, number];
-    if (event.shiftKey) {
-      const lineStart = value.lastIndexOf("\n", start - 1) + 1;
-      const removed = value.startsWith("  ", lineStart) ? 2 : value.startsWith(" ", lineStart) ? 1 : 0;
-      if (!removed) return;
-      next = value.slice(0, lineStart) + value.slice(lineStart + removed);
-      caret = [Math.max(lineStart, start - removed), Math.max(lineStart, end - removed)];
-    } else {
-      next = `${value.slice(0, start)}  ${value.slice(end)}`;
-      caret = [start + 2, start + 2];
-    }
-    updateFile(next);
-    requestAnimationFrame(() => editorRef.current?.setSelectionRange(...caret));
-  };
 
   const fileLead = ["actions.json", "schema.sql", "index.html", "styles.css", "app.js"];
   const explorerFiles = [...new Set([...Object.keys(project.files), ACTION_CONTRACT_MARKDOWN])].sort((a, b) => {
@@ -2096,11 +2102,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   });
   const canEditSelection = Boolean(selectedPath) && !protectedProjectPaths.has(selectedPath) && selectedPath !== ACTION_CONTRACT_MARKDOWN;
 
+  const search = compact && !treeEdit ? fileSearch.trim().toLowerCase() : "";
+  const matches = search ? explorerFiles.filter((file) => file.toLowerCase().includes(search)) : explorerFiles;
   const renaming = treeEdit?.kind === "rename";
   const treeInput = renaming ? "rename-project-path" : "new-project-path";
   const explorerNav = (
-    <nav className="explorer-panel" id="file-list" aria-label="Project files">
+    <nav className="explorer-panel" id="file-list" aria-label="Project files"
+      onKeyDown={(event) => {
+        if (compact && !treeEdit && event.key === "Escape") {
+          if (fileSearch) setFileSearch("");
+          else closeExplorer();
+        }
+      }}>
       <div className="explorer-heading">
+        {compact && <strong>Project files</strong>}
         <button id="explorer-new-file" aria-label="New file" title="New file" onClick={() => startNewEntry("file")}><FilePlus2 size={12} /></button>
         <button aria-label="New folder" title="New folder" onClick={() => startNewEntry("folder")}><FolderPlus size={12} /></button>
         <button aria-label="Rename selected path" title="Rename selected path" disabled={!canEditSelection} onClick={startRename}><Pencil size={12} /></button>
@@ -2117,8 +2132,19 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <button onClick={() => setTreeEdit(null)}>Cancel</button>
         {treeEdit.error && <span id="tree-error" role="alert">{treeEdit.error}</span>}
       </div>}
+      {compact && !treeEdit && <label className="file-search">
+        <Search size={16} />
+        <input type="search" aria-label="Find file" placeholder="Find by name or path" value={fileSearch}
+          autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="go"
+          onChange={(event) => setFileSearch(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && matches.length) selectFile(matches[0]);
+          }} />
+      </label>}
+      {!matches.length && <p className="file-no-match" role="status">No matching files</p>}
       <ExplorerTree
-        files={explorerFiles}
+        files={matches}
+        flat={Boolean(search)}
         directories={project.directories}
         activeFile={activeFile}
         selectedPath={selectedPath}
@@ -2136,62 +2162,44 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     icon: <Code2 size={11} />,
     actions: (
       <>
-        <select className={`file-switch ${compact && explorerFiles.length > 4 ? "is-overflow" : ""}`} aria-label="Open file" value={activeFile} onChange={(event) => selectFile(event.target.value)}>
-          {explorerFiles.map((file) => <option key={file} value={file}>{file}</option>)}
-        </select>
-        <span className="panel-meta">{activeFile === "actions.json" ? `${listedActions(activeSource)} action${listedActions(activeSource) === 1 ? "" : "s"}` : activeEncoded ? formatBytes(sourceBytes(project, activeFile).length) : `${activeMeta.language} · ${lines} lines`}</span>
+        {!compact && <>
+          <select className="file-switch" aria-label="Open file" value={activeFile} onChange={(event) => selectFile(event.target.value)}>
+            {explorerFiles.map((file) => <option key={file} value={file}>{file}</option>)}
+          </select>
+          <span className="panel-meta">{activeFile === "actions.json" ? `${listedActions(activeSource)} action${listedActions(activeSource) === 1 ? "" : "s"}` : activeEncoded ? formatBytes(sourceBytes(project, activeFile).length) : `${activeMeta.language} · ${lines} lines`}</span>
+        </>}
         <button
+          aria-label="File list"
+          aria-description={activeFile}
           className={`file-list-toggle ${explorerOpen ? "is-open" : ""}`}
           aria-expanded={explorerOpen}
           aria-controls={explorerOpen ? "file-list" : undefined}
           title="Show the project's files, with New file and New folder (Ctrl+B or Cmd+B)"
           onClick={() => toggleExplorer()}
         >
-          <FolderTree size={11} /> File list
+          {compact
+            ? <><activeMeta.icon size={16} /><bdi>{activeFile}</bdi><ChevronDown size={15} /></>
+            : <><FolderTree size={11} /> File list</>}
         </button>
-        <button className="active" onClick={() => runPreview({ show: true })}><Play size={11} fill="currentColor" /> {activeFile === "schema.sql" || activeFile === "actions.json" ? "Check" : "Run"}</button>
+        {compact && explorerOpen ? <button onClick={closeExplorer}>Done</button> : (
+          <button className="active" onClick={() => runPreview({ show: true })}>
+            <Play size={compact ? 14 : 11} fill="currentColor" />
+            {activeFile === "schema.sql" || activeFile === "actions.json" ? "Check" : "Run"}
+          </button>
+        )}
       </>
     ),
     body: (
       <div className={`code-workspace ${explorerOpen ? "has-file-list" : ""}`}>
         {explorerOpen && explorerNav}
         <div className="code-panel">
-          {compact && explorerFiles.length > 4 && (
-            <ul className="compact-file-list" aria-label="Project files">
-              {explorerFiles.map((file) => (
-                <li key={file}>
-                  <button
-                    type="button"
-                    className={file === activeFile ? "active" : undefined}
-                    aria-current={file === activeFile ? "page" : undefined}
-                    onClick={() => selectFile(file)}
-                  >
-                    {file}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
           {activeFile === "actions.json" && <ActionReadout source={activeSource} visibility={project.manifest.visibility} onJump={openRefusal} />}
           {activeFile !== "actions.json" && actionsRefusal && <Alert tone="danger" className="code-refusal" title="actions.json is refused" action={<Button size="sm" onClick={openRefusal}>{refusedLabel(project.files["actions.json"] ?? "", actionsRefusal)}</Button>}>{actionsRefusal}</Alert>}
-          {contractOpen ? <ActionContractView state={actionContract} /> : activeEncoded ? <Alert className="code-not-text" title={`${activeFile} is not text`}>The editor saves its {formatBytes(sourceBytes(project, activeFile).length)} with the app as they are, and cannot change them. To replace it, export the app, put the new file in the folder's app/, and import the folder with Sources only, in App settings under Import.</Alert> : <div className="code-area">
-            <div className="line-numbers" aria-hidden="true" ref={gutterRef}>
-              {Array.from({ length: lines }, (_, index) => <span key={index}>{index + 1}</span>)}
-            </div>
-            <textarea
-              ref={editorRef}
-              value={activeSource}
-              onChange={(event) => updateFile(event.target.value)}
-              onKeyDown={indentWithTab}
-              aria-describedby="code-editor-keys"
-              onScroll={(event) => {
-                if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop;
-              }}
-              spellCheck={false}
-              aria-label={`${activeFile} code editor`}
-            />
-          </div>}
-          <p id="code-editor-keys" className="editor-keys">Tab inserts two spaces. Press Escape, then Tab, to leave the editor.</p>
+          {contractOpen ? <ActionContractView state={actionContract} /> : activeEncoded ? <Alert className="code-not-text" title={`${activeFile} is not text`}>The editor saves its {formatBytes(sourceBytes(project, activeFile).length)} with the app as they are, and cannot change them. To replace it, export the app, put the new file in the folder's app/, and import the folder with Sources only, in App settings under Import.</Alert> : <SourceEditor
+            key={activeFile} path={activeFile} source={activeSource} lines={lines}
+            editorRef={editorRef} positions={positions} compact={compact}
+            visible={filesShowing && !(compact && explorerOpen)} onChange={updateFile}
+          />}
           {(compact && buildFailure || runtimeProblems > 0 || schemaProblem) && (
             <footer className="editor-status">
               {compact && buildFailure && <button type="button" className="link-button" onClick={() => show("preview")}>View preview build issue</button>}
@@ -2213,7 +2221,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           fallback={<LoadingBlock label="Loading this panel" rows={4} className="panel-loading" />}
           view={id === "data" ? "database" : id}
           host={hostRef.current}
-          onEditSchema={() => { setActiveFile("schema.sql"); reveal("code"); }}
+          onEditSchema={() => { selectFile("schema.sql"); reveal("code"); }}
           onExportDatabase={() => void exportDatabase()}
           onFilesChanged={() => runPreview()}
           deployedDatabase={deployedDatabase}
@@ -2243,7 +2251,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           fallback={<LoadingBlock label="Loading this panel" rows={4} className="panel-loading" />}
           deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url } : undefined}
           onOpen={(place) => {
-            if (place === "capsule") { setActiveFile("actions.json"); reveal("code"); return; }
+            if (place === "capsule") { selectFile("actions.json"); reveal("code"); return; }
             setAuthView(place);
             reveal("auth");
           }}
@@ -2316,6 +2324,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       .then((inspected) => { if (inspected.deployment) setDeployments((current) => ({ ...current, [project.id]: inspected.deployment! })); }, () => {});
   };
   const moreItems: MenuItem[] = [
+    ...(compact && managedBuild.enabled ? [{ label: "Build console", icon: <Code2 size={14} />, onSelect: managedBuild.openConsole }] : []),
     ...(compact && activeDeployment ? [{ label: "Open the app", icon: <ExternalLink size={14} />, onSelect: () => { window.open(activeDeployment.url, "_blank", "noopener,noreferrer"); } }] : []),
     { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => void exportProject() },
     { label: "App settings", icon: <Settings2 size={14} />, onSelect: () => { setAppSettingsSection("addresses"); setAppSettingsOpen(true); } },
@@ -2324,19 +2333,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const crumbProjects = switcherProjects(projects, missing, deployments);
 
   return (
-    <div className={`workshop ${compact ? "is-compact" : ""} ${rail ? "has-rail" : ""} ${railFolded ? "has-rail-strip" : ""} stage-${shownSection}`}>
+    <div ref={workshop} className={`workshop ${compact ? "is-compact" : ""} ${rail ? "has-rail" : ""} ${railFolded ? "has-rail-strip" : ""} stage-${shownSection}`}>
       <header className="topbar">
         <a className="brand" href="/" aria-label="Konae, projects" onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           goToProjects();
         }}>
-          <span className="brand-mark"><Box size={17} strokeWidth={2.4} /></span>
-          <span>konae</span>
+          <img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />
+          <span>Konae</span>
         </a>
 
         <div className="topbar-place">
           <ProjectCrumb
+            owner={ownerSession.ownerId}
             current={{ id: project.id, name: project.name }}
             projects={crumbProjects}
             onProjects={goToProjects}
@@ -2346,19 +2356,21 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           {undeployed && <UndeployedMarker className="topbar-changes" onDeploy={openDeploy} />}
         </div>
 
-        <div className="top-actions">
+        <div className="topbar-activity">
           {exporting && <span className="save-state" role="status"><RefreshCw size={12} className="spin" /> Exporting</span>}
           {!saved && <span
             className={`save-state ${saveError ? "is-failed" : ""}`}
             title={saveError || undefined}
-            role={saveError ? "alert" : undefined}
+            role={saveError ? "alert" : "status"}
           >
             {saveError ? <CircleAlert size={12} /> : <RefreshCw size={12} className="spin" />}
             {saveError ? "Not saved" : "Saving"}
           </span>}
           {saveError && <Button onClick={retrySave} disabled={pendingSaves.current > 0}>Retry save</Button>}
-          {managedBuild.enabled && <Button onClick={managedBuild.openConsole}>Build console</Button>}
-          <Button variant={quietDeploy ? "secondary" : "primary"} className={`deploy-button${quietDeploy ? " is-quiet" : ""}`} title={actionsRefusal ? `Deploy is refused: ${actionsRefusal}` : undefined} onClick={openDeploy}><Rocket size={15} aria-hidden="true" /> <span>{activeDeployment ? "Deploy changes" : "Deploy"}</span></Button>
+        </div>
+        <div className="top-actions">
+          {!compact && managedBuild.enabled && <Button onClick={managedBuild.openConsole}>Build console</Button>}
+          <Button variant={quietDeploy ? "secondary" : "primary"} className={`deploy-button${quietDeploy ? " is-quiet" : ""}`} aria-label={activeDeployment ? "Deploy changes" : "Deploy"} title={actionsRefusal ? `Deploy is refused: ${actionsRefusal}` : undefined} onClick={openDeploy}><Rocket size={15} aria-hidden="true" /> <span>Deploy{activeDeployment && <span className="deploy-suffix"> changes</span>}</span></Button>
           <Menu label="More" trigger={<><MoreHorizontal size={15} aria-hidden="true" /><span className="more-label">More</span></>} triggerClassName="more-button" items={moreItems} />
           <AccountChip session={ownerSession} href={signInHref} />
         </div>
@@ -2367,14 +2379,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       <nav className="section-bar" aria-label="Workspace sections">
         <TabBar
           label="Sections"
-          items={compact ? navItems.filter((item) => item.id === "preview" || item.id === "agent" || item.id === compactPanel) : navItems}
+          items={navItems}
           value={shownSection}
           onChange={(id) => show(id)}
           end={<>
             {!compact && (shownSection === "preview" || shownSection === "code") && previewTools}
             {compact
               ? <Menu label="Tools" align="end" triggerClassName="tools-button" trigger={<><FolderTree size={14} aria-hidden="true" /> Tools</>} items={[
-                ...sections.filter((section) => section.id !== "preview" && section.id !== "agent").map((section) => ({ label: section.label, current: compactPanel === section.id, onSelect: () => show(section.id) })),
+                ...sections.filter((section) => section.id !== "preview" && section.id !== "agent").map((section) => ({ label: section.label, current: shownSection === section.id, onSelect: () => show(section.id) })),
                 { label: "Usage", onSelect: () => { window.location.href = usageHref; } },
               ]} />
               : <a className="usage-link" href={usageHref}><BarChart3 size={14} aria-hidden="true" /> Usage</a>}
@@ -2494,8 +2506,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 const problemLabels: Record<string, string> = {
   actions: "actions.json",
   schema: "schema.sql", error: "Runtime error", unhandledrejection: "Unhandled rejection" };
-
-const workbenchPanels: PanelId[] = panelIds.filter((id) => id !== "explorer");
 
 function listedActions(source: string): number {
   try {

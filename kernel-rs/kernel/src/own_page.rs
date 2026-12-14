@@ -8,7 +8,11 @@ pub const MARKER: &str = "/*KERNEL_PAGE_CSS*/";
 
 macro_rules! inline_stylesheet {
     () => {
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/own-page/page.css")) };
+        concat!(
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/own-page/theme.generated.css")),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/own-page/page.css"))
+        )
+    };
     ($before:literal, $after:literal) => {
         concat!(
             $before,
