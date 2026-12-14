@@ -199,7 +199,7 @@ describe("the build agent's tools from the owner's MCP", () => {
     expect(confirmations[0]!.summary).toBe("The agent will turn on this app's path address. The path shares its origin with the home and every other app on this installation, so they can use this app's signed-in sessions.");
   });
 
-  test("database_execute asks before sharing results or changing live rows", async () => {
+  test("database_execute keeps results private without a review and asks before changing live rows", async () => {
     expect(databaseCallWrites({ operation: "browse" })).toBe(false);
     expect(databaseCallWrites({ operation: "sql", input: { sql: "SELECT id FROM tasks LIMIT 5;" } })).toBe(false);
     expect(databaseCallWrites({ operation: "sql", input: { sql: "DELETE FROM tasks" } })).toBe(true);
@@ -210,15 +210,19 @@ describe("the build agent's tools from the owner's MCP", () => {
     const { value, confirmations } = binding({call: async (name, args) => {
       if (name === "session_inspect") return {can: { read:true, write:true }};
       calls.push(args);
+      if (args.operation === "inspect") return [{name:"tasks", columns:["id"], totalRows:123}];
       return { rows: [{ id: 1 }] };
     }});
     const tools = await toolsFor(value);
     const input = { sql: "SELECT id FROM tasks LIMIT 5" };
-    await run(tools.database_execute, {operation:"inspect"});
+    const schema = await run(tools.database_execute, {operation:"inspect"});
+    expect(schema.details).toEqual([{name:"tasks", columns:["id"]}]);
     expect(confirmations).toEqual([]);
     const result = await run(tools.database_execute, { operation: "sql", input });
     expect(calls.at(-1)).toEqual({projectId:"p1", operation:"query", input});
-    expect(JSON.parse(result.content[0].text).rows).toEqual([{id:1}]);
+    expect(result.details.shared).toBe(false);
+    expect(JSON.parse(result.content[0].text)).toEqual(result.details);
+    expect(result.details.rows).toBeUndefined();
     expect(confirmations[0].summary).toContain(input.sql);
     await run(tools.database_execute, { operation: "delete-row", input: { tableName: "tasks", rowId: 1 } });
     expect(confirmations).toHaveLength(2);
@@ -228,6 +232,7 @@ describe("the build agent's tools from the owner's MCP", () => {
     const {value, calls, confirmations} = binding({
       deploymentForProject: () => null,
       queryTestRows: async () => ({rows:[{title:"Local"}]}),
+      reviewQuery: async () => ({rows:[0], columns:["title"]}),
     });
     const tools = await toolsFor(value);
     await expect(run(tools.preview_query, {sql:"DELETE FROM tasks"})).rejects.toThrow("SELECT");
@@ -262,7 +267,67 @@ describe("the build agent's tools from the owner's MCP", () => {
     expect(confirmations[0].summary).toContain("After");
     expect(sent[1]).toEqual({id:"call-readback", observes:"call", args:{projectId:"p1", operation:"query",
       input:{sql:'SELECT rowid, "title" FROM "a""b" WHERE rowid = 3 LIMIT 1'}}});
-    expect(result.details.observation.rows).toEqual([{rowid:3,title:"After"}]);
+    expect(result.details.shared).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("After");
+  });
+
+  test("the model and tool history receive only the selected cells from queries and table pages", async () => {
+    const rows = [{ title: "hidden row", data: "private" }, { title: "shared", data: "secret" }];
+    const {value} = binding({
+      call: async (name, args) => {
+        if (name === "session_inspect") return {can:{read:true}};
+        if (args.operation === "browse") return {rows:rows.map(values => ({rowId:42,values})),totalRows:999};
+        return {rows, columns:["title","data"], extra:"never share"};
+      },
+      reviewQuery: async review => {
+        expect(review.rows).toEqual(rows);
+        return { rows:[1], columns:["title"] };
+      },
+    });
+    const tools = await toolsFor(value);
+    for (const operation of ["query","sql","browse"]) {
+      const result = await run(tools.database_execute, {operation,input:{sql:"SELECT * FROM tasks LIMIT 2",tableName:"tasks"}});
+      expect(result.details).toEqual({rows:[{title:"shared"}]});
+      expect(JSON.parse(result.content[0].text)).toEqual(result.details);
+    }
+  });
+
+  test("even approved execution cannot send the preview result on cancellation or project switch", async () => {
+    let current = true;
+    const {value} = binding({
+      queryTestRows: async () => ({rows:[{note:"private note"}]}),
+      reviewQuery: async () => null,
+    });
+    const tools = await toolsFor(value, () => current);
+    const input = {sql:"SELECT note FROM notes LIMIT 1"};
+    const result = await run(tools.preview_query, input);
+    expect(JSON.stringify(result)).not.toContain("private note");
+    expect(result.details.shared).toBe(false);
+    value.reviewQuery = async () => {
+      current = false;
+      return { rows:[0], columns:["note"] };
+    };
+    await expect(run(tools.preview_query, input)).rejects.toThrow("current project");
+  });
+
+  test("raw database errors stay in the editor even when verification fails", async () => {
+    const seen: string[] = [];
+    const {value} = binding({
+      queryTestRows: async () => { throw new Error("private preview error"); },
+      call: async (name, args) => {
+        if (name === "session_inspect") return {can:{read:true,write:true}};
+        if (args.operation === "update-cell") return {ok:true};
+        throw new Error("private live error");
+      },
+      reviewQuery: async review => { seen.push(review.error!); return null; },
+    });
+    const tools = await toolsFor(value);
+    const input = {sql:"SELECT title FROM tasks LIMIT 1"};
+    await expect(run(tools.preview_query, input)).rejects.toThrow("The test query failed. The editor kept the error private.");
+    await expect(run(tools.database_execute, {operation:"query",input})).rejects.toThrow("The database operation failed. The editor kept the error private.");
+    const edit = {rowId:1,columnName:"title",expected:"before",value:"after"};
+    await expect(run(tools.database_execute, {operation:"update-cell",input:{tableName:"tasks",edits:[edit]}})).rejects.toThrow("verification failed");
+    expect(seen).toEqual(["private preview error","private live error","private live error"]);
   });
 
   test("a project switched while the owner decides runs nothing", async () => {

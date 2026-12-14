@@ -1,6 +1,6 @@
 import { expect, test } from "playwright/test";
 import { readFile } from "node:fs/promises";
-import { createProject, mcpClientFor, publish, showSection, signupOwner } from "./helpers";
+import { askFixture, connectProposalFixture, createProject, mcpClientFor, providerReply, publish, showSection, signupOwner } from "./helpers";
 
 test("the SQLite editor keeps grid filters, queries and edits in the selected database", async ({ page }) => {
   const signup = await signupOwner(page, "198.51.100.96", `db-${crypto.randomUUID()}@example.test`);
@@ -149,3 +149,69 @@ test("CSV includes the whole sorted table or all matching pages from any page", 
   const csv = await download("Filtered rows as CSV");
   expect(csv).toEqual(['"id","title","done","created_at"', ...values.map((_, i) => `"${52-i}","Match ${52-i}","0","100"`)]);
 });
+
+for (const source of ["Test rows", "Live app"]) {
+  const live = source === "Live app";
+  test(`the model receives only selected cells from ${source}`, async ({page}) => {
+    const signup = await signupOwner(page, live ? "198.51.100.99" : "198.51.100.98", `private-${crypto.randomUUID()}@example.test`);
+    expect(signup.ok).toBe(true);
+    await createProject(page, "Private query review");
+    if (live) await publish(page);
+    await showSection(page, "Data");
+    const panel = page.getByRole("region", {name: "Database panel"});
+    if (live) await panel.getByRole("radio", {name:"Live app"}).click();
+    await panel.getByRole("tab", {name:"SQL",exact:true}).click();
+    await panel.getByRole("textbox", {name:"SQL statement"}).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("INSERT INTO tasks(title,created_at) VALUES ('Private task', 985121), ('Shared task', 985122);");
+    await panel.getByRole("button", {name:"Run query"}).click();
+    if (live) await panel.getByRole("button", {name:"Run statement",exact:true}).click();
+    await expect(panel.getByText("Query executed")).toBeVisible();
+    await panel.getByRole("tab", {name:"Rows",exact:true}).click();
+    await expect(panel.getByText("Private task", {exact:true})).toBeVisible();
+
+    const requests: string[] = [];
+    await page.route("https://api.anthropic.com/**", async route => {
+      const headers = { "access-control-allow-origin": route.request().headers().origin ?? "*",
+        "access-control-allow-methods":"POST,OPTIONS", "access-control-allow-headers":"*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status:204, headers });
+      requests.push(route.request().postData() ?? "");
+      const input = {sql:"SELECT title, created_at FROM tasks ORDER BY id LIMIT 2"};
+      const tool = live ? {name:"database_execute",input:{operation:"query",input}} : {name:"preview_query",input};
+      const body = requests.length % 2 ? providerReply(tool) : providerReply(undefined, `Finished request ${requests.length}.`);
+      await route.fulfill({status:200, headers, contentType:"text/event-stream", body});
+    });
+    await connectProposalFixture(page);
+    const review = page.getByRole("dialog", {name:"Private query results"});
+    const query = async () => {
+      await askFixture(page, `Inspect ${source}.`);
+      await page.getByRole("dialog", {name:"Allow the agent to do this?"}).getByRole("button", {name:"Allow",exact:true}).click();
+      await expect(review).toContainText(source);
+      await expect(review.getByText("Private task", {exact:true})).toBeVisible();
+      await expect(review.getByText("Shared task", {exact:true})).toBeVisible();
+      await expect(review.getByRole("button", {name:"Review selection"})).toBeDisabled();
+    };
+    await query();
+    await review.getByRole("checkbox", {name:"All columns"}).check();
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("Finished request 2.", {exact:true})).toBeVisible();
+    expect(requests[1]).not.toContain("Shared task");
+    await query();
+    await review.getByRole("checkbox", {name:"Row 2"}).check();
+    await review.getByRole("checkbox", {name:"Column title"}).check();
+    await review.getByRole("button", {name:"Review selection"}).click();
+    const confirm = page.getByRole("dialog", {name:"Review selection"});
+    await expect(confirm).toContainText("Shared task");
+    await expect(confirm).not.toContainText("Private task");
+    await expect(confirm).not.toContainText("985122");
+    expect(requests).toHaveLength(3);
+    await confirm.getByRole("button", {name:"Share with model"}).click();
+    await expect(page.getByText("Finished request 4.", {exact:true})).toBeVisible();
+    expect(requests[3]).toContain("Shared task");
+    for (const request of requests) {
+      expect(request).not.toContain("Private task");
+      expect(request).not.toContain("985121");
+      expect(request).not.toContain("985122");
+    }
+  });
+}
