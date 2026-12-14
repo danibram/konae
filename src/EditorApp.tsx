@@ -57,6 +57,7 @@ import { createSavedProject, forgetCreatedDigest, readCreatedDigest } from "./co
 import { focusPanelTab, WorkbenchLayout, type PanelRender } from "./components/WorkbenchLayout";
 import { panelIds, stack, stageLayout, type LayoutState, type PanelId } from "./ui/layout";
 import { inTextEntry, shortcutFor } from "./ui/shortcuts";
+import { QueryReviewDialog, useQueryReview } from "./components/QueryReviewDialog";
 import { DeployDialog } from "./components/DeployDialog";
 import { SchemaChangeDialog } from "./components/SchemaChangeDialog";
 import { isReviewedReleasePlan, publishReviewedProject, readRelease, readReviewedRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type PublishedRelease, type SchemaChange } from "./deployments/release";
@@ -210,6 +211,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [agent, setAgent] = useState<KonaeAgentHandle | null>(null);
   const [agentSession, setAgentSession] = useState<AgentSessionConfig>(defaultSessionConfig);
   const [threadResetToken, setThreadResetToken] = useState(0);
+  const { reviewQuery, dialog: queryDialog } = useQueryReview(ownerSession.ownerId, project.id, threadResetToken);
   const [keyVersion, setKeyVersion] = useState(0);
   const codeTabEscape = useRef(false);
   const agentRef = useRef<KonaeAgentHandle | null>(null);
@@ -1091,6 +1093,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               return { ...facts, visibility: current.manifest.visibility === "private" ? "private" : "public", modules };
             },
             platform: {
+              reviewQuery,
               queryTestRows: (sql) => hostLifecycleRef.current!.lifecycle.appliedHost.queryTestRows(sql),
               listTools: (signal) => platformMcp.listTools(signal),
               call: (name, args, signal) => platformMcp.call(name, args, signal),
@@ -2433,6 +2436,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         })),
       }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); void exportProject(); }} />}
 
+      {queryDialog && <QueryReviewDialog key={queryDialog.id} {...queryDialog} project={project.name} />}
       {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => settlePlatformConfirmation(false)} footer={<>
         <Button onClick={() => settlePlatformConfirmation(false)}>Cancel</Button>
         <Button variant="primary" onClick={() => settlePlatformConfirmation(true)}>Allow</Button>

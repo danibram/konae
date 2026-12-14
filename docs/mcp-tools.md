@@ -159,7 +159,9 @@ If the owner requested a correction, check `session_inspect.can.write` and use t
 
 Konae rolls back the batch if a field no longer matches. Run the query again and check the saved value before reporting success or retrying. External MCP clients handle owner approval themselves.
 
-The editor agent uses `preview_query` for this browser's test rows. It asks before sending test or published query results to the configured model. When you approve a field correction, the editor also reads the edited fields back into the conversation. To inspect rows without sending them to a model, open **Data** and run the query yourself.
+The editor agent uses `preview_query` for test rows and `database_execute` for published data. Approving a query lets the editor run it. The editor keeps results, table pages, field verification and database error details private. Schema inspection gives the agent table and column names. To share data with the model, select rows and columns, review the highlighted cells and choose **Share with model**. The conversation can retain that selection. Closing the dialog shares no cells.
+
+This review happens in the editor. An external client with owner MCP access receives the results its credential permits directly.
 
 ### App runtime tools
 
