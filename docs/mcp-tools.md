@@ -132,6 +132,37 @@ API keys stay separate operations. Creating a key requires `http`. Listing and r
 
 For managed builds, check `buildWorkerAvailable` in `session_inspect` before queuing work. Build jobs compile saved or uploaded source files. A review opens the built pages and Functions at a temporary address. A separate release publishes the reviewed build. [Build and publish](./reference/projects-and-releases.md#build-and-publish)
 
+### Query published rows and correct a field
+
+Use the owner's `/mcp` endpoint. Check `session_inspect.can.read` and the project grant first. Call `database_execute` with `operation` set to `inspect` to see the tables. Then select the fields you need. The `query` operation accepts one read-only SELECT with a numeric LIMIT from 1 to 1000 and returns up to 2 MiB. The general `sql` operation requires write permission even for a SELECT.
+
+```json
+{
+  "projectId": "app_tasks",
+  "operation": "query",
+  "input": { "sql": "SELECT rowid AS task_row, title FROM tasks WHERE id = 7 LIMIT 1" }
+}
+```
+
+If the owner requested a correction, check `session_inspect.can.write` and use the row ID and value you just read. For example, if the query returned `task_row` 7 and title `Draf`, call `database_execute` with these arguments.
+
+```json
+{
+  "projectId": "app_tasks",
+  "operation": "update-cell",
+  "input": {
+    "tableName": "tasks",
+    "edits": [{ "rowId": 7, "columnName": "title", "expected": "Draf", "value": "Draft" }]
+  }
+}
+```
+
+Konae rolls back the batch if a field no longer matches. Run the query again and check the saved value before reporting success or retrying. External MCP clients handle owner approval themselves.
+
+The editor agent uses `preview_query` for test rows and `database_execute` for published data. Approving a query lets the editor run it. The editor keeps results, table pages, field verification and database error details private. Schema inspection gives the agent table and column names. To share data with the model, select rows and columns, review the highlighted cells and choose **Share with model**. The conversation can retain that selection. Closing the dialog shares no cells.
+
+This review happens in the editor. An external client with owner MCP access receives the results its credential permits directly.
+
 ### App runtime tools
 
 The runtime endpoint is `/_konae/mcp` on the app's host. Its tools are distinct from the owner's operations MCP on `/mcp`. The complete inventory has 18 tools: `auth_session`, `auth_logout`, `actions_invoke`, `files_list`, `files_read`, `files_upload`, `files_update`, `files_delete`, `transfer_read`, `transfer_status`, `transfer_cancel`, `transfer_begin`, `transfer_write`, `transfer_complete`, `auth_signup`, `auth_verify`, `auth_recover` and `auth_reset`.

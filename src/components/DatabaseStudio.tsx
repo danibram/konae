@@ -1,31 +1,17 @@
+import { ChevronRight, Clock3, Code2, Database, Download, FileCode2, History, KeyRound, Pencil, Play, Plus, Search, Table2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { byteSizeLabel } from "../lib/size";
-import {
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Clock3,
-  Code2,
-  Database,
-  Download,
-  FileCode2,
-  History,
-  Pencil,
-  Play,
-  Plus, RefreshCw, Table2, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import type { SqlValue } from "sql.js";
-import type {
-  DatabasePage, DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
-import { Badge, Button, Dialog, EmptyState, LoadingBlock, Segmented, TabBar } from "./ui";
+import type { DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
+import { quoteIdentifier } from "../runtime/preview-sqlite";
+import { gridQuery, type BrowseOptions } from "../runtime/database-grid";
+import { Badge, Button, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, Select, TabBar } from "./ui";
+import { DatabaseRows, ExportRows, cellKind, cellText } from "./DatabaseRows";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
 import { message as errorText } from "./access-requests";
+import "./database-studio.css";
 
 type StudioTab = "data" | "sql" | "schema" | "backups";
-type SortState = { column: string; direction: "ASC" | "DESC" } | null;
-
 type Props = {
   host: DatabaseAdminHost;
   onEditSchema?: () => void;
@@ -35,385 +21,188 @@ type Props = {
   onTargetChange?: (target: "local" | "deployed") => void;
 };
 
+const defaultOptions: BrowseOptions = {};
+
+type Query = { id: string; initial: string };
+type HistoryItem = { sql: string; elapsedMs: number; ok: boolean };
+
 export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = "local", deployedLabel, onTargetChange }: Props) {
   const [tab, setTab] = useState<StudioTab>("data");
   const [tables, setTables] = useState<DatabaseTable[]>([]);
-  const [tablesReady, setTablesReady] = useState(false);
-  const [selectedTable, setSelectedTable] = useState("");
-  const [refreshVersion, setRefreshVersion] = useState(0);
-  const [tableError, setTableError] = useState("");
+  const [ready, setReady] = useState(false);
+  const [selected, setSelected] = useState("");
+  const [grid, setGrid] = useState<{table: string; options: BrowseOptions}>();
+  const [collapsed, setCollapsed] = useState(false);
+  const [search, setSearch] = useState("");
+  const [version, setVersion] = useState(0);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [leave, setLeave] = useState<() => void>();
+  const [queries, setQueries] = useState<Query[]>([]);
+  const [active, setActive] = useState("");
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const nextId = useRef(1);
+  const live = target === "deployed";
+  const refresh = () => setVersion(n => n + 1);
 
-  const refreshTables = async (preferred?: string) => {
-    try {
-      const next = await host.inspectDatabase();
+  useEffect(() => {
+    let current = true;
+    host.inspectDatabase().then(next => {
+      if (!current) return;
       setTables(next);
-      setSelectedTable((current) => {
-        const candidate = preferred ?? current;
-        return next.some((table) => table.name === candidate) ? candidate : next[0]?.name ?? "";
-      });
-      setTableError("");
-    } catch (cause) {
-      setTableError(errorText(cause));
-    } finally {
-      setTablesReady(true);
-    }
+      setSelected(name => next.some(t => t.name === name) ? name : next[0]?.name ?? "");
+      setError("");
+      setReady(true);
+    }, cause => {
+      if (!current) return;
+      setError(errorText(cause));
+      setReady(true);
+    });
+    return () => { current = false; };
+  }, [host, version]);
+
+  const options = grid?.table === selected ? grid.options : defaultOptions;
+
+  const navigate = (action: () => void) => {
+    if (busy) return;
+    if (dirty) setLeave(() => action);
+    else action();
   };
-
-  useEffect(() => { void refreshTables(); }, [host, refreshVersion]);
-
-  const mutated = () => setRefreshVersion((current) => current + 1);
+  const openQuery = (initial: string) => {
+    if (busy) return;
+    const id = String(nextId.current++);
+    setQueries(current => [...current, {id, initial}]);
+    setActive(id);
+    setTab("sql");
+  };
+  const changeTab = (next: StudioTab) => {
+    if (tab === next) return;
+    navigate(() => {
+      if (next === "sql" && !queries.length) openQuery(selected ? gridQuery(selected, options).sql : "SELECT sqlite_version() AS version;");
+      else setTab(next);
+    });
+  };
+  const selectTable = (name: string) => {
+    if (tab === "sql") { openQuery(gridQuery(name, {}).sql); return; }
+    if (selected === name) setCollapsed(value => !value);
+    else navigate(() => { setSelected(name); setGrid(undefined); setCollapsed(false); });
+  };
+  const closeQuery = () => {
+    const rest = queries.filter(q => q.id !== active);
+    setQueries(rest);
+    setActive(rest.at(-1)?.id ?? "");
+    if (!rest.length) setTab("data");
+  };
+  const visible = tables.filter(t => t.name.toLowerCase().includes(search.toLowerCase()));
 
   return (
     <section className="database-studio" aria-label="Database panel">
-      {tableError && <div className="backup-error" role="alert">Could not refresh database tables: {tableError}</div>}
       <header className="database-studio-header">
-        {onTargetChange && (
-          <Segmented
-            label="Which rows"
-            value={target}
-            onChange={onTargetChange}
-            options={[{ value: "deployed", label: "Live app" }, { value: "local", label: "Test rows in this browser" }]}
-          />
-        )}
-        <TabBar
-          label="Database views"
-          className="data-views"
-          value={tab}
-          onChange={setTab}
-          items={[
-            { id: "data", label: "Rows", icon: <Table2 size={13} aria-hidden="true" /> },
-            { id: "sql", label: "SQL", icon: <Code2 size={13} aria-hidden="true" /> },
-            { id: "schema", label: "Schema", icon: <FileCode2 size={13} aria-hidden="true" /> },
-            { id: "backups", label: "Backups", icon: <History size={13} aria-hidden="true" /> },
-          ]}
-        />
+        <TabBar label="Database views" className="data-views" value={tab} onChange={changeTab} items={[
+          { id: "data", label: "Rows", icon: <Table2 size={14} /> },
+          { id: "sql", label: "SQL", icon: <Code2 size={14} /> },
+          { id: "schema", label: "Schema", icon: <FileCode2 size={14} /> },
+          { id: "backups", label: "Backups", icon: <History size={14} /> },
+        ]} />
+        {!onTargetChange && <span className="db-note" title="The preview uses test rows stored in this browser."><Database size={13} />Test rows in this browser</span>}
+        {onTargetChange && <Segmented label="Which rows" value={target}
+          onChange={next => { if (next !== target) navigate(() => onTargetChange(next)); }}
+          options={[{ value: "deployed", label: "Live app" }, { value: "local", label: "Test rows in this browser" }]} />}
       </header>
-      {target === "deployed" ? (
-        <div className="live-database-banner">
-          <Badge tone="warning">Live</Badge>
-          <span>These are the rows of {deployedLabel ? <strong>{deployedLabel}</strong> : "the published app"}. A change here reaches the people using it right away.</span>
-        </div>
-      ) : (
-        <p className="test-rows-note">{onTargetChange ? "Test rows the preview uses, kept in this browser. The live app has its own." : "Test rows the preview uses, kept in this browser. The app gets rows of its own when you deploy it."}</p>
-      )}
-
-      {tab === "data" && (
-        <DataBrowser
-          host={host}
-          tables={tables}
-          tablesReady={tablesReady}
-          selectedTable={selectedTable}
-          onSelectTable={setSelectedTable}
-          refreshVersion={refreshVersion}
-          onMutated={mutated}
-          onExport={onExportDatabase}
-        />
-      )}
-      {tab === "sql" && <SqlConsole host={host} tables={tables} onMutated={mutated} />}
-      {tab === "schema" && <SchemaView tables={tables} onEdit={onEditSchema} />}
-      {tab === "backups" && <BackupsView host={host} tables={tables} deployed={target === "deployed"} onExport={onExportDatabase} onRestored={mutated} />}
-    </section>
-  );
-}
-
-function DataBrowser({ host, tables, tablesReady, selectedTable, onSelectTable, refreshVersion, onMutated, onExport }: {
-  host: DatabaseAdminHost;
-  tables: DatabaseTable[];
-  tablesReady: boolean;
-  selectedTable: string;
-  onSelectTable: (table: string) => void;
-  refreshVersion: number;
-  onMutated: () => void;
-  onExport: () => void;
-}) {
-  return (
-    <div className="data-browser">
-      <aside className="data-table-sidebar">
-        <div className="data-sidebar-label"><span>TABLES</span><span>{tablesReady ? tables.length : "…"}</span></div>
-        <div className="data-sidebar-list">
-          {tables.map((table) => (
-            <button key={table.name} className={selectedTable === table.name ? "active" : ""} onClick={() => onSelectTable(table.name)}>
-              <Table2 size={12} /><span><strong>{table.name}</strong><small>{table.columns.length} columns</small></span><em>{table.totalRows}</em>
-            </button>
-          ))}
-        </div>
-        <div className="data-sidebar-note"><Database size={13} /><p>This app's rows stay in their own database.</p></div>
-      </aside>
-      <div className="data-grid-region">
-        {selectedTable ? (
-          <EditableTable
-            key={selectedTable}
-            host={host}
-            tableName={selectedTable}
-            refreshVersion={refreshVersion}
-            onMutated={onMutated}
-            onExport={onExport}
-          />
-        ) : !tablesReady ? (
-          <StudioLoading label="Reading tables" />
-        ) : (
-          <StudioEmpty title={tables.length === 0 ? "No tables yet" : "No rows yet."} detail={tables.length === 0 ? "Open Schema and add the first table. The file updates for people who edit code." : "Pick a table to see its rows."} />
-        )}
-      </div>
-    </div>
-  );
-}
-
-function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }: {
-  host: DatabaseAdminHost;
-  tableName: string;
-  refreshVersion: number;
-  onMutated: () => void;
-  onExport: () => void;
-}) {
-  const [data, setData] = useState<DatabasePage | null>(null);
-  const [page, setPage] = useState(0);
-  const [sort, setSort] = useState<SortState>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [editing, setEditing] = useState<{ rowId: SqlValue; column: string; value: string } | null>(null);
-  const [insertOpen, setInsertOpen] = useState(false);
-  const [insertValues, setInsertValues] = useState<Record<string, string>>({});
-  const [deleteRowId, setDeleteRowId] = useState<SqlValue | null>(null);
-
-  const load = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const next = await host.browseTable(tableName, {
-        page, pageSize: 50, sortColumn: sort?.column, sortDirection: sort?.direction });
-      const lastPage = Math.max(0, Math.ceil(next.totalRows / 50) - 1);
-      if (page > lastPage) {
-        setPage(lastPage);
-        return;
-      }
-      setData(next);
-    } catch (cause) {
-      setError(errorText(cause));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { void load(); }, [host, tableName, page, sort, refreshVersion]);
-
-  const toggleSort = (column: string) => {
-    setSort((current) => {
-      if (!current || current.column !== column) return { column, direction: "ASC" };
-      if (current.direction === "ASC") return { column, direction: "DESC" };
-      return null;
-    });
-    setPage(0);
-  };
-
-  const writeRow = async (change: () => Promise<unknown>, finish: () => void) => {
-    try {
-      await change();
-      finish();
-      onMutated();
-    } catch (cause) {
-      setError(errorText(cause));
-    }
-  };
-
-  const commitEdit = async () => {
-    if (!editing) return;
-    await writeRow(
-      () => host.updateCell(tableName, editing.rowId, editing.column, editing.value === "" ? null : editing.value),
-      () => setEditing(null));
-  };
-
-  const openInsert = () => {
-    const values = Object.fromEntries((data?.columns ?? []).filter((column) => !column.primaryKey).map((column) => [column.name, ""]));
-    setInsertValues(values);
-    setInsertOpen(true);
-  };
-
-  const commitInsert = async () => {
-    if (!data) return;
-    await writeRow(() => {
-      const values = Object.fromEntries(
-        data.columns
-.filter((column) => !column.primaryKey).flatMap((column) => { const value = insertValues[column.name] ?? "";
-            if (value === "" && column.defaultValue !== null) return [];
-            return [[column.name, value === "" ? null : value]];
-          }));
-      return host.insertRow(tableName, values);
-    }, () => {
-      setInsertOpen(false);
-      setPage(0);
-    });
-  };
-
-  const commitDelete = async () => {
-    if (deleteRowId === null) return;
-    await writeRow(() => host.deleteRow(tableName, deleteRowId), () => setDeleteRowId(null));
-  };
-
-  const pages = Math.max(1, Math.ceil((data?.totalRows ?? 0) / 50));
-
-  return (
-    <section className="editable-table" aria-label={`${tableName} table editor`}>
-      <div className="table-toolbar">
-        <div><p>TABLE</p><h3>{tableName === "tasks" ? "Tasks" : tableName}</h3><span>Stops at 100 rows.</span></div>
-        <div className="table-toolbar-actions">
-          <button onClick={() => void load()}><RefreshCw size={12} /> Refresh</button>
-          <button className="insert-row-button" onClick={openInsert}><Plus size={12} /> Insert row</button>
-          <button onClick={onExport}><Download size={12} /> Download rows</button>
-        </div>
-      </div>
-
-      {error && <div className="table-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")}><X size={12} /></button></div>}
-
-      {insertOpen && data && (
-        <div className="insert-row-form">
-          <div className="insert-title"><div><p>NEW ROW</p><strong>Insert into {tableName}</strong></div><button aria-label="Close new row form" onClick={() => setInsertOpen(false)}><X size={14} /></button></div>
-          <div className="insert-fields">
-            {data.columns.filter((column) => !column.primaryKey).map((column) => (
-              <label key={column.name}><span>{columnLabel(column.name)}<em>{column.type}</em></span><input value={insertValues[column.name] ?? ""} placeholder={column.defaultValue !== null ? `default: ${String(column.defaultValue)}` : column.notNull ? "required" : "null"} onChange={(event) => setInsertValues((current) => ({ ...current, [column.name]: event.target.value }))} /></label>
-            ))}
+      {live && <div className="live-database-banner"><Badge tone="warning">Live</Badge>
+        <span>Changes reach <strong>{deployedLabel || "the published app"}</strong> immediately.</span></div>}
+      {error && <div role="alert" className="db-error">{error} <button onClick={refresh}>Retry</button></div>}
+      <div className="db-workspace" hidden={tab === "backups"}>
+        <aside className="db-sidebar" aria-label="Database tables">
+          <div className="db-table-count">Tables <span>{tables.length}</span></div>
+          <label><Search size={14} /><Input type="search" aria-label="Find table" placeholder="Search tables" value={search} onChange={e => setSearch(e.target.value)} /></label>
+          <div className="db-list">
+            {visible.map(t => {
+              const current = tab !== "sql" && selected === t.name;
+              const expanded = current && !collapsed;
+              return <div key={t.name}>
+                <button aria-current={current} aria-expanded={current ? expanded : undefined}
+                  title={tab === "sql" ? `Query ${t.name}` : t.name} onClick={() => selectTable(t.name)}>
+                  <Table2 size={15} /><span>{t.name}</span><small>{t.totalRows}</small>
+                  {current && <ChevronRight className="db-disclosure" size={13} />}
+                </button>
+                {expanded && <ul aria-label={`Columns in ${t.name}`}>{t.columns.map(column =>
+                  <li key={column} title={column}>{column}</li>)}</ul>}
+              </div>;
+            })}
+            {!!tables.length && !visible.length && <p>No matching tables</p>}
           </div>
-          <div className="insert-actions"><button onClick={() => setInsertOpen(false)}>Cancel</button><button className="primary" onClick={() => void commitInsert()}><Plus size={12} /> Insert row</button></div>
+          <Select aria-label="Select table" value={tab === "sql" ? "" : selected} onChange={e => selectTable(e.target.value)}>
+            {tab === "sql" && <option value="" disabled>Query a table</option>}
+            {tables.map(t => <option key={t.name} value={t.name}>{t.name} · {t.totalRows}</option>)}
+          </Select>
+        </aside>
+        <div className="db-main">
+          {tab === "data" && (selected ?
+            <DatabaseRows key={selected} host={host} name={selected} version={version} refresh={refresh} options={options} setOptions={options => setGrid({table: selected, options})}
+              onExport={onExportDatabase} onQuery={openQuery} onDirty={setDirty} onBusy={setBusy} live={live} />
+            : !ready ? <LoadingBlock label="Reading tables" /> : !error && <StudioEmpty title="No tables yet" detail="Open Schema to add your first table in schema.sql." />)}
+          <div className="db-console" hidden={tab !== "sql"}>
+            <TabBar label="SQL queries" value={active} onChange={setActive} items={queries.map(q => ({id:q.id, label:"Query " + q.id}))}
+              end={<><IconButton label="New query" onClick={() => openQuery("")}><Plus size={15} /></IconButton>
+                <IconButton label="Close query" disabled={busy} onClick={closeQuery}><X size={15} /></IconButton></>} />
+            {queries.map(q => <SqlConsole key={q.id} host={host} tables={tables} initial={q.initial} visible={active === q.id && tab === "sql"}
+              live={live} history={history} onHistory={item => setHistory(items => [item, ...items].slice(0, 30))}
+              onMutated={refresh} busy={busy} onBusy={setBusy} />)}
+          </div>
+          {tab === "schema" && <SchemaView key={selected} name={selected} host={host} onEdit={onEditSchema} />}
         </div>
-      )}
-
-      <div className="editable-grid-wrap">
-        {loading ? <StudioLoading label="Reading the table" /> : !data ? <EmptyColumns names={tableName === "tasks" ? ["title", "done", "created_at"] : []} /> : data.rows.length === 0 ? <EmptyColumns names={data.columns.map((column) => column.name).filter((name) => name !== "id")} /> : (
-          <table className="editable-grid">
-            <thead><tr><th className="grid-row-number">#</th>{data.columns.filter((column) => column.name !== "id").map((column) => (
-              <th key={column.name}><button onClick={() => toggleSort(column.name)}><span>{columnLabel(column.name)}</span>{sort?.column === column.name ? sort.direction === "ASC" ? <ChevronUp size={12} /> : <ChevronDown size={12} /> : null}</button></th>
-            ))}<th className="grid-actions-heading" /></tr></thead>
-            <tbody>{data.rows.map((row, rowIndex) => (
-              <tr key={String(row.rowId)}>
-                <td className="grid-row-number">{page * 50 + rowIndex + 1}</td>
-                {data.columns.filter((column) => column.name !== "id").map((column) => {
-                  const value = row.values[column.name];
-                  const isEditing = editing?.rowId === row.rowId && editing.column === column.name;
-                  return <td key={column.name} className={isEditing ? "editing" : ""}>{isEditing ? (
-                    <div className="cell-editor"><input autoFocus value={editing.value} onChange={(event) => setEditing({ ...editing, value: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") void commitEdit(); if (event.key === "Escape") setEditing(null); }} /><button aria-label="Save cell" onClick={() => void commitEdit()}><Check size={11} /></button></div>
-                  ) : (
-                    <button className={`cell-value ${value === null ? "is-null" : ""}`} onClick={() => setEditing({ rowId: row.rowId, column: column.name, value: value === null ? "" : String(value) })}>{value === null ? "null" : formatCellText(value)}<Pencil size={9} /></button>
-                  )}</td>;
-                })}
-                <td className="grid-row-actions">{deleteRowId === row.rowId ? <div><button className="confirm-delete" onClick={() => void commitDelete()}>Delete</button><button aria-label="Keep this row" onClick={() => setDeleteRowId(null)}><X size={11} /></button></div> : <button aria-label={`Delete row ${rowIndex + 1}`} onClick={() => setDeleteRowId(row.rowId)}><Trash2 size={12} /></button>}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-        )}
       </div>
-
-      {pages > 1 && <footer className="table-pagination">
-        <span>Page {page + 1} of {pages}</span>
-        <div><button disabled={page === 0} onClick={() => setPage((current) => current - 1)}><ChevronLeft size={13} /> Prev</button><button disabled={page >= pages - 1} onClick={() => setPage((current) => current + 1)}>Next <ChevronRight size={13} /></button></div>
-      </footer>}
+      {tab === "backups" && <BackupsView host={host} tables={tables} deployed={live} onExport={onExportDatabase} onRestored={() => {
+        setGrid(undefined);
+        setQueries([]);
+        setHistory([]);
+        refresh();
+      }} />}
+      {leave && <Dialog title="Discard unsaved edits?" description={`Leaving ${selected} will discard your cell edits.`} onClose={() => setLeave(undefined)}
+        footer={<><Button onClick={() => setLeave(undefined)}>Keep editing</Button>
+          <Button variant="danger" onClick={() => { setDirty(false); setLeave(undefined); leave(); }}>Discard edits</Button></>}>
+        <span />
+      </Dialog>}
     </section>
   );
 }
 
-function SqlConsole({ host, tables, onMutated }: {
-  host: DatabaseAdminHost;
-  tables: DatabaseTable[];
-  onMutated: () => void;
-}) {
-  const [query, setQuery] = useState(() => tables[0] ? `SELECT * FROM "${tables[0].name}" LIMIT 100;` : "SELECT sqlite_version() AS version;");
-  const [result, setResult] = useState<DatabaseRunResult | null>(null);
+function SchemaView({name, host, onEdit}: {name: string; host: DatabaseAdminHost; onEdit?: () => void}) {
+  const [info, setInfo] = useState<DatabaseRunResult[]>();
   const [error, setError] = useState("");
-  const [running, setRunning] = useState(false);
-  const [history, setHistory] = useState<Array<{ sql: string; elapsedMs: number; ok: boolean }>>([]);
-  const [showHistory, setShowHistory] = useState(false);
-  const [lastRead, setLastRead] = useState(true);
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const editorSchema = useMemo(() => Object.fromEntries(tables.map((table) => [table.name, table.columns])), [tables]);
-
-  const run = async (confirmed = false) => {
-    if (!query.trim() || running) return;
-    const kind = classifySql(query);
-    if (kind.danger && !confirmed) {
-      setConfirming(kind.danger);
-      return;
-    }
-    setConfirming(null);
-    setRunning(true);
-    setError("");
-    const started = performance.now();
-    try {
-      const next = await host.runSql(query);
-      setResult(next);
-      setLastRead(kind.read);
-      setShowHistory(false);
-      setHistory((current) => [{ sql: query, elapsedMs: next.elapsedMs, ok: true }, ...current].slice(0, 30));
-      if (!kind.read || next.changes > 0) onMutated();
-    } catch (cause) {
-      setResult(null);
-      setError(errorText(cause));
-      setHistory((current) => [{ sql: query, elapsedMs: performance.now() - started, ok: false }, ...current].slice(0, 30));
-      if (!kind.read) onMutated();
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  return (
-    <div className="standalone-sql">
-      <div className="sql-page-heading"><div><h3>Stops at 100 rows</h3><span>A list that reads rows needs a limit. This box already stops there.</span></div></div>
-      <div className="sql-surface">
-        <div className="sql-query-title"><span><i /> Query</span><button onClick={() => void run()} aria-busy={running || undefined}><Play size={12} fill="currentColor" /> {running ? "Running…" : "Run query"}</button></div>
-        <div className="standalone-editor"><SqlEditor value={query} schema={editorSchema} onChange={setQuery} onExecute={() => void run()} /></div>
-        <div className="sql-result-tabs" role="tablist" aria-label="Query output">
-          <button type="button" role="tab" aria-selected={!showHistory} className={!showHistory ? "active" : ""} onClick={() => setShowHistory(false)}>Results</button>
-          <button type="button" role="tab" aria-selected={showHistory} className={showHistory ? "active" : ""} onClick={() => setShowHistory(true)}>History <span>{history.length}</span></button>
-          {result && !showHistory && <small>{lastRead || result.columns.length > 0 ? `${result.rows.length} row${result.rows.length === 1 ? "" : "s"}` : `${result.changes} row${result.changes === 1 ? "" : "s"} affected`} · {result.elapsedMs.toFixed(1)} ms</small>}
-        </div>
-        <div className="standalone-results">{showHistory ? <QueryHistory history={history} onSelect={(sql) => { setQuery(sql); setShowHistory(false); }} /> : <QueryResult result={result} error={error} read={lastRead} />}</div>
-      </div>
-      <Dialog
-        open={confirming !== null}
-        title="Run this statement?"
-        description={confirming ?? ""}
-        onClose={() => setConfirming(null)}
-        footer={<>
-          <Button onClick={() => setConfirming(null)}>Cancel</Button>
-          <Button variant="danger" onClick={() => void run(true)}>Run statement</Button>
-        </>}
-      >
-        <pre className="sql-confirm-preview"><code>{query.trim()}</code></pre>
-      </Dialog>
+  useEffect(() => {
+    if (!name) return;
+    let current = true;
+    Promise.all(["table_info", "index_list", "foreign_key_list"].map(op => host.runSql(`PRAGMA ${op}(${quoteIdentifier(name)})`)))
+      .then(result => { if (current) setInfo(result); }, cause => { if (current) setError(errorText(cause)); });
+    return () => { current = false; };
+  }, [host, name]);
+  return <section className="db-schema">
+    <div className="db-tools"><strong>{name || "No tables yet"}</strong>
+      {onEdit && <Button size="sm" onClick={onEdit}><Pencil size={13} />Edit schema.sql</Button>}
     </div>
-  );
+    <p>Define tables and indexes in schema.sql. Review the changes when you publish.</p>
+    {error && <p className="db-error" role="alert">{error}</p>}
+    {name && !info && !error && <LoadingBlock label="Reading schema" />}
+    {info && <>
+      <h3>Columns</h3>
+      <table className="data-table"><thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Default</th></tr></thead>
+        <tbody>{info[0].rows.map(c => <tr key={String(c.name)}><td>{!!c.pk && <KeyRound size={12} aria-label="Primary key" />} {String(c.name)}</td>
+          <td>{String(c.type || "ANY")}</td><td>{c.notnull ? "Yes" : "No"}</td><td>{String(c.dflt_value ?? "None")}</td></tr>)}</tbody>
+      </table>
+      <h3>Indexes · {info[1].rows.length}</h3>
+      {info[1].rows.map(i => <code key={String(i.name)}>{String(i.name)}{i.unique ? " · unique" : ""}</code>)}
+      <h3>Foreign keys · {info[2].rows.length}</h3>
+      {info[2].rows.map((fk,i) => <code key={i}>{String(fk.from)} → {String(fk.table)}.{String(fk.to ?? "primary key")}</code>)}
+    </>}
+  </section>;
 }
 
-function QueryResult({ result, error, read }: { result: DatabaseRunResult | null; error: string; read: boolean }) {
-  if (error) return <div className="sql-error" role="alert"><strong>SQLite error</strong><code>{error}</code></div>;
-  if (!result) return <StudioEmpty title="Nothing yet" detail="Run the query above. The rows show up here." />;
-  if (result.columns.length === 0 && read) return <table className="data-table"><thead><tr><th className="row-index">#</th><th>Result</th></tr></thead><tbody><tr><td className="row-index" /><td className="data-table-empty">0 rows</td></tr></tbody></table>;
-  if (result.columns.length === 0) return <div className="sql-success"><strong>Query executed</strong><span>{result.changes} row{result.changes === 1 ? "" : "s"} affected</span></div>;
-  return <table className="data-table"><thead><tr><th className="row-index">#</th>{result.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{result.rows.map((row, index) => <tr key={index}><td className="row-index">{index + 1}</td>{result.columns.map((column) => <td key={column}>{formatCellText(row[column])}</td>)}</tr>)}</tbody></table>;
+function StudioEmpty({title, detail}: {title: string; detail: string}) {
+  return <EmptyState className="studio-empty" icon={<Table2 size={22} />} title={title} description={detail} />;
 }
-
-function QueryHistory({ history, onSelect }: { history: Array<{ sql: string; elapsedMs: number; ok: boolean }>; onSelect: (sql: string) => void }) {
-  if (history.length === 0) return <StudioEmpty title="No query history" detail="Queries executed in this session will appear here." />;
-  return <div className="query-history">{history.map((item, index) => <button key={`${item.sql}-${index}`} onClick={() => onSelect(item.sql)}><i className={item.ok ? "ok" : "error"} /><code>{item.sql}</code><span>{item.elapsedMs.toFixed(1)} ms</span></button>)}</div>;
-}
-
-function SchemaView({ tables, onEdit }: { tables: DatabaseTable[]; onEdit?: () => void }) {
-  return (
-    <div className="studio-document-view schema-model-view">
-      <header>
-        <div><p>schema.sql</p><h3>{tables.length === 0 ? "No tables yet." : `${tables.length} table${tables.length === 1 ? "" : "s"} in this database.`}</h3></div>
-      </header>
-      <ul className="schema-columns">
-        {tables.map((table) => (
-          <li key={table.name}><strong>{table.name}</strong><span>{table.columns.join(", ")}</span></li>
-        ))}
-      </ul>
-      {onEdit
-        ? <div className="schema-actions"><button onClick={onEdit}><Pencil size={12} /> Edit schema.sql</button></div>
-        : <p className="schema-rule">This app's schema.sql is in the folder it was published from. Edit it there and publish.</p>}
-      <p className="schema-rule">A publish runs schema.sql, so a new table or index arrives with it. A changed or removed column does not arrive, so change it with ALTER TABLE in SQL, here and on the published app.</p>
-    </div>
-  );
-}
-
 function BackupsView({ host, tables, deployed, onExport, onRestored }: {
   host: DatabaseAdminHost;
   tables: DatabaseTable[];
@@ -505,41 +294,101 @@ function backupHolds(holds: string[]) {
   return data && sources ? "data and saved sources" : data ? "data, accounts and files" : "saved sources";
 }
 
-function columnLabel(name: string): string {
-  if (name === "id") return "Id";
-  if (name === "title") return "Title";
-  if (name === "done") return "Done";
-  if (name === "created_at") return "Created";
-  const words = name.replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
+function SqlConsole({ host, tables, initial, visible, live, history, onHistory, onMutated, busy, onBusy }: {
+  host: DatabaseAdminHost;
+  tables: DatabaseTable[];
+  initial: string;
+  visible: boolean;
+  live: boolean;
+  history: HistoryItem[];
+  onHistory: (item: HistoryItem) => void;
+  onMutated: () => void;
+  busy: boolean;
+  onBusy: (busy: boolean) => void;
+}) {
+  const [query, setQuery] = useState(initial);
+  const [selection, setSelection] = useState("");
+  const [result, setResult] = useState<DatabaseRunResult | null>(null);
+  const [error, setError] = useState("");
+  const [running, setRunning] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [lastRead, setLastRead] = useState(true);
+  const [confirming, setConfirming] = useState<{ sql: string; description: string } | null>(null);
+  const editorSchema = useMemo(() => Object.fromEntries(tables.map((table) => [table.name, table.columns])), [tables]);
 
-function EmptyColumns({ names }: { names: string[] }) {
-  const columns = names.length > 0 ? names : ["title", "done", "created_at"];
+  const run = async (sql = selection.trim() ? selection : query, confirmed = false) => {
+    if (!sql.trim() || busy || !visible) return;
+    const kind = classifySql(sql);
+    if (!confirmed && (kind.danger || (live && !kind.read))) {
+      setConfirming({sql, description: [kind.danger, live && "This changes the live app."].filter(Boolean).join(" ")});
+      return;
+    }
+    onBusy(true);
+    setShowHistory(false);
+    setConfirming(null);
+    setRunning(true);
+    setError("");
+    const started = performance.now();
+    try {
+      const next = await host.runSql(sql);
+      setResult(next);
+      setLastRead(kind.read);
+      onHistory({sql, elapsedMs: next.elapsedMs, ok: true});
+      if (!kind.read) onMutated();
+    } catch (cause) {
+      setResult(null);
+      setError(errorText(cause));
+      onHistory({sql, elapsedMs: performance.now() - started, ok: false});
+      if (!kind.read) onMutated();
+    } finally {
+      setRunning(false);
+      onBusy(false);
+    }
+  };
+
   return (
-    <div className="empty-rows-surface">
-      <table className="editable-grid empty-columns">
-        <thead><tr><th className="grid-row-number">#</th>{columns.map((name) => <th key={name}>{columnLabel(name)}</th>)}</tr></thead>
-      </table>
-      <div className="empty-rows-invite">
-        <strong>No rows yet.</strong>
-        <p>Insert a row to start.</p>
+    <div className="standalone-sql" hidden={!visible}>
+      <div className="sql-surface">
+        <div className="sql-query-title">
+          <span>SQLite · Ctrl / ⌘ + Enter</span>
+          <button disabled={busy || !query.trim()} onClick={() => void run()} aria-busy={running || undefined}>
+            <Play size={12} fill="currentColor" /> {running ? "Running…" : selection.trim() ? "Run selection" : "Run query"}
+          </button>
+        </div>
+        <div className="standalone-editor"><SqlEditor value={query} schema={editorSchema} onChange={setQuery} onSelection={setSelection} onExecute={() => void run()} /></div>
+        <div className="sql-result-tabs" role="tablist" aria-label="Query output">
+          <button type="button" role="tab" aria-selected={!showHistory} className={!showHistory ? "active" : ""} onClick={() => setShowHistory(false)}>Results</button>
+          <button type="button" role="tab" aria-selected={showHistory} className={showHistory ? "active" : ""} onClick={() => setShowHistory(true)}>History <span>{history.length}</span></button>
+          {result && !showHistory && <small>{lastRead || result.columns.length > 0 ? `${result.rows.length} row${result.rows.length === 1 ? "" : "s"}` : `${result.changes} row${result.changes === 1 ? "" : "s"} affected`} · {result.elapsedMs.toFixed(1)} ms</small>}
+          {result && !showHistory && !!result.columns.length && <ExportRows name="query" columns={result.columns} rows={result.rows} />}
+        </div>
+        <div className="standalone-results">{showHistory ? <QueryHistory history={history} onSelect={(sql) => { setQuery(sql); setShowHistory(false); }} /> : <QueryResult result={result} error={error} read={lastRead} />}</div>
       </div>
+      <Dialog
+        open={confirming !== null}
+        title="Run this statement?"
+        description={confirming?.description}
+        onClose={() => setConfirming(null)}
+        footer={<>
+          <Button onClick={() => setConfirming(null)}>Cancel</Button>
+          <Button variant="danger" onClick={() => confirming && void run(confirming.sql, true)}>Run statement</Button>
+        </>}
+      >
+        <pre className="sql-confirm-preview"><code>{confirming?.sql}</code></pre>
+      </Dialog>
     </div>
   );
 }
 
-function StudioLoading({ label }: { label: string }) {
-  return <div className="studio-loading"><LoadingBlock label={label} rows={5} /></div>;
+function QueryResult({ result, error, read }: { result: DatabaseRunResult | null; error: string; read: boolean }) {
+  if (error) return <div className="sql-error" role="alert"><strong>SQLite error</strong><code>{error}</code></div>;
+  if (!result) return <StudioEmpty title="Nothing yet" detail="Run the query above. The rows show up here." />;
+  if (result.columns.length === 0 && read) return <table className="data-table"><thead><tr><th className="row-index">#</th><th>Result</th></tr></thead><tbody><tr><td className="row-index" /><td className="data-table-empty">0 rows</td></tr></tbody></table>;
+  if (result.columns.length === 0) return <div className="sql-success"><strong>Query executed</strong><span>{result.changes} row{result.changes === 1 ? "" : "s"} affected</span></div>;
+  return <table className="data-table"><thead><tr><th className="row-index">#</th>{result.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead><tbody>{result.rows.map((row, index) => <tr key={index}><td className="row-index">{index + 1}</td>{result.columns.map((column, i) => <td key={i} data-kind={cellKind(row[column])} title={cellText(row[column])}>{cellText(row[column])}</td>)}</tr>)}</tbody></table>;
 }
 
-function StudioEmpty({ title, detail, loading = false }: { title: string; detail: string; loading?: boolean }) {
-  return <EmptyState className="studio-empty" icon={loading ? <RefreshCw className="spin" size={22} /> : <Table2 size={22} />} title={title} description={detail} />;
-}
-
-function formatCellText(value: unknown): string {
-  if (value === null) return "null";
-  if (value instanceof Uint8Array) return `[blob · ${value.byteLength} bytes]`;
-  if (typeof value === "number" && value > 1_000_000_000_000) return new Date(value).toLocaleString();
-  return String(value);
+function QueryHistory({ history, onSelect }: { history: HistoryItem[]; onSelect: (sql: string) => void }) {
+  if (history.length === 0) return <StudioEmpty title="No query history" detail="Queries executed in this session will appear here." />;
+  return <div className="query-history">{history.map((item, index) => <button key={`${item.sql}-${index}`} onClick={() => onSelect(item.sql)}><i className={item.ok ? "ok" : "error"} /><code>{item.sql}</code><span>{item.elapsedMs.toFixed(1)} ms</span></button>)}</div>;
 }
