@@ -1,9 +1,7 @@
-import { appUiStyles, type AppUiVariant } from "./app-ui.generated";
+import { appUiStyles } from "./app-ui.generated";
 
-export const templateVariant: AppUiVariant = "clean";
-
-export function appStyles(extra = "", variant: AppUiVariant = templateVariant): string {
-  return extra ? `${appUiStyles[variant]}\n${extra}\n` : appUiStyles[variant];
+export function appStyles(extra = ""): string {
+  return appUiStyles.clean + (extra ? `\n${extra}\n` : "");
 }
 
 const templateStyles = appStyles();

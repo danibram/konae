@@ -64,6 +64,94 @@ test("editor shortcuts keep Preview and Describe reachable on wide and compact s
   await expect(sections.getByRole("tab", { name: "Preview", exact: true })).toBeFocused();
 });
 
+test.describe("Code on a phone", () => {
+  test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+
+  test("switch files, run the draft and resume each selection", async ({ page }) => {
+    await createProject(page, "File navigation");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const section = (name: string) => page.getByRole("navigation", { name: "Workspace sections" }).getByRole("tab", { name, exact: true });
+    const list = button("File list");
+    const search = page.getByRole("searchbox", { name: "Find file" });
+    const app = page.getByLabel("app.js code editor");
+    const frame = page.frameLocator('iframe[title="Mini-app preview"]');
+    const position = () => app.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd, node.selectionDirection, node.scrollTop, node.scrollLeft] as const);
+    await section("Files").tap();
+    const lines = Array.from({ length: 70 }, (_, i) => `const row${i} = "${"x".repeat(120)}";`);
+    const source = [...lines, 'document.body.innerHTML = "<input placeholder=Note>";'].join("\n");
+    await app.fill(source);
+    await app.evaluate((node: HTMLTextAreaElement) => {
+      const start = node.value.indexOf("row29") + 49;
+      node.setSelectionRange(start, start + 5, "backward");
+      node.scrollTop = 570;
+      node.scrollLeft = 390;
+    });
+    const saved = await position();
+    expect(saved.slice(-2)).toEqual([570, 390]);
+    await list.tap();
+    await expect(app).toBeHidden();
+    await button("New file").tap();
+    const path = "src/components/very-long-folder-name-with-shared-helpers/message.ts";
+    await page.getByLabel("File path").fill(path);
+    await button("Create").tap();
+    const message = page.getByLabel(path + " code editor");
+    await message.fill("export const label = ");
+    await button('""').tap();
+    await page.keyboard.insertText("Note");
+    await expect(message).toHaveValue('export const label = "Note"');
+    await button("Close keyboard").tap();
+    await expect(message).not.toBeFocused();
+    await expect(page.locator(".group-actions:visible")).toHaveCount(1);
+    await expect(page.locator(".group-tabs:visible")).toHaveJSProperty("scrollWidth", 320);
+    await list.tap();
+    await search.fill("missing");
+    await expect(page.getByText("No matching files")).toBeVisible();
+    await search.fill("APP.JS");
+    await button("app.js").tap();
+    await expect(app).toHaveValue(source);
+    await expect.poll(position).toEqual(saved);
+    await expect(page.locator(".line-numbers")).toHaveJSProperty("scrollTop", 570);
+    await button("Run").tap();
+    await frame.getByPlaceholder("Note").fill("keep this");
+    await section("Files").tap();
+    await expect.poll(position).toEqual(saved);
+    await page.setViewportSize({ width: 760, height: 360 });
+    await section("Preview").tap();
+    await expect(frame.getByPlaceholder("Note")).toHaveValue("keep this");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await section("Files").tap();
+    await expect.poll(position).toEqual(saved);
+    await page.locator(".resume-source").tap();
+    await expect(app).toBeFocused();
+    await page.keyboard.insertText("hello");
+    const [start, end] = saved;
+    await expect(app).toHaveValue(source.slice(0, start) + "hello" + source.slice(end));
+    await page.setViewportSize({ width: 740, height: 198 });
+    await expect.poll(() => app.evaluate(node => node.clientHeight)).toBeGreaterThan(90);
+    await expect(page.locator(".line-numbers .current")).toBeInViewport();
+    await page.setViewportSize({ width: 915, height: 71 });
+    await expect(button("Close keyboard")).toBeInViewport();
+    await expect.poll(() => app.evaluate(node => node.clientHeight)).toBeGreaterThan(60);
+    await expect(page.locator(".line-numbers .current")).toBeInViewport();
+    await page.setViewportSize({ width: 320, height: 640 });
+    await list.tap();
+    await search.fill("helpers/mess");
+    await button(path).tap();
+    await expect(message).toHaveValue('export const label = "Note"');
+    await expect(message).toHaveJSProperty("selectionStart", 'export const label = "Note'.length);
+    await list.tap();
+    await button("Rename selected path").tap();
+    await page.getByLabel("New path for " + path).fill("src/label.ts");
+    await button("Rename").tap();
+    await button("Done").tap();
+    const renamed = page.getByLabel("src/label.ts code editor");
+    await expect(renamed).toHaveValue('export const label = "Note"');
+    await expect(renamed).toHaveJSProperty("selectionStart", 'export const label = "Note'.length);
+    await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 320);
+  });
+});
+
+
 async function installProposalFixture(page: Page) {
   let scenario: "discard" | "apply" | "asset-discard" | "asset-discard-applied" | "asset-apply" | "blocked" | "unbounded" | "drift" | "build-fail" | "preview-behind" = "discard";
   let step = 0;
@@ -178,6 +266,72 @@ test("workspace count follows Kernel projects across the component gallery", asy
   await expect(page.locator(".account-content").getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
 });
 
+test("Refugio stays in the app and the owner can change a suggested project icon", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByRole("textbox", { name: "Project name", exact: true }).fill("Café del barrio");
+  const icon = dialog.getByRole("button", { name: "Choose project icon" });
+  await expect(icon.locator("svg")).toHaveAttribute("data-motif", "Coffee");
+  await icon.click();
+  await dialog.getByRole("button", { name: "Radio", exact: true }).click();
+  await expect(icon.locator("svg")).toHaveAttribute("data-motif", "Radio");
+  await dialog.getByRole("radio", { name: "Refugio" }).check();
+  await dialog.getByText("Start from a template instead").click();
+  await dialog.getByRole("radio", { name: /^Shared list/ }).check();
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator(".project-crumb-current [data-motif]")).toHaveAttribute("data-motif", "Radio");
+  const id = new URL(page.url()).pathname.split("/").pop()!;
+  const saved = await readSavedSources(page, id);
+  expect(saved.files["styles.css"]).toContain("/* Konae design: refugio");
+  await page.goto("/");
+  const picker = page.getByRole("button", { name: "Choose icon for Café del barrio" });
+  await expect(picker.locator("svg")).toHaveAttribute("data-motif", "Radio");
+  await picker.click();
+  await page.getByRole("button", { name: "Match the title" }).click();
+  await page.reload();
+  await expect(picker.locator("svg")).toHaveAttribute("data-motif", "Coffee");
+  expect((await readSavedSources(page, id)).revision).toBe(saved.revision);
+});
+
+test("the editor keeps the project, status and deploy action on one line", async ({ page }) => {
+  await createProject(page, "Photos from our last trip across the mountains");
+  const header = page.getByRole("banner");
+  const project = header.locator(".project-crumb-current");
+  for (const width of [1150, 901, 900, 600, 390, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    await expect(header.getByText("Draft", { exact: true })).toBeVisible();
+    await expect.poll(() => header.evaluate(el => {
+      const boxes = [".project-crumb-current", ".app-status-state", ".deploy-button", ".more-button"]
+        .map(selector => el.querySelector(selector)!.getBoundingClientRect());
+      const center = boxes[0].y + boxes[0].height / 2;
+      return boxes.every((box, i) => box.width > 0 && box.top < center && box.bottom > center
+        && box.right <= innerWidth && (i === 0 || box.left >= boxes[i - 1].right));
+    })).toBe(true);
+  }
+  await project.click();
+  await expect(page.getByRole("menuitem", { name: "All projects" })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await publish(page);
+  await expect(header.getByText("Published", { exact: true })).toBeInViewport();
+  await expect(header.getByRole("button", { name: "Deploy changes" })).toBeInViewport();
+  await expect(header.getByRole("button", { name: "More", exact: true })).toBeInViewport();
+});
+
+test("mobile component gallery opens deep links and jumps between sections", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/design-system?variant=neutral#fields");
+  const jump = page.getByRole("combobox", { name: "Jump to section" });
+  await expect(jump).toBeVisible();
+  await expect(page.locator("#fields-title")).toBeInViewport();
+  await jump.selectOption("app-design");
+  await expect(page).toHaveURL(/#app-design$/);
+  await expect(page.locator("#app-design-title")).toBeInViewport();
+  await expect(page.getByRole("radio", { name: "Refugio", exact: true }).last()).toBeInViewport();
+  const content = page.locator(".ds-workspace");
+  expect(await content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test("the project list and component gallery open when the browser denies storage", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage denied", "SecurityError"); } });
@@ -186,9 +340,9 @@ test("the project list and component gallery open when the browser denies storag
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await page.goto("/design-system");
   const variants = page.getByRole("radiogroup", { name: "Design system variant" });
-  await expect(variants.getByRole("radio", { name: "Brutal" })).toHaveAttribute("aria-checked", "true");
-  await variants.getByRole("radio", { name: "Clean" }).click();
-  await expect(page.locator(".account-home").filter({ has: page.getByRole("heading", { name: "Design system", exact: true }) })).toHaveAttribute("data-ds", "clean");
+  await expect(variants.getByRole("radio", { name: "Refugio" })).toHaveAttribute("aria-checked", "true");
+  await variants.getByRole("radio", { name: "Neutral" }).click();
+  await expect(page.locator(".account-home").filter({ has: page.getByRole("heading", { name: "Design system", exact: true }) })).toHaveAttribute("data-flavor", "neutral");
 });
 
 for (const entry of ["first visit", "return from editor"] as const) test(`the project list preserves Describe when creation inspection fails on ${entry}`, async ({ page }) => {

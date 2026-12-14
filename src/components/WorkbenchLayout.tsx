@@ -69,11 +69,11 @@ export function WorkbenchLayout({ layout, compact = false, onLayoutChange, panel
         {node.children.map((child, index) => (
           <div
             className="split-slot"
-            key={panelsIn(child).join(",")}
+            key={panelsIn(child)[0]}
             style={{ flexBasis: `${node.sizes[index]}%` }}
           >
             {renderNode(child, [...path, index])}
-            {index < node.children.length - 1 && (
+            {!compact && index < node.children.length - 1 && (
               <Handle
                 direction={node.direction}
                 share={pairShare(node.sizes, index)}

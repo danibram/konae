@@ -1,3 +1,5 @@
+import { ProjectIcon, ProjectIconPicker, MotifOptions } from "./ProjectIcon";
+import type { Motif } from "./project-motif";
 import { AppDesignPicker } from "./AppDesignPicker";
 import type { DesignChoice } from "../lib/templates/design";
 import { ArrowRight, BarChart3, Check, Code2, Copy, Download, MoreHorizontal, Plus, Search, Sparkles, Trash2 } from "lucide-react";
@@ -20,12 +22,12 @@ import "./project-list.css";
 type Props = {
   projects: MiniAppProject[];
   deployments: DeploymentIndex;
-  ownerSession: OwnerSession;
+  ownerSession: Extract<OwnerSession, { state: "signed-in" }>;
   missing: ProjectMetadata[];
   notice?: string;
   onDeleteProject: (project: ProjectEntry, name: string) => Promise<void>;
   onOpenProject: (projectId: string, entry?: "preview" | "agent" | "code") => void;
-  onCreateProject: (name: string, template: TemplateId | "scratch", description?: string, design?: DesignChoice) => Promise<void>;
+  onCreateProject: (name: string, template: TemplateId | "scratch", description?: string, design?: DesignChoice, motif?: Motif) => Promise<void>;
   modelConnected?: boolean;
   returnFocusTo?: string;
 };
@@ -100,12 +102,12 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
   };
 
   return (
-    <div className="account-home">
+    <div className="account-home" data-flavor="refugio">
       <WorkspaceNav active="projects" projectCount={entries.length} ownerSession={ownerSession} />
 
       <main className="account-main">
         <section className="account-content project-list">
-          <header className="project-list-head">
+          <header className="project-list-head refugio-banner">
             <h1 tabIndex={-1}>Projects</h1>
             <Button variant="primary" disabled={savingProject} onClick={() => setCreating({ template: null })}><Plus size={15} aria-hidden="true" /> New project</Button>
           </header>
@@ -115,7 +117,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
           {entries.length === 0
             ? <EmptyState
               className="project-list-empty"
-              icon={<Sparkles size={22} />}
+              icon={<ProjectIcon name="Garden" />}
               title="No projects yet"
               description="Say what you need in plain words, and Konae makes an app that runs."
               action={<div className="project-list-empty-actions">
@@ -144,6 +146,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
                 <ul className="project-cards">
                   {group.map((entry) => <ProjectCard
                     key={entry.id}
+                    owner={ownerSession.ownerId}
                     entry={entry}
                     onOpen={(door) => open(entry, door)}
                     onCopy={copyAddress}
@@ -172,10 +175,10 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
         modelConnected={modelConnected}
         takenNames={entries.map((entry) => entry.name)}
         onClose={() => setCreating(null)}
-        onCreate={(name, template, description, design) => {
+        onCreate={(name, template, description, design, motif) => {
           setCreating(null);
           setSavingProject(true);
-          void onCreateProject(name, template, description, design).finally(() => setSavingProject(false));
+          void onCreateProject(name, template, description, design, motif).finally(() => setSavingProject(false));
         }}
       />}
       <ToastRegion toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((item) => item.id !== id))} />
@@ -183,7 +186,8 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
   );
 }
 
-function ProjectCard({ entry, onOpen, onCopy, onDelete, onExport, exporting = false, undeployed = false }: {
+function ProjectCard({ owner, entry, onOpen, onCopy, onDelete, onExport, exporting = false, undeployed = false }: {
+  owner: string;
   entry: ProjectEntry;
   undeployed?: boolean;
   onOpen: (door: "preview" | "agent" | "code") => void;
@@ -207,6 +211,7 @@ function ProjectCard({ entry, onOpen, onCopy, onDelete, onExport, exporting = fa
     ...(onExport ? [{ label: exporting ? "Exporting…" : "Export app folder", icon: <Download size={14} />, disabled: exporting, onSelect: onExport }] : []),
     { label: "Delete…", icon: <Trash2 size={14} />, danger: true, onSelect: onDelete }];
   return <li className="project-card-item" data-opens="true" data-project-id={entry.id}>
+    <ProjectIconPicker name={entry.name} owner={owner} id={entry.id} />
     <h3>
       <a className="project-card-link" href={href} onClick={(event) => { if (!plainClick(event)) return; event.preventDefault(); onOpen("preview"); }}>{entry.name}</a>
     </h3>
@@ -230,11 +235,13 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
   modelConnected: boolean | undefined;
   takenNames: readonly string[];
   onClose: () => void;
-  onCreate: (name: string, template: TemplateId | "scratch", description?: string, design?: DesignChoice) => void;
+  onCreate: (name: string, template: TemplateId | "scratch", description?: string, design?: DesignChoice, motif?: Motif) => void;
 }) {
   const describe = useRef<HTMLTextAreaElement>(null);
   const [description, setDescription] = useState("");
   const [name, setName] = useState("");
+  const [motif, setMotif] = useState<Motif>();
+  const [showMotifs, setShowMotifs] = useState(false);
   const [design, setDesign] = useState<DesignChoice>({ designSystem: "neutral" });
   const [picked, setPicked] = useState<TemplateId | "scratch" | null>(initialTemplate);
   const [tried, setTried] = useState(false);
@@ -248,7 +255,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
   const create = () => {
     setTried(true);
     if (template === null) { setShowTemplates(true); describe.current?.focus(); return; }
-    onCreate(finalName || "Untitled app", template, described || undefined, design);
+    onCreate(finalName || "Untitled app", template, described || undefined, design, motif);
   };
   const modelNote = template === null ? ""
     : chosen ? `No model is connected, so the app starts from the ${chosen.name} template. What you ${described ? "wrote" : "write"} waits in Describe until you connect one.`
@@ -277,9 +284,17 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
         />
       </Field>
       {modelConnected === false && modelNote && <p className="new-project-model" role="note">{modelNote}</p>}
+      <div className="icon-name">
+      <button className="motif-trigger" type="button" aria-label="Choose project icon" title="Choose project icon" aria-expanded={showMotifs} onClick={() => setShowMotifs(!showMotifs)}>
+        <ProjectIcon name={finalName || "Home"} motif={motif} />
+      </button>
       <Field label="Project name" help={finalName && finalName !== baseName ? `${baseName} is taken, so this one is ${finalName}.` : "Optional. Left empty, the name comes from the first words above."}>
         <Input value={name} onChange={(event) => setName(event.target.value)} placeholder={finalName} maxLength={80} />
-      </Field>
+      </Field></div>
+      {showMotifs && <div className="motif-body" role="group" aria-label="Project icon">
+        <MotifOptions name={finalName || "Home"} picked={motif} choose={(value) => { setMotif(value); setShowMotifs(false); }} />
+        <small>The icon stays in this browser.</small>
+      </div>}
       <AppDesignPicker value={design} onChange={setDesign} />
       <details className="ui-disclosure new-project-more" open={showTemplates} onToggle={(event) => setShowTemplates(event.currentTarget.open)}>
         <summary>Start from a template instead{chosen && <span className="new-project-chosen">{chosen.name}</span>}</summary>

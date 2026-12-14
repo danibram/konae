@@ -12,8 +12,11 @@ describe("the Konae home", () => {
     expect(spanish).toBe(spanishHome(english));
     expect(spanish).toContain('<html lang="es"');
     expect(spanish).toContain("Tu app, lista<br>para llevar.");
-    expect(spanish).toContain(">Permisos</text>");
-    expect(spanish).toContain(">Fútbol del</text>");
+    expect(spanish).toContain('href="../styles.css?');
+    expect(spanish).toContain('data-t="app.title">Fútbol del sábado<');
+    for (const asset of ["dia.webp", "noche.webp"]) {
+      expect(readFileSync(path.join(home, "public/refugio", asset))).toEqual(readFileSync(path.resolve(home, "../../src/ui/refugio", asset)));
+    }
     expect(spanish).toContain('aria-label="Recorrido de la app"');
     expect(english).toContain('id="demo"');
     expect(english).not.toContain("fonts.googleapis.com");
