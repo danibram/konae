@@ -6,8 +6,28 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-14
+
+### Upgrade notes
+
+- If you install the editor separately, update Konae to 0.21.0 before switching to the new editor. The SQLite editor uses the new query operation and table filters on the live app.
+
+### Added
+
+- The [SQLite editor](https://github.com/danibram/konae/blob/v0.21.0/docs/guides/first-app-from-the-editor.md) lets you filter and sort whole tables, save several cell edits together and export all matching rows as CSV. SQL tabs can run a selection and export results as CSV or JSON.
+- You can review an agent's query before it runs on test rows or the live app. Results stay private until you choose which cells to share with the model.
+- The owner MCP now accepts a single SELECT with a numeric LIMIT of 1 to 1000 through the read-only `database_execute` query operation. Cell edits check the previous values before saving.
+- New apps can use [Refugio or Neutral](https://github.com/danibram/konae/blob/v0.21.0/docs/design-system.md#variants) in light and dark mode. Project titles suggest a pixel icon. Choose another motif in Projects to override it in this browser.
+
+### Changed
+
+- Refugio now styles the home page, docs, project list, invitations and sign-in. The Órbita editor uses Neutral.
+- On phones, search for files by path and switch between code and Preview without losing each file's selection or scroll position. In Data, you can switch tables, edit a row and run SQL on a narrow screen.
+
 ### Fixed
 
+- A browser build failure now shows up in Preview and leaves the rest of the editor usable.
+- The Kernel keeps the published artifact version when a rebuild reproduces the same files and server bundle.
 - Opening an installed S3 app after an upgrade or SQLite cache eviction could take a minute for a project with hundreds of source files. The Kernel now verifies the installed publication against the current S3 manifest independently of SQLite. It excludes staged and retired source folders from new app cuts and skips them when opening older publications.
 
 ## [0.20.0] - 2026-12-13
