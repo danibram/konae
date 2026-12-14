@@ -49,6 +49,10 @@ The idle sweep closes connections and Function resources. Disk-only installation
 | Invalid image or receipt, different snapshot or divergent chain | Reconstruct the database from its confirmed history. |
 | Matching publication, permissions, schema and artifact hashes | Keep the installed folder. Publication and recovery serialize the same deployment record. The [file index](0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md#storage-and-failure-order) can be checked independently of upload bytes. |
 
+The SQLite receipt governs database replay. The current authenticated app cut governs reuse of the installed folder. All three auxiliary stores must have confirmed heads before the Kernel can reuse the folder. Otherwise recovery needs the seeds from the cut. New cuts exclude temporary source generations. Opening an older publication ignores those generations while a full restore still verifies the complete inventory.
+
+When the folder differs, recovery can read the published source object once. It accepts a file only if its size and SHA-256 match the cut and retrieves the remaining files from their recorded blocks. This keeps the cut authoritative even if a publication stopped before the catalog update.
+
 The Kernel checks SQLite integrity, rechecks the head and installs the staging image by rename. Only closed images and receipts count toward the [cache budget](../operate.md#installation-storage-in-s3). Checkout removes an entry from the eviction index. The Kernel rebuilds the index on startup and evicts the oldest closed images first under [disk pressure](../operate.md#check-storage-pressure).
 
 Idle close preserves sessions. At shutdown the Kernel drains apps and caches the closed installation database last. App and installation receipts share a random identifier. The next process inherits it only if the installation receipt matches the entire released head before takeover. An app session also needs a matching identity receipt with that identifier. After a crash the old image can still supply a WAL prefix, but the new identifier prevents a later clean shutdown from reviving an old session.

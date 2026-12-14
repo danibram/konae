@@ -34,7 +34,8 @@ def run(binary, root):
                 "email": smoke.OWNER_EMAIL, "password": smoke.OWNER_PASSWORD,
                 "setupKey": smoke.SETUP_KEY,
             }, {"Host": "localhost"})
-            host, _ = smoke.publish(port, headers["Set-Cookie"].split(";")[0])
+            sources = {f"public/strokes/{n}.json": str(n) for n in range(48)}
+            host, _ = smoke.publish(port, headers["Set-Cookie"].split(";")[0], extra_sources=sources)
             _, cookie = smoke.app_account(port, host, smoke.ACCOUNTS[0])
             contents = smoke.ACTIVE_ATTACHMENT
             file_id = smoke.upload_private(port, host, cookie, "private.txt", contents)
@@ -79,10 +80,14 @@ def run(binary, root):
             index = data / "files/index.json"
             expected = index.read_bytes()
             index.write_text("[]")
+            stroke = app / "app/public/strokes/0.json"
+            stroke.write_text("x")
             start = len(gate.observe())
             assert len(smoke.read_entries(port, host, cookie, function_reads=False)) == 2
             paths = [urlsplit(e["path"]).path for e in gate.observe()[start:]]
-            assert any("/app-data/" in path for path in paths), paths
+            blocks = [path for path in paths if "/app-data/" in path]
+            assert 0 < len(blocks) < len(sources), len(blocks)
+            assert stroke.read_text() == "0"
             assert not any(file_id in path for path in paths), paths
             assert index.read_bytes() == expected
             assert not list(index.parent.glob("*.blob"))
@@ -101,6 +106,15 @@ def run(binary, root):
                 assert error.code == 503, error.code
             else:
                 raise AssertionError("The Kernel served a file with the wrong digest.")
+
+        # Upgrades from versions without receipts must replay SQLite independently
+        # of the published files. The first request still checks the current head.
+        env["KONAE_STORAGE_CACHE_BYTES"] = "0"
+        with installation.server(binary, env) as (port, _):
+            start = len(gate.observe())
+            assert smoke.RELEASE_MARKER.encode() in smoke.app_request(port, host, "/")[0]
+            assert_reused(start)
+            assert not list(index.parent.glob("*.blob"))
 
 
 if __name__ == "__main__":

@@ -643,7 +643,10 @@ async fn finish_recovery(
     }
     let remote_files = matches!(mode, RecoveryMode::Installed { .. });
     let ordinary_reopen = matches!(mode, RecoveryMode::Installed { ordinary_reopen: true });
-    let local = if remote_files {
+    // A pending auxiliary database still needs its authenticated seed from the cut.
+    let can_keep_folder = remote_files
+        && crate::app_recovery::auxiliary::all_confirmed(&state.data_root, &config.app_id)?;
+    let local = if can_keep_folder {
         let (returned, local) = try_reopen(
             state, &config.app_id, recovery,
         ).await?;
@@ -655,7 +658,7 @@ async fn finish_recovery(
     } else {
         let target = staging.join("materialized");
         let package = if remote_files {
-            crate::app_recovery::repository::materialize_publication(&mut recovery, &target, &config.app_id).await?
+            crate::app_recovery::repository::materialize_publication(&mut recovery, &state.data_root, &target, &config.app_id).await?
         } else {
             crate::app_recovery::repository::materialize_validated_cut(&mut recovery, &target, &config.app_id).await?
         };
@@ -687,7 +690,7 @@ async fn finish_recovery(
         Some(guard) => (guard, true),
         None => {
             let guard = state.app_lifecycle.install_guard(&config.app_id).await?;
-            let matches = remote_files && crate::app_recovery::repository::matches_reopened_cut(
+            let matches = can_keep_folder && crate::app_recovery::repository::matches_reopened_cut(
                 &state.data_root, &config.app_id, &package,
             ).unwrap_or(false);
             (guard, matches)

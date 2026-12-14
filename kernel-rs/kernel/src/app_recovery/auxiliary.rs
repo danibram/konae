@@ -110,6 +110,19 @@ pub fn has_enrollment(root: &Path, app_id: &str) -> Result<bool> {
     connection.verified_read(has_enrollment)
 }
 
+pub(crate) fn all_confirmed(root: &Path, app_id: &str) -> Result<bool> {
+    let connection = crate::installation::database::open(root)?;
+    if !crate::table_exists(&connection, "installation_storage_auxiliary")? {
+        return connection.verified_read(false);
+    }
+    let count: usize = connection.query_row(
+        "SELECT count(*) FROM installation_storage_auxiliary WHERE app_id=?1 AND state='confirmed'",
+        [app_id],
+        |row| row.get(0),
+    )?;
+    connection.verified_read(count == KINDS.len())
+}
+
 fn begin_enrollment(root: &Path, app_id: &str) -> Result<()> {
     let mut connection = crate::installation::database::open(root)?;
     let transaction = connection.transaction()?;
@@ -407,9 +420,11 @@ mod tests {
             format!("App {app_id} has no registered main database."),
         );
         assert!(!has_enrollment(&original, app_id)?);
+        assert!(!all_confirmed(&original, app_id)?);
         stores.install_database(app_id.into(), main_path.clone(), repository, database)?;
         assert!(stores.allow_store_change(app_id, "write account").is_err());
         enroll_app(&original, &stores, &config, app_id, HeadClaim::WhenFree).await?;
+        assert!(all_confirmed(&original, app_id)?);
         stores.allow_store_change(app_id, "write account")?;
         for kind in KINDS {
             let fence = open_auxiliary(&original, app_id, kind, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
