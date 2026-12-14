@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutPackage, AppCutReuse, PreparedAppCut, Recovery, Repository};
+use konae_backup::database_log::{AppCutPackage, AppCutReuse, AppCutSource, PreparedAppCut, Recovery, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -157,12 +157,35 @@ fn upload_path(relative: &str) -> bool {
         .is_some_and(crate::files::valid_file_id)
 }
 
+fn source_generation(name: &str) -> bool {
+    name.strip_prefix("app-retired-")
+        .or_else(|| name.strip_prefix("app-"))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn publication_omits(relative: &str) -> bool {
+    upload_path(relative) || relative.strip_prefix(".konae/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(directory, _)| source_generation(directory))
+}
+
 pub(crate) async fn materialize_publication(
-    recovery: &mut Recovery, target: &Path, app: &str,
+    recovery: &mut Recovery, root: &Path, target: &Path, app: &str,
 ) -> Result<AppCutPackage> {
     let prefix = format!("apps/{app}/");
-    let package = recovery.materialize_app_cut_where(target, |path| {
-        !path.strip_prefix(&prefix).is_some_and(upload_path)
+    // A repair can read the entire published source tree in one request. The
+    // app cut remains authoritative if publication was interrupted or differs.
+    let sources = crate::installation::source_objects::read_released(root, app).await
+        .ok().flatten().and_then(|document| crate::sources::decode_document(&document).ok());
+    let package = recovery.materialize_app_cut_using(target, |path| {
+        let Some(relative) = path.strip_prefix(&prefix) else { return AppCutSource::Blocks };
+        if publication_omits(relative) { return AppCutSource::Omit; }
+        if let Some(name) = relative.strip_prefix("app/")
+            && let Some(bytes) = sources.as_ref().and_then(|files| files.get(name))
+        {
+            return AppCutSource::Candidate(bytes);
+        }
+        AppCutSource::Blocks
     }).await?;
     validate_contents(target, app, &package, recovery.destination(), Opening::Publication)?;
     Ok(package)
@@ -278,12 +301,12 @@ pub(crate) fn matches_reopened_cut(root: &Path, app: &str, package: &AppCutPacka
     for file in &package.files {
         let path = file.path.strip_prefix(&prefix).context("App cut names another app.")?;
         ensure!(crate::safe_relative_path(&file.path), "Invalid path in app cut.");
-        if !database(path) && !upload_path(path) {
+        if !database(path) && !publication_omits(path) {
             ensure!(expected.insert(path, file).is_none(), "Repeated file in app cut.");
         }
     }
     for relative in app_files(&dir)? {
-        if database(&relative) || upload_path(&relative) || relative.starts_with(".konae/backups/") || relative == ".konae/function-traces.jsonl" {
+        if database(&relative) || publication_omits(&relative) || relative.starts_with(".konae/backups/") || relative == ".konae/function-traces.jsonl" {
             continue;
         }
         if omitted && (relative.starts_with("dist/") || relative.starts_with("server/")) {
@@ -551,6 +574,9 @@ fn copy_app_tree(source: &Path, target: &Path) -> Result<()> {
             _ => None,
         }).collect();
         if excluded_app_path(&parts) { return Ok(false); }
+        if kind.is_dir() && matches!(parts.as_slice(), [".konae", name] if source_generation(name)) {
+            return Ok(false);
+        }
         ensure!(!kind.is_symlink(), "App folder contains a symbolic link.");
         if kind.is_dir() { return Ok(true); }
         ensure!(kind.is_file(), "App folder contains a non-regular file.");
@@ -744,7 +770,7 @@ fn validate_package_files(root: &Path, app_id: &str, package: &AppCutPackage, op
     let mut expected = HashSet::new();
     for file in &package.files {
         ensure!(file.path.starts_with(&app_prefix), "App-cut manifest contains another app's files.");
-        if opening == Opening::Publication && upload_path(&file.path[app_prefix.len()..]) {
+        if opening == Opening::Publication && publication_omits(&file.path[app_prefix.len()..]) {
             continue;
         }
         ensure!(expected.insert(file.path.as_str()), "App-cut manifest repeats a file path.");
@@ -913,6 +939,29 @@ mod tests {
     use konae_backup::database_log::AppCutFile;
     use std::collections::HashMap;
 
+    #[test]
+    fn app_cuts_omit_only_private_source_generations() -> Result<()> {
+        let scratch = TemporaryDirectory::create(&std::env::temp_dir(), "konae-generation-")?;
+        let source = scratch.0.join("folder");
+        let target = scratch.0.join("cut");
+        let nonce = uuid::Uuid::new_v4().simple();
+        for path in [
+            format!(".konae/app-{nonce}"),
+            format!(".konae/app-retired-{nonce}"),
+            format!("app/app-retired-{nonce}"),
+            ".konae/app-retired-not-a-generation".to_owned(),
+        ] {
+            fs::create_dir_all(source.join(&path))?;
+            fs::write(source.join(path).join("file"), b"content")?;
+        }
+        copy_app_tree(&source, &target)?;
+        assert_eq!(app_files(&target)?, [
+            ".konae/app-retired-not-a-generation/file".to_owned(),
+            format!("app/app-retired-{nonce}/file"),
+        ]);
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn restored_sources_filter_excluded_entries_before_checking_links() -> Result<()> {
@@ -1015,6 +1064,16 @@ mod tests {
         };
 
         validate_restored(root, app_id, &package, &replayed_database)?;
+        let mut previous = package.clone();
+        let mut retired = package.files[0].clone();
+        retired.path = format!("apps/{app_id}/.konae/app-retired-{}/old.html", uuid::Uuid::new_v4().simple());
+        previous.files.push(retired);
+        validate_reopened(root, app_id, &previous, &replayed_database)?;
+        validate_package_files(root, app_id, &previous, Opening::Publication)?;
+        assert!(validate_package_files(root, app_id, &previous, Opening::Restore).is_err());
+        fs::write(source_dir.join("index.html"), "stale source")?;
+        assert!(!matches_reopened_cut(root, app_id, &previous)?);
+        fs::write(source_dir.join("index.html"), "synthetic source")?;
         let settings_path = layout::settings(root, app_id);
         let current = fs::read(&settings_path)?;
         let mut legacy_settings = persisted_settings.clone();

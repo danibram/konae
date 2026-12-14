@@ -4,7 +4,7 @@ mod wal;
 
 pub use database::{Database, ExternalCommitGuard, ReadRevision};
 pub use repository::{
-    AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, ConfirmedAppCut,
+    AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, AppCutSource, ConfirmedAppCut,
     ConfirmedAppCutFile, ConfirmedHead, ConfirmedHistory, ConfirmedObject, ConfirmedSnapshot,
     ConfirmedWalSegment, ClosedImage, HeadClaim, Lease, PreparedAppCut, Recovery, Repository,
 };
