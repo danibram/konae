@@ -1206,6 +1206,65 @@ mod tests {
     }
 
     #[test]
+    fn passkey_restrictions_survive_restore_before_the_identity_upgrade() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-legacy-{}", Uuid::new_v4()));
+        let live = crate::layout::identity(&root, "app-1");
+        std::fs::create_dir_all(live.parent().unwrap())?;
+        let db = Connection::open(&live)?;
+        db.execute_batch(
+            "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL, created_at INTEGER NOT NULL,
+                state TEXT NOT NULL DEFAULT 'active', verified_at INTEGER);
+             CREATE TABLE app_sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                expires_at INTEGER NOT NULL, entered_by TEXT);",
+        )?;
+        let entries = [
+            crate::recovery::Entry::new("passkey", Some("app-1"), "lost", "revoked"),
+            crate::recovery::Entry::new("app-user", Some("app-1"), "blocked", "suspended"),
+        ];
+        let installation = crate::installation::Installation::for_test();
+        assert!(!crate::passkeys::app_suspended(&db, "blocked")?);
+        assert_eq!(crate::recovery::reconcile(&root, &installation, &entries)?, 2);
+        assert_eq!(crate::recovery::reconcile(&root, &installation, &entries)?, 0);
+        assert!(!crate::table_exists(&db, "passkeys")?);
+        assert!(crate::passkeys::app_suspended(&db, "blocked")?);
+        assert!(crate::passkeys::revoked(&db, "lost")?);
+        assert!(!crate::passkeys::revoked(&db, "other")?);
+        drop(db);
+
+        for migrate in [false, true] {
+            if migrate {
+                AuthService::open(&live)?;
+                assert!(crate::passkeys::revoked(&Connection::open(&live)?, "lost")?);
+            }
+            let incoming = root.join(format!("incoming-{migrate}.sqlite"));
+            AuthService::open(&incoming)?;
+            Connection::open(&incoming)?.execute_batch(
+                "INSERT INTO app_users(id,display_name,handle,password_hash,created_at)
+                 VALUES('blocked','Dani','one','unset',1),('other','Dani','two','unset',1);
+                 INSERT INTO passkeys(id,user_id,rp,credential,created)
+                 VALUES('lost','other','app.test','{}',1),('kept','other','app.test','{}',1);",
+            )?;
+            carry_access(&incoming, &live)?;
+            let db = Connection::open(&incoming)?;
+            assert!(crate::auth::is_suspended(&db, "blocked")?);
+            assert!(!crate::auth::is_suspended(&db, "other")?);
+            assert!(db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |r| r.get::<_, bool>(0))?);
+            assert!(!crate::passkeys::revoked(&db, "kept")?);
+        }
+        let email = root.join("email.sqlite");
+        AuthService::open(&email)?;
+        Connection::open(&email)?.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,created_at)
+             VALUES('blocked','existing@example.test','x',1);",
+        )?;
+        carry_access(&email, &live)?;
+        assert!(!crate::passkeys::app_suspended(&Connection::open(&email)?, "blocked")?);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn passkey_restore_and_import_keep_later_revocations_and_suspensions() -> Result<()> {
         let root = std::env::temp_dir().join(format!("konae-import-{}", Uuid::new_v4()));
         let live = crate::layout::folder(&root, "app-1").join("data/identity.sqlite");

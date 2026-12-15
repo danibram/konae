@@ -9,6 +9,7 @@ import type { PackageManifest } from "../src/lib/portable-package";
 import { dataEntries } from "../src/lib/app-folder";
 import { readTar } from "../src/lib/tar";
 import {
+  type Kernel,
   account,
   buildKernel,
   appFetch,
@@ -38,6 +39,27 @@ function copyTargets() {
     KONAE_COPY_S3: "1",
     KONAE_COPY_SECRET: "passkey disposable copy secret for restore tests",
   };
+}
+
+function useLegacySchema(data: string, id: string) {
+  const db = new Database(join(data, "apps", id, "data", "identity.sqlite"));
+  try {
+    db.exec(`PRAGMA foreign_keys=OFF;
+      BEGIN IMMEDIATE;
+      DROP TABLE passkey_challenges;
+      DROP TABLE passkey_links;
+      DROP TABLE passkey_audit;
+      DROP TABLE passkeys;
+      CREATE TABLE legacy_users(
+        id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'active', verified_at INTEGER);
+      INSERT INTO legacy_users SELECT id,email,password_hash,created_at,state,verified_at FROM app_users;
+      DROP TABLE app_users;
+      ALTER TABLE legacy_users RENAME TO app_users;
+      COMMIT;`);
+  } finally {
+    db.close();
+  }
 }
 
 async function nextCopy(url: string, count: number) {
@@ -120,6 +142,24 @@ test("a private account enrolls once and returns to a private page by discoverab
       artifact: { version: 1, entrypoint: "index.html", files },
     };
     const { receipt } = await release(owner, releaseInput, projectId);
+    const setMethod = async (client: Kernel["owner"], method: "password" | "passkey") => {
+      const read = async () =>
+        (await client.call<{ modules: { auth: { state: { signInMethods: string[] } } } }>("modules_read", { projectId }))
+          .modules.auth.state;
+      await client.call("module_set", {
+        projectId, module: "auth", expected: await read(), options: { signInMethods: [method] },
+      });
+      expect((await read()).signInMethods).toEqual([method]);
+    };
+    expect(await owner.call("modules_read", { projectId })).toMatchObject({
+      modules: { auth: { state: { signInMethods: ["passkey"] } } },
+    });
+    await setMethod(owner, "password");
+    useLegacySchema(data, projectId);
+    const legacyCopy = await nextCopy(kernel.url, s3 ? 2 : 1);
+    await kernel.stop();
+    await kernel.start();
+    await setMethod(owner, "passkey");
     const manage = async (action: string, target: string, key = "", proof = "") => {
       const response = await fetch(kernel.url + "/_konae/owner/passkeys", {
         method: "POST",
@@ -134,9 +174,9 @@ test("a private account enrolls once and returns to a private page by discoverab
       if (action !== "revoke" && !url) throw Error("Missing enrollment URL");
       return { userId: result.userId, url };
     };
-    const users = async () =>
+    const users = async (client = owner) =>
       (
-        await owner.call<{
+        await client.call<{
           users: {
             userId: string;
             email: string | null;
@@ -354,17 +394,18 @@ test("a private account enrolls once and returns to a private page by discoverab
         id: string,
         source: typeof exported,
         use: (pkg: { manifest: PackageManifest; components: Record<string, string> }) => Promise<void>,
+        client = owner,
       ) {
         const uploads: Record<string, string> = {};
         try {
           for (const { name } of source.manifest.contents) {
             const bytes = source.components.get(name);
             if (!bytes) throw Error("Missing export component");
-            uploads[name] = (await owner.upload(bytes, id, name)).transferId;
+            uploads[name] = (await client.upload(bytes, id, name)).transferId;
           }
           await use({ manifest: source.manifest, components: uploads });
         } finally {
-          for (const transferId of Object.values(uploads)) await owner.cancel(transferId);
+          for (const transferId of Object.values(uploads)) await client.cancel(transferId);
         }
       }
       const imported = "moved_keys";
@@ -405,12 +446,20 @@ test("a private account enrolls once and returns to a private page by discoverab
       const copy = await nextCopy(kernel.url, s3 ? 2 : 1);
       const lost = (await users()).find((u) => u.userId === link.userId)?.credentials.find((k) => k.revoked === null);
       if (!lost) throw Error("Expected an active credential before restore");
+      const expectBlocked = async () => {
+        await page.goto(notes);
+        await page.setExtraHTTPHeaders({ "x-forwarded-for": freshClient() });
+        await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+        await page.locator("[role=alert]:not(:empty)").waitFor();
+        expect(await page.getByText("My notes", { exact: true }).count()).toBe(0);
+      };
+      const expectRestrictions = async (client: Kernel["owner"]) => {
+        const restored = (await users(client)).find((u) => u.userId === link.userId);
+        expect(restored?.state).toBe("suspended");
+        expect(restored?.credentials.find((k) => k.id === lost.id)?.revoked).toBeNumber();
+      };
       await manage("revoke", link.userId, lost.id);
-      await page.goto(notes);
-      await page.setExtraHTTPHeaders({ "x-forwarded-for": freshClient() });
-      await page.getByRole("button", { name: "Sign in with a passkey" }).click();
-      await page.locator("[role=alert]:not(:empty)").waitFor();
-      expect(await page.getByText("My notes", { exact: true }).count()).toBe(0);
+      await expectBlocked();
       await owner.call("app_user_suspend", { projectId, userId: link.userId });
       expect((await users()).find((u) => u.userId === link.userId)?.state).toBe("suspended");
       await expect(manage("reset", link.userId, "", password)).rejects.toThrow();
@@ -428,29 +477,51 @@ test("a private account enrolls once and returns to a private page by discoverab
         await expect(apply({ ...pkg.manifest, path: { enabled: true, acceptSharedOrigin: true } }))
           .rejects.toThrow("Passkeys require an isolated app hostname.");
         expect(await apply(pkg.manifest)).toMatchObject({ imported: true });
-        const restored = (await users()).find((u) => u.userId === link.userId);
-        expect(restored?.state).toBe("suspended");
-        expect(restored?.credentials.find((k) => k.id === lost.id)?.revoked).toBeNumber();
+        await expectRestrictions(owner);
       });
       await kernel.stop();
       await kernel.start();
-      await page.goto(notes);
-      await page.setExtraHTTPHeaders({ "x-forwarded-for": freshClient() });
-      await page.getByRole("button", { name: "Sign in with a passkey" }).click();
-      await page.locator("[role=alert]:not(:empty)").waitFor();
-      expect((await users()).find((u) => u.userId === link.userId)?.state).toBe("suspended");
+      await expectBlocked();
+      await expectRestrictions(owner);
       await kernel.stop();
-      const sources = [directory];
-      if (s3) sources.push("s3://" + s3.KONAE_S3_BUCKET + "/copies/");
-      for (const [index, source] of sources.entries()) {
-        const root = join(scratch, "restore-" + index);
-        const child = Bun.spawn([kernelBinary, "restore", "--from", source, "--copy", copy], {
+      const restore = async (root: string, source: string, copyId: string) => {
+        const child = Bun.spawn([kernelBinary, "restore", "--from", source, "--copy", copyId], {
           env: { ...kernel.env, KONAE_DATA_DIR: root },
           stdout: "ignore",
           stderr: "pipe",
         });
         const error = await new Response(child.stderr).text();
         if ((await child.exited) !== 0) throw Error(error);
+      };
+      const legacy = join(scratch, "legacy");
+      await restore(legacy, directory, legacyCopy);
+      const old = new Database(join(legacy, "apps", projectId, "data", "identity.sqlite"), { readonly: true });
+      try {
+        expect(old.query("SELECT name FROM sqlite_master WHERE name='passkeys'").get()).toBeNull();
+      } finally {
+        old.close();
+      }
+      const upgraded = await startKernel({
+        data: legacy, port: Number(new URL(kernel.url).port), setupKey: "test-passkey-owner-setup",
+        ownerEmail: "owner@keys.test", signIn: true,
+      });
+      try {
+        await setMethod(upgraded.owner, "passkey");
+        expect(await users(upgraded.owner)).toEqual([]);
+        await withPackage(projectId, exported, async (pkg) => {
+          expect(await upgraded.owner.call("project_import", { projectId, replace: "data", package: pkg }))
+            .toMatchObject({ imported: true });
+          await expectRestrictions(upgraded.owner);
+        }, upgraded.owner);
+        await expectBlocked();
+      } finally {
+        await upgraded.stop();
+      }
+      const sources = [directory];
+      if (s3) sources.push("s3://" + s3.KONAE_S3_BUCKET + "/copies/");
+      for (const [index, source] of sources.entries()) {
+        const root = join(scratch, "restore-" + index);
+        await restore(root, source, copy);
         const db = new Database(join(root, "apps", projectId, "data", "identity.sqlite"), { readonly: true });
         try {
           expect(db.query("SELECT revoked IS NOT NULL AS gone FROM passkeys WHERE id=?").get(lost.id)).toEqual({
@@ -624,20 +695,7 @@ test("cold start upgrades legacy identity stores and fences changes against emai
     const keys = { signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } };
     await kernel.stop();
     for (const id of [legacy.id, empty.id]) {
-      const db = new Database(join(data, "apps", id, "data", "identity.sqlite"));
-      try {
-        db.exec(`PRAGMA foreign_keys=OFF;
-        DROP TABLE passkey_challenges;
-        DROP TABLE passkey_links;
-        DROP TABLE passkey_audit;
-        DROP TABLE passkeys;
-        CREATE TABLE legacy_users(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE COLLATE NOCASE,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'active',verified_at INTEGER);
-        INSERT INTO legacy_users SELECT id,email,password_hash,created_at,state,verified_at FROM app_users;
-        DROP TABLE app_users;
-        ALTER TABLE legacy_users RENAME TO app_users;`);
-      } finally {
-        db.close();
-      }
+      useLegacySchema(data, id);
     }
     await kernel.start();
     expect(await runtime(kernel, legacy.hostname, cookie).call("auth_session", {})).toMatchObject({
