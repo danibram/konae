@@ -89,7 +89,9 @@ export class Headers {
     else this.#values.set(name, [value]);
   }
 
-  set(name, value) { this.delete(name); this.append(name, value); }
+  set(name, value) {
+    this.#values.set(headerName(name), [headerValue(value)]);
+  }
   delete(name) { this.#values.delete(headerName(name)); }
   has(name) { return this.#values.has(headerName(name)); }
   get(name) { return this.#values.get(headerName(name))?.join(', ') ?? null; }
