@@ -58,14 +58,13 @@ pub(crate) fn json_string_cost(bytes: &[u8]) -> usize {
     while !remaining.is_empty() {
         match std::str::from_utf8(remaining) {
             Ok(valid) => {
-                cost = cost.saturating_add(valid.chars().map(json_char_cost).sum::<usize>());
+                cost = cost.saturating_add(escaped_len(valid));
                 break;
             }
             Err(error_value) => {
                 let valid = &remaining[..error_value.valid_up_to()];
                 cost = cost.saturating_add(
-                    std::str::from_utf8(valid)
-.expect("Utf8Error marks the prefix as valid").chars().map(json_char_cost).sum::<usize>());
+                    escaped_len(std::str::from_utf8(valid).expect("Utf8Error marks the prefix as valid")));
                 remaining = &remaining[error_value.valid_up_to()..];
                 let invalid_bytes = error_value.error_len().unwrap_or(remaining.len()).max(1);
                 cost = cost.saturating_add(invalid_bytes.saturating_mul(3));
@@ -76,12 +75,13 @@ pub(crate) fn json_string_cost(bytes: &[u8]) -> usize {
     cost
 }
 
-fn json_char_cost(character: char) -> usize {
-    match character {
-        '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
-        '\u{0}'..='\u{1f}' => 6,
-        _ => character.len_utf8(),
-    }
+fn escaped_len(text: &str) -> usize {
+    // All JSON escapes are ASCII. Other bytes keep their UTF-8 length.
+    text.len() + text.bytes().map(|byte| match byte {
+        b'"' | b'\\' | 8 | 12 | b'\n' | b'\r' | b'\t' => 1,
+        0..=31 => 5,
+        _ => 0,
+    }).sum::<usize>()
 }
 
 fn sql_json_cost(value: rusqlite::types::ValueRef<'_>) -> usize {
@@ -163,5 +163,30 @@ pub fn sql_json(value: rusqlite::types::ValueRef<'_>) -> Value {
             Value::String(String::from_utf8_lossy(value).into_owned())
         }
         rusqlite::types::ValueRef::Blob(value) => Value::String(hex::encode(value)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::types::ValueRef;
+
+    #[test]
+    fn sqlite_json_cost_covers_escaped_text_and_binary_values() {
+        let all_bytes: Vec<u8> = (0..=255).collect();
+        for value in [
+            ValueRef::Null,
+            ValueRef::Integer(i64::MIN),
+            ValueRef::Real(-0.0),
+            ValueRef::Real(f64::INFINITY),
+            ValueRef::Real(f64::MIN_POSITIVE),
+            ValueRef::Text("á🍉\n\0\\\"".as_bytes()),
+            ValueRef::Text(&all_bytes),
+            ValueRef::Text(&[0xF0, 0x9F, 0x92]),
+            ValueRef::Blob(&all_bytes),
+        ] {
+            let encoded = serde_json::to_vec(&sql_json(value)).unwrap();
+            assert!(sql_json_cost(value) >= encoded.len());
+        }
     }
 }

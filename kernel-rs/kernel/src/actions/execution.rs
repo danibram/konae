@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::{
     ActionDefinition, ActionLock,
     actions::{
-        QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge, bounded_row, bounded_rows,
+        QUERY_RESULT_TOO_LARGE, ResultBudget, bounded_row,
     },
     app_db, notify,
 };
@@ -170,10 +170,16 @@ fn query_rows(
     let mut statement = connection.prepare_cached(&action.statement)?;
     let names = statement.column_names().into_iter().map(str::to_owned).collect::<Vec<_>>();
     let mut budget = ResultBudget::default();
-    bounded_rows(statement.query_map(params_from_iter(params), |row| {
-        bounded_row(row, &names, &mut budget)?
-            .ok_or_else(|| rusqlite::Error::ToSqlConversionFailure(Box::new(ResultTooLarge)))
-    })?)
+    let mut rows = statement.query(params_from_iter(params))?;
+    let mut values = Vec::new();
+    while let Some(row) = rows.next()? {
+        anyhow::ensure!(values.len() < 1000, "{QUERY_RESULT_TOO_LARGE}");
+        // bounded_row charges the JSON bytes, including separators, before converting each column.
+        let value = bounded_row(row, &names, &mut budget)?
+            .ok_or_else(|| anyhow::anyhow!("{QUERY_RESULT_TOO_LARGE}"))?;
+        values.push(value);
+    }
+    Ok(values)
 }
 
 pub fn run_mutation(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, notify_context: Option<notify::MutationContext>) -> Result<Ran> {

@@ -815,7 +815,7 @@ pub fn request_fingerprint_v3(
     Ok(format!("v3:{}", hex::encode(digest.finalize())))
 }
 
-fn validate_output(output: &Output) -> Result<String> {
+fn validate_output(output: &Output) -> Result<()> {
     if !(200..=599).contains(&output.status)
         || (matches!(output.status, 204 | 304) && !output.body.is_empty())
     {
@@ -870,23 +870,20 @@ fn output_too_large() -> Failure {
         "The function response exceeds its size limit.",
     )
 }
-fn bounded_json(value: &impl serde::Serialize, maximum: usize) -> std::result::Result<String, ()> {
-    struct Bounded {
-        bytes: Vec<u8>,
-        maximum: usize,
-    }
-    impl Write for Bounded {
+fn bounded_json(value: &impl serde::Serialize, maximum: usize) -> std::result::Result<(), ()> {
+    struct BudgetWriter(usize);
+    impl Write for BudgetWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if self.bytes.len().saturating_add(bytes.len()) > self.maximum {
-                return Err(std::io::Error::other("response too large"));
-            }
-            self.bytes.extend_from_slice(bytes);
+            self.0 = self.0.checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("response too large"))?;
             Ok(bytes.len())
         }
+
         fn flush(&mut self) -> std::io::Result<()> {
-            Ok(()) } } let mut output = Bounded { bytes: Vec::new(), maximum, };
-    serde_json::to_writer(&mut output, value).map_err(|_| ())?;
-    String::from_utf8(output.bytes).map_err(|_| ())
+            Ok(())
+        }
+    }
+    serde_json::to_writer(BudgetWriter(maximum), value).map_err(|_| ())
 }
 
 #[cfg(test)]
