@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba de filas de SQLite](filas.md) mide cuánto cuesta pasar el JSON del Kernel a StarlingMonkey. Compara 352.000 lecturas HTTP y aísla el tiempo del worker con el mismo componente compilado.
+
 La [prueba de cabeceras](cabeceras.md) compara cómo StarlingMonkey valida y copia los valores de una respuesta. Mide 409.600 lecturas con y sin cuatro campos adicionales.
 
 La [comparación de routers de Hono](hono.md) mide cuándo conviene preparar las rutas al cargar el módulo. En `run.py`, `--hono-router trie` conserva la referencia. Usa `lazy` para el router predeterminado de Hono y `ready` para ejecutar la primera búsqueda al registrar la última ruta. El resultado guarda la opción en `honoRouter`.
