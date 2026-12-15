@@ -37,7 +37,8 @@ Probar una base antigua y una nueva, dos cuentas con el mismo nombre visible y v
 
 ## 3. Registrar la primera passkey y abrir la app
 
-- [ ] Elegir una biblioteca Rust mantenida que valide [WebAuthn](https://www.w3.org/TR/webauthn-3/#sctn-rp-operations) y admita acceso sin nombre de usuario. Probar credenciales sincronizadas, verificación del usuario y autenticadores virtuales antes de fijar la dependencia.
+- [x] Usar `webauthn-rs` para validar [WebAuthn](https://www.w3.org/TR/webauthn-3/#sctn-rp-operations) sin pedir nombre de usuario. Probar la verificación del usuario en autenticadores virtuales con credenciales detectables.
+- [ ] Comprobar la sincronización de una passkey entre dos dispositivos físicos y la confirmación con PIN o biometría.
 - [x] Desde una sesión del dueño, reservar la cuenta pendiente y un permiso breve de un solo uso. Guardar solo la huella del enlace, vincularlo a la app, cuenta y origen, y evitar que aparezca en registros o referencias HTTP. Reemitirlo invalida el anterior. Abrirlo con GET no lo consume.
 - [x] Usar el dominio generado de la app o su dominio personalizado verificado. Mostrar la dirección elegida antes del alta. Exigir HTTPS en producción y comprobar el origen exacto. Probar el desarrollo local en un origen aislado admitido por el navegador. La vista previa del editor explica dónde probarlo.
 - [x] En [la página privada del Kernel](../../kernel-rs/kernel/src/routing/serving.rs), pedir una credencial detectable con verificación del usuario. Activar la cuenta al validar el registro. Para entrar, verificar la respuesta sin pedir email y usar [la sesión habitual](../../kernel-rs/kernel/src/app_accounts/session.rs). Volver solo a rutas locales de la app.
@@ -61,6 +62,22 @@ Probar dos autenticadores, perder uno, revocarlo y entrar con el otro. Perder am
 - [x] Incluir las revocaciones de credenciales en el registro de recuperación de [ADR-0001](../adr/0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import). Restaurar una copia anterior a la revocación y comprobar que la clave sigue sin abrir la app. Repetir para almacenamiento local y S3.
 
 La prueba final exporta una app con una fila y un archivo privados. En otra máquina, con el mismo dominio, el usuario entra con su passkey y recupera ambos. Con otro dominio, la clave anterior falla y el usuario vuelve a obtener sus datos tras el alta. En ambos casos una segunda cuenta sigue sin poder leerlos.
+
+## Cómo repetir la prueba de navegador
+
+Desde la raíz del repositorio, compila el editor con `bun run build`. En una máquina con Chromium de Playwright instalado, ejecuta la prueba con un solo trabajador. Si usas otro binario de Chromium, indica su ruta en `KONAE_TEST_CHROMIUM`.
+
+```sh
+KONAE_EDITOR_DIR="$PWD/dist" bun test --max-concurrency=1 tests/passkeys.integration.test.ts
+```
+
+Para incluir S3, pon `minio` y `mc` en el `PATH` y usa el entorno local desechable del repositorio. Pasa los ajustes del navegador y del editor al proceso de prueba porque el entorno elimina las variables de Konae heredadas.
+
+```sh
+python3 tests/smoke/with-minio.py env KONAE_EDITOR_DIR="$PWD/dist" \
+  KONAE_TEST_CHROMIUM="$KONAE_TEST_CHROMIUM" \
+  bun test --max-concurrency=1 tests/passkeys.integration.test.ts
+```
 
 ## Entrega y trabajo posterior
 
