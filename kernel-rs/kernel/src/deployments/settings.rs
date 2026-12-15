@@ -71,6 +71,8 @@ pub struct Settings {
     #[serde(default)]
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) saved_source_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<ReleasedSettings>,
 }
 
@@ -169,6 +171,7 @@ impl Settings {
             directories: Vec::new(),
             source_encodings: Default::default(),
             updated_at: 0,
+            saved_source_digest: None,
             released: None,
         };
         settings.sync_auth_options();

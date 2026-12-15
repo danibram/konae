@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { SourceFiles } from "../lib/source-files";
+import type { MiniAppProject } from "../lib/types";
 import { sourceDigest } from "./source-digest-identity";
 export * from "./source-digest-identity";
 
@@ -26,11 +27,12 @@ export function useSourceDigest(source: SourceFiles | null | undefined): string 
   return files && known?.files === files && known.encodings === encodings ? known.digest : null;
 }
 
-export function useSourceDigests(projects: (SourceFiles & { id: string })[]): ReadonlyMap<string, string> {
+export function useSourceDigests(projects: MiniAppProject[]): ReadonlyMap<string, string> {
   const [known, setKnown] = useState<ReadonlyMap<string, SourceFiles & { digest: string }>>(new Map());
   useEffect(() => {
     let current = true;
-    void Promise.all(projects.map(async (project) => [project.id, { files: project.files, encodings: project.encodings, digest: await cachedSourceDigest(project) }] as const))
+    const loaded = projects.filter((project) => !project.metadataOnly);
+    void Promise.all(loaded.map(async (project) => [project.id, { files: project.files, encodings: project.encodings, digest: await cachedSourceDigest(project) }] as const))
       .then((entries) => { if (current) setKnown(new Map(entries)); }, () => {});
     return () => { current = false; };
   }, [projects]);
