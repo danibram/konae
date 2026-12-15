@@ -2,7 +2,7 @@ import { AppDesignPicker } from "./AppDesignPicker";
 import { designGuide, styleTemplate, type DesignChoice } from "../lib/templates/design";
 import { appStyles } from "../lib/templates/shared";
 import { Download, FolderOpen, Globe2, LockKeyhole, MoreHorizontal, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates";
 import type { OwnerSession } from "./owner-session";
 import { WorkspaceNav, useOwnerProjectCount } from "./WorkspaceNav";
@@ -98,6 +98,12 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
     try { return ["neutral", "clean"].includes(localStorage.getItem("konae:ds-variant") ?? "") ? "neutral" : "refugio"; }
     catch { return "refugio"; }
   });
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const previous = root.dataset.flavor;
+    root.dataset.flavor = variant;
+    return () => { root.dataset.flavor = previous ?? "refugio"; };
+  }, [variant]);
   useEffect(() => {
     const id = window.location.hash.slice(1);
     if (!sections.some(([key]) => key === id)) return;
@@ -117,7 +123,7 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
 
 
   return (
-    <div className="account-home" data-flavor={variant}>
+    <div className="account-home">
       <WorkspaceNav active="design-system" projectCount={projectCount} ownerSession={ownerSession} />
       <main className="account-main">
         <section className="account-content ds-workspace">

@@ -28,7 +28,7 @@ export function PlatformAccess() {
 
   const clerk = config?.mode === "clerk" && (session.state === "signed-out" || signOut);
   return (
-    <div className="platform-page" data-flavor="refugio">
+    <div className="platform-page">
       <header className="platform-header">
         <a className="platform-brand" href="/"><img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />Konae</a>
       </header>

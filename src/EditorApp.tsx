@@ -2019,10 +2019,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     </>;
   }
 
-  if (screen === "editor" && missing.some((item) => item.id === route.projectId)) return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>Could not open this app</h1><p role="alert">This app has no readable app/ source folder. The editor did not replace its files.</p><Button onClick={() => window.location.reload()}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></section></div></main>;
+  if (screen === "editor" && missing.some((item) => item.id === route.projectId)) return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>Could not open this app</h1><p role="alert">This app has no readable app/ source folder. The editor did not replace its files.</p><Button onClick={() => window.location.reload()}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></section></div></main>;
 
   if (screen === "editor" && loadingProjectId === route.projectId) {
-    return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button></> : <p>Loading the app files…</p>}<Button variant="secondary" onClick={goToProjects}>Back to Projects</Button></section></div></main>;
+    return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button></> : <p>Loading the app files…</p>}<Button variant="secondary" onClick={goToProjects}>Back to Projects</Button></section></div></main>;
   }
 
   const signInHref = platformAccessHref(window.location.pathname);
@@ -2340,7 +2340,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           event.preventDefault();
           goToProjects();
         }}>
-          <img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />
+          <img className="konae-mark" src="/favicon.svg" alt="" width="28" height="27" />
           <span>Konae</span>
         </a>
 

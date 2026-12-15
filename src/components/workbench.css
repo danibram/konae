@@ -4,7 +4,6 @@
   grid-template-rows: 56px auto auto minmax(0, 1fr);
   grid-template-areas: "top" "nav" "notices" "stage";
   height: 100dvh;
-  background: var(--ds-surface);
 }
 .workshop.is-compact { grid-template-rows: auto auto auto minmax(0, 1fr); }
 .workshop.has-rail {
@@ -34,7 +33,7 @@
   color: var(--ds-text);
   border-bottom: 1px solid var(--ds-line);
 }
-.workshop .topbar .brand { flex: none; height: 100%; background: transparent; color: inherit; font: 680 19px var(--ds-font); letter-spacing: -.055em; border-right: 1px solid var(--ds-line); }
+.workshop .topbar .brand { flex: none; height: 100%; background: transparent; color: inherit; border-right: 1px solid var(--ds-line); }
 .topbar-place { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 16px; }
 .topbar-place .project-crumb { flex: 0 1 auto; }
 .topbar-place:has([data-state="published"]) .project-crumb { max-width: 45%; }
@@ -184,7 +183,7 @@
   .publish-facts > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 
-.workshop .group-page .ui-empty { box-shadow: none; border: 1px solid var(--ds-border); background: var(--ds-surface); }
+.workshop .group-page .ui-empty { border-radius: var(--ds-radius-lg); box-shadow: none; border: 1px solid var(--ds-border); background: var(--ds-surface); }
 .workshop .group-page .ui-empty-icon { box-shadow: none; }
 .workshop .group-page a:not(.ui-button) { color: inherit; text-underline-offset: 3px; }
 .workshop .ui-toasts { top: auto; right: 20px; bottom: 20px; left: auto; }
@@ -213,7 +212,7 @@
 .workshop .group-body :is(
   .data-sidebar-list > button.active, .table-toolbar-actions .insert-row-button, .insert-actions .primary, .insert-fields input:focus,
   .sql-page-heading > button, .sql-surface, .studio-document-view pre, .schema-actions button, .migration-plan, .migration-plan footer button,
-  .backup-card, .backups-view > header > button, .files-summary .files-upload, .empty-upload, .studio-empty, .cap-workspace .ui-empty, .preview-canvas iframe
+  .files-summary .files-upload, .empty-upload, .studio-empty, .cap-workspace .ui-empty, .preview-canvas iframe
 ) { box-shadow: none; }
 .workshop .group-body .files-summary .files-upload:hover { translate: none; }
 .workshop :is(.data-sidebar-label, .database-statusbar, .table-toolbar p, .table-toolbar > div:first-child > span) { font: 400 12px/1.45 var(--ds-font); letter-spacing: normal; }
@@ -275,7 +274,8 @@
 .editor-status .link-button { min-height: 32px; color: inherit; }
 
 .project-crumb-current .project-icon, .project-crumb .ui-menu-list .project-icon { width: 19px; height: 19px; margin-right: 4px; }
-.workshop .section-bar .ui-tablist [role=tab]:is(:hover,[aria-selected=true]) { color: var(--ds-text); background: var(--ds-subtle); }
+.workshop .section-bar .ui-tablist [role=tab]:hover { color: var(--ds-text); background: var(--ds-subtle); }
+.workshop .section-bar .ui-tablist [role=tab][aria-selected=true] { color: var(--ds-brand); background: var(--ds-accent-soft); }
 .workshop .describe-rail { background: var(--ds-canvas); }
 .workshop .describe-rail-head { background: var(--ds-surface); }
 

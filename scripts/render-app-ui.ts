@@ -12,6 +12,11 @@ const { site, clean, refugio } = renderBundles();
 await writeFile(path.join(root, "examples/site/styles.css"), site);
 await cp(path.join(root, "src/ui/refugio"), path.join(root, "examples/site/public/refugio"), { recursive: true });
 await writeFile(path.join(root, "examples/invitation/styles.css"), clean + refugio);
+for (const asset of ["dm-sans.woff2", "dm-sans.LICENSE", "bricolage-grotesque-latin-wght-normal.woff2", "bricolage.LICENSE"]) {
+  const source = path.join(root, "src/ui/refugio", asset);
+  await cp(source, path.join(root, "examples/invitation/public/refugio", asset));
+  if (asset.startsWith("dm-sans")) await cp(source, path.join(root, "kernel-rs/kernel/src/own-page", asset));
+}
 const sqlDemo = "examples/site/public/sql-demo.generated.mjs";
 await writeFile(path.join(root, sqlDemo), await renderSqlDemo());
 console.log(`wrote ${sqlDemo}`);
