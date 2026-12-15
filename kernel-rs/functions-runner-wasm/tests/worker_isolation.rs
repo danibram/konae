@@ -377,11 +377,12 @@ fn async_actions_preserve_replies_and_discard_failed_request_state() {
                 assert_eq!(op, "action");
                 calls += 1;
                 let value = json!([actor, "é", 42]);
+                let rows = json!([{"id":actor,"text":"é".repeat(4096)}]);
                 if calls == 1 {
                     assert_eq!(args, json!({"name":"first", "input":{"actor":actor}}));
-                    return Ok(value);
+                    return Ok(rows);
                 }
-                assert_eq!(args, json!({"name":"second", "input":{"first":value}}));
+                assert_eq!(args, json!({"name":"second", "input":{"first":rows}}));
                 if actor == "dave" {
                     Err("forbidden".into())
                 } else {

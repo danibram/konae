@@ -181,7 +181,7 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn call(&mut self, operation: &str, args: Value) -> Result<Vec<u8>> {
+    pub(crate) fn call(&mut self, operation: &str, args: Value) -> Result<String> {
         let capability = self.capability()?;
         self.operations += 1;
         let sequence = self.operations;
@@ -191,19 +191,26 @@ impl Bridge {
         if !protocol::operation_fits(operation, &args) {
             self.failure("operation_too_large");
         }
-        if let Some(code) = &self.failure { return Ok(serde_json::to_vec(&Err::<Value, _>(code))?); }
+        if let Some(code) = &self.failure { return Ok(serde_json::to_string(&Err::<Value, _>(code))?); }
         let message = ChildMessage::Operation {
             capability: capability.clone(),
             sequence,
             operation: operation.into(),
             args,
         };
-        let result = self.exchange(message, &capability)?.operation_result(&capability, sequence)
+        let reply = self.exchange(message, &capability)?;
+        if let ParentMessage::OperationJson { capability: received, sequence: seq, json } = reply {
+            if received != capability || seq != sequence {
+                bail!("worker_protocol_error");
+            }
+            return Ok(json);
+        }
+        let result = reply.operation_result(&capability, sequence)
             .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))?;
         if let Err(code) = &result {
             self.failure(code.clone());
         }
-        Ok(serde_json::to_vec(&result)?)
+        Ok(serde_json::to_string(&result)?)
     }
 
     pub(crate) fn body(&mut self, maximum: usize) -> Result<protocol::BodyChunk> {
