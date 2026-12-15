@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [medición del estado inicial](estado-inicial.md) cuenta los bytes que Wasmtime copia por petición y compara los mismos procesos en caliente con Next.js.
+
 La [prueba de restauración de JavaScript](restauracion.md) compara el coste de crear y destruir una instancia por petición y mide las lecturas frente a Next.js con dos, cuatro y ocho workers.
 
 La [comparación de lecturas con Next.js](lecturas.md) mide cuánto cuesta devolver 20 y 200 filas, con dos y cuatro workers por app.
