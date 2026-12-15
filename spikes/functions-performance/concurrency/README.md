@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba del supervisor y del puente con JavaScript](ipc.md) mide cuánto cuesta consultar la memoria del worker en cada intercambio y compara los ajustes de Spin y fn0 sobre la misma Function.
+
 El [experimento con el heap de SpiderMonkey](spidermonkey.md) mide nueve políticas de inicialización dentro del motor y compara dos recompilaciones con el motor publicado y Next.js.
 
 La [medición del estado inicial](estado-inicial.md) cuenta los bytes que Wasmtime copia por petición y compara los mismos procesos en caliente con Next.js.
