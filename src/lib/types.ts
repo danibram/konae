@@ -13,6 +13,7 @@ export type MiniAppProject = {
   modules?: Record<string, { on: boolean; [option: string]: unknown }>;
   updatedAt: number;
   purpose?: string;
+  metadataOnly?: { sourceDigest?: string; visibility?: CapsuleManifest["visibility"] };
 };
 
 export type AgentMessage = {
