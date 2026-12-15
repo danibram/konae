@@ -471,6 +471,44 @@ test("a failed Preview build leaves the mobile workspace usable", async ({ page 
   await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 390);
 });
 
+test("project cards distinguish an undated release, a saved edit and a revert without downloading sources", async ({ page }) => {
+  await page.goto("/");
+  const client = await mcpClientFor(page);
+  expect(await client.call("session_inspect")).toMatchObject({ can: { read: true, write: true, publish: true } });
+  const id = `external-${crypto.randomUUID()}`;
+  const project = { id, name: "Published notes", slug: "published-notes", manifest: { version: 1, visibility: "public" } };
+  const files = { "index.html": "<main>Published</main>" };
+  const artifact = { version: 1, entrypoint: "index.html", files };
+  const { plan } = await publishProject(client, {
+    project, prepare: () => ({ sources: { files }, visibility: "public", artifact, observedSourcesRevision: 0 }), confirm: async () => true,
+  });
+  const published = await readRelease(client, plan);
+  expect(published).not.toBeNull();
+  const downloads: string[] = [];
+  page.on("request", (request) => { if (isFullSourceRead(request.postData() ?? "")) downloads.push(request.url()); });
+  const card = page.locator(`[data-project-id="${id}"]`);
+  const changes = card.getByText("Changes not deployed");
+  await page.reload();
+  await expect(card).toContainText("Published");
+  await expect(card).not.toContainText("Edited");
+  await expect(changes).toHaveCount(0);
+
+  let revision = published!.sourcesRevision;
+  for (const html of ["<main>Edited</main>", files["index.html"]]) {
+    const draft = { ...project, files: { "index.html": html }, directories: [], updatedAt: Date.now() };
+    const upload = await client.upload(new TextEncoder().encode(JSON.stringify(draft)), id);
+    await client.call("project_sources_save", { projectId: id, transferId: upload.transferId, expectedRevision: revision });
+    await client.cancel(upload.transferId);
+    const saved = await readSavedSources(page, id);
+    expect(saved.files).toEqual(draft.files);
+    revision = saved.revision;
+    await page.reload();
+    await expect(card).toContainText("Edited just now");
+    await expect(changes).toHaveCount(html === files["index.html"] ? 0 : 1);
+  }
+  expect(downloads).toEqual([]);
+});
+
 test("a browser build failure stays in Preview when the app is published through MCP", async ({ page }, testInfo) => {
   await page.goto("/");
   const client = await mcpClientFor(page);

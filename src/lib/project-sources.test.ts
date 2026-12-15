@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { checksum, decodeBase64, encodeBase64 } from "../mcp/client";
 import { ProjectSources, sourceSavePayload } from "./project-sources";
-import { projectPurpose } from "../components/project-list";
+import { projectEntries, projectPurpose } from "../components/project-list";
+import { changesNotDeployed } from "../deployments/deployed-changes";
+import { cachedSourceDigest } from "../deployments/source-digest";
+import { relativeTime } from "./relative-time";
 import type { MiniAppProject } from "./types";
 
 const project = (files: Record<string, string>): MiniAppProject => ({ id: "p", name: "P", slug: "p", files, directories: [], manifest: { version: 1, visibility: "private" }, updatedAt: 1 });
@@ -244,6 +247,22 @@ describe("pinned recovered source saves", () => {
 });
 
 describe("project list metadata batch", () => {
+  test("a published project with no edit timestamp shows neither 1970 nor a false change", async () => {
+    const saved = project({ "index.html": "Published" });
+    const deployment = { manifest: saved.manifest, sourceDigest: await cachedSourceDigest(saved), createdAt: 1797076800000 };
+    const { sources } = sourceFixture(() => ({ projects: [{
+      project: saved, sources: { id: saved.id, name: saved.name, slug: saved.slug, manifest: saved.manifest, updatedAt: 0 },
+      sourcesRevision: 1, deployment,
+    }] }));
+    const { projects, missing, deployments } = await sources.load();
+    const [entry] = projectEntries(projects, missing, deployments);
+    const [card] = projects;
+    expect({
+      edited: entry.editedAt === undefined ? undefined : relativeTime(entry.editedAt),
+      undeployed: changesNotDeployed(card, entry.deployment, await cachedSourceDigest(card)),
+    }).toEqual({ edited: undefined, undeployed: false });
+  });
+
   test("loads source metadata and deployments with one tool call and keeps missing sources", async () => {
     const toolCalls: string[] = [];
     const fetcher: typeof fetch = async (_input, init = {}) => {
@@ -265,6 +284,7 @@ describe("project list metadata batch", () => {
     expect(toolCalls).toEqual(["projects_list"]);
     expect(loaded.projects).toEqual([{
       id: "saved", name: "Saved name", slug: "saved", files: {}, encodings: {}, directories: ["docs"],
+      metadataOnly: { visibility: "public" },
       manifest: { version: 1, visibility: "public" }, updatedAt: 12, purpose: "Rota &amp; <b>" }]);
     expect(projectPurpose(loaded.projects[0])).toBe("Rota & <b>");
     expect(projectPurpose({ ...loaded.projects[0], purpose: undefined })).toBe("");

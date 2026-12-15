@@ -24,7 +24,11 @@ export function projectPurpose(project: MiniAppProject): string {
 
 export function projectEntries(projects: readonly MiniAppProject[], folders: readonly ProjectMetadata[], deployments: Readonly<Record<string, DeploymentReceipt>>): ProjectEntry[] {
   return [
-    ...projects.map((project) => ({ id: project.id, name: project.name, purpose: projectPurpose(project), editedAt: project.updatedAt, deployment: deployments[project.id] })),
+    ...projects.map((project) => ({
+      id: project.id, name: project.name, purpose: projectPurpose(project),
+      editedAt: project.updatedAt > 0 && Number.isFinite(new Date(project.updatedAt).getTime()) ? project.updatedAt : undefined,
+      deployment: deployments[project.id],
+    })),
     ...folders.filter((item) => !projects.some((project) => project.id === item.id))
       .map((item) => ({ id: item.id, name: item.name, purpose: "", deployment: deployments[item.id], sourceError: true })),
   ];

@@ -37,6 +37,15 @@ describe("changes not deployed", () => {
     expect(accessNotDeployed(project({}, "private"), live)).toBe(true);
   });
 
+  test("a card compares only known metadata until the files load", () => {
+    const card = { ...project({}, "private"), files: {}, metadataOnly: {} };
+    const published = { ...live, actions: '{"actions":{"list":{}}}' };
+    expect(sameAsDeployed(card, published, null)).toBeNull();
+    expect(sameAsDeployed({ ...card, metadataOnly: { visibility: "private" } }, published, null)).toBe(false);
+    expect(sameAsDeployed({ ...card, metadataOnly: { sourceDigest: live.sourceDigest } }, published, null)).toBe(true);
+    expect(sameAsDeployed({ ...card, metadataOnly: { sourceDigest: "changed" } }, published, null)).toBe(false);
+  });
+
   test("other files compare against the digest the release names", async () => {
     expect(sameAsDeployed(project(), live, await sourceDigest(project()))).toBe(true);
     const edited = project({ "index.html": "<p>two</p>" });
