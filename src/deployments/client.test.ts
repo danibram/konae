@@ -125,7 +125,7 @@ function fakeKernel(answer: (name: string, args: Record<string, unknown>) => unk
 describe("first publish signup policy", () => {
   const artifact = { version: 1 as const, entrypoint: "index.html", files: { "index.html": "<main>Test</main>" } };
 
-  async function uploaded(initialSignupPolicy?: { mode: "invitation"; allowlist: string[] }) {
+  async function uploaded(initialSignupPolicy?: { mode: "invitation" | "closed"; allowlist: string[] }, passkeys = false) {
     let payload: Record<string, unknown> = {};
     fakeKernel((name, args) => {
       if (name === "transfer_begin") return { transferId: "t", size: args.size, sha256: args.sha256, chunkBytes: 1 << 20 };
@@ -133,9 +133,15 @@ describe("first publish signup policy", () => {
       if (name === "release_plan") return { planId: "p", schema: noChange };
       return {};
     });
-    await deployProject(starterProject, "private", artifact, askNever, initialSignupPolicy);
+    await deployProject(starterProject, "private", artifact, askNever, initialSignupPolicy, undefined, undefined, undefined, passkeys);
     return payload;
   }
+
+  test("sends the passkey method on first publish", async () => {
+    expect(await uploaded({ mode: "closed", allowlist: [] }, true)).toMatchObject({
+      visibility: "private", initialSignupPolicy: { mode: "closed" }, initialSignInMethods: ["passkey"],
+    });
+  });
 
   test("sends the chosen policy next to the visibility", async () => {
     expect(await uploaded({ mode: "invitation", allowlist: [] })).toMatchObject({ visibility: "private", initialSignupPolicy: { mode: "invitation", allowlist: [] } });

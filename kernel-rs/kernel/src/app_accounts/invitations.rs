@@ -508,24 +508,45 @@ fn revoke(tx: &rusqlite::Transaction<'_>, invitation: &str) -> Result<Value, Ref
     Ok(revoked)
 }
 
-fn set_suspended(auth: &AuthService, user_id: &str, suspend: bool, root: &std::path::Path, app: &str)
-    -> Result<(Value, Option<crate::copies::Pending>)> {
+fn set_suspended(
+    auth: &AuthService,
+    user_id: &str,
+    suspend: bool,
+    root: &std::path::Path,
+    app: &str,
+) -> Result<(Value, Option<crate::copies::Pending>)> {
     let email: Option<Option<String>> = auth.read(|db| {
-        db.query_row("SELECT email FROM app_users WHERE id = ?1", [user_id], |row| row.get(0))
-.optional().map_err(Into::into) })?;
+        db.query_row(
+            "SELECT email FROM app_users WHERE id = ?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
     let Some(email) = email else {
         anyhow::bail!("No account with that ID on this deployment.");
     };
     let mut pending = None;
     let state = if suspend {
-        pending = Some(crate::copies::Pending::begin(root, &format!("{app}/{user_id}"), "suspending the app account and recording its revocation")?);
+        pending = Some(crate::copies::Pending::begin(
+            root,
+            &format!("{app}/{user_id}"),
+            "suspending the app account and recording its revocation",
+        )?);
         crate::server::app_oauth::revoke_user_tokens_at(root, app, user_id)?;
-        if let Some(address) = &email { auth.suspend(address)?; }
-        else { auth.transaction(|db| {
-            db.execute("UPDATE app_users SET state='suspended' WHERE id=?1",[user_id])?;
-            super::passkeys::invalidate(db,user_id)?;
-            Ok(())
-        })?; }
+        if let Some(address) = &email {
+            auth.suspend(address)?;
+        } else {
+            auth.transaction(|db| {
+                db.execute(
+                    "UPDATE app_users SET state='suspended' WHERE id=?1",
+                    [user_id],
+                )?;
+                super::passkeys::invalidate(db, user_id)?;
+                Ok(())
+            })?;
+        }
         "suspended".to_owned()
     } else if let Some(address) = &email {
         match auth.resume(address) {
@@ -540,10 +561,18 @@ fn set_suspended(auth: &AuthService, user_id: &str, suspend: bool, root: &std::p
             Ok(db.query_row("SELECT state FROM app_users WHERE id=?1",[user_id],|r|r.get(0))?)
         })?
     };
-    Ok((json!({"userId": user_id, "email": email, "state": state}), pending))
+    Ok((
+        json!({"userId": user_id, "email": email, "state": state}),
+        pending,
+    ))
 }
 
-fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
+fn list_users(
+    db: &Connection,
+    state: Option<&str>,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value, AuthError> {
     let sql = "SELECT id, email, state, verified_at, created_at, display_name FROM app_users
              WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
              ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3";
@@ -557,12 +586,23 @@ fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit:
             "verified": verified_at.is_some(),
             "verifiedAt": verified_at,
             "createdAt": row.get::<_, i64>(4)?,
-        })) })?;
+        }))
+    })?;
     let next = (users.len() > limit).then(|| {
         users.truncate(limit);
-        users.last().map(|user| if user["email"].is_null() { user["userId"].clone() } else { user["email"].clone() }) });
+        users.last().map(|user| {
+            if user["email"].is_null() {
+                user["userId"].clone()
+            } else {
+                user["email"].clone()
+            }
+        })
+    });
     for user in users.iter_mut().filter(|u| u["email"].is_null()) {
-        user["credentials"] = Value::Array(super::passkeys::list(db,user["userId"].as_str().unwrap_or_default())?);
+        user["credentials"] = Value::Array(super::passkeys::list(
+            db,
+            user["userId"].as_str().unwrap_or_default(),
+        )?);
     }
     Ok(json!({"users": users, "nextCursor": next.flatten()}))
 }

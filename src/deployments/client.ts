@@ -122,10 +122,26 @@ export function setGoogleClientPart(projectId: string, name: typeof GOOGLE_CLIEN
 
 
 export type AppUserState = "pending" | "active" | "suspended";
-export type AppUser = { userId: string; email: string | null; displayName?: string; credentials?: { id: string; rp: string; created: number; used: number | null; revoked: number | null }[]; state: AppUserState; verified: boolean; verifiedAt: number | null; createdAt: number };
-export async function managePasskey(projectId: string, action: "enroll" | "restart" | "reset" | "revoke", target: string, options: { key?: string; confirm?: string; password?: string } = {}) {
+export type AppUser = {
+  userId: string;
+  email: string | null;
+  displayName?: string;
+  credentials?: { id: string; rp: string; created: number; used: number | null; revoked: number | null }[];
+  state: AppUserState;
+  verified: boolean;
+  verifiedAt: number | null;
+  createdAt: number;
+};
+export async function managePasskey(
+  projectId: string,
+  action: "enroll" | "restart" | "reset" | "revoke",
+  target: string,
+  options: { key?: string; confirm?: string; password?: string } = {},
+) {
   const response = await fetch("/_konae/owner/passkeys", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, action, target, ...options }),
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId, action, target, ...options }),
   });
   const result: unknown = await response.json();
   if (!result || typeof result !== "object") throw Error("Could not read the passkey response.");
@@ -134,9 +150,9 @@ export async function managePasskey(projectId: string, action: "enroll" | "resta
   let cursor: string | undefined;
   do {
     const page = await listAppUsers(projectId, { cursor, limit: 100 });
-    const user = page.users.find(user => user.userId === result.userId);
+    const user = page.users.find((user) => user.userId === result.userId);
     if (user) {
-      if (action === "revoke" && user.credentials?.some(key => key.id === options.key && key.revoked)) return "";
+      if (action === "revoke" && user.credentials?.some((key) => key.id === options.key && key.revoked)) return "";
       if (user.state === "pending" && "url" in result && typeof result.url === "string") return result.url;
       break;
     }

@@ -502,7 +502,7 @@ function AccountList({ deploymentId, changed, onSignedOut, passkeys }: { deploym
               {rows.map((user) => (
                 <tr key={user.userId}>
                   <td className="access-email">{user.displayName ?? user.email}<small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small>{passkeys && <PasskeyPanel deploymentId={deploymentId} user={user} onChanged={reload} />}</td>
-                  <td><Badge tone={userStateView[user.state].tone} title={userStateView[user.state].sentence}>{userStateView[user.state].label}</Badge>{user.email && user.state !== "pending" && !user.verified && <small> Email not verified</small>}</td>
+                  <td><Badge tone={userStateView[user.state].tone} title={passkeys && user.state === "pending" ? "Waiting for passkey enrollment" : userStateView[user.state].sentence}>{userStateView[user.state].label}</Badge>{user.email && user.state !== "pending" && !user.verified && <small> Email not verified</small>}</td>
                   <td><small>{formatDate(user.createdAt)}</small></td>
                   <td className="access-row-actions">
                     {!passkeys && user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.displayName ?? user.email}`} onClick={() => void enter(user)}>Open as</Button>}
@@ -534,15 +534,23 @@ function AccountList({ deploymentId, changed, onSignedOut, passkeys }: { deploym
 }
 
 
-function PasskeyPanel({deploymentId, origin, user, onChanged}: {
-  deploymentId: string; origin?: string; user?: AppUser; onChanged: () => void;
+function PasskeyPanel({
+  deploymentId,
+  origin,
+  user,
+  onChanged,
+}: {
+  deploymentId: string;
+  origin?: string;
+  user?: AppUser;
+  onChanged: () => void;
 }) {
   const [name, setName] = useState("");
   const [link, setLink] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const credentials = user?.credentials ?? [];
-  const active = credentials.filter(key => !key.revoked);
+  const active = credentials.filter((key) => !key.revoked);
 
   async function change(action: Parameters<typeof managePasskey>[1], key?: string, form?: FormData) {
     setBusy(true);
@@ -550,7 +558,9 @@ function PasskeyPanel({deploymentId, origin, user, onChanged}: {
     setError("");
     try {
       const url = await managePasskey(deploymentId, action, user?.userId ?? name, {
-        key, confirm: String(form?.get("confirm") ?? ""), password: String(form?.get("password") ?? ""),
+        key,
+        confirm: String(form?.get("confirm") ?? ""),
+        password: String(form?.get("password") ?? ""),
       });
       setLink(url);
       setName("");
@@ -562,48 +572,111 @@ function PasskeyPanel({deploymentId, origin, user, onChanged}: {
     }
   }
 
-  const result = <>
-    {error && <p className="access-error" role="alert">{error}</p>}
-    {link && <div>
-      <p>Anyone with this link can register a passkey for this account for 10 minutes. Share it privately.</p>
-      <a href={link} target="_blank" rel="noreferrer">Create passkey on {new URL(link).hostname}</a>
-      <CopyLine label="One-time enrollment link" text={link} />
-    </div>}
-  </>;
-  if (!user) return <Card className="access-card">
-    <h3>Passkeys only</h3>
-    <p>Signup is closed. Register on {origin}. The app stays locked until someone enrolls.</p>
-    <Field label="Display name"><Input value={name} onChange={event => setName(event.target.value)} /></Field>
-    <div className="access-actions">
-      <Button variant="primary" disabled={busy || !name.trim()} onClick={() => void change("enroll")}>Register passkey</Button>
-      <Button onClick={onChanged}>Refresh accounts</Button>
+  const result = (
+    <>
+      {error && (
+        <p className="access-error" role="alert">
+          {error}
+        </p>
+      )}
+      {link && (
+        <div>
+          <p>Anyone with this link can register a passkey for this account for 10 minutes. Share it privately.</p>
+          <a href={link} target="_blank" rel="noreferrer">
+            Create passkey on {new URL(link).hostname}
+          </a>
+          <CopyLine label="One-time enrollment link" text={link} />
+        </div>
+      )}
+    </>
+  );
+  if (!user)
+    return (
+      <Card className="access-card">
+        <h3>Passkeys only</h3>
+        <p>Signup is closed. Register on {origin}. The app stays locked until someone enrolls.</p>
+        <Field label="Display name">
+          <Input value={name} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <div className="access-actions">
+          <Button variant="primary" disabled={busy || !name.trim()} onClick={() => void change("enroll")}>
+            Register passkey
+          </Button>
+          <Button
+            onClick={() => {
+              setLink("");
+              onChanged();
+            }}
+          >
+            Refresh accounts
+          </Button>
+        </div>
+        {result}
+        {origin && (
+          <a href={origin + "/_konae/passkeys"} target="_blank" rel="noreferrer">
+            Add another passkey using an existing one
+          </a>
+        )}
+      </Card>
+    );
+  return (
+    <div>
+      {credentials.map((key) => (
+        <div key={key.id}>
+          <small>
+            {key.rp} · {key.id.slice(0, 10)} · {formatDate(key.created)}
+            {key.revoked ? " · Revoked" : ""}
+          </small>
+          {!key.revoked && (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    active.length === 1
+                      ? "Revoke the last passkey? This signs the user out and locks the account until you reset access."
+                      : "Revoke this passkey and end all sessions and enrollment links for this user?",
+                  )
+                )
+                  void change("revoke", key.id);
+              }}
+            >
+              Revoke
+            </Button>
+          )}
+        </div>
+      ))}
+      {user.state !== "suspended" &&
+        (user.state === "pending" && !credentials.length ? (
+          <Button size="sm" disabled={busy} onClick={() => void change("restart")}>
+            Replace enrollment link
+          </Button>
+        ) : (
+          <details>
+            <summary>Reset access</summary>
+            <p>This revokes every passkey and ends all sessions. The new link lets you take over this account.</p>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                const form = new FormData(event.currentTarget);
+                event.currentTarget.reset();
+                void change("reset", undefined, form);
+              }}
+            >
+              <Field label="Enter the account ID">
+                <Input required name="confirm" autoComplete="off" />
+              </Field>
+              <Field label="Your Konae password" help="With Clerk, sign in again first and leave this blank.">
+                <Input name="password" type="password" autoComplete="current-password" />
+              </Field>
+              <Button type="submit" disabled={busy}>
+                Revoke all and issue link
+              </Button>
+            </form>
+          </details>
+        ))}
+      {result}
     </div>
-    {result}
-    {origin && <a href={origin + "/_konae/passkeys"} target="_blank" rel="noreferrer">Add another passkey using an existing one</a>}
-  </Card>;
-  return <div>
-    {credentials.map(key => <div key={key.id}>
-      <small>{key.rp} · {key.id.slice(0, 10)} · {formatDate(key.created)}{key.revoked ? " · Revoked" : ""}</small>
-      {!key.revoked && <Button size="sm" disabled={busy} onClick={() => {
-        if (window.confirm(active.length === 1 ? "Revoke the last passkey? This signs the user out and locks the account until you reset access." : "Revoke this passkey and end all sessions and enrollment links for this user?")) void change("revoke", key.id);
-      }}>Revoke</Button>}
-    </div>)}
-    {user.state !== "suspended" && (user.state === "pending" && !credentials.length
-      ? <Button size="sm" disabled={busy} onClick={() => void change("restart")}>Replace enrollment link</Button>
-      : <details>
-        <summary>Reset access</summary>
-        <p>This revokes every passkey and ends all sessions. The new link lets you take over this account.</p>
-        <form onSubmit={event => {
-          event.preventDefault();
-          const form = new FormData(event.currentTarget);
-          event.currentTarget.reset();
-          void change("reset", undefined, form);
-        }}>
-          <Field label="Enter the account ID"><Input required name="confirm" autoComplete="off" /></Field>
-          <Field label="Your Konae password" help="With Clerk, sign in again first and leave this blank."><Input name="password" type="password" autoComplete="current-password" /></Field>
-          <Button type="submit" disabled={busy}>Revoke all and issue link</Button>
-        </form>
-      </details>)}
-    {result}
-  </div>;
+  );
 }

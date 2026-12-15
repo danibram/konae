@@ -1,3 +1,4 @@
+import { checkModuleChange } from "./module-state";
 
 export const packageFormat = "konae-package";
 export const packageVersion = 1;
@@ -43,11 +44,13 @@ export function checkPackageManifest(value: unknown): PackageManifest {
   }
   if (manifest.visibility !== "public" && manifest.visibility !== "private") throw new Error("The package manifest has no valid visibility.");
   if (manifest.signInMethods !== undefined) {
+    const refusal = checkModuleChange({
+      rule: "passkeys", module: "auth", value: manifest.visibility === "private",
+      state: { on: manifest.modules?.auth?.on, signInMethods: manifest.signInMethods, signupPolicy: manifest.signupPolicy },
+    });
+    if (refusal) throw Error(refusal.message);
     const methods = JSON.stringify(manifest.signInMethods);
     if (!['["password"]', '["password","google"]', '["passkey"]'].includes(methods)) throw Error("Module auth option signInMethods must be a sign-in-methods.");
-    if (methods === '["passkey"]' && (manifest.visibility !== "private" || manifest.modules?.auth?.on !== true || (manifest.signupPolicy?.mode ?? "closed") !== "closed")) {
-      throw Error("Use passkeys alone on a private app with Auth on and signup closed.");
-    }
   }
   if (!Array.isArray(manifest.contents)) throw new Error("The package manifest lists no database.");
   const seen = new Set<string>();

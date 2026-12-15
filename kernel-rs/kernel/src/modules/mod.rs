@@ -315,14 +315,29 @@ fn identity_has_accounts(root: &std::path::Path, id: &str) -> Result<bool> {
     identity_in_use(root, id, false)
 }
 
-fn identity_in_use(root: &std::path::Path, id: &str, switching_method: bool) -> Result<bool> {
+pub(crate) fn identity_in_use(
+    root: &std::path::Path,
+    id: &str,
+    switching_method: bool,
+) -> Result<bool> {
     let path = crate::layout::identity(root, id);
-    let Some(connection) = crate::app_db::read_optional(&path)? else { return Ok(false); };
+    let Some(connection) = crate::app_db::read_optional(&path)? else {
+        return Ok(false);
+    };
     for (table, sql) in [
         ("app_users", "SELECT EXISTS(SELECT 1 FROM app_users)"),
-        ("app_invitations", if switching_method { "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE state='pending' AND expires_at>unixepoch())" } else { "SELECT EXISTS(SELECT 1 FROM app_invitations)" }),
+        (
+            "app_invitations",
+            if switching_method {
+                "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE state='pending' AND expires_at>unixepoch())"
+            } else {
+                "SELECT EXISTS(SELECT 1 FROM app_invitations)"
+            },
+        ),
     ] {
-        if crate::table_exists(&connection, table)? && connection.query_row(sql, [], |row| row.get(0))? {
+        if crate::table_exists(&connection, table)?
+            && connection.query_row(sql, [], |row| row.get(0))?
+        {
             return connection.verified_read(true);
         }
     }

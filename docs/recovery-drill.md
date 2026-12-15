@@ -4,6 +4,12 @@ Practice restoring a whole installation from copies kept away from its disk, so 
 
 This drill uses read-only access to restore a historical copy into an isolated local volume. Keep `KONAE_STORAGE_*` unset in the drill environment. To rehearse disk loss with S3 as the authoritative store, use a separate test bucket and follow [Recover the latest confirmed state](./operate.md#recover-the-latest-confirmed-state). To test a rewind in that bucket, follow [Restore an earlier S3 copy](./operate.md#restore-an-earlier-s3-copy).
 
+## Check passkey revocations
+
+Use a disposable private app and two enrolled devices. Save a copy, revoke one credential and suspend a second account. Restore the earlier copy with its current revocation record. Check that the revoked credential and suspended account still fail. The other credential on the first account should work on the original verified host. Repeat with a directory target and an isolated S3 bucket.
+
+On a different host, [reset access for the original account ID](./accounts-and-access.md#keep-a-second-way-in). Keep the original relying party IDs on existing credentials. If you roll back, stop new enrollments and keep a Kernel that can read passkey accounts. Leave password sign-in disabled.
+
 ## Before you start
 
 - A clean macOS recovery host.

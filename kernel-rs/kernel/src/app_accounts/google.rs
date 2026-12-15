@@ -89,6 +89,7 @@ pub fn requested_sign_in_methods(
     requested: &Value,
 ) -> Result<Vec<SignInMethod>, crate::refusal::Refusal> {
     use crate::refusal::refuse;
+    super::policy::check_passkeys(requested, true, true, true)?;
     let requested = serde_json::from_value::<Vec<SignInMethod>>(requested.clone())
         .map_err(|_| refuse("signin.methods-invalid", "Name the methods as password and google."))?;
     let methods = crate::sign_in_methods_from_input(&requested)
