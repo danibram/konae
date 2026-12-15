@@ -154,6 +154,10 @@ pub async fn write_with_confirmation(
         settings.released = Some(snapshot);
     }
     let record = record.as_ref().map(serde_json::to_vec_pretty).transpose()?;
+    if let Some(visibility) = source["manifest"]["visibility"].as_str() {
+        settings.visibility = visibility.to_owned();
+    }
+    settings.check_draft_access()?;
     let directories: Vec<String> = serde_json::from_value(source["directories"].clone())?;
     let staged = stage_release(root, id, &files, directories.iter().map(String::as_str)).await?;
     let operation = match crate::copies::Pending::begin(root, id, "saving app sources, settings and their revision") {
@@ -170,7 +174,6 @@ pub async fn write_with_confirmation(
     settings.updated_at = source["updatedAt"].as_u64().unwrap_or(settings.updated_at);
     settings.directories = directories;
     let mut manifest = source["manifest"].clone();
-    settings.visibility = manifest["visibility"].as_str().unwrap_or(&settings.visibility).to_owned();
     if let Some(object) = manifest.as_object_mut() { object.remove("visibility"); object.remove("runtime"); }
     settings.manifest = manifest;
     let result = async {

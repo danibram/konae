@@ -221,7 +221,7 @@ function People({ summary }: { summary: UsageSummary }) {
   const accounts = summary.accounts;
   const heading = <h2 id="usage-people-heading">People</h2>;
   const days = dailyActiveAccounts(summary);
-  const name = (row: { email: string | null; account: string }) => row.email ?? `Account removed (${row.account.slice(0, 8)})`;
+  const name = (row: { email: string | null; displayName?: string | null; account: string }) => row.email ?? (row.displayName ? `${row.displayName} · ${row.account}` : `Account removed (${row.account.slice(0, 8)})`);
   const tiles = [["Active accounts", accounts.active], ["App opens", accounts.opens], ["Actions", accounts.actions]] as const;
   return <section aria-labelledby="usage-people-heading">{heading}
     <dl className="ui-stats">{tiles.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{number.format(value)}</dd></div>)}</dl>

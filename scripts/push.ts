@@ -23,6 +23,7 @@ export type LocalData = {
   components: Staged[];
   tables: { name: string; rows: number }[];
   accounts?: number;
+  passkeys?: boolean;
   files?: { count: number; bytes: number };
 };
 
@@ -162,8 +163,16 @@ export async function stageData(root: string, scratch: string, limits: FileLimit
       result.tables = countRows(copy);
     }
     if (name === "identity") {
-      const db = new Database(copy, { readonly: true });
+      const db = new Database(copy);
       try {
+        db.run("PRAGMA journal_mode=DELETE");
+        db.run("PRAGMA secure_delete=ON");
+        for (const table of ["app_sessions", "passkey_challenges", "passkey_links", "entry_links", "account_challenges"]) {
+          if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) db.run(`DELETE FROM ${table}`);
+        }
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys'").get()) {
+          result.passkeys = Boolean(db.query("SELECT 1 FROM app_users WHERE handle IS NOT NULL LIMIT 1").get());
+        }
         const has = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_users'").get();
         if (!has) throw Error(`${path.join(DATA_FOLDER, "identity.sqlite")} has no app_users table, so it is not an accounts file. ${NOTHING_SENT}`);
         accounts = new Set(db.query<{ id: string }, []>("SELECT id FROM app_users").all().map((row) => row.id));
@@ -210,7 +219,7 @@ export type PushOptions = { yes: boolean; confirmSchema?: string; log?: (line: s
 
 export type Pushed = { backupId: string; deploymentId: string; leftInMaintenance: boolean };
 
-export async function pushData(root: string, client: McpClient, project: { id: string; name: string; visibility: "public" | "private" }, options: PushOptions): Promise<Pushed> {
+export async function pushData(root: string, client: McpClient, project: { id: string; name: string; visibility: "public" | "private"; signInMethods?: string[] }, options: PushOptions): Promise<Pushed> {
   const log = options.log ?? console.log;
   const inspected = await client.call<{ deployment?: { id: string; url?: string; projectId?: string; manifest?: { visibility?: string }; modules?: Record<string, { on?: boolean }> } | null }>("project_inspect", { projectId: project.id });
   const deployment = inspected.deployment;
@@ -220,6 +229,7 @@ export async function pushData(root: string, client: McpClient, project: { id: s
   return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-push-")), async (scratch) => {
     const transfers: Transfer[] = [];
     const local = await stageData(root, scratch, limits, actionsOn);
+    const passkeys = local.passkeys || project.signInMethods?.includes("passkey");
     const before = actionsOn ? await remoteRows(client, deployment.id) : undefined;
     const sent = local.components.map((component) => component.name);
     log(`push replaces the data of ${project.name} at ${deployment.url ?? deployment.id} with ${path.join(root, DATA_FOLDER)}. Rows are never merged.`);
@@ -229,7 +239,8 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       : `${local.accounts} here replace the published ones`}`);
     log(`  files: ${local.files ? `${local.files.count} here (${bytes(local.files.bytes)}) replace the published ones` : "no data/files here, so the published files stay"}`);
     log(`  usage: ${sent.includes("usage") ? "usage.sqlite here replaces the published Usage and Signals" : "no usage.sqlite here, so the published Usage and Signals are removed"}`);
-    log(`It sends ${local.components.map((component) => `${component.name} ${bytes(component.size)}`).join(", ")}. The app keeps its sessions, API keys, Signup Policy, sign-in methods, secrets and address.`);
+    log(`It sends ${local.components.map((component) => `${component.name} ${bytes(component.size)}`).join(", ")}. The app keeps its ${passkeys && local.accounts !== undefined ? "" : "sessions, "}API keys, Signup Policy, sign-in methods, secrets and address.`);
+    if (passkeys && local.accounts !== undefined) log("Replacing passkey accounts ends their sessions. A new hostname requires enrollment again.");
     if (!options.yes) throw Error(`${NOTHING_SENT} To replace the published data with this, run push again with --yes.`);
 
     const paused = (await client.call<{ maintenance?: boolean }>("maintenance_read", { projectId: deployment.id })).maintenance === true;
@@ -257,6 +268,11 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       }
       const visibility = deployment.manifest?.visibility === "public" || deployment.manifest?.visibility === "private" ? deployment.manifest.visibility : project.visibility;
       const manifest = pushManifest({ id: deployment.id, projectId: project.id }, visibility, local.components);
+      if (passkeys) {
+        manifest.signInMethods = ["passkey"];
+        manifest.modules = { auth: { on: true }, actions: { on: actionsOn } };
+        manifest.signupPolicy = { mode: "closed", allowlist: [] };
+      }
       const answer = await client.call<{ imported: boolean; backup?: { id: string }; schema?: SchemaChange }>("project_import", {
         projectId: deployment.id, replace: "data", package: { manifest, components },
 ...(options.confirmSchema ? { confirmSchema: options.confirmSchema } : {}) });

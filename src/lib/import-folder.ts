@@ -52,7 +52,7 @@ export function sourcesPayload(folder: ImportedFolder, project: { id: string; na
 }
 
 export async function dataManifest(folder: ImportedFolder, projectId: string): Promise<PackageManifest> {
-  if (!folder.data.database) throw new Error(`The folder has no ${dataPaths.database}, so it carries no data to import.`);
+  if (!folder.data.database && folder.settings.modules?.actions?.on !== false) throw new Error(`The folder has no ${dataPaths.database}, so it carries no data to import.`);
   const contents: PackageContent[] = [];
   for (const name of ["database", "identity", "files", "usage"] as const) {
     const bytes = folder.data[name];
@@ -62,5 +62,7 @@ export async function dataManifest(folder: ImportedFolder, projectId: string): P
     format: packageFormat, version: packageVersion, packageId: crypto.randomUUID(), createdAt: Date.now(),
     deploymentId: folder.settings.id, projectId, visibility: folder.settings.visibility,
     publishedRevision: 0, contents, excluded: [],
+    modules: folder.settings.modules, signInMethods: folder.settings.signInMethods,
+    signupPolicy: folder.settings.signupPolicy && { mode: folder.settings.signupPolicy.mode, allowlist: folder.settings.signupPolicy.allowlist ?? [] },
 ...(folder.settings.released ? { released: folder.settings.released } : {}) };
 }
