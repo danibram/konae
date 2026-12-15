@@ -92,7 +92,7 @@ Before tagging a Konae image, the native runner pulls the previous release and t
 
 The [operator rehearsal](operate.md#supervise-a-kernel-update) uses the installed digest, checks session continuity and repeats the trials at 100 and 1,000 additional apps. A release cannot certify the installation's reverse proxy, supervisor or storage provider.
 
-The Kernel speaks `konae-functions-ipc/7` to the runner and `konae-functions-wasm/1` to the preparer. Published bundles use `konae-functions/1`. Package the Kernel, runners and preparer from the same build. Restart the service when you upgrade, so the Kernel retires workers from the previous version.
+The Kernel speaks `konae-functions-ipc/8` to the runner and `konae-functions-wasm/1` to the preparer. Published bundles use `konae-functions/1`. Package the Kernel, runners and preparer from the same build. Restart the service when you upgrade, so the Kernel retires workers from the previous version.
 
 | Job | What it does |
 | --- | --- |
