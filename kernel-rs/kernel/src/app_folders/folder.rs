@@ -220,7 +220,11 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         manifest: input.project.manifest.clone(), hostname, actions, artifact_version, signup_policy: policy,
         sign_in_methods, contact_email: input.contact_email.clone(), modules: settings.modules.clone(), released_schema: schema, server,
     };
-    if auth_enabled { open_auth(state, &deployment)?; }
+    crate::app_accounts::policy::validate_app(&deployment)?;
+    if auth_enabled {
+        open_auth(state, &deployment)?;
+        crate::passkeys::validate_store(&layout::identity(root,id),crate::app_accounts::policy::passkeys(&deployment))?;
+    }
     if rebuilt { persist_release(state, &deployment, &dist_digest, &settings.directories, &settings.source_encodings, schema_transforms.as_deref(), None).await?; }
     else if read_candidate_sources { crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref()).await?; }
     else { crate::persist_folder_snapshot(state, &deployment, &dist_digest).await?; }

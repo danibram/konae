@@ -69,6 +69,9 @@ pub(crate) async fn authenticate_session(
     deployment: &Deployment,
     headers: &HeaderMap,
 ) -> Result<Option<AuthUser>, IdentityFailure> {
+    if super::policy::passkeys(deployment) && !super::passkeys::on_selected_host(state, deployment, headers) {
+        return Ok(None);
+    }
     let token = session_token(state, &deployment.id, headers);
     let Some(token) = token.filter(|token| !token.is_empty() && token.len() <= 128) else {
         return Ok(None);

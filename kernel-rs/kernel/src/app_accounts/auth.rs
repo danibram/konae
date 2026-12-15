@@ -291,7 +291,7 @@ impl AuthService {
                expires_at INTEGER NOT NULL
              );",
             )?;
-        migrate(&mut connection, apply_mode.then_some(verification), scope.starts_with("deployment:") || !apply_mode)?;
+        migrate(&mut connection, apply_mode.then_some(verification), scope.starts_with("deployment:") || (!apply_mode && service.path.file_name().is_none_or(|name| name != crate::installation::database::FILE)))?;
         Ok(service)
     }
 
@@ -972,8 +972,13 @@ pub(crate) fn runtime_session(
 
 pub(crate) fn active_user(path: &Path, user_id: &str) -> Result<Option<AuthUser>, AuthError> {
     let connection = crate::app_db::identity_reader(path)?;
+    let sql = if connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_users') WHERE name='display_name')", [], |row| row.get::<_, bool>(0))? {
+        "SELECT id, coalesce(email,display_name) FROM app_users WHERE id = ?1 AND state = 'active'"
+    } else {
+        "SELECT id, email FROM app_users WHERE id = ?1 AND state = 'active'"
+    };
     connection.query_row(
-        "SELECT id, coalesce(email,display_name) FROM app_users WHERE id = ?1 AND state = 'active'",
+        sql,
         [user_id],
         |row| Ok(AuthUser { user_id: row.get(0)?, name: row.get(1)?, entered_by: None }),
     ).optional().map_err(AuthError::Storage)
