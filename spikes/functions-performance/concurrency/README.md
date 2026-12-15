@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [lectura directa de las respuestas del worker](tuberias.md) compara los cambios de contexto y el tiempo de una acción con y sin JavaScript. Incluye 334.800 lecturas HTTP frente a Next.js.
+
 La [prueba de filas de SQLite](filas.md) mide cuánto cuesta pasar el JSON del Kernel a StarlingMonkey. Compara 352.000 lecturas HTTP y aísla el tiempo del worker con el mismo componente compilado.
 
 La [prueba de cabeceras](cabeceras.md) compara cómo StarlingMonkey valida y copia los valores de una respuesta. Mide 409.600 lecturas con y sin cuatro campos adicionales.
