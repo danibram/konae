@@ -10,16 +10,15 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
         unix::{fs::MetadataExt, process::CommandExt},
     },
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -202,10 +201,9 @@ fn reset_worker_oom_score() -> std::io::Result<()> {
 pub struct Worker {
     child: Option<Child>,
     input: Option<ChildStdin>,
-    messages: mpsc::Receiver<ChildMessage>,
-    reader: Option<JoinHandle<()>>,
+    output: Option<ChildStdout>,
+    frame: protocol::FrameReader,
     stderr_reader: Option<JoinHandle<()>>,
-    reader_failed: Arc<AtomicBool>,
     stderr: Arc<Mutex<Vec<u8>>>,
     limits: WorkerLimits,
     generation: String,
@@ -439,31 +437,14 @@ impl Worker {
             containment.cleanup();
             return Err(fail("worker_failed"));
         }
-        let mut stdout = child.stdout.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
         let mut stderr_pipe = child.stderr.take().unwrap();
-        if set_nonblocking(input.as_raw_fd()).is_err() {
+        if set_nonblocking(input.as_raw_fd()).is_err()
+            || set_nonblocking(stdout.as_raw_fd()).is_err()
+        {
             discard_child(&mut child);
             return Err(fail("worker_pipe_failed"));
         }
-        let (tx, messages) = mpsc::sync_channel(4);
-        let reader_failed = Arc::new(AtomicBool::new(false));
-        let failed = reader_failed.clone();
-        let reader = thread::spawn(move || {
-            loop {
-                match protocol::read_child(&mut stdout) {
-                    Ok(message) => {
-                        if tx.try_send(message).is_err() {
-                            failed.store(true, Ordering::SeqCst);
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        failed.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                }
-            }
-        });
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let captured = stderr.clone();
         let stderr_reader = thread::spawn(move || {
@@ -485,10 +466,9 @@ impl Worker {
             statm: Statm::open(child.id()),
             child: Some(child),
             input: Some(input),
-            messages,
-            reader: Some(reader),
+            output: Some(stdout),
+            frame: protocol::FrameReader::default(),
             stderr_reader: Some(stderr_reader),
-            reader_failed,
             stderr,
             limits: limits.clone(),
             generation: generation.clone(),
@@ -614,17 +594,14 @@ impl Worker {
         loop {
             let left = remaining(budget)?;
             self.memory_check()?;
-            match self
-                .messages
-                .recv_timeout(left.min(Duration::from_millis(5)))
-            {
-                Ok(message) => return Ok(message),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.exit_error()),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self.reader_failed.load(Ordering::SeqCst) {
-                        return Err(self.exit_error());
-                    }
+            let pipe = self.output.as_mut().ok_or_else(|| fail("worker_failed"))?;
+            match poll_child(pipe, &mut self.frame, left) {
+                Ok(Some(message)) => return Ok(message),
+                Ok(None) => continue,
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                    continue;
                 }
+                Err(_) => return Err(self.exit_error()),
             }
         }
     }
@@ -988,13 +965,30 @@ impl Worker {
             discard_child(&mut child);
         }
         self.input.take();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.output.take();
         if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
         }
         self.containment.cleanup()
+    }
+}
+
+fn poll_child(
+    pipe: &mut (impl Read + AsRawFd),
+    frame: &mut protocol::FrameReader,
+    left: Duration,
+) -> io::Result<Option<ChildMessage>> {
+    let mut descriptor = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = left.min(Duration::from_millis(5)).as_millis().max(1) as i32;
+    match unsafe { libc::poll(&mut descriptor, 1, ms) } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Ok(None),
+        _ if descriptor.revents & libc::POLLIN != 0 => frame.try_read_child(pipe),
+        _ => Err(io::ErrorKind::UnexpectedEof.into()),
     }
 }
 
@@ -1083,6 +1077,7 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -1128,6 +1123,30 @@ mod tests {
     fn preserves_authored_framing_headers_for_kernel_validation() {
         let output = Output { status: 200, headers: vec![("content-length".into(), "1".into())], body: "x".into(), };
         assert!(validate_output(&output, &WorkerLimits::default()).is_ok());
+    }
+
+    #[test]
+    fn partial_response_yields_until_readable_and_drains_before_hangup() {
+        let (mut output, mut writer) = io::pipe().unwrap();
+        set_nonblocking(output.as_raw_fd()).unwrap();
+        let mut frame = protocol::FrameReader::default();
+        let wait = Duration::from_secs(2);
+        let message = ChildMessage::Ready {
+            abi: protocol::ABI.into(),
+            generation: "worker-1".into(),
+            engine: None,
+        };
+        let bytes = protocol::encode(&message).unwrap();
+        writer.write_all(&bytes[..7]).unwrap();
+        assert!(poll_child(&mut output, &mut frame, wait).unwrap().is_none());
+        let start = Instant::now();
+        assert!(poll_child(&mut output, &mut frame, wait).unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_millis(500));
+        writer.write_all(&bytes[7..]).unwrap();
+        drop(writer);
+        let received = poll_child(&mut output, &mut frame, wait).unwrap().unwrap();
+        assert_eq!(protocol::encode(&received).unwrap(), bytes);
+        assert!(poll_child(&mut output, &mut frame, wait).is_err());
     }
 
     #[test]

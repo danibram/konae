@@ -480,22 +480,72 @@ fn encode_binary(header: BinaryHeader<&Capability>, bytes: &[u8]) -> io::Result<
     frame.extend_from_slice(bytes);
     Ok(frame)
 }
+// A cancellation can interrupt a frame. The grace period resumes at the same byte.
+#[derive(Default)]
+pub(crate) struct FrameReader {
+    header: [u8; 5],
+    header_read: usize,
+    payload: Vec<u8>,
+    payload_read: usize,
+}
+
+impl FrameReader {
+    pub(crate) fn try_read_child(
+        &mut self,
+        reader: &mut impl Read,
+    ) -> io::Result<Option<ChildMessage>> {
+        self.try_read(reader)?.map(decode_child).transpose()
+    }
+
+    fn try_read(&mut self, reader: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+        if self.header_read < self.header.len() {
+            self.header_read += read_some(reader, &mut self.header[self.header_read..])?;
+            if self.header_read < 4 {
+                return Ok(None);
+            }
+            let len = u32::from_be_bytes(self.header[..4].try_into().unwrap()) as usize;
+            if len == 0 || len > MAX_FRAME_BYTES {
+                return Err(io::Error::other("invalid_frame_length"));
+            }
+            if self.header_read == 4 {
+                return Ok(None);
+            }
+            let marker = self.header[4];
+            if marker == 0xff && len > 5 + MAX_HEADER_BYTES + BODY_CHUNK_BYTES {
+                return Err(invalid_binary_frame());
+            }
+            self.payload = vec![0; len];
+            self.payload[0] = marker;
+            self.payload_read = 1;
+        }
+        if self.payload_read < self.payload.len() {
+            self.payload_read += read_some(reader, &mut self.payload[self.payload_read..])?;
+            if self.payload_read < self.payload.len() {
+                return Ok(None);
+            }
+        }
+        self.header_read = 0;
+        Ok(Some(std::mem::take(&mut self.payload)))
+    }
+}
+
+fn read_some(reader: &mut impl Read, bytes: &mut [u8]) -> io::Result<usize> {
+    match reader.read(bytes)? {
+        0 => Err(io::ErrorKind::UnexpectedEof.into()),
+        n => Ok(n),
+    }
+}
+
 fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut prefix = [0; 4];
-    reader.read_exact(&mut prefix)?;
-    let len = u32::from_be_bytes(prefix) as usize;
-    if len == 0 || len > MAX_FRAME_BYTES {
-        return Err(io::Error::other("invalid_frame_length"));
+    let mut frame = FrameReader::default();
+    loop {
+        match frame.try_read(reader) {
+            Ok(Some(bytes)) => return Ok(bytes),
+            Ok(None) => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
-    let mut marker = [0];
-    reader.read_exact(&mut marker)?;
-    if marker[0] == 0xff && len > 5 + MAX_HEADER_BYTES + BODY_CHUNK_BYTES {
-        return Err(invalid_binary_frame());
-    }
-    let mut bytes = vec![0; len];
-    bytes[0] = marker[0];
-    reader.read_exact(&mut bytes[1..])?;
-    Ok(bytes)
 }
 
 pub fn read<R: Read, T: for<'de> Deserialize<'de>>(reader: &mut R) -> io::Result<T> {
@@ -652,8 +702,12 @@ fn decode_binary(mut frame: Vec<u8>) -> io::Result<(BinaryHeader<Capability>, Ve
 }
 
 pub fn read_child(reader: &mut impl Read) -> io::Result<ChildMessage> {
+    decode_child(read_frame(reader)?)
+}
+
+fn decode_child(frame: Vec<u8>) -> io::Result<ChildMessage> {
     decode_message(
-        read_frame(reader)?,
+        frame,
         |message| matches!(message, ChildMessage::Resource { request: ResourceRequest::Write, .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
             (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => {
@@ -924,6 +978,65 @@ mod tests {
         assert_eq!(bytes, [0, 0xff, 0x80]);
         assert!(done);
         assert!(read_parent(&mut Cursor::new(encode(&message).unwrap())).is_err());
+    }
+
+    #[test]
+    fn frame_reader_resumes_at_every_split_and_stops_before_the_next_message() {
+        struct Pending;
+        impl Read for Pending {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        }
+
+        let ready = ChildMessage::Ready {
+            abi: ABI.into(),
+            generation: "worker-1".into(),
+            engine: None,
+        };
+        let resource = ChildMessage::Resource {
+            capability: Capability {
+                generation: "worker-1".into(),
+                request: 1,
+                token: "token".into(),
+            },
+            sequence: 3,
+            handle: 7,
+            request: ResourceRequest::Write,
+            bytes: vec![0, 0xff, 0x80],
+        };
+        let mut bytes = Vec::new();
+        write_child(&mut bytes, &ready).unwrap();
+        write_child(&mut bytes, &resource).unwrap();
+        for split in 1..bytes.len() {
+            let mut reader = FrameReader::default();
+            let mut received = Vec::new();
+            for mut part in [&bytes[..split], &bytes[split..]] {
+                while !part.is_empty() {
+                    let mut available = (&mut part).chain(Pending);
+                    match reader.try_read_child(&mut available) {
+                        Ok(Some(message)) => write_child(&mut received, &message).unwrap(),
+                        Ok(None) => {}
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) => panic!("split {split} failed with {e}"),
+                    }
+                }
+            }
+            assert_eq!(received, bytes, "split {split}");
+        }
+    }
+
+    #[test]
+    fn frame_reader_rejects_bad_lengths_before_allocating_the_payload() {
+        for size in [0, MAX_FRAME_BYTES + 1, 6 + MAX_HEADER_BYTES + BODY_CHUNK_BYTES] {
+            let mut frame = FrameReader::default();
+            let mut bytes = (size as u32).to_be_bytes().to_vec();
+            if size > 0 && size <= MAX_FRAME_BYTES {
+                bytes.push(0xff);
+            }
+            assert!(frame.try_read_child(&mut bytes.as_slice()).is_err());
+            assert!(frame.payload.is_empty());
+        }
     }
 
     #[test]
