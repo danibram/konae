@@ -1114,6 +1114,7 @@ fn both_runners_follow_the_portable_web_contract() {
         serde_json::from_str::<Value>(&headers_output.body).unwrap(),
         json!({
             "get": true, "patch": true, "post": true, "getBody": true, "header": true,
+            "preserved": true, "replaced": true,
             "emptyName": true, "spaceName": true, "nonAscii": true, "cr": true, "lf": true,
             "nul": true, "signal": true, "cloneAborted": true, "contentType": true, "copied": true }));
     for (path, code) in [
