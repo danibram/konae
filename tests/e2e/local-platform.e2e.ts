@@ -267,6 +267,34 @@ test("workspace count follows Kernel projects across the component gallery", asy
   await expect(page.locator(".account-content").getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
 });
 
+test("MCP consent uses the owner workspace colors in both color schemes", async ({ page }) => {
+  const { resource } = await (await page.request.get("/.well-known/oauth-protected-resource")).json();
+  const redirect = "http://127.0.0.1:9999/callback";
+  const registration = await page.request.post("/oauth/register", {
+    data: { client_name: "Test agent", redirect_uris: [redirect] },
+  });
+  expect(registration.ok()).toBe(true);
+  const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(crypto.randomUUID()));
+  const query = new URLSearchParams({
+    client_id: (await registration.json()).client_id, redirect_uri: redirect, resource,
+    response_type: "code", scope: "read write", code_challenge_method: "S256",
+    code_challenge: Buffer.from(challenge).toString("base64url"), state: crypto.randomUUID(),
+  });
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto("/");
+    await page.getByRole("button", { name: "New project" }).click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    const accent = await dialog.getByRole("button", { name: "Create", exact: true }).evaluate(el => getComputedStyle(el).backgroundColor);
+    const canvas = await page.locator(".project-list").evaluate(el => getComputedStyle(el).backgroundColor);
+    const surface = await dialog.evaluate(el => getComputedStyle(el).backgroundColor);
+    await page.goto("/oauth/authorize?" + query);
+    await expect(page.locator("html")).toHaveCSS("background-color", canvas);
+    await expect(page.getByRole("button", { name: "Allow access" })).toHaveCSS("background-color", accent);
+    await expect(page.getByRole("link", { name: "Cancel" })).toHaveCSS("background-color", surface);
+  }
+});
+
 test("the owner workspace keeps the Projects theme when opening a Neutral app", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
