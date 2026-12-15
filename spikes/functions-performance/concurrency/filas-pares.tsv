@@ -1,0 +1,13 @@
+run	case	ref	access	pairs	rps_ratio_pct	paired_change_pct	wins	cpu_workers_us	cpu_server_us	paired_worker_cpu_change_pct
+widefinal	old	next	public	12	65.13	-29.57	2	5388.9	3097.2	NA
+widefinal	old	next	member	12	84.31	-31.52	2	4888.9	3027.8	NA
+widefinal	guarded	old	public	12	120.71	8.51	7	4486.1	2736.1	-5.21
+widefinal	guarded	old	member	12	113.94	-4.09	5	4513.9	2972.2	0.32
+widefinal	guarded	next	public	12	78.62	-32.28	1	4486.1	2736.1	NA
+widefinal	guarded	next	member	12	96.07	-20.3	2	4513.9	2972.2	NA
+smallfinal	old	next	public	12	74.17	-38.25	2	1775.0	1128.6	NA
+smallfinal	old	next	member	12	84.71	-32.04	2	1739.3	1167.9	NA
+smallfinal	guarded	old	public	12	95.71	-0.74	4	1950.0	1142.9	7.96
+smallfinal	guarded	old	member	12	82.45	-1.95	5	1885.7	1217.9	3.24
+smallfinal	guarded	next	public	12	70.99	-35.12	2	1950.0	1142.9	NA
+smallfinal	guarded	next	member	12	69.84	-29.59	2	1885.7	1217.9	NA
