@@ -916,7 +916,11 @@ async fn forget_unlisted(state: &AppState, deployment: &Deployment) -> Result<()
     let listed: std::collections::HashSet<String> =
         file_store::indexed_files(&state.data_root, &deployment.id)
 .await?.unwrap_or_default().into_iter().map(|(id, _)| id).collect();
-    for id in state.files.store.list(&deployment.id).await? {
+    // The S3 endpoint resolver can exhaust the worker stack inside a nested import.
+    let store = state.files.store.clone();
+    let app = deployment.id.clone();
+    let objects = tokio::spawn(async move { store.list(&app).await }).await??;
+    for id in objects {
         if !listed.contains(&id) {
             state.files.store.delete(&deployment.id, &id).await?;
         }
@@ -1206,6 +1210,49 @@ mod tests {
         assert!(lookup().await.unwrap().is_none(), "the old account was removed by the import");
         crate::app_db::forget(&layout::identity(&root, &deployment.id));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn passkey_restore_and_import_keep_later_revocations_and_suspensions() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-import-{}", Uuid::new_v4()));
+        let live = crate::layout::folder(&root, "app-1").join("data/identity.sqlite");
+        std::fs::create_dir_all(live.parent().unwrap())?;
+        AuthService::open(&live)?;
+        let incoming = root.join("incoming.sqlite");
+        {
+            let db = Connection::open(&live)?;
+            db.execute_batch(
+                "INSERT INTO app_users(id,display_name,handle,password_hash,created_at)
+                 VALUES('a','Dani','one','unset',1),('b','Dani','two','unset',1);
+                 INSERT INTO passkeys(id,user_id,rp,credential,created)
+                 VALUES('lost','a','app.test','{}',1),('kept','a','app.test','{}',1);
+                 INSERT INTO app_sessions(token_hash,user_id,expires_at)
+                 VALUES('one','a',4102444800),('two','b',4102444800);
+                 INSERT INTO passkey_challenges VALUES('h','https://app.test','register','{}','a',NULL,4102444800);",
+            )?;
+            db.execute("VACUUM INTO ?1", [incoming.to_string_lossy().as_ref()])?;
+        }
+        let entries = [
+            crate::recovery::Entry::new("passkey", Some("app-1"), "lost", "revoked"),
+            crate::recovery::Entry::new("app-user", Some("app-1"), "b", "suspended"),
+        ];
+        let installation = crate::installation::Installation::for_test();
+        assert!(crate::recovery::reconcile(&root, &installation, &entries)? >= 2);
+        assert_eq!(crate::recovery::reconcile(&root, &installation, &entries)?, 0);
+        carry_access(&incoming, &live)?;
+        for path in [live, incoming] {
+            let db = Connection::open(path)?;
+            assert!(crate::passkeys::revoked(&db, "lost")?);
+            assert!(!crate::passkeys::revoked(&db, "kept")?);
+            let safe: bool = db.query_row(
+                "SELECT state='suspended' AND NOT EXISTS(SELECT 1 FROM app_sessions)
+                 AND NOT EXISTS(SELECT 1 FROM passkey_challenges) FROM app_users WHERE id='b'",
+                [], |row| row.get(0),
+            )?;
+            assert!(safe);
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

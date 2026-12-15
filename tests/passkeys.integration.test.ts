@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { beforeAll, test, expect } from "bun:test";
 import { chromium, type Route } from "playwright";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { dataEntries } from "../src/lib/app-folder";
 import { readTar } from "../src/lib/tar";
 import {
   account,
+  buildKernel,
   appFetch,
   freshClient,
   kernelBinary,
@@ -19,11 +20,59 @@ import {
   startKernel,
 } from "./kernel-harness";
 
+beforeAll(buildKernel, 300_000);
+
+function copyTargets() {
+  const endpoint = process.env.KONAE_TEST_S3_ENDPOINT;
+  const bucket = process.env.KONAE_TEST_S3_BUCKET;
+  const access = process.env.KONAE_TEST_S3_ACCESS_KEY;
+  const secret = process.env.KONAE_TEST_S3_SECRET_KEY;
+  if (!endpoint) return;
+  if (new URL(endpoint).hostname !== "127.0.0.1" || !bucket || !access || !secret)
+    throw Error("Use a disposable loopback S3 bucket.");
+  return {
+    KONAE_S3_ENDPOINT: endpoint,
+    KONAE_S3_BUCKET: bucket,
+    KONAE_S3_ACCESS_KEY: access,
+    KONAE_S3_SECRET_KEY: secret,
+    KONAE_COPY_S3: "1",
+    KONAE_COPY_SECRET: "passkey disposable copy secret for restore tests",
+  };
+}
+
+async function nextCopy(url: string, count: number) {
+  const after = Date.now();
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const health = await (await fetch(url + "/_konae/health")).json();
+    const targets = health.copies.targets;
+    if (
+      targets.length === count &&
+      targets.every(
+        (t: { lastAttemptAt: number; lastSuccessAt: number; lastCopyId: string }) =>
+          t.lastAttemptAt > after && t.lastSuccessAt >= t.lastAttemptAt && t.lastCopyId === targets[0].lastCopyId,
+      )
+    ) {
+      if (typeof targets[0].lastCopyId === "string") return targets[0].lastCopyId;
+    }
+    await Bun.sleep(100);
+  }
+  throw Error("No copy completed after enrollment.");
+}
+
 test("a private account enrolls once and returns to a private page by discoverable passkey", async () => {
-  const data = await mkdtemp(join(tmpdir(), "konae-passkey-"));
+  const scratch = await mkdtemp(join(tmpdir(), "konae-passkey-"));
+  const data = join(scratch, "live");
+  const directory = join(scratch, "copies");
+  const s3 = copyTargets();
   const kernel = await startKernel({
     data,
     port: 23400 + Math.floor(Math.random() * 500),
+    env: {
+      KONAE_COPY_INTERVAL_SECONDS: "1",
+      KONAE_COPY_DIR: directory,
+      ...s3,
+      ...(process.env.KONAE_EDITOR_DIR ? { KONAE_EDITOR_DIR: process.env.KONAE_EDITOR_DIR } : {}),
+    },
     setupKey: "test-passkey-owner-setup",
     ownerEmail: "owner@keys.test",
   });
@@ -52,28 +101,25 @@ test("a private account enrolls once and returns to a private page by discoverab
         },
       },
     };
-    const { receipt } = await release(
-      owner,
-      {
-        project: {
-          id: projectId,
-          name: "Personal",
-          slug: "personal",
-          manifest: { version: 1, visibility: "private" },
-          files: {
-            ...files,
-            "actions.json": JSON.stringify(actions),
-            "schema.sql": "CREATE TABLE IF NOT EXISTS notes(owner_id TEXT NOT NULL,body TEXT NOT NULL);",
-          },
+    const releaseInput = {
+      project: {
+        id: projectId,
+        name: "Personal",
+        slug: "personal",
+        manifest: { version: 1, visibility: "private" },
+        files: {
+          ...files,
+          "actions.json": JSON.stringify(actions),
+          "schema.sql": "CREATE TABLE IF NOT EXISTS notes(owner_id TEXT NOT NULL,body TEXT NOT NULL);",
         },
-        visibility: "private",
-        initialModules: { files: { on: true } },
-        initialSignInMethods: ["passkey"],
-        initialSignupPolicy: { mode: "closed" },
-        artifact: { version: 1, entrypoint: "index.html", files },
       },
-      projectId,
-    );
+      visibility: "private",
+      initialModules: { files: { on: true } },
+      initialSignInMethods: ["passkey"],
+      initialSignupPolicy: { mode: "closed" },
+      artifact: { version: 1, entrypoint: "index.html", files },
+    };
+    const { receipt } = await release(owner, releaseInput, projectId);
     const manage = async (action: string, target: string, key = "", proof = "") => {
       const response = await fetch(kernel.url + "/_konae/owner/passkeys", {
         method: "POST",
@@ -81,8 +127,12 @@ test("a private account enrolls once and returns to a private page by discoverab
         body: JSON.stringify({ projectId, action, target, key, password: proof, confirm: target }),
       });
       if (!response.ok) throw Error(await response.text());
-      const result = await response.json();
-      return { userId: String(result.userId), url: String(result.url) };
+      const result: unknown = await response.json();
+      if (!result || typeof result !== "object" || !("userId" in result) || typeof result.userId !== "string")
+        throw Error("Missing account ID");
+      const url = "url" in result && typeof result.url === "string" ? result.url : "";
+      if (action !== "revoke" && !url) throw Error("Missing enrollment URL");
+      return { userId: result.userId, url };
     };
     const users = async () =>
       (
@@ -95,15 +145,37 @@ test("a private account enrolls once and returns to a private page by discoverab
           }[];
         }>("app_users_list", { projectId })
       ).users;
-    const link = await manage("enroll", "Dani");
+    let link = await manage("enroll", "Dani");
     expect(await users()).toMatchObject([{ userId: link.userId, email: null, state: "pending" }]);
-    for (const route of ["login", "signup", "verify", "reset", "recover", "accept"]) {
+    for (const route of ["login", "signup", "verify", "reset", "recover", "accept", "google/start"]) {
       const response = await appFetch(kernel, receipt.hostname, "/_konae/auth/" + route, {
         method: "POST",
         body: JSON.stringify({ email: "visitor@keys.test", password, token: "invalid" }),
       });
       expect(response.ok).toBe(false);
     }
+    const wrongOrigin = await appFetch(kernel, new URL(receipt.url).host, "/_konae/passkeys", {
+      method: "POST",
+      headers: { origin: "http://other.localhost" },
+      body: JSON.stringify({ purpose: "login" }),
+    });
+    expect(wrongOrigin.status).toBe(403);
+    const grant = await owner.call<{ token: string }>("token_create", {
+      scopes: ["manage_users"],
+      projectIds: [projectId],
+      ttlSeconds: 300,
+    });
+    const delegated = await fetch(kernel.url + "/_konae/owner/passkeys", {
+      method: "POST",
+      headers: {
+        cookie: kernel.ownerCookie,
+        authorization: `Bearer ${grant.token}`,
+        origin: kernel.url,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ projectId, action: "enroll", target: "Agent" }),
+    });
+    expect(delegated.status).toBe(403);
     await expect(owner.call("app_user_enter", { projectId, userId: link.userId })).rejects.toThrow();
     await expect(
       owner.call("app_invitations_create", {
@@ -115,6 +187,21 @@ test("a private account enrolls once and returns to a private page by discoverab
     expect(await kernel.mailbox()).toHaveLength(0);
     const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
     try {
+      const editor = process.env.KONAE_EDITOR_DIR ? await browser.newPage() : undefined;
+      if (editor) {
+        editor.setDefaultTimeout(8000);
+        const [name, value] = kernel.ownerCookie.split("=");
+        await editor.context().addCookies([{ name, value, url: kernel.url }]);
+        await editor.goto(kernel.url + "/app/" + projectId);
+        await editor.getByText("Access", { exact: true }).first().click();
+        await editor.getByText("Users", { exact: true }).first().click();
+        await editor.getByRole("button", { name: "Replace enrollment link" }).click();
+        const href = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
+        if (!href || !href.startsWith(new URL(receipt.url).origin + "/_konae/passkeys#enroll="))
+          throw Error("Missing enrollment URL");
+        expect(href === link.url).toBe(false);
+        link = { userId: link.userId, url: href };
+      }
       const page = await browser.newPage();
       page.setDefaultTimeout(5000);
       const cdp = await page.context().newCDPSession(page);
@@ -202,7 +289,21 @@ test("a private account enrolls once and returns to a private page by discoverab
       await page.reload();
       await page.getByRole("button", { name: "Sign in with a passkey" }).waitFor();
       await click("Sign in with a passkey", "Private notes");
-      const recovery = await manage("reset", link.userId, "", password);
+      async function recover() {
+        if (!editor) return manage("reset", link.userId, "", password);
+        await editor.getByRole("button", { name: "Refresh accounts" }).click();
+        await editor.getByText("Reset access", { exact: true }).click();
+        await editor.locator('input[name="confirm"]').fill(link.userId);
+        await editor.locator('input[name="password"]').fill(password);
+        await editor.getByRole("button", { name: "Revoke all and issue link" }).click();
+        const href = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
+        if (!href || href === link.url) throw Error("Expected a new recovery link");
+        await editor.close();
+        const [account] = await users();
+        expect(account.credentials.every((key) => key.revoked !== null)).toBe(true);
+        return { url: href, userId: account.userId };
+      }
+      const recovery = await recover();
       expect(recovery.userId).toBe(link.userId);
       await cdp.send("WebAuthn.removeVirtualAuthenticator", second);
       let current = await device();
@@ -234,13 +335,94 @@ test("a private account enrolls once and returns to a private page by discoverab
       }>("project_export", { projectId });
       expect(exported.manifest.signInMethods).toEqual(["passkey"]);
       const entries = readTar(await owner.download(exported.folder));
-      for (const { name } of exported.manifest.contents)
-        entries.push(...dataEntries(name, await owner.download(exported.downloads[name])));
+      const components = new Map<string, Uint8Array>();
+      for (const { name } of exported.manifest.contents) {
+        const bytes = await owner.download(exported.downloads[name]);
+        components.set(name, bytes);
+        entries.push(...dataEntries(name, bytes));
+      }
       for (const item of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(item.transferId);
+      async function withPackage(
+        id: string,
+        use: (pkg: { manifest: PackageManifest; components: Record<string, string> }) => Promise<void>,
+      ) {
+        const uploads: Record<string, string> = {};
+        try {
+          for (const { name } of exported.manifest.contents) {
+            const bytes = components.get(name);
+            if (!bytes) throw Error("Missing export component");
+            uploads[name] = (await owner.upload(bytes, id, name)).transferId;
+          }
+          await use({ manifest: exported.manifest, components: uploads });
+        } finally {
+          for (const transferId of Object.values(uploads)) await owner.cancel(transferId);
+        }
+      }
+      const imported = "moved_keys";
+      await owner.call("project_create", { projectId: imported, name: "Moved" });
+      await withPackage(imported, async (initialPackage) => {
+        await release(
+          owner,
+          {
+            project: { ...releaseInput.project, id: imported, slug: "moved" },
+            artifact: releaseInput.artifact,
+            visibility: "private",
+            initialPackage,
+          },
+          imported,
+        );
+        expect(await owner.call("modules_read", { projectId: imported })).toMatchObject({
+          modules: { auth: { state: { signInMethods: ["passkey"], signupPolicy: { mode: "closed" } } } },
+        });
+        expect(await owner.call("app_users_list", { projectId: imported })).toMatchObject({
+          users: expect.arrayContaining([
+            expect.objectContaining({ userId: link.userId, state: "active", email: null }),
+          ]),
+        });
+      });
+      const copy = await nextCopy(kernel.url, s3 ? 2 : 1);
+      const lost = (await users()).find((u) => u.userId === link.userId)?.credentials.find((k) => k.revoked === null);
+      if (!lost) throw Error("Expected an active credential before restore");
+      await manage("revoke", link.userId, lost.id);
+      await page.goto(notes);
+      await page.setExtraHTTPHeaders({ "x-forwarded-for": freshClient() });
+      await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+      await page.locator("[role=alert]:not(:empty)").waitFor();
+      expect(await page.getByText("My notes", { exact: true }).count()).toBe(0);
       await owner.call("app_user_suspend", { projectId, userId: link.userId });
       expect((await users()).find((u) => u.userId === link.userId)?.state).toBe("suspended");
       await expect(manage("reset", link.userId, "", password)).rejects.toThrow();
+      await withPackage(projectId, async (pkg) => {
+        const apply = (manifest: PackageManifest) =>
+          owner.call("project_import", { projectId, replace: "data", package: { ...pkg, manifest } });
+        await expect(apply({ ...pkg.manifest, signInMethods: ["password"] })).rejects.toThrow("same sign-in method");
+        expect(await apply(pkg.manifest)).toMatchObject({ imported: true });
+        const restored = (await users()).find((u) => u.userId === link.userId);
+        expect(restored?.state).toBe("suspended");
+        expect(restored?.credentials.find((k) => k.id === lost.id)?.revoked).toBeNumber();
+      });
       await kernel.stop();
+      const sources = [directory];
+      if (s3) sources.push("s3://" + s3.KONAE_S3_BUCKET + "/copies/");
+      for (const [index, source] of sources.entries()) {
+        const root = join(scratch, "restore-" + index);
+        const child = Bun.spawn([kernelBinary, "restore", "--from", source, "--copy", copy], {
+          env: { ...kernel.env, KONAE_DATA_DIR: root },
+          stdout: "ignore",
+          stderr: "pipe",
+        });
+        const error = await new Response(child.stderr).text();
+        if ((await child.exited) !== 0) throw Error(error);
+        const db = new Database(join(root, "apps", projectId, "data", "identity.sqlite"), { readonly: true });
+        try {
+          expect(db.query("SELECT revoked IS NOT NULL AS gone FROM passkeys WHERE id=?").get(lost.id)).toEqual({
+            gone: 1,
+          });
+          expect(db.query("SELECT state FROM app_users WHERE id=?").get(link.userId)).toEqual({ state: "suspended" });
+        } finally {
+          db.close();
+        }
+      }
       const binary = join(dirname(kernelBinary), "kernel");
       for (const suffix of ["localhost", "other.localhost"]) {
         const root = join(data, "portable", suffix);
@@ -261,7 +443,15 @@ test("a private account enrolls once and returns to a private page by discoverab
         } finally {
           identity.close();
         }
-        const env = { ...kernel.env, KONAE_DATA_DIR: root, KONAE_HOST_SUFFIX: suffix };
+        const env = {
+          ...Object.fromEntries(
+            Object.entries(kernel.env).filter(
+              ([name]) => !name.startsWith("KONAE_COPY_") && !name.startsWith("KONAE_S3_"),
+            ),
+          ),
+          KONAE_DATA_DIR: root,
+          KONAE_HOST_SUFFIX: suffix,
+        };
         const command = async (...args: string[]) => {
           const result = Bun.spawn([binary, ...args], { env, stdout: "pipe", stderr: "pipe" });
           const [code, out, err] = await Promise.all([
@@ -270,19 +460,25 @@ test("a private account enrolls once and returns to a private page by discoverab
             new Response(result.stderr).text(),
           ]);
           if (code !== 0) throw Error(err);
-          return JSON.parse(out);
+          const value: unknown = JSON.parse(out);
+          if (!value || typeof value !== "object" || !("url" in value) || typeof value.url !== "string")
+            throw Error("Expected an enrollment link.");
+          return { url: value.url };
         };
 
         let server: ReturnType<typeof Bun.spawn> | undefined;
+        let output: Promise<string> | undefined;
         const stop = async () => {
           if (server) {
             server.kill();
             await server.exited;
             server = undefined;
+            expect(await output).not.toContain("Not serving apps/");
           }
         };
         const start = async () => {
-          server = Bun.spawn([binary], { env, stdout: "ignore", stderr: "inherit" });
+          server = Bun.spawn([binary], { env, stdout: "ignore", stderr: "pipe" });
+          output = new Response(server.stderr).text();
           for (let i = 0; i < 100; i++) {
             if (
               await fetch(kernel.url + "/_konae/health").then(
@@ -346,7 +542,7 @@ test("a private account enrolls once and returns to a private page by discoverab
     }
   } finally {
     await kernel.stop();
-    await rm(data, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true });
   }
 }, 120000);
 

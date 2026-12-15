@@ -285,6 +285,15 @@ pub fn authenticate(
         .map(|(owner, subject)| user(owner, subject)))
 }
 
+pub fn recently_authenticated(db: &Connection, token: &str, now: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fresh_owner_sessions f JOIN creator_sessions s ON s.hash=f.hash
+                       WHERE f.hash=?1 AND f.until>?2 AND s.expires>?2)",
+        params![kernel::digest(token.as_bytes()), now],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn revoke(db: &Connection, token: Option<&str>) -> Result<()> {
     install(db)?;
     if let Some(token) = token.filter(|token| token.len() <= 128) {
@@ -463,6 +472,21 @@ mod tests {
         let stored: String = db.query_row("SELECT hash FROM creator_sessions LIMIT 1", [], |r| { r.get(0) }).unwrap();
         assert_ne!(stored, first.token);
         assert!(db.prepare("SELECT * FROM app_users").is_err());
+    }
+
+    #[test]
+    fn passkey_reset_requires_recent_verification_for_this_session() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let config = config();
+        for ages in [Value::Null, json!([-1, -1]), json!([5, -1]), json!([4, -1])] {
+            let mut input = claims();
+            input["fva"] = ages.clone();
+            let session = exchange(&mut db, &config, &token(input), ORIGIN, NOW).unwrap();
+            assert_eq!(recently_authenticated(&db, &session.token, NOW).unwrap(), ages == json!([4, -1]));
+            assert!(!recently_authenticated(&db, &session.token, NOW + 55).unwrap());
+            revoke(&db, Some(&session.token)).unwrap();
+            assert!(!recently_authenticated(&db, &session.token, NOW).unwrap());
+        }
     }
 
     #[test]

@@ -343,9 +343,15 @@ impl AuthService {
     }
 
     pub fn confirm_password(&self, user: &str, password: &str) -> Result<(), AuthError> {
-        let email:String=self.connection()?.query_row("SELECT email FROM app_users WHERE state='active' AND id=?1",[user],|r|r.get(0))?;
-        let verified=check_password(password,self.find_login(&email,password)?)?;
-        if verified.0.user_id != user { return Err(AuthError::InvalidCredentials); }
+        let email: String = self.connection()?.query_row(
+            "SELECT email FROM app_users WHERE state='active' AND id=?1",
+            [user],
+            |row| row.get(0),
+        )?;
+        let verified = check_password(password, self.find_login(&email, password)?)?;
+        if verified.0.user_id != user {
+            return Err(AuthError::InvalidCredentials);
+        }
         Ok(())
     }
 

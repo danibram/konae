@@ -1,6 +1,6 @@
 # A private app can use passkeys without email
 
-We accepted this decision on 2026-12-15. Implementation is pending. See the [implementation plan in Spanish](../plans/passkeys-para-apps-privadas.md).
+We accepted this decision on 2026-12-15. The Kernel, editor and CLI implement this decision. [Browser and transfer tests](../../tests/passkeys.integration.test.ts) exercise virtual authenticators, local and S3 copies, and standalone recovery. A physical-device check remains before release. See the [implementation plan in Spanish](../plans/passkeys-para-apps-privadas.md).
 
 Someone who builds a private app for personal use should be able to open it without configuring Google, running a mail service or writing a sign-in page. The app still needs an account to own rows and files when it moves to another machine.
 

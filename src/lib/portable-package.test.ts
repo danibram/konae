@@ -6,6 +6,14 @@ const manifest = () => ({
   visibility: "private", publishedRevision: 1, excluded: [], contents: [{ name: "database", size: 4096, sha256: "a".repeat(64) }] });
 
 describe("package manifests", () => {
+  test("a passkey package must keep signup closed and Auth on in a private app", () => {
+    const keys = { ...manifest(), signInMethods: ["passkey"], modules: { auth: { on: true } }, signupPolicy: { mode: "closed" } };
+    expect(checkPackageManifest(keys).signInMethods).toEqual(["passkey"]);
+    for (const change of [{ visibility: "public" }, { signupPolicy: { mode: "open" } }, { modules: {} }, { signInMethods: ["password", "passkey"] }]) {
+      expect(() => checkPackageManifest({ ...keys, ...change })).toThrow("Use passkeys alone on a private app with Auth on and signup closed.");
+    }
+  });
+
   test("accept version 1 with a database", () => {
     expect(checkPackageManifest(manifest()).contents[0].name).toBe("database");
   });

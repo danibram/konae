@@ -121,6 +121,23 @@ describe("validation gate", () => {
     const result = await validator.validate(capsule({ "app.js": "await miniapp.files.upload(file);" }), undefined, { modules: { files: { on: true }, auth: { on: false } } });
     expect(result.errors[0]).toMatchObject({ code: "module.requires", message: "Module files requires auth, which is off. Turn auth on first." });
   });
+  test("passkeys require a private app with Auth on and closed signup", async () => {
+    const auth = { on: true, signInMethods: ["passkey"], signupPolicy: { mode: "closed" } };
+    const accepted = await validator.validate(capsule(), { state: "absent" }, { visibility: "private", modules: { auth } });
+    expect(accepted.errors).toEqual([]);
+    for (const [visibility, state] of [
+      ["public", auth],
+      ["private", { ...auth, on: false }],
+      ["private", { ...auth, signupPolicy: { mode: "open" } }],
+      ["private", { ...auth, signInMethods: ["passkey", "google"] }],
+    ] as const) {
+      const result = await validator.validate(capsule(), { state: "absent" }, { visibility, modules: { auth: state } });
+      expect(result.errors[0]).toMatchObject({
+        code: "module.requires", message: "Use passkeys alone on a private app with Auth on and signup closed.",
+      });
+    }
+  });
+
   test("a private first release refuses an explicitly off auth module", async () => {
     const result = await validator.validate(capsule(), { state: "absent" }, { visibility: "private", modules: { auth: { on: false } } });
     expect(result.errors[0]).toMatchObject({ code: "module.requires", message: "A private app requires auth, which is off. Turn auth on first." });

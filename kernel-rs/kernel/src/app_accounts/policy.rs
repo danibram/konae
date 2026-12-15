@@ -56,26 +56,54 @@ pub struct SignupPolicy {
     pub allowlist: Vec<String>,
 }
 
-pub const PASSKEY_POLICY: &str = "Use passkeys alone on a private app with Auth on and signup closed.";
-pub fn passkeys(app: &Deployment) -> bool { app.sign_in_methods == [SignInMethod::Passkey] }
+pub const PASSKEY_POLICY: &str =
+    "Use passkeys alone on a private app with Auth on and signup closed.";
+pub fn passkeys(app: &Deployment) -> bool {
+    app.sign_in_methods == [SignInMethod::Passkey]
+}
 
-pub fn check_passkeys(methods:&Value, private:bool, auth:bool, closed:bool) -> Result<(),crate::refusal::Refusal> {
-    if methods.as_array().is_some_and(|values| values.iter().any(|item|item=="passkey"))
-        && !(methods==&json!(["passkey"]) && private && auth && closed) {
-        return Err(crate::refusal::refuse("module.requires",PASSKEY_POLICY));
+pub fn check_passkeys(
+    methods: &Value,
+    private: bool,
+    auth: bool,
+    closed: bool,
+) -> Result<(), crate::refusal::Refusal> {
+    if methods
+        .as_array()
+        .is_some_and(|values| values.iter().any(|item| item == "passkey"))
+        && !(methods == &json!(["passkey"]) && private && auth && closed)
+    {
+        return Err(crate::refusal::refuse("module.requires", PASSKEY_POLICY));
     }
     Ok(())
 }
 
-pub fn check_methods(methods: &[SignInMethod], private: bool, auth: bool, policy: &SignupPolicy) -> anyhow::Result<()> {
-    check_passkeys(&json!(methods), private, auth, policy.mode == SignupMode::Closed)?;
+pub fn check_methods(
+    methods: &[SignInMethod],
+    private: bool,
+    auth: bool,
+    policy: &SignupPolicy,
+) -> anyhow::Result<()> {
+    check_passkeys(
+        &json!(methods),
+        private,
+        auth,
+        policy.mode == SignupMode::Closed,
+    )?;
     sign_in_methods_from_input(methods).map_err(anyhow::Error::msg)?;
     Ok(())
 }
 
 pub fn validate_app(app: &Deployment) -> anyhow::Result<()> {
-    check_methods(&app.sign_in_methods, is_private(app), crate::modules::is_on(&app.modules,"auth"), &app.signup_policy)?;
-    if passkeys(app) { super::passkeys::origin(&app.url)?; }
+    check_methods(
+        &app.sign_in_methods,
+        is_private(app),
+        crate::modules::is_on(&app.modules, "auth"),
+        &app.signup_policy,
+    )?;
+    if passkeys(app) {
+        super::passkeys::origin(&app.url)?;
+    }
     Ok(())
 }
 
