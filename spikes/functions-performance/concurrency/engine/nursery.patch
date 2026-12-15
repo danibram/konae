@@ -1,0 +1,14 @@
+--- a/runtime/engine.cpp
++++ b/runtime/engine.cpp
+@@ -311,2 +311,6 @@
+   CONTEXT = cx;
++  if (config.pre_initialize) {
++    JS_SetGCParameter(cx, JSGC_MIN_NURSERY_BYTES, 64 * 1024);
++    JS_SetGCParameter(cx, JSGC_MAX_NURSERY_BYTES, 128 * 1024);
++  }
+   SCRIPT_VALUE.init(cx);
+@@ -638,2 +642,4 @@
+   if (state() == EngineState::ScriptPreInitializing) {
++    JS_ResetGCParameter(cx(), JSGC_MAX_NURSERY_BYTES);
++    JS_ResetGCParameter(cx(), JSGC_MIN_NURSERY_BYTES);
+     JS::PrepareForFullGC(cx());
