@@ -151,6 +151,15 @@ fn validate_release_inner(
     let needs_auth = uses_auth || input.visibility != "public" || input.initial_signup_policy.is_some();
     let mut candidate_modules = existing_modules.unwrap_or_else(|| {
         crate::modules::initial_for_release(initial_modules, uses_files, needs_auth, uses_http, uses_calls) });
+    let package = input.initial_package.as_ref().map(|p|&p.manifest);
+    let methods = existing.map(|d|&d.sign_in_methods).or(input.initial_sign_in_methods.as_ref()).or_else(||package.and_then(|m|m.sign_in_methods.as_ref()));
+    let policy = existing.map(|d|&d.signup_policy).or(input.initial_signup_policy.as_ref()).or_else(||package.and_then(|m|m.signup_policy.as_ref()));
+    if let Some(methods) = methods {
+        crate::app_accounts::policy::check_methods(methods,input.visibility=="private",crate::modules::is_on(&candidate_modules,"auth"),&policy.cloned().unwrap_or_else(||SignupPolicy::initial(&input.visibility)))?;
+        if let Some(package)=package {
+            anyhow::ensure!(methods.contains(&crate::SignInMethod::Passkey)==package.sign_in_methods.as_ref().is_some_and(|m|m.contains(&crate::SignInMethod::Passkey)), "Imported accounts require the same sign-in method.");
+        }
+    }
     crate::functions::enable_cron_modules(&mut candidate_modules, functions.as_ref());
     if first_release {
         crate::modules::enable_inferred_modules(&mut candidate_modules, initial_modules, [

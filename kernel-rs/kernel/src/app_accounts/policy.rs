@@ -14,6 +14,7 @@ use crate::{
 pub enum SignInMethod {
     Password,
     Google,
+    Passkey,
 }
 
 pub fn default_sign_in_methods() -> Vec<SignInMethod> {
@@ -23,6 +24,8 @@ pub fn default_sign_in_methods() -> Vec<SignInMethod> {
 pub const PASSWORD_REQUIRED: &str = "Password sign-in cannot be turned off, so every account keeps a way back in.";
 
 pub fn sign_in_methods_from_input(methods: &[SignInMethod]) -> std::result::Result<Vec<SignInMethod>, String> {
+    if methods == [SignInMethod::Passkey] { return Ok(methods.to_vec()); }
+    if methods.contains(&SignInMethod::Passkey) { return Err(PASSKEY_POLICY.into()); }
     if !methods.contains(&SignInMethod::Password) {
         return Err(PASSWORD_REQUIRED.into());
     }
@@ -51,6 +54,29 @@ pub struct SignupPolicy {
 
     #[serde(default)]
     pub allowlist: Vec<String>,
+}
+
+pub const PASSKEY_POLICY: &str = "Use passkeys alone on a private app with Auth on and signup closed.";
+pub fn passkeys(app: &Deployment) -> bool { app.sign_in_methods == [SignInMethod::Passkey] }
+
+pub fn check_passkeys(methods:&Value, private:bool, auth:bool, closed:bool) -> Result<(),crate::refusal::Refusal> {
+    if methods.as_array().is_some_and(|values| values.iter().any(|item|item=="passkey"))
+        && !(methods==&json!(["passkey"]) && private && auth && closed) {
+        return Err(crate::refusal::refuse("module.requires",PASSKEY_POLICY));
+    }
+    Ok(())
+}
+
+pub fn check_methods(methods: &[SignInMethod], private: bool, auth: bool, policy: &SignupPolicy) -> anyhow::Result<()> {
+    check_passkeys(&json!(methods), private, auth, policy.mode == SignupMode::Closed)?;
+    sign_in_methods_from_input(methods).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+pub fn validate_app(app: &Deployment) -> anyhow::Result<()> {
+    check_methods(&app.sign_in_methods, is_private(app), crate::modules::is_on(&app.modules,"auth"), &app.signup_policy)?;
+    if passkeys(app) { super::passkeys::origin(&app.url)?; }
+    Ok(())
 }
 
 pub const MAX_ALLOWLIST_ENTRIES: usize = 100;
@@ -145,6 +171,7 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
     let previous = updated.signup_policy.mode;
     let entries = entries.as_deref().unwrap_or(&updated.signup_policy.allowlist);
     updated.signup_policy = SignupPolicy::from_input(mode, entries).map_err(anyhow::Error::msg)?;
+    validate_app(&updated)?;
     persist_deployment(state, &updated).await?;
     crate::deployments::register_deployment(state, &updated).await;
     let mut value = signup_policy_value(&updated);

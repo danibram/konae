@@ -820,7 +820,7 @@ fn reconcile_app_revocations(
     let app_entries = entries
         .iter()
         .filter(|entry| {
-            matches!(entry.kind.as_str(), "app-user" | "api-key")
+            matches!(entry.kind.as_str(), "app-user" | "api-key" | "passkey")
                 && entry.deployment_id.as_deref() == Some(app)
         })
         .cloned()

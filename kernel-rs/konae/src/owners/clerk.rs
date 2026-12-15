@@ -48,6 +48,7 @@ struct Claims {
     iat: i64,
     #[serde(default)]
     sts: Option<String>,
+    fva: Option<Vec<i64>>,
 }
 
 impl ClerkConfig {
@@ -236,6 +237,11 @@ pub fn exchange(
     )?;
     ensure!(!suspended, "This owner is suspended.");
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS fresh_owner_sessions(hash TEXT PRIMARY KEY, until INTEGER NOT NULL)")?;
+    tx.execute("DELETE FROM fresh_owner_sessions WHERE until<=?1",[now])?;
+    if let Some(minutes @ 0..=4) = claims.fva.as_deref().and_then(|ages|ages.first()).copied() {
+        tx.execute("INSERT INTO fresh_owner_sessions VALUES(?1,?2)",params![kernel::digest(token.as_bytes()),claims.iat+300-minutes*60])?;
+    }
     let expires_at = now.checked_add(SESSION_TTL_SECONDS).context("Invalid session time.")?;
     tx.execute("DELETE FROM creator_sessions WHERE expires<=?1", [now])?;
     tx.execute(

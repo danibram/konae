@@ -48,6 +48,7 @@ pub fn routes() -> Router<Konae> {
         .route("/_konae/owner/signup", post(owner_signup))
         .route("/_konae/owner/logout", post(owner_logout))
         .route("/_konae/owner/config", get(owner_config))
+        .route("/_konae/owner/passkeys", post(owner_passkeys))
         .route("/_konae/owner/session", get(owner_session))
         .route("/_konae/owner/clerk", post(owner_clerk))
 }
@@ -1429,7 +1430,7 @@ pub(super) fn inviter_email(state: &Konae, owner_id: &str) -> Option<String> {
 
 fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
     let client = super::google::client_set(state, deployment);
-    let mut offered = vec![SignInMethod::Password];
+    let mut offered = if deployment.sign_in_methods == [SignInMethod::Passkey] { deployment.sign_in_methods.clone() } else { vec![SignInMethod::Password] };
     if super::google::offered(state, deployment) {
         offered.push(SignInMethod::Google);
     }
@@ -1437,6 +1438,7 @@ fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
         "deploymentId": deployment.id,
         "methods": deployment.sign_in_methods,
         "offered": offered,
+        "passkeyOrigin": kernel::domain::app_url(state,deployment),
         "googleClient": {"clientIdSet": client.id, "clientSecretSet": client.secret},
         "redirectUris": super::google::redirect_uris(state, deployment),
     });
@@ -1514,6 +1516,37 @@ pub(super) async fn owner_login(State(state): State<Konae>, request: Request) ->
 }
 pub(super) async fn owner_signup(State(state): State<Konae>, request: Request) -> Response {
     owner_auth(state, request, true).await.into_response()
+}
+
+async fn owner_passkeys(State(state): State<Konae>, request: Request) -> Result<Response, Response> {
+    let headers = request.headers().clone();
+    let forbidden = || error(StatusCode::FORBIDDEN, "Use your own Konae session on the editor host.");
+    if !same_origin(&headers) || !super::owners::oauth::valid_owner_host(&state, &headers).await || bearer(&headers).is_some() {
+        return Err(forbidden());
+    }
+    let peer = kernel::request_peer(&request);
+    let owner = authenticate_owner(&state,&headers).ok().flatten().filter(|o|o.session).ok_or_else(forbidden)?;
+    let (a,_):(Value,_)=kernel::server::read_json_payload(request,4096,forbidden,forbidden).await?;
+    let text=|field:&str| a[field].as_str().unwrap_or_default();
+    let app=owned_deployment(&state,&owner,text("projectId"),"manage_users").await.map_err(|_|forbidden())?;
+    if text("action")=="reset" {
+        if text("confirm")!=text("target") {return Err(error(StatusCode::BAD_REQUEST,"Confirm the account ID."));}
+        let client=state.guards.client_ip(peer,&headers);
+        state.guards.auth_attempt("owner",client,&owner.id).map_err(too_many_attempts)?;
+        if super::owners::clerk::ClerkConfig::from_env().map_err(|_|forbidden())?.is_some(){
+            let cookie=cookie_value(&headers,owner_cookie_name(&state)).ok_or_else(forbidden)?;
+            let fresh=store(&state).and_then(|db|Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM fresh_owner_sessions WHERE hash=?1 AND until>?2)",params![kernel::digest(cookie.as_bytes()),auth::now_seconds()],|r|r.get::<_,bool>(0))?)).unwrap_or(false);
+            if !fresh {return Err(error(StatusCode::FORBIDDEN,"Sign in again with Clerk and return within five minutes."));}
+        }else{
+            let password=text("password").to_owned();
+            let id=owner.id.clone();
+            let auth=super::owners::creator_store(&state);
+            blocking(move ||auth?.confirm_password(&id,&password)).await.map_err(auth_error)?;
+        }
+    }
+    let result=kernel::passkeys::manage(&state,&app,&owner.id,text("action"),text("target"),text("key")).await
+        .map_err(|e|error(StatusCode::BAD_REQUEST,&e.to_string()))?;
+    Ok(kernel::security::no_store(Json(result)))
 }
 
 async fn owner_auth(state: Konae, request: Request, signup: bool) -> Result<Response, Response> {
