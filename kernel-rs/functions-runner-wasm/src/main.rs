@@ -207,7 +207,7 @@ fn worker() -> Result<()> {
 }
 
 fn send(message: &ChildMessage) -> io::Result<()> {
-    protocol::write(&mut io::stdout(), message)
+    protocol::write_child(&mut io::stdout(), message)
 }
 
 
