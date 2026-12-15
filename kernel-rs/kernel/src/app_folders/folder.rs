@@ -163,7 +163,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         server_artifact,
         initial_released: None,
         initial_signup_policy: None,
-        initial_sign_in_methods: None,
+        initial_sign_in_methods: Some(settings.sign_in_methods.clone()),
         initial_modules: Some(settings.modules.clone()),
         initial_package: None,
         contact_email: settings.contact_email.clone().or_else(|| released.as_ref().and_then(|snapshot| snapshot.contact_email.clone())),
@@ -199,7 +199,6 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
             bail!("app/schema.sql asks for a change that loses data. {} To apply it, start the Kernel with {CONFIRM_SCHEMA}={expected}.", effects.join(" "));
         }
     }
-    if actions_enabled { schema_change::apply_target(&database, target_schema(), schema_change::Mode::Apply(plan.confirmation().as_deref()))?; }
     let existing = find_project_deployment(&*state.deployments.read().await, id);
     let (hostname, created_at, _taking) = match existing.as_ref() {
         Some(deployment) => (deployment.hostname.clone(), deployment.created_at, None),
@@ -218,9 +217,19 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         id: id.to_owned(), project_id: id.to_owned(), project_name: input.project.name.clone(), slug: input.project.slug.clone(),
         url: crate::deployment_url(&state.public_origin, &hostname), created_at, released_at, source_digest,
         manifest: input.project.manifest.clone(), hostname, actions, artifact_version, signup_policy: policy,
-        sign_in_methods, contact_email: input.contact_email.clone(), modules: settings.modules.clone(), released_schema: schema, server,
+        sign_in_methods, contact_email: input.contact_email.clone(), modules: settings.modules.clone(), released_schema: schema.clone(), server,
     };
-    if auth_enabled { open_auth(state, &deployment)?; }
+    crate::app_accounts::policy::validate_app(&deployment)?;
+    if auth_enabled {
+        open_auth(state, &deployment)?;
+        crate::passkeys::validate_store(
+            &layout::identity(root, id),
+            crate::app_accounts::policy::passkeys(&deployment),
+        )?;
+    }
+    if actions_enabled {
+        schema_change::apply_target(&database, target_schema(), schema_change::Mode::Apply(plan.confirmation().as_deref()))?;
+    }
     if rebuilt { persist_release(state, &deployment, &dist_digest, &settings.directories, &settings.source_encodings, schema_transforms.as_deref(), None).await?; }
     else if read_candidate_sources { crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref()).await?; }
     else { crate::persist_folder_snapshot(state, &deployment, &dist_digest).await?; }
@@ -346,13 +355,23 @@ async fn reload(state: &AppState, deployment: Deployment) {
             return;
         }
     };
+    let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
     let mut deployments = state.deployments.write().await;
     let Some(current) = deployments.values().find(|item| item.id == deployment.id).cloned() else { return };
+    let was_passkeys = crate::app_accounts::policy::passkeys(&current);
     let mut updated = current;
     updated.signup_policy = settings.signup_policy;
     updated.sign_in_methods = settings.sign_in_methods;
     updated.contact_email = settings.contact_email;
     updated.modules = settings.modules;
+    let uses_passkeys = crate::app_accounts::policy::passkeys(&updated);
+    if crate::app_accounts::policy::validate_app(&updated).is_err()
+        || (uses_passkeys != was_passkeys
+            && crate::modules::identity_in_use(&state.data_root, &updated.id, true).unwrap_or(true))
+    {
+        eprintln!("Kept the sign-in settings of {}. Passkeys require a private app with closed signup and no existing accounts or invitations when switching.", updated.id);
+        return;
+    }
     deployments.insert(updated.hostname.clone(), updated);
 }
 #[cfg(test)]

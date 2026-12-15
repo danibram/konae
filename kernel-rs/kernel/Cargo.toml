@@ -50,6 +50,7 @@ tower.workspace = true
 uuid.workspace = true
 url.workspace = true
 wasmparser = "=0.245.1"
+webauthn-rs = { version = "0.6.3", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 
 [dev-dependencies]
 wasm-encoder = "=0.245.1"

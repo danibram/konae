@@ -126,6 +126,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
         {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
         {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
         {!loading && view && <>
+          <p>Passkeys work only on the hostname where you registered them. Changing the app hostname or verifying a new domain can lock users out. Reset access in Access &gt; Users to enroll on the new host.</p>
           <section className="domain-step" aria-label="Generated address">
             <h4>Generated address</h4>
             <a className="domain-address" href={view.generatedUrl} target="_blank" rel="noreferrer">{view.generatedUrl}<ExternalLink size={14} /></a>

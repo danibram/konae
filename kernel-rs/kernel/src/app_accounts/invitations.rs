@@ -64,6 +64,7 @@ pub fn store(state: &AppState, deployment: &Deployment) -> Result<AuthService, A
 
 
 pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> Result<Value, AuthError> {
+    if super::policy::passkeys(deployment) { return Err(AuthError::InvalidChallenge); }
     state.app_recovery.allow_store_change(&deployment.id, "read app invitation challenges")
         .map_err(|_| AuthError::InvalidChallenge)?;
     let auth = store(state, deployment)?;
@@ -112,7 +113,7 @@ pub async fn accept(
         deployments
             .blocking_read()
             .values()
-.find(|current| current.id == id).is_some_and(|current| current.signup_policy.allows_invitation(email)) })).await?;
+.find(|current| current.id == id).is_some_and(|current| !super::policy::passkeys(current) && current.signup_policy.allows_invitation(email)) })).await?;
     crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Signup);
     Ok(session)
 }
@@ -237,6 +238,9 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
     let cursor = a["cursor"].as_str().map(str::to_owned);
     let text = |key: &str| a[key].as_str().unwrap_or_default().to_owned();
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
+    if name.starts_with("app_invitation") {
+        anyhow::ensure!(!super::policy::passkeys(deployment) && !state.deployments.read().await.values().any(|d| d.id == deployment.id && super::policy::passkeys(d)), super::policy::PASSKEY_POLICY);
+    }
     let auth = Arc::new(store(state, deployment)?);
     let (inviter, target) = (inviter.to_owned(), deployment.clone());
     match name {
@@ -504,47 +508,102 @@ fn revoke(tx: &rusqlite::Transaction<'_>, invitation: &str) -> Result<Value, Ref
     Ok(revoked)
 }
 
-fn set_suspended(auth: &AuthService, user_id: &str, suspend: bool, root: &std::path::Path, app: &str)
-    -> Result<(Value, Option<crate::copies::Pending>)> {
-    let email: Option<String> = auth.read(|db| {
-        db.query_row("SELECT email FROM app_users WHERE id = ?1", [user_id], |row| row.get(0))
-.optional().map_err(Into::into) })?;
+fn set_suspended(
+    auth: &AuthService,
+    user_id: &str,
+    suspend: bool,
+    root: &std::path::Path,
+    app: &str,
+) -> Result<(Value, Option<crate::copies::Pending>)> {
+    let email: Option<Option<String>> = auth.read(|db| {
+        db.query_row(
+            "SELECT email FROM app_users WHERE id = ?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
     let Some(email) = email else {
         anyhow::bail!("No account with that ID on this deployment.");
     };
     let mut pending = None;
     let state = if suspend {
-        pending = Some(crate::copies::Pending::begin(root, &format!("{app}/{user_id}"), "suspending the app account and recording its revocation")?);
+        pending = Some(crate::copies::Pending::begin(
+            root,
+            &format!("{app}/{user_id}"),
+            "suspending the app account and recording its revocation",
+        )?);
         crate::server::app_oauth::revoke_user_tokens_at(root, app, user_id)?;
-        auth.suspend(&email)?;
+        if let Some(address) = &email {
+            auth.suspend(address)?;
+        } else {
+            auth.transaction(|db| {
+                db.execute(
+                    "UPDATE app_users SET state='suspended' WHERE id=?1",
+                    [user_id],
+                )?;
+                super::passkeys::invalidate(db, user_id)?;
+                Ok(())
+            })?;
+        }
         "suspended".to_owned()
-    } else {
-        match auth.resume(&email) {
+    } else if let Some(address) = &email {
+        match auth.resume(address) {
             Ok((_, state)) => state,
             Err(AuthError::InvalidCredentials) => anyhow::bail!("This account is not suspended."),
             Err(other) => return Err(other.into()),
         }
+    } else {
+        auth.transaction(|db| {
+            let changed = db.execute("UPDATE app_users SET state=CASE WHEN EXISTS(SELECT 1 FROM passkeys WHERE user_id=?1 AND revoked IS NULL) THEN 'active' ELSE 'pending' END WHERE id=?1 AND state='suspended'",[user_id])?;
+            if changed == 0 { return Err(AuthError::InvalidCredentials); }
+            Ok(db.query_row("SELECT state FROM app_users WHERE id=?1",[user_id],|r|r.get(0))?)
+        })?
     };
-    Ok((json!({"userId": user_id, "email": email, "state": state}), pending))
+    Ok((
+        json!({"userId": user_id, "email": email, "state": state}),
+        pending,
+    ))
 }
 
-fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
-    let sql = "SELECT id, email, state, verified_at, created_at FROM app_users
-             WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR email > ?2)
-             ORDER BY email LIMIT ?3";
+fn list_users(
+    db: &Connection,
+    state: Option<&str>,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value, AuthError> {
+    let sql = "SELECT id, email, state, verified_at, created_at, display_name FROM app_users
+             WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
+             ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3";
     let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1], |row| {
         let verified_at: Option<i64> = row.get(3)?;
         Ok(json!({
             "userId": row.get::<_, String>(0)?,
-            "email": row.get::<_, String>(1)?,
+            "email": row.get::<_, Option<String>>(1)?,
+            "displayName": row.get::<_, Option<String>>(5)?,
             "state": row.get::<_, String>(2)?,
             "verified": verified_at.is_some(),
             "verifiedAt": verified_at,
             "createdAt": row.get::<_, i64>(4)?,
-        })) })?;
+        }))
+    })?;
     let next = (users.len() > limit).then(|| {
         users.truncate(limit);
-        users.last().map(|user| user["email"].clone()) });
+        users.last().map(|user| {
+            if user["email"].is_null() {
+                user["userId"].clone()
+            } else {
+                user["email"].clone()
+            }
+        })
+    });
+    for user in users.iter_mut().filter(|u| u["email"].is_null()) {
+        user["credentials"] = Value::Array(super::passkeys::list(
+            db,
+            user["userId"].as_str().unwrap_or_default(),
+        )?);
+    }
     Ok(json!({"users": users, "nextCursor": next.flatten()}))
 }
 

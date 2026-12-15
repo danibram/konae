@@ -239,8 +239,11 @@ impl AccountSummary {
             identity
                 .as_ref()?
 .query_row("SELECT email FROM app_users WHERE id = ?1", [account], |row| row.get(0)).ok() };
+        let display_name = |account: &str| -> Option<String> {
+            identity.as_ref()?.query_row("SELECT display_name FROM app_users WHERE id=?1", [account], |row| row.get(0)).ok()
+        };
         self.totals["top"] = json!(self.most_active.into_iter().map(|account| json!({
-            "account": account.id, "email": email(&account.id), "opens": account.opens, "actions": account.actions,
+            "account": account.id, "email": email(&account.id), "displayName": display_name(&account.id), "opens": account.opens, "actions": account.actions,
             "activeDays": account.days, "lastAt": account.last_at,
         })).collect::<Vec<_>>());
         Ok(self.totals)

@@ -47,15 +47,16 @@ export async function setModule(projectId: string, name: string, state: Record<s
 }
 
 
-export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp): Promise<PublishedRelease<DeploymentReceipt>> {
+export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp, passkeys = false): Promise<PublishedRelease<DeploymentReceipt>> {
   const moduleStates = initialModules ? defaultModuleStates(initialModules) : undefined;
   if (moduleStates?.auth) {
+    if (passkeys) moduleStates.auth.signInMethods = ["passkey"];
     moduleStates.auth.signupPolicy = initialSignupPolicy ?? { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
     if (visibility === "private" || initialSignupPolicy || sourcesUseAuth(Object.values(project.files ?? {}))) moduleStates.auth.on = true;
   }
   return publishProject<DeploymentReceipt>(client, {
     project,
-    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialModules: moduleStates, observedSourcesRevision }),
+    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialSignInMethods: passkeys ? ["passkey"] : undefined, initialModules: moduleStates, observedSourcesRevision }),
     confirm: confirmSchema });
 }
 
@@ -83,11 +84,12 @@ export async function saveSignupPolicy(projectId: string, mode: SignupMode, allo
 }
 
 
-export type SignInMethod = "password" | "google";
+export type SignInMethod = "password" | "google" | "passkey";
 export type SignInMethods = {
   deploymentId: string;
   methods: SignInMethod[];
   offered: SignInMethod[];
+  passkeyOrigin?: string;
   googleClient: { clientIdSet: boolean; clientSecretSet: boolean };
   redirectUris: string[];
   notice?: string;
@@ -97,7 +99,7 @@ export function readSignInMethods(deploymentId: string) {
   return readModules(deploymentId).then((read) => {
     const current = read.modules.auth?.current as Omit<SignInMethods, "deploymentId" | "methods"> | undefined;
     const methods = read.modules.auth?.state.signInMethods as SignInMethod[] | undefined;
-    return { deploymentId, methods: methods ?? ["password"], offered: current?.offered ?? ["password"], googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
+    return { deploymentId, passkeyOrigin: current?.passkeyOrigin, methods: methods ?? ["password"], offered: current?.offered ?? ["password"], googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
   });
 }
 
@@ -120,7 +122,45 @@ export function setGoogleClientPart(projectId: string, name: typeof GOOGLE_CLIEN
 
 
 export type AppUserState = "pending" | "active" | "suspended";
-export type AppUser = { userId: string; email: string; state: AppUserState; verified: boolean; verifiedAt: number | null; createdAt: number };
+export type AppUser = {
+  userId: string;
+  email: string | null;
+  displayName?: string;
+  credentials?: { id: string; rp: string; created: number; used: number | null; revoked: number | null }[];
+  state: AppUserState;
+  verified: boolean;
+  verifiedAt: number | null;
+  createdAt: number;
+};
+export async function managePasskey(
+  projectId: string,
+  action: "enroll" | "restart" | "reset" | "revoke",
+  target: string,
+  options: { key?: string; confirm?: string; password?: string } = {},
+) {
+  const response = await fetch("/_konae/owner/passkeys", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId, action, target, ...options }),
+  });
+  const result: unknown = await response.json();
+  if (!result || typeof result !== "object") throw Error("Could not read the passkey response.");
+  if (!response.ok) throw Error("error" in result ? String(result.error) : "Could not manage this account.");
+  if (!("userId" in result) || typeof result.userId !== "string") throw Error("Missing account ID.");
+  let cursor: string | undefined;
+  do {
+    const page = await listAppUsers(projectId, { cursor, limit: 100 });
+    const user = page.users.find((user) => user.userId === result.userId);
+    if (user) {
+      if (action === "revoke" && user.credentials?.some((key) => key.id === options.key && key.revoked)) return "";
+      if (user.state === "pending" && "url" in result && typeof result.url === "string") return result.url;
+      break;
+    }
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  throw Error("Could not confirm the change. Refresh the accounts list.");
+}
+
 export type AppUserPage = { users: AppUser[]; nextCursor: string | null };
 
 export function listAppUsers(deploymentId: string, options: { limit?: number; cursor?: string; state?: AppUserState } = {}) {

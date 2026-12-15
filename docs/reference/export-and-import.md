@@ -4,6 +4,14 @@ Export the app folder to take one app's accounts, data and rules to another mach
 
 This page lists the tools, the parts of an export, the checks an import runs and every refusal word for word. It is for owners and agents who move an app. [Take the app elsewhere](../guides/take-the-app-elsewhere.md) walks through a move.
 
+## Moving passkeys
+
+The app folder carries the sign-in policy, account IDs, WebAuthn handles, public keys, credential IDs, relying party IDs and revocations in its settings and `data/identity.sqlite`. Private keys stay with the authenticator. Export removes sessions, links and pending challenges. A replacement import requires compatible accounts and keeps later passkey revocations and suspensions from the live app.
+
+If you import a copy from before enrollment, the account disappears from the list. The app keeps the IDs of suspended accounts and revoked credentials. If a later import brings those accounts or credentials back, the restrictions still apply.
+
+Verify the original hostname on the destination before signing in. If the hostname changes, the new host refuses both the old credentials and sessions from the previous host. [Reset access](../accounts-and-access.md#keep-a-second-way-in) for the existing ID on the selected host. Creating another account with the same name gives it a different ID and different access to rows and files.
+
 ## Export and import an app
 
 ### Export
@@ -13,7 +21,7 @@ This page lists the tools, the parts of an export, the checks an import runs and
 - `folder`, one ustar archive with `konae.json`, saved `app/`, published `dist/`, and `server/` when the release has Functions.
 - One download per part of `data/`.
 
-The Kernel captures them under the app's locks, so no write lands halfway. Secrets, owners, credentials, sessions and `.konae/` never leave.
+The Kernel captures them under the app's locks, so no write lands halfway. Secrets, owners, agent credentials, sessions and `.konae/` never leave.
 
 `sourcesAhead` compares `app/` with the release's `sourceDigest`. Older releases without a digest compare `app/actions.json` with the actions the release runs. [Revisions and drafts](#revisions-and-drafts) explains `publishedRevision` and `sourcesRevision`.
 
@@ -41,7 +49,7 @@ The Kernel captures them under the app's locks, so no write lands halfway. Secre
 | Component | What it is | Limit |
 | --- | --- | --- |
 | `database` | The app database, including pending Calls and portable notice intents, copied with `VACUUM INTO` | 256 MiB |
-| `identity` | `identity.sqlite` without sessions or email links, with every API key revoked at import | 64 MiB |
+| `identity` | `identity.sqlite` without sessions, links or pending challenges, with every API key revoked at import | 64 MiB |
 | `files` | A ustar archive with the Files index and the bytes referenced by registered modules | The destination's per-file limit and app-wide file quota |
 | `usage` | `usage.sqlite`, present when the app recorded Usage or a Signal | 128 MiB |
 
@@ -76,7 +84,7 @@ These steps import an export into a new app on another installation.
 - The volume has room for the components, a copy of the database for the schema check and 64 MiB to spare.
 - The release's `schema.sql` and actions run against the imported database.
 
-`release_apply` copies each component into the new app folder's `data/` and checks its SHA-256. It deletes sessions and email links, revokes live API keys and unpacks the files.
+`release_apply` copies each component into the new app folder's `data/` and checks its SHA-256. It deletes sessions, links and pending challenges, revokes live API keys and unpacks the files.
 
 - Pending invitations arrive without their links, so each needs `app_invitation_resend` on the destination.
 - A failed apply can be retried with a new plan. Repeating an applied plan returns its receipt.
