@@ -1,5 +1,7 @@
 # Functions performance
 
+The [SpiderMonkey heap experiment](../../spikes/functions-performance/concurrency/spidermonkey.md) compares GC counters, snapshot writes and HTTP reads with a smaller nursery during initialization.
+
 The [StarlingMonkey snapshot measurements](../../spikes/functions-performance/concurrency/estado-inicial.md) count active data bytes per instance and compare warm HTTP reads before and after trimming whitespace from the adapters.
 
 The [JavaScript state restoration experiment](../../spikes/functions-performance/concurrency/restauracion.md) measures instance creation and teardown separately from HTTP reads with two, four and eight workers.
