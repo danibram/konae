@@ -16,7 +16,7 @@ export function bootKindFor(pathname: string): BootKind {
 
 export function BootShell({ kind = bootKindFor(window.location.pathname), ownerSession, label = "Loading Konae" }: { kind?: BootKind; ownerSession: OwnerSession; label?: string }) {
   if (kind === "editor") return <EditorBoot label={label} />;
-  return <div className="account-home" data-flavor="refugio">
+  return <div className="account-home">
     <WorkspaceNav active={kind} ownerSession={ownerSession} />
     <main className="account-main" aria-busy="true">
       {kind === "usage" ? <UsageBoot label={label} /> : kind === "design-system" ? <DesignSystemBoot label={label} /> : <ProjectsBoot label={label} signedIn={ownerSession.state === "signed-in"} />}
@@ -84,13 +84,13 @@ function EditorBoot({ label }: { label: string }): ReactNode {
   return <div className="workshop" aria-busy="true">
     <header className="topbar">
       <span className="brand">
-        <img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />
+        <img className="konae-mark" src="/favicon.svg" alt="" width="28" height="27" />
         <span>Konae</span>
       </span>
       <div className="project-switcher"><Skeleton width={107} height={17} /></div>
-      <div className="top-actions"><Skeleton width={100} height={31} radius={0} className="boot-wide" /><Skeleton width={100} height={31} radius={0} className="boot-wide" /><Skeleton width={32} height={31} radius={0} /></div>
+      <div className="top-actions"><Skeleton width={100} height={36} className="boot-wide" /><Skeleton width={100} height={36} className="boot-wide" /><Skeleton width={32} height={36} /></div>
     </header>
-    <nav className="section-nav" aria-hidden="true" />
+    <div className="boot-editor-nav" aria-hidden="true" />
     <div className="boot-editor-body">
       <LoadingBlock label={label} sinceNavigation>
         <Skeleton height={18} width="40%" />

@@ -16,6 +16,14 @@ describe("the design system a published app carries", () => {
     expect(readFileSync(path.resolve(import.meta.dir, "../../../examples/site/public/sql-demo.generated.mjs"), "utf8")).toBe(await renderSqlDemo());
   });
 
+  test("the invitation and sign-in pages carry the home fonts", () => {
+    const read = (file: string) => readFileSync(path.resolve(import.meta.dir, "../../..", file));
+    for (const font of ["dm-sans.woff2", "bricolage-grotesque-latin-wght-normal.woff2"]) {
+      expect(read("examples/invitation/public/refugio/" + font)).toEqual(read("src/ui/refugio/" + font));
+    }
+    expect(read("kernel-rs/kernel/src/own-page/dm-sans.woff2")).toEqual(read("src/ui/refugio/dm-sans.woff2"));
+  });
+
   test("each variant is self-contained and keeps the editor's chrome out", () => {
     for (const css of Object.values(appUiStyles)) {
       expect(css).toContain("--ds-accent");

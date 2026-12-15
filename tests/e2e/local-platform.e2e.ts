@@ -4,6 +4,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, test, type Page } from "playwright/test";
+import { sdkContract } from "../../src/sdk/contract";
 import { McpClient, McpError } from "../../src/mcp/client";
 import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
 import { publishProject, readRelease } from "../../src/deployments/release";
@@ -266,6 +267,47 @@ test("workspace count follows Kernel projects across the component gallery", asy
   await expect(page.locator(".account-content").getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
 });
 
+test("the owner workspace keeps the Projects theme when opening a Neutral app", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "New project" })).toBeVisible();
+  const home = await page.locator(".project-list").evaluate(el => {
+    const style = getComputedStyle(el);
+    return { canvas: style.backgroundColor, font: style.fontFamily, accent: style.getPropertyValue("--ds-accent") };
+  });
+  const surface = await page.locator(".owner-nav").evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(home.font).toContain("DM Sans");
+  const path = await createProjectFromList(page, "Garden");
+  const editor = page.locator(".workshop");
+  await expect(editor).toHaveCSS("background-color", home.canvas);
+  await expect(editor).toHaveCSS("font-family", home.font);
+  await expect(page.locator(".topbar")).toHaveCSS("background-color", surface);
+  await expect(page.locator(".deploy-button")).toHaveCSS("--ds-accent", home.accent);
+  const preview = page.frameLocator('iframe[title="Mini-app preview"]').locator("html");
+  await expect(preview).toHaveCSS("font-family", /Geist/);
+  let resumeSession!: () => void;
+  const session = new Promise<void>(resolve => { resumeSession = resolve; });
+  await page.route("**/_konae/owner/session", async route => {
+    await session;
+    await route.continue();
+  });
+  await page.goto(path, { waitUntil: "domcontentloaded" });
+  await expect(page.locator('.workshop[aria-busy="true"]')).toHaveCSS("background-color", home.canvas);
+  resumeSession();
+  await showSection(page, "Data");
+  await expect(page.locator(".database-studio")).toHaveCSS("background-color", home.canvas);
+  await showSection(page, "Access");
+  await expect(page.locator(".access-card").first()).toHaveCSS("background-color", surface);
+  await fromMore(page, "App settings");
+  await expect(page.getByRole("dialog")).toHaveCSS("background-color", surface);
+  await page.keyboard.press("Escape");
+  await page.emulateMedia({ colorScheme: "light" });
+  const light = await editor.evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(light).not.toBe(home.canvas);
+  await page.getByRole("link", { name: "Konae, projects" }).click();
+  await expect(page.locator(".project-list")).toHaveCSS("background-color", light);
+});
+
 test("Refugio stays in the app and the owner can change a suggested project icon", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "New project" }).click();
@@ -342,7 +384,7 @@ test("the project list and component gallery open when the browser denies storag
   const variants = page.getByRole("radiogroup", { name: "Design system variant" });
   await expect(variants.getByRole("radio", { name: "Refugio" })).toHaveAttribute("aria-checked", "true");
   await variants.getByRole("radio", { name: "Neutral" }).click();
-  await expect(page.locator(".account-home").filter({ has: page.getByRole("heading", { name: "Design system", exact: true }) })).toHaveAttribute("data-flavor", "neutral");
+  await expect(page.locator(".ds-workspace")).toHaveCSS("font-family", /Geist/);
 });
 
 for (const entry of ["first visit", "return from editor"] as const) test(`the project list preserves Describe when creation inspection fails on ${entry}`, async ({ page }) => {
@@ -985,12 +1027,14 @@ test("Modules settings show auth and read back seo after reload", async ({ page 
   await expect(modulesTab).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator("#app-settings-modules")).toBeVisible();
   await expect(settings.getByText("This project is not published yet.")).toHaveCount(0);
-  await expect(settings.locator(".module-settings-card")).toHaveCount(10);
+  const switchable = sdkContract.modules.filter(module => module.switch).map(module => module.name);
+  await expect(settings.locator(".module-settings-card .module-settings-key")).toHaveText(switchable);
   await expect(settings.locator(".module-settings-card").filter({ hasText: "Data and actions" })).toContainText("actions");
   await expect(settings.locator(".module-settings-card").filter({ hasText: "File storage" })).toContainText("files");
   await expect(settings.locator(".module-settings-card").filter({ hasText: "App accounts" })).toContainText("auth");
   await expect(settings.locator(".module-settings-card").filter({ hasText: "Search listing" })).toContainText("seo");
-  await expect(settings.locator(".module-settings-fixed-item")).toHaveCount(1);
+  const fixed = sdkContract.modules.filter(module => !module.switch).map(module => module.name);
+  await expect(settings.locator(".module-settings-fixed-item .module-settings-key")).toHaveText(fixed);
   await settings.getByRole("button", { name: "Close App settings", exact: true }).click();
   await publish(page);
   await fromMore(page, "App settings");

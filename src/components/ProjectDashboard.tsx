@@ -102,7 +102,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
   };
 
   return (
-    <div className="account-home" data-flavor="refugio">
+    <div className="account-home">
       <WorkspaceNav active="projects" projectCount={entries.length} ownerSession={ownerSession} />
 
       <main className="account-main">
