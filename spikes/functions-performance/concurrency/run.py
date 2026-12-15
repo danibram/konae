@@ -30,6 +30,22 @@ def fixture(root, source=None):
     return ref
 
 
+def configure_hono(root, router):
+    if router == "trie":
+        return
+    path = root / "records.mjs"
+    source = path.read_text()
+    constructor = "new Hono({ router: new TrieRouter() })"
+    export_handler = "  return (request"
+    if source.count(constructor) != 2 or source.count(export_handler) != 2:
+        raise ValueError("Expected the records and ingress handlers in the reference fixture.")
+    source = source.replace('import { TrieRouter } from "hono/router/trie-router";', '')
+    source = source.replace(constructor, "new Hono()")
+    if router == "ready":
+        source = source.replace(export_handler, '  app.router.match("GET", "/");\n' + export_handler)
+    path.write_text(source)
+
+
 def capture(app, batches):
     samples = [s for b in batches for s in b["samples"] if not s.get("refused")]
     path = app / ".konae/function-traces.jsonl"
@@ -135,6 +151,8 @@ def main():
     parser.add_argument("--kernel", type=Path, default=RUST / "target/release/kernel")
     parser.add_argument("--runner", type=Path, default=RUST / "functions-runner-wasm/target/release/konae-functions-runner-wasm")
     parser.add_argument("--preparer", type=Path, default=RUST / "functions-prepare/target/release/konae-functions-prepare")
+    parser.add_argument("--hono-router", choices=["trie", "lazy", "ready"], default="trie",
+                        help="Use TrieRouter or let Hono select a router on first request or at module load.")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--soak", type=int, help="Run the Docker multi-app workload for this many seconds.")
     parser.add_argument("--instances", type=int, default=8, help="Global limit on Linux workers.")
@@ -161,7 +179,7 @@ def main():
         parser.error("--compare needs --neighbors")
     if args.rounds < 1 or args.count < 8:
         parser.error("Use at least one round and eight requests per batch.")
-    report = dict(nofile=resource.getrlimit(resource.RLIMIT_NOFILE)[0], platform=platform.platform(),
+    report = dict(honoRouter=args.hono_router, nofile=resource.getrlimit(resource.RLIMIT_NOFILE)[0], platform=platform.platform(),
                   linuxWorkers=args.linux_workers, kernelUid=os.geteuid(), cpus=os.cpu_count(),
                   admissions=args.admissions, pressure=args.pressure, instances=args.instances,
                   node=subprocess.check_output(["node", "-v"], text=True).strip(),
@@ -170,6 +188,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="konae-concurrency-") as tmp:
         root = Path(tmp)
         ref = fixture(root, args.fixture)
+        configure_hono(root, args.hono_router)
         app = ref.app_folder(root, "shared")
         (root / "cache").mkdir(mode=0o700)
         if args.soak:
