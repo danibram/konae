@@ -6,6 +6,23 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-16
+
+### Upgrade notes
+
+- Update the Kernel before installing the new editor. Existing email and Google accounts keep their sign-in methods. After enrolling passkey users, keep a Kernel that supports the new identity schema.
+- Passkeys require a private app on its own HTTPS hostname with signup closed. To switch an existing app, it must have no accounts or pending invitations. A hostname change requires enrolling again on the new host.
+
+### Added
+
+- Choose **Passkeys only** on first publish or in **Access > Users**. Create a named app account without email, register on the device, add a second passkey, revoke a lost key or reset access while keeping the same private rows and files.
+- Export and restore passkey accounts with their public keys and access rules. The Kernel keeps revocations and suspensions across data replacements and restores, including backups made before passkeys existed.
+
+### Fixed
+
+- Owner screens now keep the Refugio colors and typography from Projects. App previews keep the design selected for each app.
+- Project cards hide missing edit dates instead of showing January 1, 1970. They compare saved source digests when available to avoid false unpublished-change warnings before files load.
+
 ## [0.21.0] - 2026-12-14
 
 ### Upgrade notes
