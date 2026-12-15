@@ -77,6 +77,19 @@ export class Headers {
   #values = new Map();
 
   constructor(init = []) {
+    if (init !== null && typeof init === 'object' && #values in init
+      && Object.getPrototypeOf(init) === Headers.prototype
+      && !Object.hasOwn(init, Symbol.iterator) && !Object.hasOwn(init, 'entries')
+      && Object.getOwnPropertyDescriptor(Headers.prototype, Symbol.iterator)?.value === iterateHeaders
+      && Object.getOwnPropertyDescriptor(Headers.prototype, 'entries')?.value === headerEntries
+      && Object.getOwnPropertyDescriptor(Headers.prototype, 'append')?.value === appendHeader
+      && new.target === Headers) {
+      init.#values.forEach((values, name) => {
+        if (name === 'set-cookie') this.#values.set(name, values.slice());
+        else this.#values.set(name, [values.length === 1 ? values[0] : headerValue(values.join(', '))]);
+      });
+      return;
+    }
     const entries = init[Symbol.iterator] ? init : Object.entries(init);
     for (const [name, value] of entries) this.append(name, value);
   }
