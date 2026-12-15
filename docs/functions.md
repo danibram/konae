@@ -334,7 +334,29 @@ export function handle(request, context) {
 }
 ```
 
-`TrieRouter` builds its routes as they are registered, so they are ready before the first request. Hono's default router waits for the first request and would rebuild on every request. The mount path remains in the Request URL. Match it in the handler or use Hono's `basePath` with the full mount. The Kernel does not strip the mount or trim a trailing slash. Hono's `app.fetch` receives the Request and Konae context as its environment argument. `c.env` exposes that context.
+`TrieRouter` builds routes as you register them. This avoids repeating that work in each fresh JavaScript instance.
+
+If your app already uses Hono's default router, you can prepare it without switching routers. Register **all routes and middleware first**, then call `app.router.match` once at module scope. For example, the same handler with the default router looks like this.
+
+```js
+import { Hono } from "hono";
+
+const app = new Hono();
+
+app.get("/api/hello", (c) => {
+  return c.json({ message: "Hello from Konae", userId: c.env.actor.userId });
+});
+
+app.router.match("GET", "/");
+
+export function handle(request, context) {
+  return app.fetch(request, context);
+}
+```
+
+The first match selects a router and builds its matchers without running a handler. Adding routes after this call throws. Keep `app.fetch` inside `handle` so it receives the current request and actor. Check path parameters, wildcards and trailing slashes before changing an existing router.
+
+The mount path remains in the Request URL. Match it in the handler or use Hono's `basePath` with the full mount. The Kernel does not strip the mount or trim a trailing slash. Hono's `app.fetch` receives the Request and Konae context as its environment argument. `c.env` exposes that context.
 
 ### Node compatibility at build time
 
