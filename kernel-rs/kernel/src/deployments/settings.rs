@@ -193,6 +193,13 @@ impl Settings {
         auth["signInMethods"] = serde_json::to_value(&self.sign_in_methods).expect("sign-in methods serialize");
     }
 
+    pub(crate) fn check_draft_access(&self) -> Result<()> {
+        crate::app_accounts::policy::check_methods(
+            &self.sign_in_methods, self.visibility == "private",
+            modules::is_on(&self.modules, "auth"), &self.signup_policy,
+        )
+    }
+
     pub fn read(root: &Path, id: &str) -> Result<Self> {
         let bytes = std::fs::read(layout::settings(root, id))?;
         let raw: Value = serde_json::from_slice(&bytes)?;
@@ -217,10 +224,18 @@ impl Settings {
             None if nested_methods.is_array() => serde_json::from_value(nested_methods)?,
             None => default_sign_in_methods(),
         };
-        crate::app_accounts::policy::check_methods(&settings.sign_in_methods, settings.visibility == "private", modules::is_on(&settings.modules, "auth"), &settings.signup_policy)?;
         if let Some(released) = &settings.released {
             crate::app_accounts::policy::check_methods(&released.sign_in_methods, released.visibility == "private", modules::is_on(&settings.modules,"auth"), &released.signup_policy)?;
+            // A public draft saved before the visibility check must leave the private release reachable.
+            if settings.visibility == "public"
+                && released.sign_in_methods == [SignInMethod::Passkey]
+                && settings.sign_in_methods == released.sign_in_methods
+                && layout::record(root, id).is_file()
+            {
+                settings.visibility.clone_from(&released.visibility);
+            }
         }
+        settings.check_draft_access()?;
         settings.sync_auth_options();
         if let Err(refusal) = modules::validate_state(&settings.modules) {
             eprintln!("konae: ignoring invalid module state in apps/{id}/konae.json: {}", refusal.message);
@@ -243,6 +258,7 @@ impl Settings {
     }
 
     pub(super) fn folder_bytes(&self) -> Result<Vec<u8>> {
+        self.check_draft_access()?;
         let mut settings = self.clone();
         settings.sync_auth_options();
         let mut value = serde_json::to_value(settings)?;

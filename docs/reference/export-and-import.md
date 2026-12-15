@@ -8,7 +8,9 @@ This page lists the tools, the parts of an export, the checks an import runs and
 
 The app folder carries the sign-in policy, account IDs, WebAuthn handles, public keys, credential IDs, relying party IDs and revocations in its settings and `data/identity.sqlite`. Private keys stay with the authenticator. Export removes sessions, links and pending challenges. A replacement import requires compatible accounts and keeps later passkey revocations and suspensions from the live app.
 
-Verify the original hostname on the destination before signing in. If the hostname changes, the old credentials cannot open the app there. [Reset access](../accounts-and-access.md#keep-a-second-way-in) for the existing ID on the selected host. Creating another account with the same name gives it a different ID and different access to rows and files.
+If you import a copy from before enrollment, the account disappears from the list. The app keeps the IDs of suspended accounts and revoked credentials. If a later import brings those accounts or credentials back, the restrictions still apply.
+
+Verify the original hostname on the destination before signing in. If the hostname changes, the new host refuses both the old credentials and sessions from the previous host. [Reset access](../accounts-and-access.md#keep-a-second-way-in) for the existing ID on the selected host. Creating another account with the same name gives it a different ID and different access to rows and files.
 
 ## Export and import an app
 

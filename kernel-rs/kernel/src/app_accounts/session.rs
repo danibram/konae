@@ -185,7 +185,7 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    let token = session_token(&state, &deployment.id, &headers);
+    let token = session_token(&state, &deployment, &headers);
     let revoked = write_identity(&state, &deployment.id, move |auth| auth.logout(token.as_deref())).await;
     if let Err(error_value) = revoked { return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()); }
     let mut response = Json(json!({"result": {"ok": true}})).into_response();
