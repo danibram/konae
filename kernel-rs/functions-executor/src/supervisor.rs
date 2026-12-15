@@ -216,6 +216,8 @@ pub struct Worker {
     containment: Containment,
     oom_kills_at_spawn: Option<u64>,
     require_rss: bool,
+    #[cfg(target_os = "linux")]
+    statm: Option<Statm>,
 }
 impl Worker {
     pub fn spawn_with_policy(
@@ -479,6 +481,8 @@ impl Worker {
             }
         });
         let mut worker = Self {
+            #[cfg(target_os = "linux")]
+            statm: Statm::open(child.id()),
             child: Some(child),
             input: Some(input),
             messages,
@@ -560,7 +564,11 @@ impl Worker {
     }
     fn memory_check(&self) -> Result<()> {
         let pid = self.pid().ok_or_else(|| self.crash_error("worker_failed"))?;
-        if let Some(rss) = resident_bytes(pid) {
+        #[cfg(target_os = "linux")]
+        let sample = self.statm.as_ref().and_then(Statm::resident_bytes).or_else(|| resident_bytes(pid));
+        #[cfg(not(target_os = "linux"))]
+        let sample = resident_bytes(pid);
+        if let Some(rss) = sample {
             if rss > self.limits.rss_bytes {
                 return Err(self.crash_error("worker_memory_limit"));
             }
@@ -1076,6 +1084,31 @@ impl Drop for Worker {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn statm_counts_resident_pages_and_rejects_incomplete_samples() {
+        let line = b"100 17 10 1 0 5 0\n";
+        assert_eq!(Statm::parse(line, 4096), Some(17 * 4096));
+        assert_eq!(Statm::parse(line, 65536), Some(17 * 65536));
+        assert_eq!(Statm::parse(line, usize::MAX), None);
+        for bad in [b"100 1".as_slice(), b"100\n", b"100 x 0\n", b"0 0 0 0 0 0 0\n"] {
+            assert_eq!(Statm::parse(bad, 4096), None);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn statm_tracks_a_live_worker_only() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let statm = Statm::open(child.id()).unwrap();
+        let first = statm.resident_bytes();
+        let second = statm.resident_bytes();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(first.is_some() && second.is_some());
+        assert_eq!(statm.resident_bytes(), None);
+    }
+
     struct CancellableBudget {
         deadline: Instant,
         cancelled: AtomicBool,
@@ -1193,6 +1226,41 @@ fn resident_bytes(pid: u32) -> Option<usize> {
     let read = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size as i32) };
     (read == size as i32).then(|| unsafe { info.assume_init().pti_resident_size as usize })
 }
+#[cfg(target_os = "linux")]
+struct Statm {
+    file: std::fs::File,
+    page_bytes: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl Statm {
+    fn open(pid: u32) -> Option<Self> {
+        let page_bytes = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        if page_bytes == 0 {
+            return None;
+        }
+        let file = std::fs::File::open(format!("/proc/{pid}/statm")).ok()?;
+        Some(Self { file, page_bytes })
+    }
+
+    fn resident_bytes(&self) -> Option<usize> {
+        use std::os::unix::fs::FileExt;
+        // Linux reports VmRSS in pages here. Read from offset zero for a fresh sample.
+        let mut buf = [0; 160];
+        let n = self.file.read_at(&mut buf, 0).ok()?;
+        Self::parse(&buf[..n], self.page_bytes)
+    }
+
+    fn parse(sample: &[u8], page_bytes: usize) -> Option<usize> {
+        let line = std::str::from_utf8(sample).ok()?.strip_suffix('\n')?;
+        let mut fields = line.split_ascii_whitespace();
+        if fields.next()?.parse::<usize>().ok()? == 0 {
+            return None;
+        }
+        fields.next()?.parse::<usize>().ok()?.checked_mul(page_bytes)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn resident_bytes(pid: u32) -> Option<usize> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
