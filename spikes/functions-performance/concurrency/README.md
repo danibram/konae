@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba de cabeceras](cabeceras.md) compara cómo StarlingMonkey valida y copia los valores de una respuesta. Mide 409.600 lecturas con y sin cuatro campos adicionales.
+
 La [comparación de routers de Hono](hono.md) mide cuándo conviene preparar las rutas al cargar el módulo. En `run.py`, `--hono-router trie` conserva la referencia. Usa `lazy` para el router predeterminado de Hono y `ready` para ejecutar la primera búsqueda al registrar la última ruta. El resultado guarda la opción en `honoRouter`.
 
 La [prueba del supervisor y del puente con JavaScript](ipc.md) mide cuánto cuesta consultar la memoria del worker en cada intercambio y compara los ajustes de Spin y fn0 sobre la misma Function.
