@@ -6,7 +6,7 @@
 .local-intro { max-width: 900px; margin: 26px auto 18px; }
 .local-intro h1 { font-family: var(--ds-display); letter-spacing: -.04em; margin: 0 0 6px; font-size: clamp(24px, 4vw, 36px); }
 .local-intro p { max-width: 720px; color: var(--ds-muted); line-height: 1.5; }
-.local-workspace { max-width: 1400px; min-height: min(68vh, 760px); display: grid; grid-template-columns: minmax(300px, .8fr) minmax(0, 1.2fr); margin: 0 auto; border: 1px solid var(--ds-line); border-radius: 12px; overflow: hidden; background: var(--ds-surface); }
+.local-workspace { max-width: 1400px; min-height: min(68vh, 760px); display: grid; grid-template-columns: minmax(300px, .8fr) minmax(0, 1.2fr); margin: 0 auto; border: 1px solid var(--ds-line); border-radius: var(--ds-radius-lg); overflow: hidden; background: var(--ds-surface); }
 .local-agent { min-width: 0; min-height: 0; border-right: 1px solid var(--ds-line); }
 .local-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .local-preview > header { display: grid; gap: 3px; padding: 10px 12px; border-bottom: 1px solid var(--ds-line); }

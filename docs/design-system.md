@@ -11,9 +11,9 @@ Choose **Refugio** or **Neutral** for a new app. Both follow the device's light 
 | | Refugio | Neutral |
 | --- | --- | --- |
 | Colors | Cream and rust by day, navy and apricot at night | Grays with black or white actions |
-| Type on Konae | DM Sans and Bricolage Grotesque | Geist and JetBrains Mono |
+| Type on Konae | DM Sans and Bricolage Grotesque | Geist |
 | Corners | 7, 10 and 16px | 4, 6 and 10px |
-| Where Konae uses it | Home, docs, projects, invitations and sign-in | The Órbita editor, including SQLite |
+| Where Konae uses it | Home, docs, invitations, sign-in and the entire owner workspace, including SQLite | Gallery option and default for new apps |
 
 A project gets a pixel icon from its title. Select the icon in New project or Projects to choose a different motif or return to **Match the title**. This preference stays in the current browser and belongs to the signed-in owner.
 
@@ -38,7 +38,7 @@ Every color, font, corner, shadow and space is a `--ds-*` token.
 | Spacing | `--ds-space-1`, `--ds-space-2`, `--ds-space-3`, `--ds-space-4`, `--ds-space-6`, `--ds-space-8` |
 
 - Body text is 14px. Controls and secondary text use 11 to 13px.
-- The editor uses JetBrains Mono for source code.
+- Both variants use JetBrains Mono for code in Konae.
 - The spacing scale is 4, 8, 12, 16, 24 and 32px.
 
 Use the accent for primary actions and selection, and `--ds-blue` for the focus outline. Status colors describe an actual state. Keep decorative color off toolbars and table controls.
