@@ -103,6 +103,7 @@ pub(super) async fn persist_release_at(root: &Path, deployment: &Deployment, art
     crate::functions::enable_cron_modules(&mut settings.modules, deployment.server.as_ref().map(|server| &server.manifest));
     settings.directories = directories.to_vec();
     settings.source_encodings.clone_from(encodings);
+    settings.saved_source_digest.clone_from(&deployment.source_digest);
     let mut released = settings.released.clone().expect("Settings::of records released settings");
     released.artifact_digest = Some(artifact_digest.to_owned());
     released.schema_transforms = schema_transforms.map(str::to_owned);

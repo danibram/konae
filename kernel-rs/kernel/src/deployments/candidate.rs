@@ -34,8 +34,7 @@ pub(super) fn prepare_candidate(
     require_published_sources: bool,
 ) -> std::result::Result<Candidate, ReleaseFailure> {
     let release_sources = match input.project.sources() { Ok(v) => v, Err(message) => return failed(FailureKind::Invalid, &message) };
-    let digest_sources = || {
-        sources::digest(release_sources.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice()))) };
+    let digest_sources = || sources::digest_files(&release_sources);
     if require_published_sources
         && input.initial_released.as_ref().is_some_and(|released| {
             released.source_digest.as_deref() != Some(digest_sources().as_str())
@@ -175,6 +174,7 @@ impl Candidate {
             settings.slug.clone_from(&draft.slug);
             settings.manifest = sources::manifest_without_runtime(&draft.manifest);
             settings.visibility.clone_from(visibility);
+            settings.saved_source_digest = Some(sources::digest_files(&self.release_sources));
             settings.write(root).await?;
         }
         Ok(())

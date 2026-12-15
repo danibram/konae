@@ -138,6 +138,7 @@ pub async fn write_with_confirmation(
     let slug = source["slug"].as_str().context("Source slug is missing.")?.to_owned();
     let mut settings = crate::Settings::read(root, id)?;
     settings.source_encodings = document_encodings(&source)?;
+    settings.saved_source_digest = Some(digest_files(&files));
     let settings_path = layout::settings(root, id);
     let settings_before = tokio::fs::read(&settings_path).await?;
     let record_path = layout::record(root, id);
@@ -401,6 +402,10 @@ async fn stage<'a>(staged: &Path, files: &Files, directories: impl IntoIterator<
     Ok(())
 }
 
+pub(crate) fn digest_files(files: &Files) -> String {
+    digest(files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())))
+}
+
 pub fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     use sha2::Digest;
     let sorted: std::collections::BTreeMap<&str, &[u8]> = files.into_iter().collect();
@@ -501,6 +506,9 @@ pub async fn read_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
     let settings = crate::Settings::read(root, id)?;
     let legacy = read_legacy_metadata(root, id).await?;
     let mut metadata = serde_json::to_value(source_metadata(id, &settings, legacy.as_ref())?)?;
+    if let Some(digest) = settings.saved_source_digest {
+        metadata["sourceDigest"] = Value::String(digest);
+    }
     metadata["purpose"] = Value::String(read_encoded_purpose(root, id).await);
     Ok(Some(metadata))
 }
@@ -544,7 +552,9 @@ fn source_metadata<'a>(
 }
 
 pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Settings> {
-    Ok(settings_and_record_for_export(root, id).await?.0)
+    let (mut settings, _) = settings_and_record_for_export(root, id).await?;
+    settings.saved_source_digest = None;
+    Ok(settings)
 }
 
 pub(crate) async fn settings_and_record_for_export(root: &Path, id: &str) -> Result<(crate::Settings, Option<crate::Installed>)> {
