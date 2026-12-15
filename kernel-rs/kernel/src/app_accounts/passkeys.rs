@@ -65,7 +65,61 @@ pub(super) fn invalidate(db: &Connection, user: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+// A replacement can predate enrollment. Keep restrictions until the matching rows return.
+fn ensure_restrictions(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS main.passkey_restrictions(
+            kind TEXT NOT NULL CHECK(kind IN ('credential','account')),
+            subject TEXT NOT NULL, recorded INTEGER NOT NULL,
+            PRIMARY KEY(kind,subject));",
+    )
+}
+
+pub(crate) fn carry_restrictions(db: &Connection, live: &Connection) -> Result<()> {
+    if crate::table_exists(live, "passkeys")? {
+        ensure_restrictions(db)?;
+        if crate::table_exists(live, "passkey_restrictions")? {
+            db.execute_batch(
+                "INSERT INTO main.passkey_restrictions(kind,subject,recorded)
+                 SELECT kind,subject,recorded FROM live.passkey_restrictions WHERE true
+                 ON CONFLICT(kind,subject) DO UPDATE SET recorded=excluded.recorded;",
+            )?;
+        }
+        db.execute_batch(
+            "INSERT INTO main.passkey_restrictions(kind,subject,recorded)
+             SELECT 'credential',id,revoked FROM live.passkeys WHERE revoked IS NOT NULL
+             ON CONFLICT(kind,subject) DO UPDATE SET recorded=excluded.recorded;
+             INSERT INTO main.passkey_restrictions(kind,subject,recorded)
+             SELECT 'account',id,unixepoch() FROM live.app_users WHERE handle IS NOT NULL AND state='suspended'
+             ON CONFLICT(kind,subject) DO NOTHING;
+             UPDATE main.passkeys SET revoked=r.recorded FROM main.passkey_restrictions r
+             WHERE r.kind='credential' AND r.subject=passkeys.id AND passkeys.revoked IS NULL;
+             UPDATE main.app_users SET state='suspended' WHERE handle IS NOT NULL
+             AND id IN (SELECT subject FROM main.passkey_restrictions WHERE kind='account');
+             DELETE FROM main.passkey_restrictions
+             WHERE (kind='credential' AND subject IN (SELECT id FROM main.passkeys WHERE revoked IS NOT NULL))
+                OR (kind='account' AND subject IN (SELECT id FROM main.app_users WHERE handle IS NOT NULL AND state='suspended'));"
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn remember_missing(db: &Connection, kind: &str, subject: &str) -> Result<usize> {
+    ensure_restrictions(db)?;
+    Ok(db.execute(
+        "INSERT INTO passkey_restrictions(kind,subject,recorded) VALUES(?1,?2,?3)
+         ON CONFLICT(kind,subject) DO NOTHING",
+        params![kind, subject, auth::now_seconds()],
+    )?)
+}
+
 pub(crate) fn revoked(db: &Connection, key: &str) -> Result<bool> {
+    if crate::table_exists(db, "passkey_restrictions")? && db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM passkey_restrictions WHERE kind='credential' AND subject=?1)",
+        [key], |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(true);
+    }
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM passkeys WHERE id=?1 AND revoked IS NOT NULL)",
         [key],
@@ -87,6 +141,8 @@ pub(crate) fn restore(db: &Connection, key: &str) -> Result<usize> {
                 r.get(0)
             })?;
         invalidate(db, &user)?;
+    } else if !revoked(db, key)? {
+        return remember_missing(db, "credential", key);
     }
     Ok(changed)
 }
@@ -243,13 +299,18 @@ fn matches_host(headers: &HeaderMap, url: &Url) -> bool {
         })
 }
 
-pub(super) fn on_selected_host(state: &AppState, app: &Deployment, headers: &HeaderMap) -> bool {
-    selected(state, app).is_ok_and(|url| {
-        headers
-            .get(header::HOST)
-            .and_then(|host| host.to_str().ok())
-            .is_some_and(|host| host.split(':').next() == url.domain())
-    })
+pub(super) fn session_key(address: &str, token: &str) -> String {
+    auth::hash_token(&format!("passkey:{address}\0{token}"))
+}
+
+pub(super) fn selected_origin(
+    state: &AppState,
+    app: &Deployment,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let url = selected(state, app).ok()?;
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    (host.split(':').next() == url.domain()).then(|| url.origin().ascii_serialization())
 }
 
 pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap) -> Response {
@@ -445,11 +506,12 @@ fn ceremony(db: &Connection, url: &Url, token: &str, input: Value) -> Result<Ste
             )?;
             let kid = URL_SAFE_NO_PAD.encode(key.cred_id());
             ensure!(posted == kid, "Credential mismatch");
+            ensure!(!revoked(db, &kid)?, "Revoked credential");
             db.execute(
                 "INSERT INTO passkeys(id,user_id,rp,credential,created) VALUES(?1,?2,?3,?4,?5)",
                 params![kid, id, rp, serde_json::to_string(&key)?, now],
             )?;
-            return session(db, id, name);
+            return session(db, id, name, &address);
         }
         let assertion: PublicKeyCredential = serde_json::from_value(credential)?;
         let (handle, raw) = web.identify_discoverable_authentication(&assertion)?;
@@ -474,7 +536,7 @@ fn ceremony(db: &Connection, url: &Url, token: &str, input: Value) -> Result<Ste
             params![kid, serde_json::to_string(&key)?, now],
         )?;
         if purpose == "login" {
-            return session(db, id, name);
+            return session(db, id, name, &address);
         }
         ensure!(purpose == "add", "Invalid proof");
         account = Some(id);
@@ -524,14 +586,15 @@ fn ceremony(db: &Connection, url: &Url, token: &str, input: Value) -> Result<Ste
     ))
 }
 
-fn session(db: &Connection, user_id: String, name: String) -> Result<Step> {
-    Ok(Step::Session(auth::issue_session(
+fn session(db: &Connection, user_id: String, name: String, address: &str) -> Result<Step> {
+    Ok(Step::Session(auth::issue_session_at(
         db,
         auth::AuthUser {
             user_id,
             name,
             entered_by: None,
         },
+        Some(address),
     )?))
 }
 

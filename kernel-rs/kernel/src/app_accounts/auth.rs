@@ -96,7 +96,12 @@ pub fn is_suspended(db: &Connection, user: &str) -> anyhow::Result<bool> {
 pub fn restore_suspension(db: &Connection, user: &str) -> anyhow::Result<usize> {
     let mut changed = db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [user])?;
     changed += delete_user_sessions(db, user)?;
-    if crate::table_exists(db,"passkeys")? { super::passkeys::invalidate(db,user)?; }
+    if crate::table_exists(db, "passkeys")? {
+        super::passkeys::invalidate(db, user)?;
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1)", [user], |row| row.get::<_, bool>(0))? {
+            changed += super::passkeys::remember_missing(db, "account", user)?;
+        }
+    }
     if crate::table_exists(db, "account_challenges")? {
         changed += delete_pending_challenges(db, user)?;
     }
@@ -876,15 +881,20 @@ fn issue_session_after_challenge(db: &Connection, user_id: String, email: String
     issue_session(db, AuthUser { user_id, name: email, entered_by: None })
 }
 
-pub(super) fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
+fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
+    issue_session_at(connection, user, None)
+}
+
+pub(super) fn issue_session_at(connection: &Connection, user: AuthUser, origin: Option<&str>) -> Result<AuthSession, AuthError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let scoped = origin.map(|address| super::passkeys::session_key(address, &token));
     let now = now_seconds();
     connection.execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])?;
     let expires_at = now + SESSION_TTL_SECONDS;
     connection
         .execute(
             "INSERT INTO app_sessions (token_hash, user_id, expires_at, entered_by) VALUES (?1, ?2, ?3, ?4)",
-            params![hash_token(&token), user.user_id, expires_at, user.entered_by],
+            params![hash_token(scoped.as_ref().unwrap_or(&token)), user.user_id, expires_at, user.entered_by],
         )?;
     connection
         .execute(

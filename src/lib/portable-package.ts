@@ -33,6 +33,7 @@ export type PackageManifest = {
   contents: PackageContent[];
   excluded: string[];
   domain?: string;
+  path?: { enabled: boolean; name?: string | null; acceptSharedOrigin?: boolean } | null;
 };
 
 export function checkPackageManifest(value: unknown): PackageManifest {
@@ -43,6 +44,12 @@ export function checkPackageManifest(value: unknown): PackageManifest {
     throw new Error(`Package version ${String(manifest.version)} is not supported. This Kernel reads version ${packageVersion}.`);
   }
   if (manifest.visibility !== "public" && manifest.visibility !== "private") throw new Error("The package manifest has no valid visibility.");
+  const path = manifest.path;
+  if (path != null && (typeof path.enabled !== "boolean"
+    || (path.name != null && typeof path.name !== "string")
+    || (path.acceptSharedOrigin !== undefined && typeof path.acceptSharedOrigin !== "boolean"))) {
+    throw Error("The package manifest has an invalid path address.");
+  }
   if (manifest.signInMethods !== undefined) {
     const refusal = checkModuleChange({
       rule: "passkeys", module: "auth", value: manifest.visibility === "private",
@@ -51,6 +58,9 @@ export function checkPackageManifest(value: unknown): PackageManifest {
     if (refusal) throw Error(refusal.message);
     const methods = JSON.stringify(manifest.signInMethods);
     if (!['["password"]', '["password","google"]', '["passkey"]'].includes(methods)) throw Error("Module auth option signInMethods must be a sign-in-methods.");
+    if (manifest.signInMethods.includes("passkey") && path?.enabled) {
+      throw Error("Passkeys require an isolated app hostname.");
+    }
   }
   if (!Array.isArray(manifest.contents)) throw new Error("The package manifest lists no database.");
   const seen = new Set<string>();

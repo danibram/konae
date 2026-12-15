@@ -721,7 +721,7 @@ fn prepare_change(
         }
     }
     settings.modules.insert(module.to_owned(), current);
-    crate::app_accounts::policy::check_methods(&settings.sign_in_methods, settings.visibility == "private", is_on(&settings.modules,"auth"), &settings.signup_policy)?;
+    settings.check_draft_access()?;
     settings.sync_auth_options();
     Ok(settings)
 }

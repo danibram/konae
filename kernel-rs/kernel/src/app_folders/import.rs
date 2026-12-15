@@ -881,14 +881,7 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     let live_fence = crate::app_recovery::open_read_only(live)?;
     let live_has_keys = crate::table_exists(&live_fence, "api_keys")?;
     connection.execute("ATTACH DATABASE ?1 AS live", [live.to_string_lossy().as_ref()])?;
-    if crate::table_exists(&live_fence, "passkeys")? {
-        connection.execute_batch(
-            "UPDATE main.passkeys SET revoked=(SELECT revoked FROM live.passkeys l WHERE l.id=main.passkeys.id)
-             WHERE revoked IS NULL AND id IN (SELECT id FROM live.passkeys WHERE revoked IS NOT NULL);
-             UPDATE main.app_users SET state='suspended' WHERE handle IS NOT NULL
-             AND id IN (SELECT id FROM live.app_users WHERE state='suspended');"
-        )?;
-    }
+    crate::passkeys::carry_restrictions(&connection, &live_fence)?;
     connection.execute(
         "INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
          SELECT token_hash, user_id, expires_at, entered_by FROM live.app_sessions
@@ -1219,6 +1212,7 @@ mod tests {
         std::fs::create_dir_all(live.parent().unwrap())?;
         AuthService::open(&live)?;
         let incoming = root.join("incoming.sqlite");
+        let restored = root.join("restored.sqlite");
         {
             let db = Connection::open(&live)?;
             db.execute_batch(
@@ -1231,6 +1225,7 @@ mod tests {
                  INSERT INTO passkey_challenges VALUES('h','https://app.test','register','{}','a',NULL,4102444800);",
             )?;
             db.execute("VACUUM INTO ?1", [incoming.to_string_lossy().as_ref()])?;
+            db.execute("VACUUM INTO ?1", [restored.to_string_lossy().as_ref()])?;
         }
         let entries = [
             crate::recovery::Entry::new("passkey", Some("app-1"), "lost", "revoked"),
@@ -1239,10 +1234,24 @@ mod tests {
         let installation = crate::installation::Installation::for_test();
         assert!(crate::recovery::reconcile(&root, &installation, &entries)? >= 2);
         assert_eq!(crate::recovery::reconcile(&root, &installation, &entries)?, 0);
-        carry_access(&incoming, &live)?;
-        for path in [live, incoming] {
+        let empty = root.join("before-enrollment.sqlite");
+        AuthService::open(&empty)?;
+        carry_access(&empty, &live)?;
+        let db = Connection::open(&empty)?;
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM app_users", [], |row| row.get::<_, i64>(0))?, 0);
+        assert!(crate::passkeys::revoked(&db, "lost")?);
+        drop(db);
+        carry_access(&incoming, &empty)?;
+        let earlier = root.join("earlier");
+        let missing = crate::layout::identity(&earlier, "app-1");
+        std::fs::create_dir_all(missing.parent().unwrap())?;
+        AuthService::open(&missing)?;
+        assert_eq!(crate::recovery::reconcile(&earlier, &installation, &entries)?, 2);
+        assert_eq!(crate::recovery::reconcile(&earlier, &installation, &entries)?, 0);
+        carry_access(&restored, &missing)?;
+        for path in [live, incoming, restored] {
             let db = Connection::open(path)?;
-            assert!(crate::passkeys::revoked(&db, "lost")?);
+            assert!(db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |row| row.get::<_, bool>(0))?);
             assert!(!crate::passkeys::revoked(&db, "kept")?);
             let safe: bool = db.query_row(
                 "SELECT state='suspended' AND NOT EXISTS(SELECT 1 FROM app_sessions)

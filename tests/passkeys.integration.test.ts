@@ -145,6 +145,25 @@ test("a private account enrolls once and returns to a private page by discoverab
           }[];
         }>("app_users_list", { projectId })
       ).users;
+    const snapshot = async () => {
+      const { manifest, downloads, folder } = await owner.call<{
+        manifest: PackageManifest;
+        downloads: Record<string, Transfer>;
+        folder: Transfer;
+      }>("project_export", { projectId });
+      const components = new Map<string, Uint8Array>();
+      const entries = readTar(await owner.download(folder));
+      for (const { name } of manifest.contents) {
+        const bytes = await owner.download(downloads[name]);
+        components.set(name, bytes);
+        entries.push(...dataEntries(name, bytes));
+      }
+      for (const item of [folder, ...Object.values(downloads)]) await owner.cancel(item.transferId);
+      return { manifest, components, entries };
+    };
+    expect(await users()).toEqual([]);
+    const beforeEnrollment = await snapshot();
+    expect(beforeEnrollment.components.has("identity")).toBe(true);
     let link = await manage("enroll", "Dani");
     expect(await users()).toMatchObject([{ userId: link.userId, email: null, state: "pending" }]);
     for (const route of ["login", "signup", "verify", "reset", "recover", "accept", "google/start"]) {
@@ -328,39 +347,29 @@ test("a private account enrolls once and returns to a private page by discoverab
         body: JSON.stringify({ purpose: "login" }),
       });
       expect(begin.ok).toBe(true);
-      const exported = await owner.call<{
-        manifest: PackageManifest;
-        downloads: Record<string, Transfer>;
-        folder: Transfer;
-      }>("project_export", { projectId });
+      const exported = await snapshot();
+      const { entries } = exported;
       expect(exported.manifest.signInMethods).toEqual(["passkey"]);
-      const entries = readTar(await owner.download(exported.folder));
-      const components = new Map<string, Uint8Array>();
-      for (const { name } of exported.manifest.contents) {
-        const bytes = await owner.download(exported.downloads[name]);
-        components.set(name, bytes);
-        entries.push(...dataEntries(name, bytes));
-      }
-      for (const item of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(item.transferId);
       async function withPackage(
         id: string,
+        source: typeof exported,
         use: (pkg: { manifest: PackageManifest; components: Record<string, string> }) => Promise<void>,
       ) {
         const uploads: Record<string, string> = {};
         try {
-          for (const { name } of exported.manifest.contents) {
-            const bytes = components.get(name);
+          for (const { name } of source.manifest.contents) {
+            const bytes = source.components.get(name);
             if (!bytes) throw Error("Missing export component");
             uploads[name] = (await owner.upload(bytes, id, name)).transferId;
           }
-          await use({ manifest: exported.manifest, components: uploads });
+          await use({ manifest: source.manifest, components: uploads });
         } finally {
           for (const transferId of Object.values(uploads)) await owner.cancel(transferId);
         }
       }
       const imported = "moved_keys";
       await owner.call("project_create", { projectId: imported, name: "Moved" });
-      await withPackage(imported, async (initialPackage) => {
+      await withPackage(imported, exported, async (initialPackage) => {
         await release(
           owner,
           {
@@ -380,6 +389,19 @@ test("a private account enrolls once and returns to a private page by discoverab
           ]),
         });
       });
+      const cookie = (await page.context().cookies(address.href)).find((c) => c.name.endsWith("app_session"));
+      if (!cookie) throw Error("Missing session before hostname change");
+      const moved = await owner.call<{ hostname: string; url: string }>("hostname_set", { projectId, name: "new-notes" });
+      expect(moved.hostname).toBe("new-notes.localhost");
+      const stale = runtime(kernel, moved.hostname, cookie.name + "=" + cookie.value);
+      await expect(stale.call("auth_session", {})).rejects.toMatchObject({ status: 401 });
+      await expect(stale.call("actions_invoke", { name: "notes.mine", input: {} })).rejects.toMatchObject({ status: 401 });
+      const locked = await appFetch(kernel, new URL(moved.url).host, "/notes.html", {
+        headers: { authorization: `Bearer ${cookie.value}` },
+      });
+      expect(await locked.text()).toContain("Sign in with a passkey");
+      expect(await owner.call("hostname_set", { projectId, name: address.hostname.split(".")[0] }))
+        .toMatchObject({ hostname: address.hostname });
       const copy = await nextCopy(kernel.url, s3 ? 2 : 1);
       const lost = (await users()).find((u) => u.userId === link.userId)?.credentials.find((k) => k.revoked === null);
       if (!lost) throw Error("Expected an active credential before restore");
@@ -392,15 +414,31 @@ test("a private account enrolls once and returns to a private page by discoverab
       await owner.call("app_user_suspend", { projectId, userId: link.userId });
       expect((await users()).find((u) => u.userId === link.userId)?.state).toBe("suspended");
       await expect(manage("reset", link.userId, "", password)).rejects.toThrow();
-      await withPackage(projectId, async (pkg) => {
+      await withPackage(projectId, beforeEnrollment, async (pkg) => {
+        expect(await owner.call("project_import", { projectId, replace: "data", package: pkg }))
+          .toMatchObject({ imported: true });
+        expect(await users()).toEqual([]);
+      });
+      await kernel.stop();
+      await kernel.start();
+      await withPackage(projectId, exported, async (pkg) => {
         const apply = (manifest: PackageManifest) =>
           owner.call("project_import", { projectId, replace: "data", package: { ...pkg, manifest } });
         await expect(apply({ ...pkg.manifest, signInMethods: ["password"] })).rejects.toThrow("same sign-in method");
+        await expect(apply({ ...pkg.manifest, path: { enabled: true, acceptSharedOrigin: true } }))
+          .rejects.toThrow("Passkeys require an isolated app hostname.");
         expect(await apply(pkg.manifest)).toMatchObject({ imported: true });
         const restored = (await users()).find((u) => u.userId === link.userId);
         expect(restored?.state).toBe("suspended");
         expect(restored?.credentials.find((k) => k.id === lost.id)?.revoked).toBeNumber();
       });
+      await kernel.stop();
+      await kernel.start();
+      await page.goto(notes);
+      await page.setExtraHTTPHeaders({ "x-forwarded-for": freshClient() });
+      await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+      await page.locator("[role=alert]:not(:empty)").waitFor();
+      expect((await users()).find((u) => u.userId === link.userId)?.state).toBe("suspended");
       await kernel.stop();
       const sources = [directory];
       if (s3) sources.push("s3://" + s3.KONAE_S3_BUCKET + "/copies/");
@@ -614,6 +652,31 @@ test("cold start upgrades legacy identity stores and fences changes against emai
     expect((await read(legacy.id)).signInMethods).toEqual(["password"]);
     await change(empty.id, keys);
     expect((await read(empty.id)).signInMethods).toEqual(["passkey"]);
+    const saveDraft = async (visibility: string) => {
+      const draft = {
+        id: empty.id, name: empty.id, slug: empty.id, manifest: { version: 1, visibility },
+        files: { "index.html": "<main>Draft</main>" }, directories: [], updatedAt: Date.now(),
+      };
+      const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(draft)), empty.id);
+      try {
+        return await owner.call("project_sources_save", {
+          projectId: empty.id, transferId: upload.transferId, expectedRevision: 1,
+        });
+      } finally {
+        await owner.cancel(upload.transferId);
+      }
+    };
+    await expect(saveDraft("public")).rejects.toThrow("Use passkeys alone on a private app");
+    expect(await owner.call("project_inspect", { projectId: empty.id })).toMatchObject({ sourcesRevision: 1 });
+    await kernel.stop();
+    const settingsPath = join(data, "apps", empty.id, "konae.json");
+    const settings: unknown = await Bun.file(settingsPath).json();
+    if (!settings || typeof settings !== "object" || !("visibility" in settings)) throw Error("Missing visibility");
+    expect(settings.visibility).toBe("private");
+    await writeFile(settingsPath, JSON.stringify({ ...settings, visibility: "public" }));
+    await kernel.start();
+    expect(await (await appFetch(kernel, new URL(empty.url).host, "/")).text()).toContain("Sign in with a passkey");
+    expect(await saveDraft("private")).toMatchObject({ revision: 2 });
     await expect(change(empty.id, { signupPolicy: { mode: "open", allowlist: [] } })).rejects.toThrow("signup closed");
     expect((await read(empty.id)).signInMethods).toEqual(["passkey"]);
     const enroll = await fetch(kernel.url + "/_konae/owner/passkeys", {

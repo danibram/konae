@@ -29,10 +29,16 @@ pub(super) async fn write_identity<T: Send + 'static>(
     }).await
 }
 
-pub(super) fn session_token(state: &AppState, deployment: &str, headers: &HeaderMap) -> Option<String> {
-    crate::runtime::bearer(headers)
+pub(super) fn session_token(state: &AppState, deployment: &Deployment, headers: &HeaderMap) -> Option<String> {
+    let token = crate::runtime::bearer(headers)
         .map(str::to_owned)
-        .or_else(|| cookie_value(headers, &app_cookie_name(state, deployment, headers)))
+        .or_else(|| cookie_value(headers, &app_cookie_name(state, &deployment.id, headers)))
+        .filter(|token| !token.is_empty() && token.len() <= 128)?;
+    if super::policy::passkeys(deployment) {
+        let address = super::passkeys::selected_origin(state, deployment, headers)?;
+        return Some(super::passkeys::session_key(&address, &token));
+    }
+    Some(token)
 }
 
 pub fn open_auth(
@@ -69,11 +75,7 @@ pub(crate) async fn authenticate_session(
     deployment: &Deployment,
     headers: &HeaderMap,
 ) -> Result<Option<AuthUser>, IdentityFailure> {
-    if super::policy::passkeys(deployment) && !super::passkeys::on_selected_host(state, deployment, headers) {
-        return Ok(None);
-    }
-    let token = session_token(state, &deployment.id, headers);
-    let Some(token) = token.filter(|token| !token.is_empty() && token.len() <= 128) else {
+    let Some(token) = session_token(state, deployment, headers) else {
         return Ok(None);
     };
     let path = layout::identity(&state.data_root, &deployment.id);
