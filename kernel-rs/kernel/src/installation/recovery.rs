@@ -223,7 +223,10 @@ fn revocation_store(installation: &Installation, entry: &Entry) -> Option<Revoca
     match (entry.kind.as_str(), entry.state.as_str()) {
         ("passkey", "revoked") => Some(RevocationStore { applied: crate::passkeys::revoked, apply: crate::passkeys::restore }),
         ("api-key", "revoked") => Some(RevocationStore::API_KEY),
-        ("app-user", "suspended") => Some(RevocationStore::PASSWORD),
+        ("app-user", "suspended") => Some(RevocationStore {
+            applied: crate::passkeys::app_suspended,
+            apply: crate::passkeys::restore_app_suspension,
+        }),
         (kind, "suspended") => installation.account_for_kind(kind).map(|account| account.revocation),
         _ => None,
     }

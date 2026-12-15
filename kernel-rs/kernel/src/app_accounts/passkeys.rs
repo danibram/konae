@@ -76,35 +76,42 @@ fn ensure_restrictions(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn carry_restrictions(db: &Connection, live: &Connection) -> Result<()> {
-    if crate::table_exists(live, "passkeys")? {
-        ensure_restrictions(db)?;
-        if crate::table_exists(live, "passkey_restrictions")? {
-            db.execute_batch(
-                "INSERT INTO main.passkey_restrictions(kind,subject,recorded)
-                 SELECT kind,subject,recorded FROM live.passkey_restrictions WHERE true
-                 ON CONFLICT(kind,subject) DO UPDATE SET recorded=excluded.recorded;",
-            )?;
-        }
+    let has_keys = crate::table_exists(live, "passkeys")?;
+    let has_pending = crate::table_exists(live, "passkey_restrictions")?;
+    if !has_keys && !has_pending {
+        return Ok(());
+    }
+    ensure_restrictions(db)?;
+    if has_pending {
+        db.execute_batch(
+            "INSERT INTO main.passkey_restrictions(kind,subject,recorded)
+             SELECT kind,subject,recorded FROM live.passkey_restrictions WHERE true
+             ON CONFLICT(kind,subject) DO UPDATE SET recorded=excluded.recorded;",
+        )?;
+    }
+    if has_keys {
         db.execute_batch(
             "INSERT INTO main.passkey_restrictions(kind,subject,recorded)
              SELECT 'credential',id,revoked FROM live.passkeys WHERE revoked IS NOT NULL
              ON CONFLICT(kind,subject) DO UPDATE SET recorded=excluded.recorded;
              INSERT INTO main.passkey_restrictions(kind,subject,recorded)
              SELECT 'account',id,unixepoch() FROM live.app_users WHERE handle IS NOT NULL AND state='suspended'
-             ON CONFLICT(kind,subject) DO NOTHING;
-             UPDATE main.passkeys SET revoked=r.recorded FROM main.passkey_restrictions r
-             WHERE r.kind='credential' AND r.subject=passkeys.id AND passkeys.revoked IS NULL;
-             UPDATE main.app_users SET state='suspended' WHERE handle IS NOT NULL
-             AND id IN (SELECT subject FROM main.passkey_restrictions WHERE kind='account');
-             DELETE FROM main.passkey_restrictions
-             WHERE (kind='credential' AND subject IN (SELECT id FROM main.passkeys WHERE revoked IS NOT NULL))
-                OR (kind='account' AND subject IN (SELECT id FROM main.app_users WHERE handle IS NOT NULL AND state='suspended'));"
+             ON CONFLICT(kind,subject) DO NOTHING;",
         )?;
     }
+    db.execute_batch(
+        "UPDATE main.passkeys SET revoked=r.recorded FROM main.passkey_restrictions r
+         WHERE r.kind='credential' AND r.subject=passkeys.id AND passkeys.revoked IS NULL;
+         UPDATE main.app_users SET state='suspended' WHERE handle IS NOT NULL
+         AND id IN (SELECT subject FROM main.passkey_restrictions WHERE kind='account');
+         DELETE FROM main.passkey_restrictions
+         WHERE (kind='credential' AND subject IN (SELECT id FROM main.passkeys WHERE revoked IS NOT NULL))
+            OR (kind='account' AND subject IN (SELECT id FROM main.app_users WHERE handle IS NOT NULL AND state='suspended'));"
+    )?;
     Ok(())
 }
 
-pub(super) fn remember_missing(db: &Connection, kind: &str, subject: &str) -> Result<usize> {
+fn remember_missing(db: &Connection, kind: &str, subject: &str) -> Result<usize> {
     ensure_restrictions(db)?;
     Ok(db.execute(
         "INSERT INTO passkey_restrictions(kind,subject,recorded) VALUES(?1,?2,?3)
@@ -113,23 +120,56 @@ pub(super) fn remember_missing(db: &Connection, kind: &str, subject: &str) -> Re
     )?)
 }
 
+fn pending(db: &Connection, kind: &str, subject: &str) -> Result<bool> {
+    Ok(crate::table_exists(db, "passkey_restrictions")?
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM passkey_restrictions WHERE kind=?1 AND subject=?2)",
+            params![kind, subject],
+            |r| r.get::<_, bool>(0),
+        )?)
+}
+
+fn account_exists(db: &Connection, user: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1)",
+        [user],
+        |r| r.get(0),
+    )
+}
+
+pub(crate) fn app_suspended(db: &Connection, user: &str) -> Result<bool> {
+    if account_exists(db, user)? {
+        return auth::is_suspended(db, user);
+    }
+    pending(db, "account", user)
+}
+
+pub(crate) fn restore_app_suspension(db: &Connection, user: &str) -> Result<usize> {
+    let mut changed = auth::restore_suspension(db, user)?;
+    if crate::table_exists(db, "passkeys")? {
+        invalidate(db, user)?;
+    }
+    if !account_exists(db, user)? {
+        changed += remember_missing(db, "account", user)?;
+    }
+    Ok(changed)
+}
+
 pub(crate) fn revoked(db: &Connection, key: &str) -> Result<bool> {
-    if crate::table_exists(db, "passkey_restrictions")? && db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM passkey_restrictions WHERE kind='credential' AND subject=?1)",
-        [key], |r| r.get::<_, bool>(0),
-    )? {
+    if pending(db, "credential", key)? {
         return Ok(true);
     }
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM passkeys WHERE id=?1 AND revoked IS NOT NULL)",
-        [key],
-        |r| r.get(0),
-    )?)
+    Ok(crate::table_exists(db, "passkeys")?
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM passkeys WHERE id=?1 AND revoked IS NOT NULL)",
+            [key],
+            |r| r.get(0),
+        )?)
 }
 
 pub(crate) fn restore(db: &Connection, key: &str) -> Result<usize> {
     if !crate::table_exists(db, "passkeys")? {
-        return Ok(0);
+        return remember_missing(db, "credential", key);
     }
     let changed = db.execute(
         "UPDATE passkeys SET revoked=?2 WHERE id=?1 AND revoked IS NULL",

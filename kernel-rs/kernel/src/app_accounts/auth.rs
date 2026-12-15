@@ -96,12 +96,6 @@ pub fn is_suspended(db: &Connection, user: &str) -> anyhow::Result<bool> {
 pub fn restore_suspension(db: &Connection, user: &str) -> anyhow::Result<usize> {
     let mut changed = db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [user])?;
     changed += delete_user_sessions(db, user)?;
-    if crate::table_exists(db, "passkeys")? {
-        super::passkeys::invalidate(db, user)?;
-        if !db.query_row("SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1)", [user], |row| row.get::<_, bool>(0))? {
-            changed += super::passkeys::remember_missing(db, "account", user)?;
-        }
-    }
     if crate::table_exists(db, "account_challenges")? {
         changed += delete_pending_challenges(db, user)?;
     }
