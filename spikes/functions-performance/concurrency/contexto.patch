@@ -1,0 +1,44 @@
+diff --git a/kernel-rs/functions-runner-wasm/guest/dispatch.js b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+index 6bf11e53..0f9faf85 100644
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -52,7 +52,7 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
+         return result.Ok;
+       },
+     }, freeze);
+-    if (resources) {
++    if (resources && input.operations?.length) {
+       attachModuleClients(context, input.operations, ReadableStream,
+         (operation, args) => {
+           const result = parse(resources.call(operation, stringify(args)));
+diff --git a/kernel-rs/functions-runner-wasm/guest/web.js b/kernel-rs/functions-runner-wasm/guest/web.js
+index d0ad5a85..8f404cdd 100644
+--- a/kernel-rs/functions-runner-wasm/guest/web.js
++++ b/kernel-rs/functions-runner-wasm/guest/web.js
+@@ -90,8 +90,12 @@ export class Headers {
+       });
+       return;
+     }
+-    const entries = init[Symbol.iterator] ? init : Object.entries(init);
+-    for (const [name, value] of entries) this.append(name, value);
++    if (!init[Symbol.iterator]) {
++      const entries = Object.entries(init);
++      for (let i = 0; i < entries.length; i++) this.append(entries[i][0], entries[i][1]);
++      return;
++    }
++    for (const [name, value] of init) this.append(name, value);
+   }
+
+   append(name, value) {
+@@ -110,7 +114,10 @@ export class Headers {
+   get(name) { return this.#values.get(headerName(name))?.join(', ') ?? null; }
+   getSetCookie() { return [...(this.#values.get('set-cookie') ?? [])]; }
+   *entries() {
+-    for (const name of [...this.#values.keys()].sort()) {
++    const names = this.#values.size === 1
++      ? [this.#values.keys().next().value] : [...this.#values.keys()].sort();
++    for (let i = 0; i < names.length; i++) {
++      const name = names[i];
+       const values = this.#values.get(name);
+       if (name === 'set-cookie') {
+         for (const value of values) yield [name, value];
