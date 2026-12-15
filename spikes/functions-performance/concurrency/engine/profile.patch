@@ -1,0 +1,64 @@
+--- a/runtime/engine.cpp
++++ b/runtime/engine.cpp
+@@ -17,2 +17,4 @@
+ #include <cstdlib>
++#include <cstring>
++#include <cstdio>
+ #include <fmt/format.h>
+@@ -303,2 +305,21 @@
+
++static bool trial(const char *flag) {
++  const char *mode = std::getenv("KONAE_HEAP_TRIAL");
++  return mode && std::strstr(mode, flag);
++}
++
++static void record_heap(JSContext *cx, const char *stage) {
++  std::fprintf(stderr, "HEAP %s %u %u %u %u %u %u %u\n", stage,
++      JS_GetGCParameter(cx, JSGC_BYTES),
++      JS_GetGCParameter(cx, JSGC_NURSERY_BYTES),
++      JS_GetGCParameter(cx, JSGC_TOTAL_CHUNKS),
++      JS_GetGCParameter(cx, JSGC_UNUSED_CHUNKS),
++      JS_GetGCParameter(cx, JSGC_CHUNK_BYTES),
++      JS_GetGCParameter(cx, JSGC_NUMBER),
++      JS_GetGCParameter(cx, JSGC_NURSERY_ENABLED));
++}
++static uint32_t previous_max;
++static uint32_t previous_min;
++static uint32_t previous_nursery;
++
+ bool init_js(const EngineConfig& config) {
+@@ -311,2 +332,11 @@
+   CONTEXT = cx;
++  record_heap(cx, "context");
++  previous_max = JS_GetGCParameter(cx, JSGC_MAX_NURSERY_BYTES);
++  previous_min = JS_GetGCParameter(cx, JSGC_MIN_NURSERY_BYTES);
++  previous_nursery = JS_GetGCParameter(cx, JSGC_NURSERY_ENABLED);
++  if (trial("tenure")) JS_SetGCParameter(cx, JSGC_NURSERY_ENABLED, 0);
++  if (trial("small")) {
++    JS_SetGCParameter(cx, JSGC_MIN_NURSERY_BYTES, 64 * 1024);
++    JS_SetGCParameter(cx, JSGC_MAX_NURSERY_BYTES, 128 * 1024);
++  }
+   SCRIPT_VALUE.init(cx);
+@@ -342,3 +372,4 @@
+   // https://searchfox.org/mozilla-central/rev/5b2d2863bd315f232a3f769f76e0eb16cdca7cb0/js/public/CompileOptions.h#571-574
+-  opts->setForceFullParse();
++  record_heap(cx, "globals");
++  if (!trial("lazy")) opts->setForceFullParse();
+   scriptLoader = new ScriptLoader(ENGINE, opts, config.path_prefix);
+@@ -638,4 +669,15 @@
+   if (state() == EngineState::ScriptPreInitializing) {
++    record_heap(cx(), "before");
++    if (trial("tenure")) JS_SetGCParameter(cx(), JSGC_NURSERY_ENABLED, previous_nursery);
++    if (trial("small")) {
++      JS_SetGCParameter(cx(), JSGC_MAX_NURSERY_BYTES, previous_max);
++      JS_SetGCParameter(cx(), JSGC_MIN_NURSERY_BYTES, previous_min);
++    }
+     JS::PrepareForFullGC(cx());
+-    JS::NonIncrementalGC(cx(), JS::GCOptions::Normal, JS::GCReason::API);
++    JS::NonIncrementalGC(cx(), trial("shrink") ? JS::GCOptions::Shrink : JS::GCOptions::Normal, JS::GCReason::API);
++    if (trial("twice")) {
++      JS::PrepareForFullGC(cx());
++      JS::NonIncrementalGC(cx(), JS::GCOptions::Shrink, JS::GCReason::API);
++    }
++    record_heap(cx(), "after");
+   }
