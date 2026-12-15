@@ -1,0 +1,64 @@
+--- a/src/streaming.rs
++++ b/src/streaming.rs
+@@ -15,3 +15,2 @@
+ const BODY_RETURN_BYTES: i32 = 12;
+-const STACK: GlobalID = GlobalID(0);
+
+@@ -93,3 +92,7 @@
+     let checkpoints = i32_global(module);
+-    let collect = pinned_full_gc_instructions(module)?;
++    let collect = module.exports.get_func_by_name("konae_gc_checkpoint".into())
++        .context("Missing StarlingMonkey GC checkpoint")?;
++    let export = module.exports.get_export_id_by_name("konae_gc_checkpoint".into())
++        .context("Missing GC export")?;
++    module.exports.delete(export);
+     let checkpoint = gc_checkpoint(checkpoints, collect).finish_module(module);
+@@ -198,34 +201,5 @@
+
+-fn pinned_full_gc_instructions<'a>(module: &Module<'a>) -> Result<Vec<Operator<'a>>> {
+-    const AFTER_GC_STORE_OFFSET: u64 = 4632;
+-    const GC_SETUP_ADDRESS: i32 = 2391180;
+-    const GC_SETUP_BYTE_OFFSET: u64 = 3428;
+-
+-    for function in module
+-.functions.iter().filter_map(|func| func.unwrap_local().ok()) { let ops = function.body.instructions.get_ops();
+-        let Some(marker) = ops
+-            .iter()
+-            .position(|op| {
+-                matches!(op, Operator::I32Store { memarg } if memarg.offset == AFTER_GC_STORE_OFFSET)
+-            }) else { continue;
+-        };
+-        let end = (marker.saturating_sub(34)..marker)
+-.rev().find(|&i| matches!(ops[i], Operator::Call {.. })).context("StarlingMonkey GC call changed")?;
+-        let start = (end.saturating_sub(180)..end)
+-            .rev()
+-            .find(|&i| {
+-                matches!(ops[i], Operator::I32Const { value: GC_SETUP_ADDRESS })
+-                    && ops[i..(i + 9).min(ops.len())].iter().any(
+-                        |op| matches!(op, Operator::I32Store8 { memarg } if memarg.offset == GC_SETUP_BYTE_OFFSET),
+-) }).context("StarlingMonkey GC setup changed")?;
+-        return Ok(ops[start..=end].to_vec());
+-    }
+-    anyhow::bail!("Missing StarlingMonkey GC checkpoint")
+-}
+-
+-fn gc_checkpoint<'a>(count: GlobalID, collect: Vec<Operator<'a>>) -> FunctionBuilder<'a> {
++fn gc_checkpoint(count: GlobalID, collect: FunctionID) -> FunctionBuilder<'static> {
+     let mut checkpoint = FunctionBuilder::new(&[], &[]);
+-    for _ in 0..7 {
+-        checkpoint.add_local(DataType::I32);
+-    }
++    checkpoint.add_local(DataType::I32);
+     checkpoint
+@@ -239,8 +213,6 @@
+         .i32_and()
++        .i32_eqz()
+         .if_stmt(BlockType::Empty)
+-.return_stmt().end().global_get(STACK).i32_const(112).i32_sub().local_tee(LocalID(5)).global_set(STACK);
+-    for op in collect {
+-        checkpoint.body.push_op(op);
+-    }
+-    checkpoint.local_get(LocalID(5)).i32_const(112).i32_add().global_set(STACK);
++        .call(collect)
++        .end();
+     checkpoint

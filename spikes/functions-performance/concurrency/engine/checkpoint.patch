@@ -1,0 +1,9 @@
+--- a/runtime/engine.cpp
++++ b/runtime/engine.cpp
+@@ -710 +710,6 @@
+ }
++
++extern "C" __attribute__((export_name("konae_gc_checkpoint"))) void konae_gc_checkpoint() {
++  JS::PrepareForFullGC(CONTEXT);
++  JS::NonIncrementalGC(CONTEXT, JS::GCOptions::Normal, JS::GCReason::API);
++}
