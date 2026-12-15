@@ -144,6 +144,8 @@ pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Re
     }
     if let Some(methods) = &manifest.sign_in_methods {
         sign_in_methods_from_input(methods).map_err(anyhow::Error::msg)?;
+        crate::app_accounts::policy::check_methods(methods, manifest.visibility == "private", crate::modules::is_on(&manifest.modules,"auth"), &manifest.signup_policy.clone().unwrap_or_else(||SignupPolicy::initial(&manifest.visibility)))?;
+        ensure!(!methods.contains(&SignInMethod::Passkey) || !manifest.path.as_ref().is_some_and(|p|p.enabled), "Passkeys require an isolated app hostname.");
     }
     Ok(())
 }

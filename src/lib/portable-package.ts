@@ -24,7 +24,7 @@ export type PackageManifest = {
   visibility: "public" | "private";
   modules?: Record<string, { on?: boolean; [option: string]: unknown }>;
   signupPolicy?: { mode: "open" | "allowlist" | "closed"; allowlist: string[] };
-  signInMethods?: ("password" | "google")[];
+  signInMethods?: ("password" | "google" | "passkey")[];
   publishedRevision: number;
   artifactVersion?: string | null;
   released?: Record<string, unknown>;

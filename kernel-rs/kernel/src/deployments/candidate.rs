@@ -134,6 +134,9 @@ pub(super) fn prepare_candidate(
         released_schema,
         server: validated.server,
     };
+    if let Err(e) = crate::app_accounts::policy::validate_app(&deployment) {
+        return failed(FailureKind::Invalid, &e.to_string());
+    }
     Ok(Candidate {
         input,
         deployment,

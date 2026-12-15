@@ -442,7 +442,7 @@ fn check_option(module: &str, description: &Value, key: &str, value: &Value) -> 
         Some("number") => value.is_number(),
         Some("enum") => option["values"].as_array().into_iter().flatten().any(|candidate| candidate == value),
         Some("signup-policy") => value.is_null() || (matches!(value["mode"].as_str(), Some("open" | "invitation" | "closed" | "allowlist")) && value["allowlist"].as_array().is_some_and(|items| items.iter().all(Value::is_string))),
-        Some("sign-in-methods") => value.as_array().is_some_and(|items| items.len() == 1 && items[0] == "password" || items.len() == 2 && items[0] == "password" && items[1] == "google"),
+        Some("sign-in-methods") => value.as_array().is_some_and(|items| items.len() == 1 && (items[0] == "password" || items[0] == "passkey") || items.len() == 2 && items[0] == "password" && items[1] == "google"),
         Some("path") => value.is_null() || value.as_str().is_some_and(crate::safe_relative_path),
         _ => false,
     };
@@ -568,13 +568,15 @@ pub async fn set_for_app(
     ensure!(deployment.is_some() || !crate::layout::record(root, id).try_exists()?, "Rebuild the published app before changing its modules.");
     let settings = Settings::read(root, id)?;
     ensure!(settings.id == id, "The app configuration names another project.");
+    let switch = if deployment.is_some() { Some(crate::app_data::lock_release_switch(state,id).await) } else { None };
+    let _identity = if module == "auth" { Some(crate::AppLock::Identity.acquire(state,id,true).await) } else { None };
     let settings = prepare_change(root, settings, deployment.as_ref(), module, on, options, expected)?;
     let response = change_response(&settings, module);
     if module == "mcp" && on == Some(false) {
         crate::server::app_oauth::revoke_app_tokens_at(root, id)?;
     }
     if let Some(mut deployment) = deployment {
-        let switch = crate::app_data::lock_release_switch(state, id).await;
+        let switch = switch.context("Missing release lock")?;
         let search_change = if module == "search" {
             let before = crate::app_data::search::Search::published(&deployment)?;
             let after = crate::app_data::search::Search::from_manifest(&deployment.manifest, is_on(&settings.modules, "search"))?;
@@ -585,6 +587,10 @@ pub async fn set_for_app(
         deployment.modules = settings.modules;
         deployment.signup_policy = settings.signup_policy;
         deployment.sign_in_methods = settings.sign_in_methods;
+        crate::app_accounts::policy::validate_app(&deployment)?;
+        if crate::app_accounts::policy::passkeys(&deployment) {
+            ensure!(!crate::path::read_record(state,id).is_some_and(|p| p.enabled), "Turn off the shared path before enabling passkeys.");
+        }
         if let Err(failure) = Box::pin(crate::deployments::persist_deployment_in_switch(state, &deployment, &switch)).await {
             if let Some((path, before, after)) = search_change
                 && after.active()
@@ -678,7 +684,11 @@ fn prepare_change(
         let incoming = options.as_object().ok_or_else(|| anyhow!("Module options must be an object."))?;
         for (key, value) in incoming {
             if module == "auth" && key == "signInMethods" {
-                settings.sign_in_methods = crate::google::requested_sign_in_methods(root, id, value)?;
+                let methods = crate::google::requested_sign_in_methods(root, id, value)?;
+                if methods.contains(&crate::SignInMethod::Passkey) != settings.sign_in_methods.contains(&crate::SignInMethod::Passkey) {
+                    ensure!(!identity_has_accounts(root,id)?, "Switch sign-in methods only on an app without accounts or invitations.");
+                }
+                settings.sign_in_methods = methods;
                 continue;
             }
             check_option(module, description, key, value)?;
@@ -692,6 +702,7 @@ fn prepare_change(
         }
     }
     settings.modules.insert(module.to_owned(), current);
+    crate::app_accounts::policy::check_methods(&settings.sign_in_methods, settings.visibility == "private", is_on(&settings.modules,"auth"), &settings.signup_policy)?;
     settings.sync_auth_options();
     Ok(settings)
 }
@@ -990,6 +1001,7 @@ mod tests {
                 "switch" => check_switch(module, case["switch"] == true),
                 "known" => check_known(module, case["known"] == true),
                 "on" => require_on(&BTreeMap::from([(module.to_owned(), case["state"].clone())]), module),
+                "passkeys" => crate::app_accounts::policy::check_passkeys(&case["state"]["signInMethods"], case["value"]==true, case["state"]["on"]==true, case["state"]["signupPolicy"]["mode"]=="closed"),
                 "private-auth" => check_private_auth(case["requiredState"]["on"] == true),
                 "requires" => check_requires(module, case["required"].as_str().unwrap(), case["requiredState"]["on"] == true),
                 "dependent-requires" => check_dependent_requires(module, case["dependent"].as_str().unwrap(), case["dependentState"]["on"] == true),

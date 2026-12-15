@@ -217,6 +217,10 @@ impl Settings {
             None if nested_methods.is_array() => serde_json::from_value(nested_methods)?,
             None => default_sign_in_methods(),
         };
+        crate::app_accounts::policy::check_methods(&settings.sign_in_methods, settings.visibility == "private", modules::is_on(&settings.modules, "auth"), &settings.signup_policy)?;
+        if let Some(released) = &settings.released {
+            crate::app_accounts::policy::check_methods(&released.sign_in_methods, released.visibility == "private", modules::is_on(&settings.modules,"auth"), &released.signup_policy)?;
+        }
         settings.sync_auth_options();
         if let Err(refusal) = modules::validate_state(&settings.modules) {
             eprintln!("konae: ignoring invalid module state in apps/{id}/konae.json: {}", refusal.message);

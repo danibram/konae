@@ -11,6 +11,7 @@ type Props = {
 
 export function InitialBuildSettings({ project, onChange }: Props) {
   const { manifest, initialSettings } = project;
+  const passkeys = initialSettings?.signInMethods?.includes("passkey") === true;
   const mode = initialSettings?.signupPolicy?.mode;
   const signupMode = mode ?? defaultSignupMode(manifest.visibility);
   const functions = initialSettings?.modules?.functions ?? project.modules?.functions;
@@ -30,13 +31,17 @@ export function InitialBuildSettings({ project, onChange }: Props) {
     <details className="build-console-notices">
       <summary>First deployment settings</summary>
       <Field label="Who can open it">
-        <Select value={manifest.visibility} onChange={(event) => changeVisibility(event.currentTarget.value === "public" ? "public" : "private")}>
+        <Select disabled={passkeys} value={manifest.visibility} onChange={(event) => changeVisibility(event.currentTarget.value === "public" ? "public" : "private")}>
           <option value="private">People with an app account</option>
           <option value="public">Anyone with the link</option>
         </Select>
       </Field>
+      {manifest.visibility === "private" && <Switch label="Passkeys only with closed signup" checked={passkeys} onChange={on => onChange({
+        manifest, initialSettings: { ...initialSettings, signInMethods: on ? ["passkey"] : ["password"], signupPolicy: { mode: "closed", allowlist: [] },
+          modules: { ...project.modules, ...initialSettings?.modules, auth: { on: true } } },
+      })} />}
       <Field label="Who can create an app account">
-        <Select value={mode ?? ""} onChange={(event) => {
+        <Select disabled={passkeys} value={mode ?? ""} onChange={(event) => {
           const chosen = signupModes.find(item => item === event.currentTarget.value);
           if (chosen) changeSignup(chosen);
           else {

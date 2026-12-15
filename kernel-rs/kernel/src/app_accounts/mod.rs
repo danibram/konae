@@ -4,7 +4,8 @@ pub mod enter;
 pub mod google;
 pub mod invitations;
 
-mod policy;
+pub mod passkeys;
+pub(crate) mod policy;
 mod session;
 mod identity;
 
@@ -13,4 +14,4 @@ pub use session::{session, AuthInput, signup, login, auth_request, blocking, too
 pub use identity::{open_auth, authenticate_deployment, app_cookie_name, cookie_value};
 pub(crate) use identity::{IdentityFailure, authenticate_session, runtime_identity};
 
-pub(crate) const SESSION_AND_LINK_TABLES: [&str; 3] = ["app_sessions", "account_challenges", "entry_links"];
+pub(crate) const SESSION_AND_LINK_TABLES: [&str; 5] = ["passkey_links", "passkey_challenges", "app_sessions", "account_challenges", "entry_links"];

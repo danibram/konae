@@ -64,6 +64,15 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
   if (input.rule === "dependent-requires" && input.dependentState?.on === true) {
     return { code: "module.requires", message: `Module ${input.module} is required by ${input.dependent}, which is on. Turn ${input.dependent} off first.` };
   }
+  if (input.rule === "passkeys" && input.state && typeof input.state === "object" && "signInMethods" in input.state) {
+    const auth = input.state;
+    const methods = auth.signInMethods;
+    const policy = "signupPolicy" in auth ? auth.signupPolicy : null;
+    const closed = policy == null || typeof policy === "object" && "mode" in policy && policy.mode === "closed";
+    if (Array.isArray(methods) && methods.includes("passkey") && !(methods.length === 1 && input.value === true && "on" in auth && auth.on === true && closed)) {
+      return { code: "module.requires", message: "Use passkeys alone on a private app with Auth on and signup closed." };
+    }
+  }
   if (input.rule === "private-auth" && input.requiredState?.on !== true) {
     return { code: "module.requires", message: "A private app requires auth, which is off. Turn auth on first." };
   }
@@ -89,7 +98,7 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
       : option.type === "number" ? typeof input.value === "number"
       : option.type === "enum" ? option.values?.includes(String(input.value)) === true
       : option.type === "signup-policy" ? isSignupPolicy(input.value)
-      : option.type === "sign-in-methods" ? JSON.stringify(input.value) === JSON.stringify(["password"]) || JSON.stringify(input.value) === JSON.stringify(["password", "google"])
+      : option.type === "sign-in-methods" ? JSON.stringify(input.value) === JSON.stringify(["passkey"]) || JSON.stringify(input.value) === JSON.stringify(["password"]) || JSON.stringify(input.value) === JSON.stringify(["password", "google"])
       : option.type === "path" ? input.value === null || isRelativePath(input.value) : false);
     if (!valid) {
       const message = option.type === "enum"

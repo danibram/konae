@@ -96,6 +96,7 @@ pub fn is_suspended(db: &Connection, user: &str) -> anyhow::Result<bool> {
 pub fn restore_suspension(db: &Connection, user: &str) -> anyhow::Result<usize> {
     let mut changed = db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [user])?;
     changed += delete_user_sessions(db, user)?;
+    if crate::table_exists(db,"passkeys")? { super::passkeys::invalidate(db,user)?; }
     if crate::table_exists(db, "account_challenges")? {
         changed += delete_pending_challenges(db, user)?;
     }
@@ -290,7 +291,7 @@ impl AuthService {
                expires_at INTEGER NOT NULL
              );",
             )?;
-        migrate(&mut connection, apply_mode.then_some(verification))?;
+        migrate(&mut connection, apply_mode.then_some(verification), scope.starts_with("deployment:") || !apply_mode)?;
         Ok(service)
     }
 
@@ -339,6 +340,13 @@ impl AuthService {
         let session = issue_session(&transaction, user)?;
         transaction.commit()?;
         Ok(session)
+    }
+
+    pub fn confirm_password(&self, user: &str, password: &str) -> Result<(), AuthError> {
+        let email:String=self.connection()?.query_row("SELECT email FROM app_users WHERE state='active' AND id=?1",[user],|r|r.get(0))?;
+        let verified=check_password(password,self.find_login(&email,password)?)?;
+        if verified.0.user_id != user { return Err(AuthError::InvalidCredentials); }
+        Ok(())
     }
 
     pub(super) fn find_login(&self, email: &str, password: &str) -> Result<Option<StoredLogin>, AuthError> {
@@ -398,7 +406,7 @@ impl AuthService {
         let connection = self.connection()?;
         let record = connection
             .query_row(
-                "SELECT u.id, u.email, s.expires_at, s.entered_by
+                "SELECT u.id, coalesce(u.email,u.display_name), s.expires_at, s.entered_by
              FROM app_sessions s JOIN app_users u ON u.id = s.user_id
              WHERE s.token_hash = ?1 AND u.state = 'active'",
                 [&token_hash],
@@ -729,6 +737,14 @@ impl AuthService {
         })
     }
 
+    pub(super) fn change<T>(&self, work: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let mut connection = self.connection()?;
+        let transaction = immediate(&mut connection)?;
+        let value = work(&transaction)?;
+        transaction.commit()?;
+        Ok(value)
+    }
+
     pub fn transaction<T>(
         &self,
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AuthError>,
@@ -854,7 +870,7 @@ fn issue_session_after_challenge(db: &Connection, user_id: String, email: String
     issue_session(db, AuthUser { user_id, name: email, entered_by: None })
 }
 
-fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
+pub(super) fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let now = now_seconds();
     connection.execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])?;
@@ -877,14 +893,15 @@ fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession,
     })
 }
 
-fn migrate(connection: &mut Connection, verification: Option<Verification>) -> Result<(), AuthError> {
+fn migrate(connection: &mut Connection, verification: Option<Verification>, app: bool) -> Result<(), AuthError> {
     let current: bool = connection
         .query_row(
-            "SELECT (SELECT COUNT(*) FROM pragma_table_info('app_users') WHERE name IN ('state', 'verified_at')) = 2
+            "SELECT (SELECT COUNT(*) FROM pragma_table_info('app_users') WHERE name IN ('state', 'verified_at', 'display_name')) = 3
+               AND (?2 = 0 OR EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys'))
                AND EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name = 'entered_by')
                AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_meta')
                AND (?1 IS NULL OR EXISTS(SELECT 1 FROM account_meta WHERE key = 'verification' AND value = ?1))",
-            [verification.map(Verification::as_str)],
+            params![verification.map(Verification::as_str), app],
             |row| row.get(0),
         )
         .or_else(|error_value| match error_value {
@@ -894,13 +911,16 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
     if current {
         return Ok(());
     }
+    if app { connection.execute_batch("PRAGMA foreign_keys=OFF")?; }
     let transaction = immediate(connection)?;
     crate::ensure_table_columns(&transaction, "app_sessions", &[("entered_by", "TEXT")])?;
     crate::ensure_table_columns(&transaction, "app_users", &[
         ("state", "TEXT NOT NULL DEFAULT 'active'
                  CHECK (state IN ('pending', 'active', 'suspended'))"),
         ("verified_at", "INTEGER"),
+        ("display_name", "TEXT"),
     ])?;
+    if app { super::passkeys::migrate(&transaction)?; }
     transaction
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS account_challenges (
@@ -924,7 +944,7 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
     if recorded.as_deref() != Some(verification.as_str()) {
         if verification == Verification::Required {
             transaction
-.execute("UPDATE app_users SET state = 'pending' WHERE state = 'active' AND verified_at IS NULL", [])?;
+.execute("UPDATE app_users SET state = 'pending' WHERE state = 'active' AND verified_at IS NULL AND email IS NOT NULL", [])?;
             transaction
 .execute("DELETE FROM app_sessions WHERE user_id IN (SELECT id FROM app_users WHERE state <> 'active')", [])?;
         }
@@ -953,7 +973,7 @@ pub(crate) fn runtime_session(
 pub(crate) fn active_user(path: &Path, user_id: &str) -> Result<Option<AuthUser>, AuthError> {
     let connection = crate::app_db::identity_reader(path)?;
     connection.query_row(
-        "SELECT id, email FROM app_users WHERE id = ?1 AND state = 'active'",
+        "SELECT id, coalesce(email,display_name) FROM app_users WHERE id = ?1 AND state = 'active'",
         [user_id],
         |row| Ok(AuthUser { user_id: row.get(0)?, name: row.get(1)?, entered_by: None }),
     ).optional().map_err(AuthError::Storage)
@@ -966,7 +986,7 @@ fn current_session(
 ) -> rusqlite::Result<Option<Option<AuthUser>>> {
     crate::app_db::read_current_identity(path, |connection| {
         let mut query = connection.prepare_cached(
-            "SELECT u.id, u.email, s.entered_by, s.expires_at
+            "SELECT u.id, coalesce(u.email,u.display_name), s.entered_by, s.expires_at
                FROM account_meta m
                LEFT JOIN app_sessions s ON s.token_hash = ?1
                LEFT JOIN app_users u ON u.id = s.user_id AND u.state = 'active'

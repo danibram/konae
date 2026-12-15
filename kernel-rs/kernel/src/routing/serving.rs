@@ -236,6 +236,7 @@ pub(crate) async fn require_page_session(
     if authenticate_deployment(state, deployment, headers).await?.is_some() {
         return Ok(());
     }
+    if crate::app_accounts::policy::passkeys(deployment) { return Err(crate::passkeys::login_page(state,deployment,headers)); }
     Err(private_login_page(
         &deployment.project_name, &deployment.signup_policy, state.accounts.verification,
         google::offered_here(state, deployment, headers),

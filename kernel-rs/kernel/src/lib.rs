@@ -108,6 +108,7 @@ pub use deployments::{find_project_deployment, deployment_by_id};
 pub use deployments::{persist_deployment, persist_folder_snapshot, persist_folder_snapshot_with_transforms, persist_release, load_deployments};
 #[cfg(any(test, feature = "testing"))]
 pub use deployments::write_record_for_test;
+pub use app_accounts::passkeys;
 pub use app_accounts::{SignInMethod, default_sign_in_methods, PASSWORD_REQUIRED, sign_in_methods_from_input, SignupMode, SignupPolicy, MAX_ALLOWLIST_ENTRIES, SIGNUP_REFUSED, signup_policy_value, set_signup_policy};
 pub use app_accounts::{session, AuthInput, signup, login, auth_request, blocking, too_many_attempts, logout, cleared_app_cookie, cookie_secure, http_only_cookie, CookieSameSite, auth_error};
 pub use app_accounts::{open_auth, authenticate_deployment, app_cookie_name, cookie_value};
