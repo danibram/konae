@@ -481,6 +481,21 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
         r#"
         export async function handle(request) {
           const path = new URL(request.url).pathname;
+          if (path === '/text') {
+            const response = new Response('á🌎', { headers: { 'Content-Type': 'application/custom' } });
+            if (response.headers.get('content-type') !== 'application/custom') throw new Error('Content type changed');
+            return response;
+          }
+          if (path === '/headers') {
+            const headers = new Headers([['Accept', 'a'], ['ACCEPT', 'b']]);
+            let refused = 0;
+            for (const name of ['accept ', 'content-type:', 'accepT\n', 'ç']) {
+              try { headers.append(name, 'invalid'); } catch (error) {
+                if (error instanceof TypeError) refused++;
+              }
+            }
+            return new Response(headers.get('accept') + ':' + refused);
+          }
           if (path === '/overridden') {
             const response = new Response('original');
             const alternate = new Response('overridden');
@@ -504,6 +519,8 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
     let timeout = Duration::from_secs(5);
     let mut worker = worker(&bundle, timeout);
     for (path, expected) in [
+        ("/text", "á🌎"),
+        ("/headers", "a, b:4"),
         ("/overridden", "overridden"),
         ("/exposed", "observed"),
         ("/buffered", "á🌎"),
