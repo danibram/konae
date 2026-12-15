@@ -127,7 +127,7 @@ fn worker() -> Result<()> {
             }
         };
         protocol::dispatch_worker_messages(
-            &mut input,
+            || protocol::read_json_parent(&mut input),
             &replies_tx,
             |message| {
                 let (ParentMessage::Invoke { ref capability, .. }

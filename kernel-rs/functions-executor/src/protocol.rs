@@ -199,6 +199,13 @@ pub enum ParentMessage {
     Spin {
         capability: Capability,
     },
+    // Internal delivery to a JSON consumer. Only OperationResult can cross the pipe.
+    #[serde(skip)]
+    OperationJson {
+        capability: Capability,
+        sequence: u64,
+        json: String,
+    },
     OperationResult {
         capability: Capability,
         sequence: u64,
@@ -228,7 +235,8 @@ pub enum ParentMessage {
 impl ParentMessage {
     pub fn reply_capability(&self) -> Option<&Capability> {
         match self {
-            Self::OperationResult { capability, .. }
+            Self::OperationJson { capability, .. }
+            | Self::OperationResult { capability, .. }
             | Self::BodyChunk { capability, .. }
             | Self::ResourceChunk { capability, .. } => Some(capability),
             _ => None,
@@ -303,12 +311,12 @@ pub enum WorkerInterrupt {
 }
 
 pub fn dispatch_worker_messages(
-    input: &mut impl Read,
+    mut receive: impl FnMut() -> io::Result<ParentMessage>,
     replies: &SyncSender<ParentMessage>,
     mut command: impl FnMut(ParentMessage) -> bool,
     mut interrupt: impl FnMut(&Capability, WorkerInterrupt),
 ) {
-    while let Ok(message) = read_parent(input) {
+    while let Ok(message) = receive() {
         let delivered = match &message {
             ParentMessage::OperationResult {
                 capability, result, ..
@@ -319,7 +327,9 @@ pub fn dispatch_worker_messages(
                 }
                 replies.try_send(message).is_ok()
             }
-            ParentMessage::BodyChunk { .. } | ParentMessage::ResourceChunk { .. } => {
+            ParentMessage::OperationJson { .. }
+            | ParentMessage::BodyChunk { .. }
+            | ParentMessage::ResourceChunk { .. } => {
                 replies.try_send(message).is_ok()
             }
             ParentMessage::Cancel { capability } => {
@@ -496,8 +506,89 @@ pub fn read<R: Read, T: for<'de> Deserialize<'de>>(reader: &mut R) -> io::Result
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
-    read_message(
-        reader,
+    decode_parent(read_frame(reader)?)
+}
+
+// The Kernel writes the tag first. Other field orders use the ordinary decoder.
+pub fn read_json_parent(reader: &mut impl Read) -> io::Result<ParentMessage> {
+    let frame = read_frame(reader)?;
+    // Small replies cost less to decode once than to probe and then fall back.
+    const MIN_TEXT_FRAME_BYTES: usize = 8 * 1024;
+    if frame.len() >= MIN_TEXT_FRAME_BYTES
+        && frame.starts_with(br#"{"kind":"OperationResult","#)
+        && let Some(reply) = text_rows::decode(&frame)
+    {
+        return Ok(reply);
+    }
+    decode_parent(frame)
+}
+
+mod text_rows {
+    use super::{Capability, ParentMessage};
+    use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply<'a> {
+        kind: &'a str,
+        capability: Capability,
+        sequence: u64,
+        result: Result<Vec<Row>, String>,
+    }
+
+    // A zero-sized row lets Serde check the array without allocating a row tree.
+    // Escaped strings, other types and unsorted or duplicate keys use the Value decoder.
+    struct Row;
+
+    impl<'de> Deserialize<'de> for Row {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(Row)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Row {
+        type Value = Self;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("a row of text fields")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
+            let mut last = None;
+            while let Some(key) = map.next_key::<&str>()? {
+                if last.is_some_and(|prior| prior >= key) {
+                    return Err(M::Error::custom("unordered row"));
+                }
+                last = Some(key);
+                map.next_value::<&str>()?;
+            }
+            Ok(Row)
+        }
+    }
+
+    pub(super) fn decode(frame: &[u8]) -> Option<ParentMessage> {
+        let reply: Reply = serde_json::from_slice(frame).ok()?;
+        if reply.kind != "OperationResult" {
+            return None;
+        }
+        reply.result.ok()?;
+        // Only the final field can contain the validated row array. Forward its Ok wrapper.
+        let text = std::str::from_utf8(frame).ok()?;
+        let (_, json) = text.strip_suffix('}')?.split_once(r#","result":"#)?;
+        if !json.starts_with(r#"{"Ok":["#) || !json.ends_with("]}") {
+            return None;
+        }
+        Some(ParentMessage::OperationJson {
+            capability: reply.capability,
+            sequence: reply.sequence,
+            json: json.to_owned(),
+        })
+    }
+}
+
+fn decode_parent(frame: Vec<u8>) -> io::Result<ParentMessage> {
+    decode_message(
+        frame,
         |message| matches!(message, ParentMessage::ResourceChunk { .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
             (BinaryKind::BodyChunk, None, Some(done)) => {
@@ -524,12 +615,11 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
     )
 }
 
-fn read_message<Message: serde::de::DeserializeOwned>(
-    reader: &mut impl Read,
+fn decode_message<Message: serde::de::DeserializeOwned>(
+    frame: Vec<u8>,
     binary_only: impl FnOnce(&Message) -> bool,
     from_binary: impl FnOnce(BinaryHeader<Capability>, Vec<u8>) -> Option<Message>,
 ) -> io::Result<Message> {
-    let frame = read_frame(reader)?;
     if frame.first() == Some(&0xff) {
         let (header, bytes) = decode_binary(frame)?;
         return from_binary(header, bytes).ok_or_else(invalid_binary_frame);
@@ -562,8 +652,8 @@ fn decode_binary(mut frame: Vec<u8>) -> io::Result<(BinaryHeader<Capability>, Ve
 }
 
 pub fn read_child(reader: &mut impl Read) -> io::Result<ChildMessage> {
-    read_message(
-        reader,
+    decode_message(
+        read_frame(reader)?,
         |message| matches!(message, ChildMessage::Resource { request: ResourceRequest::Write, .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
             (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => {
@@ -685,7 +775,8 @@ mod tests {
         let bytes: Vec<u8> = messages.iter().flat_map(|message| encode_parent(message).unwrap()).collect();
         let (replies, read_reply) = std::sync::mpsc::sync_channel(2);
         let events = std::cell::RefCell::new(Vec::new());
-        dispatch_worker_messages(&mut Cursor::new(bytes), &replies, |command| { assert!(matches!(command, ParentMessage::Spin {.. }));
+        let mut input = Cursor::new(bytes);
+        dispatch_worker_messages(|| read_parent(&mut input), &replies, |command| { assert!(matches!(command, ParentMessage::Spin {.. }));
                 events.borrow_mut().push("spin");
                 true }, |received, reason| { assert_eq!(received, &capability);
                 match reason {

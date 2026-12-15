@@ -149,8 +149,7 @@ fn call_operation(bridge: &mut Bridge, operation: &str, args: &str) -> Result<(S
         bridge.failure("operation_too_large");
         return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
     }
-    let bytes = bridge.call(operation, serde_json::from_str::<Value>(args)?)?;
-    Ok((String::from_utf8(bytes)?,))
+    Ok((bridge.call(operation, serde_json::from_str::<Value>(args)?)?,))
 }
 
 const WORKER_OVERHEAD_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
