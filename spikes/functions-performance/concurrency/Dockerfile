@@ -1,0 +1,58 @@
+FROM oven/bun:1.3.11 AS bun
+FROM node:26.0.0-bookworm AS client
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+WORKDIR /src
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile && python3 -c 'import sqlite3' && command -v setpriv
+RUN mkdir /fixture-cache && cd /fixture-cache && npm install --no-audit --no-fund --save-exact hono@4.13.13
+COPY scripts ./scripts
+COPY src ./src
+COPY kernel-rs/Cargo.toml ./kernel-rs/
+COPY kernel-rs/kernel/src ./kernel-rs/kernel/src
+COPY kernel-rs/konae/src/project-templates.json ./kernel-rs/konae/src/
+COPY --from=fixture . /fixture/
+RUN python3 - <<'PY'
+from pathlib import Path
+path = Path("/fixture/run.py")
+text = path.read_text()
+install = 'subprocess.run(["npm", "install", "--no-audit", "--no-fund"], cwd=app, check=True)'
+assert text.count(install) == 1
+path.write_text(text.replace(install, 'shutil.copytree("/fixture-cache/node_modules/hono", app / "node_modules/hono")'))
+PY
+COPY spikes/functions-performance/concurrency/*.py spikes/functions-performance/concurrency/*.mjs ./spikes/functions-performance/concurrency/
+ENV HOME=/tmp
+RUN install -d -o 10001 -g 10001 -m 700 /results
+ENTRYPOINT ["setpriv", "--reuid=10001", "--regid=10001", "--clear-groups", "--bounding-set=-all,+setuid,+setgid,+kill", "--inh-caps=+setuid,+setgid,+kill", "--ambient-caps=+setuid,+setgid,+kill", "--", "python3", "spikes/functions-performance/concurrency/run.py", "--linux-workers", "--fixture", "/fixture", "--kernel", "/bench/base", "--runner", "/bench/konae-functions-runner-wasm", "--preparer", "/bench/konae-functions-prepare"]
+
+FROM node:22-bookworm-slim AS tools
+WORKDIR /tools
+RUN npm install --no-audit --no-fund --save-exact \
+    @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
+    @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0 web-streams-polyfill@4.5.1
+
+FROM rust:1.91-bookworm AS build
+COPY --from=tools /tools /tools
+WORKDIR /src
+COPY kernel-rs ./kernel-rs
+COPY spikes/functions-performance/concurrency/*.patch /patches/
+ENV KONAE_STARLING_TOOLS=/tools CARGO_BUILD_JOBS=6
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target <<'BUILD'
+set -eu
+export CARGO_TARGET_DIR=/target
+mkdir /bench
+patch -R -p1 < /patches/fair.patch
+cp kernel-rs/kernel/src/functions/runtime.rs /tmp/base.rs
+for name in base grace recent busy fair; do
+  cp /tmp/base.rs kernel-rs/kernel/src/functions/runtime.rs
+  if [ "$name" != base ]; then patch -p1 < "/patches/$name.patch"; fi
+  cargo build --locked --release --manifest-path kernel-rs/Cargo.toml -p kernel --bin kernel
+  cp /target/release/kernel /bench/$name
+done
+for pkg in functions-runner-wasm functions-prepare; do
+  cargo build --locked --release --manifest-path kernel-rs/$pkg/Cargo.toml
+  cp /target/release/konae-$pkg /bench/
+done
+BUILD
+
+FROM client AS benchmark
+COPY --from=build /bench/ /bench/

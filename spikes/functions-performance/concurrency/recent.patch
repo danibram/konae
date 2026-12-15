@@ -1,0 +1,34 @@
+--- a/kernel-rs/kernel/src/functions/runtime.rs
++++ b/kernel-rs/kernel/src/functions/runtime.rs
+@@ -360,6 +360,7 @@
+         let app_slot = |candidate: &str| candidate.strip_prefix(deployment)
+             .is_some_and(|tail| tail.is_empty() || tail.starts_with([':', '#']));
+         let same_function = format!("{key}#");
++        let grace_end = tokio::time::Instant::now() + Duration::from_millis(3);
+         loop {
+             let changed = self.slots_changed.notified();
+             let retired = {
+@@ -389,7 +390,22 @@
+                     state.slots.insert(slot_key, slot.clone());
+                     return Ok(Reservation(slot, self.slots_changed.clone()));
+                 }
+-                state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate)) };
++                if !app_full && tokio::time::Instant::now() < grace_end
++                    && state.slots.keys().any(|k| k == &key || k.starts_with(&same_function))
++                    && !state.slots.values().any(|slot| {
++                        slot.pins.load(Ordering::SeqCst) == 0
++                            && slot.last_used.lock().unwrap().elapsed() >= Duration::from_millis(50)
++                    })
++                {
++                    None
++                } else {
++                    state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate))
++                }
++            };
++            if retired.is_none() && tokio::time::Instant::now() < grace_end {
++                let _ = wait(budget, tokio::time::timeout_at(grace_end, changed)).await?;
++                continue;
++            }
+             let Some(retired) = retired else {
+                 wait(budget, changed).await?;
+                 continue;

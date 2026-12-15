@@ -1,0 +1,69 @@
+--- a/kernel-rs/kernel/src/functions/runtime.rs
++++ b/kernel-rs/kernel/src/functions/runtime.rs
+@@ -51,6 +51,7 @@
+
+ #[derive(Debug)]
+ struct DeploymentCapacity {
++    busy_since: tokio::time::Instant,
+     admission: Arc<Semaphore>,
+     workers: Arc<Semaphore>,
+ }
+@@ -269,6 +270,7 @@
+                 limit
+             } else {
+                 let limit = Arc::new(DeploymentCapacity {
++                    busy_since: tokio::time::Instant::now(),
+                     admission: Arc::new(Semaphore::new(env_capacity(
+                         "KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION",
+                         DEPLOYMENT_ADMISSION,
+@@ -306,7 +308,7 @@
+         let capacity = admission.capacity.clone();
+         let app_worker = wait(budget, capacity.workers.clone().acquire_owned())
+ .await?.map_err(|_| "worker_failed")?;
+-        let reservation = self.reserve(key, budget).await?;
++        let reservation = self.reserve(key, budget, capacity.busy_since).await?;
+         self.start_reaper();
+         let allocation = wait(budget, reservation.0.allocation.clone().lock_owned()).await?;
+         check(budget)?;
+@@ -355,13 +357,20 @@
+         retire_slots(retired).await;
+     }
+
+-    async fn reserve(&self, key: String, budget: &Budget) -> Result<Reservation, String> {
++    async fn reserve(
++        &self,
++        key: String,
++        budget: &Budget,
++        busy_since: tokio::time::Instant,
++    ) -> Result<Reservation, String> {
++        let expand_at = busy_since + Duration::from_millis(12);
+         let deployment = key.split(':').next().unwrap_or(&key);
+         let app_slot = |candidate: &str| candidate.strip_prefix(deployment)
+             .is_some_and(|tail| tail.is_empty() || tail.starts_with([':', '#']));
+         let same_function = format!("{key}#");
+         loop {
+             let changed = self.slots_changed.notified();
++            let defer;
+             let retired = {
+                 let mut state = self.state.lock().unwrap();
+                 check(budget)?;
+@@ -389,7 +398,18 @@
+                     state.slots.insert(slot_key, slot.clone());
+                     return Ok(Reservation(slot, self.slots_changed.clone()));
+                 }
+-                state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate)) };
++                defer = !app_full && tokio::time::Instant::now() < expand_at
++                    && state.slots.keys().any(|k| k == &key || k.starts_with(&same_function));
++                if defer {
++                    None
++                } else {
++                    state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate))
++                }
++            };
++            if defer {
++                let _ = wait(budget, tokio::time::timeout_at(expand_at, changed)).await?;
++                continue;
++            }
+             let Some(retired) = retired else {
+                 wait(budget, changed).await?;
+                 continue;

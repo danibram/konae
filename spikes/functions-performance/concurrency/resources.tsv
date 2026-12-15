@@ -1,0 +1,6 @@
+run	instances	observed_max	worker_rss_mib	kernel_rss_mib	cpu_cores	cron_warnings
+fair6	8	8	221.0	84.2	5.12	24
+base6	8	8	220.7	69.1	4.89	18
+base8	8	8	220.4	75.2	5.06	32
+fair8	8	8	220.9	75.7	3.01	24
+fair8-pool10	10	10	276.2	77.2	5.17	24

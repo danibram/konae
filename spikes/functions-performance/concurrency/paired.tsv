@@ -1,0 +1,125 @@
+layout	profile	mode	scope	size	clients	server	rounds	ok	expected_denials	refused	ops_s	p50_ms	p95_ms	p99_ms
+separate	reference	read	public		1	konae	5	720	0	0	799.6	1.142	1.742	2.605
+separate	reference	read	public		1	next	5	720	0	0	2431.4	0.383	0.84	1.283
+separate	reference	read	member		1	konae	5	720	0	0	831.2	1.184	1.701	2.321
+separate	reference	read	member		1	next	5	720	0	0	2177.8	0.39	0.71	1.644
+separate	reference	write	public		1	konae	5	720	0	0	636.3	1.417	2.515	3.812
+separate	reference	write	public		1	next	5	720	0	0	813.7	0.979	2.053	4.199
+separate	reference	write	member		1	konae	5	720	0	0	622.0	1.454	2.461	3.795
+separate	reference	write	member		1	next	5	720	0	0	879.4	0.953	2.245	3.882
+separate	reference	read	public		8	konae	5	720	0	0	1808.2	4.393	7.478	10.482
+separate	reference	read	public		8	next	5	720	0	0	2759.7	2.444	7.59	10.796
+separate	reference	read	member		8	konae	5	720	0	0	1839.4	4.332	7.074	9.583
+separate	reference	read	member		8	next	5	720	0	0	3224.3	2.123	4.881	6.377
+separate	reference	write	public		8	konae	5	720	0	0	800.6	9.289	15.405	20.283
+separate	reference	write	public		8	next	5	720	0	0	1089.2	6.236	14.463	20.716
+separate	reference	write	member		8	konae	5	720	0	0	880.6	8.957	17.111	20.312
+separate	reference	write	member		8	next	5	720	0	0	1097.4	5.676	12.479	16.696
+separate	reference	upload	member	16384	1	konae	5	60	0	0	93.5	9.789	15.665	17.676
+separate	reference	upload	member	16384	1	next	5	60	0	0	314.6	3.117	4.724	5.29
+separate	reference	ingress	public	16384	1	konae	5	60	0	0	632.0	1.397	2.892	3.386
+separate	reference	ingress	public	16384	1	next	5	60	0	0	1907.1	0.463	0.841	1.346
+separate	reference	ingress	member	16384	1	konae	5	60	0	0	666.3	1.418	2.517	4.814
+separate	reference	ingress	member	16384	1	next	5	60	0	0	1601.5	0.538	1.441	2.462
+separate	reference	upload	member	16384	8	konae	5	60	0	0	215.7	30.056	45.194	53.665
+separate	reference	upload	member	16384	8	next	5	60	0	0	390.3	14.623	26.427	27.493
+separate	reference	ingress	public	16384	8	konae	5	60	0	0	1286.9	5.074	6.642	7.1
+separate	reference	ingress	public	16384	8	next	5	60	0	0	2585.5	2.846	3.608	3.693
+separate	reference	ingress	member	16384	8	konae	5	60	0	0	1303.1	4.926	6.832	7.036
+separate	reference	ingress	member	16384	8	next	5	60	0	0	2313.4	2.739	5.196	5.48
+separate	reference	upload	member	524288	1	konae	5	60	0	0	76.5	12.788	16.404	17.372
+separate	reference	upload	member	524288	1	next	5	60	0	0	193.2	5.007	8.967	9.855
+separate	reference	ingress	public	524288	1	konae	5	60	0	0	281.0	3.202	5.646	14.379
+separate	reference	ingress	public	524288	1	next	5	60	0	0	614.2	1.337	2.64	5.355
+separate	reference	ingress	member	524288	1	konae	5	60	0	0	287.0	3.379	4.754	6.773
+separate	reference	ingress	member	524288	1	next	5	60	0	0	607.8	1.593	4.659	7.587
+separate	reference	upload	member	524288	8	konae	5	60	0	0	161.9	40.613	64.635	71.411
+separate	reference	upload	member	524288	8	next	5	60	0	0	216.4	35.415	65.032	95.595
+separate	reference	ingress	public	524288	8	konae	5	60	0	0	541.4	12.82	23.418	30.349
+separate	reference	ingress	public	524288	8	next	5	60	0	0	603.8	9.024	14.001	14.817
+separate	reference	ingress	member	524288	8	konae	5	60	0	0	511.9	12.511	17.826	18.448
+separate	reference	ingress	member	524288	8	next	5	60	0	0	983.8	6.313	16.439	19.903
+separate	reference	upload	member	2097152	1	konae	5	60	0	0	56.3	17.161	31.07	44.56
+separate	reference	upload	member	2097152	1	next	5	60	0	0	91.1	10.126	15.719	18.944
+separate	reference	ingress	public	2097152	1	konae	5	60	0	0	87.7	11.518	17.318	18.068
+separate	reference	ingress	public	2097152	1	next	5	60	0	0	245.7	3.471	7.346	8.486
+separate	reference	ingress	member	2097152	1	konae	5	60	0	0	91.8	10.869	16.94	25.466
+separate	reference	ingress	member	2097152	1	next	5	60	0	0	253.2	3.589	8.009	10.257
+separate	reference	upload	member	2097152	8	konae	5	60	0	0	88.7	73.281	118.275	131.135
+separate	reference	upload	member	2097152	8	next	5	60	0	0	119.2	63.785	105.983	114.074
+separate	reference	ingress	public	2097152	8	konae	5	60	0	0	148.4	49.037	58.834	62.84
+separate	reference	ingress	public	2097152	8	next	5	60	0	0	267.5	25.72	41.197	46.923
+separate	reference	ingress	member	2097152	8	konae	5	60	0	0	152.8	47.049	66.692	68.51
+separate	reference	ingress	member	2097152	8	next	5	60	0	0	294.7	25.515	36.625	44.535
+separate	reference	upload-refused	public		1	konae	5	0	320	0	4913.3	0.191	0.278	0.595
+separate	reference	upload-refused	public		1	next	5	0	320	0	2292.4	0.328	0.879	3.706
+separate	reference	upload-refused	public		8	konae	5	0	320	0	15856.3	0.446	0.91	1.053
+separate	reference	upload-refused	public		8	next	5	0	320	0	4280.6	1.611	3.222	4.037
+separate	reference	read-triplet	member		1	konae	5	120	0	0	366.7	2.533	5.098	10.295
+separate	reference	read-triplet	member		1	next	5	120	0	0	748.7	1.149	3.147	4.243
+shared	reference	read	public		1	konae	5	720	0	0	943.7	1.024	1.743	2.405
+shared	reference	read	public		1	next	5	720	0	0	2571.9	0.396	1.43	2.395
+shared	reference	read	member		1	konae	5	720	0	0	915.8	1.078	3.78	5.652
+shared	reference	read	member		1	next	5	720	0	0	2502.0	0.352	1.642	7.662
+shared	reference	write	public		1	konae	5	720	0	0	780.2	1.212	5.657	10.668
+shared	reference	write	public		1	next	5	720	0	0	1276.2	0.766	4.356	8.753
+shared	reference	write	member		1	konae	5	720	0	0	756.0	1.269	1.572	2.159
+shared	reference	write	member		1	next	5	720	0	0	1055.2	0.829	3.067	4.763
+shared	reference	read	public		8	konae	5	720	0	0	2061.6	3.749	4.491	5.912
+shared	reference	read	public		8	next	5	720	0	0	3198.3	2.131	4.956	7.747
+shared	reference	read	member		8	konae	5	720	0	0	2091.2	3.702	4.494	5.343
+shared	reference	read	member		8	next	5	720	0	0	3328.6	1.859	4.124	5.204
+shared	reference	write	public		8	konae	5	720	0	0	973.4	7.748	9.258	15.783
+shared	reference	write	public		8	next	5	720	0	0	1278.1	5.614	17.14	28.753
+shared	reference	write	member		8	konae	5	720	0	0	975.4	7.774	26.644	35.103
+shared	reference	write	member		8	next	5	720	0	0	902.7	6.511	16.707	23.173
+shared	reference	upload	member	16384	1	konae	5	60	0	0	123.1	8.436	54.701	65.357
+shared	reference	upload	member	16384	1	next	5	60	0	0	275.6	3.876	9.618	15.311
+shared	reference	ingress	public	16384	1	konae	5	60	0	0	795.7	1.308	9.748	18.892
+shared	reference	ingress	public	16384	1	next	5	60	0	0	1678.5	0.603	3.251	5.135
+shared	reference	ingress	member	16384	1	konae	5	60	0	0	728.6	1.417	6.925	8.457
+shared	reference	ingress	member	16384	1	next	5	60	0	0	1530.6	0.621	3.373	7.38
+shared	reference	upload	member	16384	8	konae	5	60	0	0	239.6	27.721	61.628	70.872
+shared	reference	upload	member	16384	8	next	5	60	0	0	390.9	16.62	62.609	65.97
+shared	reference	ingress	public	16384	8	konae	5	60	0	0	1386.1	5.196	12.766	13.546
+shared	reference	ingress	public	16384	8	next	5	60	0	0	1981.7	2.555	10.012	10.057
+shared	reference	ingress	member	16384	8	konae	5	60	0	0	1500.1	5.014	53.179	66.816
+shared	reference	ingress	member	16384	8	next	5	60	0	0	2183.1	3.192	6.597	8.986
+shared	reference	upload	member	524288	1	konae	5	60	0	0	88.0	11.23	45.542	75.229
+shared	reference	upload	member	524288	1	next	5	60	0	0	175.5	6.205	10.801	25.553
+shared	reference	ingress	public	524288	1	konae	5	60	0	0	333.2	2.942	4.922	7.34
+shared	reference	ingress	public	524288	1	next	5	60	0	0	638.7	1.473	2.334	2.608
+shared	reference	ingress	member	524288	1	konae	5	60	0	0	321.6	3.05	4.472	4.874
+shared	reference	ingress	member	524288	1	next	5	60	0	0	752.5	1.425	3.395	8.45
+shared	reference	upload	member	524288	8	konae	5	60	0	0	188.4	33.891	54.832	79.166
+shared	reference	upload	member	524288	8	next	5	60	0	0	208.9	26.886	50.35	52.953
+shared	reference	ingress	public	524288	8	konae	5	60	0	0	508.8	11.986	17.424	18.349
+shared	reference	ingress	public	524288	8	next	5	60	0	0	1148.5	4.328	8.117	8.951
+shared	reference	ingress	member	524288	8	konae	5	60	0	0	620.3	10.55	14.266	15.327
+shared	reference	ingress	member	524288	8	next	5	60	0	0	1000.5	5.106	8.773	9.94
+shared	reference	upload	member	2097152	1	konae	5	60	0	0	55.2	17.627	20.834	33.539
+shared	reference	upload	member	2097152	1	next	5	60	0	0	66.0	11.614	27.463	78.613
+shared	reference	ingress	public	2097152	1	konae	5	60	0	0	92.3	10.216	24.656	51.654
+shared	reference	ingress	public	2097152	1	next	5	60	0	0	221.8	3.892	23.619	34.911
+shared	reference	ingress	member	2097152	1	konae	5	60	0	0	97.7	10.195	15.385	29.927
+shared	reference	ingress	member	2097152	1	next	5	60	0	0	199.8	3.491	8.631	13.714
+shared	reference	upload	member	2097152	8	konae	5	60	0	0	115.1	56.07	91.192	105.593
+shared	reference	upload	member	2097152	8	next	5	60	0	0	122.8	48.948	89.939	98.389
+shared	reference	ingress	public	2097152	8	konae	5	60	0	0	148.6	42.328	76.372	85.019
+shared	reference	ingress	public	2097152	8	next	5	60	0	0	264.4	15.312	41.751	53.059
+shared	reference	ingress	member	2097152	8	konae	5	60	0	0	157.4	42.781	52.92	59.892
+shared	reference	ingress	member	2097152	8	next	5	60	0	0	439.9	13.593	31.853	34.71
+shared	reference	upload-refused	public		1	konae	5	0	320	0	4651.6	0.199	0.314	0.55
+shared	reference	upload-refused	public		1	next	5	0	320	0	2104.9	0.378	0.745	1.5
+shared	reference	upload-refused	public		8	konae	5	0	320	0	17715.0	0.389	1.149	1.515
+shared	reference	upload-refused	public		8	next	5	0	320	0	2297.0	2.8	5.771	7.317
+shared	reference	read-triplet	member		1	konae	5	120	0	0	443.5	2.208	3.359	4.196
+shared	reference	read-triplet	member		1	next	5	120	0	0	726.5	1.265	2.906	3.84
+shared	tuned	read	public		24	konae	5	720	0	0	2763.2	8.202	12.745	20.996
+shared	tuned	read	public		24	next	5	720	0	0	3377.4	6.107	21.1	25.568
+shared	tuned	read	member		24	konae	5	720	0	0	2804.9	8.299	10.584	12.258
+shared	tuned	read	member		24	next	5	720	0	0	3959.2	5.288	16.375	20.236
+shared	tuned	write	public		24	konae	5	720	0	0	1558.3	14.043	21.764	26.789
+shared	tuned	write	public		24	next	5	720	0	0	475.3	42.701	71.401	107.955
+shared	tuned	write	member		24	konae	5	720	0	0	1540.6	13.803	23.032	27.992
+shared	tuned	write	member		24	next	5	720	0	0	518.3	43.777	72.854	99.507
