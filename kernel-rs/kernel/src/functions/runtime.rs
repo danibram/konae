@@ -61,12 +61,67 @@ struct State {
     reaper_running: bool,
 }
 
+// An extra worker can borrow capacity after a quiet interval. A first worker
+// briefly prefers a busy spare over the last idle worker of another deployment.
+const RECENT_USE: Duration = Duration::from_millis(250);
+const FIRST_SLOT_WAIT: Duration = Duration::from_millis(5);
+
+fn deployment_of(key: &str) -> &str {
+    key.split([':', '#']).next().unwrap_or(key)
+}
+
 impl State {
-    fn remove_oldest_idle(&mut self, includes: impl Fn(&str) -> bool) -> Option<Arc<Slot>> {
-        let oldest = self.slots.iter()
-            .filter(|(key, slot)| includes(key) && slot.pins.load(Ordering::SeqCst) == 0)
-.min_by_key(|(_, slot)| *slot.last_used.lock().unwrap()).map(|(key, _)| key.clone())?;
-        self.slots.remove(&oldest)
+    fn insert_slot(&mut self, key: &str, slot: Arc<Slot>) {
+        let mut name = key.to_owned();
+        let mut index = 0;
+        while self.slots.contains_key(&name) {
+            index += 1;
+            name = format!("{key}#{index}");
+        }
+        self.slots.insert(name, slot);
+    }
+
+    // A missing victim means wait for a release or for the returned instant, whichever comes first.
+    fn replacement(
+        &self,
+        deployment: &str,
+        app_full: bool,
+        expanding: bool,
+        first_until: Instant,
+    ) -> Result<String, Option<Instant>> {
+        let now = Instant::now();
+        let mut counts = HashMap::new();
+        if !expanding && !app_full {
+            for key in self.slots.keys() {
+                *counts.entry(deployment_of(key)).or_insert(0usize) += 1;
+            }
+        }
+        let mut retry = None;
+        let mut best = None;
+        for (key, slot) in &self.slots {
+            let owner = deployment_of(key);
+            if (app_full && owner != deployment) || slot.pins.load(Ordering::SeqCst) != 0 {
+                continue;
+            }
+            let last = *slot.last_used.lock().unwrap();
+            if expanding && owner != deployment && last + RECENT_USE > now {
+                let ready = last + RECENT_USE;
+                retry = Some(retry.map_or(ready, |t: Instant| t.min(ready)));
+                continue;
+            }
+            let single = owner != deployment && counts.get(owner) == Some(&1);
+            let rank = (single, last);
+            if best.is_none_or(|(score, _)| rank < score) {
+                best = Some((rank, key));
+            }
+        }
+        let Some(((single, _), key)) = best else {
+            return Err(retry);
+        };
+        if single && now < first_until && counts.values().any(|&count| count > 1) {
+            return Err(Some(first_until));
+        }
+        Ok(key.clone())
     }
 }
 
@@ -356,27 +411,28 @@ impl Runtime {
     }
 
     async fn reserve(&self, key: String, budget: &Budget) -> Result<Reservation, String> {
-        let deployment = key.split(':').next().unwrap_or(&key);
-        let app_slot = |candidate: &str| candidate.strip_prefix(deployment)
-            .is_some_and(|tail| tail.is_empty() || tail.starts_with([':', '#']));
+        let deployment = deployment_of(&key);
         let same_function = format!("{key}#");
+        let first_until = Instant::now() + FIRST_SLOT_WAIT;
         loop {
             let changed = self.slots_changed.notified();
-            let retired = {
+            let decision = {
                 let mut state = self.state.lock().unwrap();
                 check(budget)?;
-                if let Some((_, slot)) = state.slots.iter().find(|(candidate, slot)| {
-                    (candidate.as_str() == key || candidate.starts_with(&same_function))
-                        && slot.pins.load(Ordering::SeqCst) == 0 }) { slot.pins.fetch_add(1, Ordering::SeqCst);
-                    return Ok(Reservation(slot.clone(), self.slots_changed.clone()));
+                let mut app_slots = 0;
+                let mut expanding = false;
+                for (candidate, slot) in &state.slots {
+                    if candidate == &key || candidate.starts_with(&same_function) {
+                        if slot.pins.load(Ordering::SeqCst) == 0 {
+                            slot.pins.fetch_add(1, Ordering::SeqCst);
+                            return Ok(Reservation(slot.clone(), self.slots_changed.clone()));
+                        }
+                        expanding = true;
+                    }
+                    app_slots += usize::from(deployment_of(candidate) == deployment);
                 }
-                let app_slots = state.slots.keys().filter(|candidate| app_slot(candidate)).count();
                 let app_full = app_slots >= self.app_slots;
                 if !app_full && let Ok(allocation) = self.allocations.clone().try_acquire_owned() {
-                    let index = (0..self.app_slots)
-.find(|index| !state.slots.contains_key(&format!("{key}#{index}"))).unwrap_or(app_slots);
-                    let slot_key = if index == 0 && !state.slots.contains_key(&key) {
-                        key.clone() } else { format!("{key}#{index}") };
                     let slot = Arc::new(Slot {
                         allocation: Arc::new(AsyncMutex::new(WorkerAllocation {
                             worker: None,
@@ -386,16 +442,43 @@ impl Runtime {
                         pins: AtomicUsize::new(1),
                         last_used: Mutex::new(Instant::now()),
                     });
-                    state.slots.insert(slot_key, slot.clone());
+                    state.insert_slot(&key, slot.clone());
                     return Ok(Reservation(slot, self.slots_changed.clone()));
                 }
-                state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate)) };
-            let Some(retired) = retired else {
-                wait(budget, changed).await?;
-                continue;
+                state.replacement(deployment, app_full, expanding, first_until).map(|victim| {
+                    if victim == key || victim.starts_with(&same_function) {
+                        let slot = state.slots[&victim].clone();
+                        slot.pins.fetch_add(1, Ordering::SeqCst);
+                        return (Reservation(slot, self.slots_changed.clone()), None);
+                    }
+                    let slot = state.slots.remove(&victim).unwrap();
+                    // Publish the new reservation before shutdown so a concurrent request
+                    // sees the first slot. Keep its permit and pin until the old worker exits.
+                    let old = slot.allocation.try_lock().expect("idle slot is unlocked").worker.take();
+                    slot.pins.fetch_add(1, Ordering::SeqCst);
+                    state.insert_slot(&key, slot.clone());
+                    (Reservation(slot, self.slots_changed.clone()), old)
+                })
             };
-            wait(budget, tokio::task::spawn_blocking(move || retire(retired)))
-.await?.map_err(|_| "worker_failed")?;
+            match decision {
+                Ok((reservation, Some(mut old))) => {
+                    return wait(
+                        budget,
+                        tokio::task::spawn_blocking(move || {
+                            let _ = old.shutdown();
+                            drop(old);
+                            reservation
+                        }),
+                    )
+                    .await?
+                    .map_err(|_| "worker_failed".to_owned());
+                }
+                Ok((reservation, None)) => return Ok(reservation),
+                Err(Some(retry)) => {
+                    let _ = wait(budget, tokio::time::timeout_at(retry.into(), changed)).await?;
+                }
+                Err(None) => wait(budget, changed).await?,
+            }
         }
     }
 
@@ -810,6 +893,177 @@ mod tests {
             }
         }).await.expect("condition did not become true");
     }
+    fn small_pool() -> Arc<Runtime> {
+        let mut pool = runtime(Duration::from_secs(60));
+        Arc::get_mut(&mut pool).unwrap().allocations = Arc::new(Semaphore::new(2));
+        pool
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_reservations_preserve_the_other_recent_deployment() {
+        let pool = small_pool();
+        for app in ["first:v:hash", "second:v:hash"] {
+            drop(pool.lease(app.into(), &budget()).await.unwrap());
+        }
+        let first = pool.lease("incoming:v:hash".into(), &budget()).await.unwrap();
+        let other_pool = pool.clone();
+        let next =
+            tokio::spawn(async move { other_pool.lease("incoming:v:hash".into(), &budget()).await.unwrap() });
+        eventually(|| pool.admission.available_permits() == ADMISSION - 2).await;
+        assert!(!next.is_finished());
+        assert!(pool.state.lock().unwrap().slots.contains_key("second:v:hash"));
+        let original = first._reservation.0.clone();
+        drop(first);
+        let reused = next.await.unwrap();
+        assert!(Arc::ptr_eq(&original, &reused._reservation.0));
+        assert_eq!(pool.allocations.available_permits(), 0);
+    }
+
+    #[tokio::test]
+    async fn first_slot_reclaims_a_spare_before_an_older_single_worker() {
+        let pool = runtime(Duration::from_secs(60));
+        for n in 0..INSTANCES - 2 {
+            drop(pool.lease(format!("quiet-{n}:v:hash"), &budget()).await.unwrap());
+        }
+        let busy = pool.lease("hot:v:hash".into(), &budget()).await.unwrap();
+        drop(pool.lease("hot:v:hash".into(), &budget()).await.unwrap());
+        let incoming = pool.lease("new:v:hash".into(), &budget()).await.unwrap();
+        let state = pool.state.lock().unwrap();
+        assert_eq!(state.slots.len(), INSTANCES);
+        assert!(state.slots.contains_key("quiet-0:v:hash"));
+        assert!(!state.slots.contains_key("hot:v:hash#1"));
+        assert!(!Arc::ptr_eq(&busy._reservation.0, &incoming._reservation.0));
+    }
+
+    #[tokio::test]
+    async fn expansion_can_reclaim_an_idle_slot_and_respects_the_request_deadline() {
+        let pool = small_pool();
+        let first = pool.lease("a:v:hash".into(), &budget()).await.unwrap();
+        drop(pool.lease("b:v:hash".into(), &budget()).await.unwrap());
+        let short = Budget::new(Duration::from_millis(20));
+        let result = pool.lease("a:v:hash".into(), &short).await;
+        assert_eq!(result.err().as_deref(), Some("deadline_exceeded"));
+        assert_eq!(pool.admission.available_permits(), ADMISSION - 1);
+        assert!(pool.state.lock().unwrap().slots.contains_key("b:v:hash"));
+        let second = pool.lease("a:v:hash".into(), &budget()).await.unwrap();
+        assert!(!Arc::ptr_eq(&first._reservation.0, &second._reservation.0));
+        assert!(!pool.state.lock().unwrap().slots.contains_key("b:v:hash"));
+        drop((first, second));
+        assert_eq!(pool.admission.available_permits(), ADMISSION);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_expansion_leaves_both_deployments_usable() {
+        let pool = small_pool();
+        let first = pool.lease("a:v:hash".into(), &budget()).await.unwrap();
+        drop(pool.lease("b:v:hash".into(), &budget()).await.unwrap());
+        let waiting_pool = pool.clone();
+        let task = tokio::spawn(async move { waiting_pool.lease("a:v:hash".into(), &budget()).await });
+        eventually(|| pool.admission.available_permits() == ADMISSION - 2).await;
+        task.abort();
+        assert!(task.await.is_err());
+        let second = pool.lease("b:v:hash".into(), &budget()).await.unwrap();
+        assert_eq!(pool.admission.available_permits(), ADMISSION - 2);
+        drop((first, second));
+        assert_eq!(pool.admission.available_permits(), ADMISSION);
+    }
+
+    #[tokio::test]
+    async fn a_first_reservation_only_waits_briefly_for_a_busy_spare() {
+        let mut pool = runtime(Duration::from_secs(60));
+        Arc::get_mut(&mut pool).unwrap().allocations = Arc::new(Semaphore::new(3));
+        drop(pool.lease("one:v:hash".into(), &budget()).await.unwrap());
+        let a = pool.lease("two:v:hash".into(), &budget()).await.unwrap();
+        let b = pool.lease("two:v:hash".into(), &budget()).await.unwrap();
+        let before = Instant::now();
+        let c = pool.lease("three:v:hash".into(), &budget()).await.unwrap();
+        assert!(before.elapsed() >= FIRST_SLOT_WAIT);
+        assert!(!pool.state.lock().unwrap().slots.contains_key("one:v:hash"));
+        drop((a, b, c));
+    }
+
+    #[tokio::test]
+    async fn replacing_a_version_at_the_deployment_cap_never_retires_another_app() {
+        let mut pool = small_pool();
+        Arc::get_mut(&mut pool).unwrap().app_slots = 1;
+        drop(pool.lease("ab:v1:hash".into(), &budget()).await.unwrap());
+        drop(pool.lease("a:v1:hash".into(), &budget()).await.unwrap());
+        let _updated = pool.lease("a:v2:hash".into(), &budget()).await.unwrap();
+        let state = pool.state.lock().unwrap();
+        assert!(state.slots.contains_key("ab:v1:hash"));
+        assert!(!state.slots.contains_key("a:v1:hash"));
+        assert!(state.slots.contains_key("a:v2:hash"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires KONAE_TEST_FUNCTION_WORKER and starts real child processes"]
+    async fn real_worker_replacement_cannot_reuse_another_deployments_process() {
+        let fixture = Fixture::new();
+        prepare_fixture(&fixture);
+        let mut pool = real_runtime(Duration::from_secs(60));
+        Arc::get_mut(&mut pool).unwrap().allocations = Arc::new(Semaphore::new(1));
+        let (first, original) = run(&pool, "one:v:hash", &fixture.0, "alice", "").await;
+        assert_eq!(first.output.unwrap().body, "1:alice");
+        let (second, replacement) = run(&pool, "two:v:hash", &fixture.0, "bob", "").await;
+        assert!(second.cold);
+        assert_eq!(second.output.unwrap().body, "1:bob");
+        assert_ne!(original, replacement);
+        assert!(!alive(original.unwrap()));
+        assert!(alive(replacement.unwrap()));
+        assert_eq!(pool.allocations.available_permits(), 0);
+        pool.release_app("two").await;
+        assert!(!alive(replacement.unwrap()));
+        assert_eq!(pool.allocations.available_permits(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires KONAE_TEST_FUNCTION_WORKER and starts real child processes"]
+    fn real_worker_cancelled_replacement_keeps_the_permit_until_shutdown() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        executor.block_on(async {
+            let fixture = Fixture::new();
+            prepare_fixture(&fixture);
+            let mut pool = real_runtime(Duration::from_secs(60));
+            Arc::get_mut(&mut pool).unwrap().allocations = Arc::new(Semaphore::new(1));
+            let (first, original) = run(&pool, "one:v:hash", &fixture.0, "alice", "").await;
+            assert_eq!(first.output.unwrap().body, "1:alice");
+            let pid = original.unwrap();
+
+            // Hold the only blocking thread so shutdown cannot finish before cancellation.
+            let (ready, started) = tokio::sync::oneshot::channel();
+            let (resume, paused) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                ready.send(()).unwrap();
+                paused.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+            started.await.unwrap();
+            let other = pool.clone();
+            let pending = tokio::spawn(async move { other.lease("two:v:hash".into(), &budget()).await });
+            eventually(|| pool.state.lock().unwrap().slots.contains_key("two:v:hash")).await;
+            pending.abort();
+            assert!(pending.await.is_err());
+            assert!(alive(pid));
+            assert_eq!(pool.admission.available_permits(), ADMISSION);
+            assert_eq!(pool.allocations.available_permits(), 0);
+            let reserved = pool.state.lock().unwrap().slots["two:v:hash"].clone();
+            assert_eq!(reserved.pins.load(Ordering::SeqCst), 1);
+
+            resume.send(()).unwrap();
+            blocker.await.unwrap();
+            let next = pool.lease("two:v:hash".into(), &budget()).await.unwrap();
+            assert!(Arc::ptr_eq(&reserved, &next._reservation.0));
+            assert!(next.is_cold());
+            assert!(!alive(pid));
+            drop((next, reserved));
+            pool.release_app("two").await;
+            assert_eq!(pool.allocations.available_permits(), 1);
+        });
+    }
+
     fn input(actor: &str, path: &str) -> Input {
         Input {
             url: format!("https://function.invalid/{path}"),
