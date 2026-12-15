@@ -51,6 +51,7 @@ const NORMALIZED_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 
 
 function headerName(value) {
   const name = String(value).toLowerCase();
+  if (name === 'content-type' || name === 'accept') return name;
   if (name.length === 0) throw new TypeError('Invalid header name');
   for (let i = 0; i < name.length; i++) {
     const code = name.charCodeAt(i);
