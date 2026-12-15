@@ -25,7 +25,8 @@ pub(crate) use inline_stylesheet;
 
 pub const CSS: &str = inline_stylesheet!();
 
-pub const FONTS: [(&str, &[u8]); 3] = [
+pub const FONTS: [(&str, &[u8]); 4] = [
+    ("dm-sans.woff2", include_bytes!("own-page/dm-sans.woff2")),
     (
         "bricolage-latin.woff2",
         include_bytes!("own-page/bricolage-latin.woff2"),

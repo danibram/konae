@@ -1,5 +1,5 @@
 
-.agent-panel { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ds-surface); color: var(--ds-text); }
+.agent-panel { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--ds-canvas); color: var(--ds-text); }
 .group-page > .agent-panel { overflow: hidden; }
 
 .messages {
@@ -23,7 +23,7 @@
 .thinking i:nth-child(3) { animation-delay: .3s; }
 
 .agent-thread-empty { min-width: 0; max-width: 40rem; }
-.agent-thread-empty h2 { margin: 4px 0 8px; font: 650 20px/1.25 var(--ds-font); letter-spacing: -.02em; overflow-wrap: anywhere; }
+.agent-thread-empty h2 { margin: 4px 0 8px; font: 700 21px/1.25 var(--ds-display); letter-spacing: -.02em; overflow-wrap: anywhere; }
 .agent-thread-empty p { margin: 0; color: var(--ds-muted); font: 400 13px/1.6 var(--ds-font); }
 .agent-thread-empty .agent-empty-note { margin-top: 16px; font-size: 12px; }
 .agent-thread-empty .agent-examples-label { margin: 16px 0 0; color: var(--ds-muted); font: 650 12px/1.4 var(--ds-font); }
