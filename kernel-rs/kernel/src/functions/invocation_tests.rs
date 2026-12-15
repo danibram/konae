@@ -390,6 +390,18 @@ fn invalid_output_does_not_commit() {
 }
 
 #[test]
+fn response_budget_counts_json_escaping_and_headers_at_the_exact_boundary() {
+    let mut response = output(200);
+    response.body = "á🍉\n\t\0\\\"".into();
+    let used = serde_json::to_vec(&response).unwrap().len();
+    response.body.push_str(&"x".repeat(MAX_RESPONSE_BYTES - used));
+    assert_eq!(serde_json::to_vec(&response).unwrap().len(), MAX_RESPONSE_BYTES);
+    validate_output(&response).unwrap();
+    response.body.push('x');
+    assert_eq!(validate_output(&response).unwrap_err().code, "function.output-too-large");
+}
+
+#[test]
 fn platform_response_headers_are_refused() {
     for name in [
         "Content-Security-Policy",

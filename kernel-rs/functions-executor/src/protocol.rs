@@ -399,13 +399,14 @@ impl ChildMessage {
 }
 
 pub fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
-    let data = serde_json::to_vec(message).map_err(io::Error::other)?;
-    if data.is_empty() || data.len() > MAX_FRAME_BYTES {
+    let mut frame = Vec::with_capacity(128);
+    frame.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut frame, message).map_err(io::Error::other)?;
+    let len = frame.len() - 4;
+    if len == 0 || len > MAX_FRAME_BYTES {
         return Err(io::Error::other("frame_too_large"));
     }
-    let mut frame = Vec::with_capacity(data.len() + 4);
-    frame.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&data);
+    frame[..4].copy_from_slice(&(len as u32).to_be_bytes());
     Ok(frame)
 }
 #[derive(Serialize, Deserialize)]
@@ -610,6 +611,18 @@ pub fn write<W: Write, T: Serialize>(writer: &mut W, message: &T) -> io::Result<
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn json_frames_prefix_the_exact_serialized_byte_count() {
+        let value = serde_json::json!({"rows": ["café", "🍉", "\n\0\\\"", "a".repeat(8192)]});
+        let expected = serde_json::to_vec(&value).unwrap();
+        let frame = encode(&value).unwrap();
+        assert_eq!(&frame[..4], &(expected.len() as u32).to_be_bytes());
+        assert_eq!(&frame[4..], expected);
+        let at_limit = "x".repeat(MAX_FRAME_BYTES - 2);
+        assert_eq!(encode(&at_limit).unwrap().len(), MAX_FRAME_BYTES + 4);
+        assert_eq!(encode(&(at_limit + "x")).unwrap_err().to_string(), "frame_too_large");
+    }
 
     #[test]
     fn init_invoke_and_failure_round_trip() {
