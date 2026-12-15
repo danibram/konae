@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba de restauración de JavaScript](restauracion.md) compara el coste de crear y destruir una instancia por petición y mide las lecturas frente a Next.js con dos, cuatro y ocho workers.
+
 La [comparación de lecturas con Next.js](lecturas.md) mide cuánto cuesta devolver 20 y 200 filas, con dos y cuatro workers por app.
 
 La [prueba del nuevo reparto de workers](reparto.md) mide tres minutos por configuración y compara las peticiones HTTP con Next.js, Spin y fn0. Las cifras siguientes corresponden al estudio previo.
