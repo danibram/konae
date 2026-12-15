@@ -23,6 +23,7 @@ export type LocalData = {
   components: Staged[];
   tables: { name: string; rows: number }[];
   accounts?: number;
+  passkeys?: boolean;
   files?: { count: number; bytes: number };
 };
 
@@ -162,8 +163,16 @@ export async function stageData(root: string, scratch: string, limits: FileLimit
       result.tables = countRows(copy);
     }
     if (name === "identity") {
-      const db = new Database(copy, { readonly: true });
+      const db = new Database(copy);
       try {
+        db.run("PRAGMA journal_mode=DELETE");
+        db.run("PRAGMA secure_delete=ON");
+        for (const table of ["app_sessions", "passkey_challenges", "passkey_links", "entry_links", "account_challenges"]) {
+          if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) db.run(`DELETE FROM ${table}`);
+        }
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys'").get()) {
+          result.passkeys = Boolean(db.query("SELECT 1 FROM app_users WHERE handle IS NOT NULL LIMIT 1").get());
+        }
         const has = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_users'").get();
         if (!has) throw Error(`${path.join(DATA_FOLDER, "identity.sqlite")} has no app_users table, so it is not an accounts file. ${NOTHING_SENT}`);
         accounts = new Set(db.query<{ id: string }, []>("SELECT id FROM app_users").all().map((row) => row.id));
@@ -257,6 +266,11 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       }
       const visibility = deployment.manifest?.visibility === "public" || deployment.manifest?.visibility === "private" ? deployment.manifest.visibility : project.visibility;
       const manifest = pushManifest({ id: deployment.id, projectId: project.id }, visibility, local.components);
+      if (local.passkeys) {
+        manifest.signInMethods = ["passkey"];
+        manifest.modules = { auth: { on: true }, actions: { on: actionsOn } };
+        manifest.signupPolicy = { mode: "closed", allowlist: [] };
+      }
       const answer = await client.call<{ imported: boolean; backup?: { id: string }; schema?: SchemaChange }>("project_import", {
         projectId: deployment.id, replace: "data", package: { manifest, components },
 ...(options.confirmSchema ? { confirmSchema: options.confirmSchema } : {}) });

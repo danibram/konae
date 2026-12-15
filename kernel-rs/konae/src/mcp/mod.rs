@@ -546,7 +546,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     publish_tools.extend(path_tools());
     publish_tools.push(tool(
         "project_import",
-        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Sessions remain for active accounts. A release that takes a public app private changes an Open Signup Policy to Closed. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
+        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Sessions remain for active email accounts. Passkey users sign in again. A release that takes a public app private changes an Open Signup Policy to Closed. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
         json!({"projectId":text,"replace":{"type":"string","enum":["sources","data","both"]},"transferId":text,"sourcesTransferId":text,"artifactTransferId":text,"package":{"type":"object"},"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
         &["projectId", "replace"],
         false,
@@ -609,7 +609,7 @@ fn invitations_tools() -> Vec<Value> {
     vec![
         tool(
             "app_users_list",
-            "List a deployment's app accounts with their state and whether they verified their email, ordered by email. Pass nextCursor back as cursor for the next page.",
+            "List a deployment's app accounts with their state and whether they verified their email, ordered by email or by account ID for passkey users. Pass nextCursor back as cursor for the next page.",
             json!({"projectId": text, "limit": page, "cursor": text, "state": {"type": "string", "enum": ["pending", "active", "suspended"]}}),
             &["projectId"],
             true,

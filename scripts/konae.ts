@@ -1599,7 +1599,12 @@ export async function main() {
       if (feed) await writeFile(devSession, JSON.stringify({ events: feed.url }), { mode: 0o600 });
       if (shuttingDown) return;
       const policy = settings.signupPolicy.mode;
-      if (policy !== "open") {
+      if (settings.signInMethods?.includes("passkey")) {
+        const envFile = path.join(folder, ".konae/kernel.env");
+        await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
+        console.log("Stop dev before registering a local passkey. Run this command, restart dev, then open the link within 10 minutes.");
+        console.log(`  env $(cat ${envFile}) ${kernel.binary} passkey enroll <name> --app ${settings.id}`);
+      } else if (policy !== "open") {
         const envFile = path.join(folder, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         const mailbox = kernel.mailbox;

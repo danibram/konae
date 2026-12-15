@@ -23,7 +23,7 @@ export type PackageManifest = {
   projectId: string;
   visibility: "public" | "private";
   modules?: Record<string, { on?: boolean; [option: string]: unknown }>;
-  signupPolicy?: { mode: "open" | "allowlist" | "closed"; allowlist: string[] };
+  signupPolicy?: { mode: "open" | "allowlist" | "closed" | "invitation"; allowlist: string[] };
   signInMethods?: ("password" | "google" | "passkey")[];
   publishedRevision: number;
   artifactVersion?: string | null;
@@ -42,6 +42,13 @@ export function checkPackageManifest(value: unknown): PackageManifest {
     throw new Error(`Package version ${String(manifest.version)} is not supported. This Kernel reads version ${packageVersion}.`);
   }
   if (manifest.visibility !== "public" && manifest.visibility !== "private") throw new Error("The package manifest has no valid visibility.");
+  if (manifest.signInMethods !== undefined) {
+    const methods = JSON.stringify(manifest.signInMethods);
+    if (!['["password"]', '["password","google"]', '["passkey"]'].includes(methods)) throw Error("Module auth option signInMethods must be a sign-in-methods.");
+    if (methods === '["passkey"]' && (manifest.visibility !== "private" || manifest.modules?.auth?.on !== true || (manifest.signupPolicy?.mode ?? "closed") !== "closed")) {
+      throw Error("Use passkeys alone on a private app with Auth on and signup closed.");
+    }
+  }
   if (!Array.isArray(manifest.contents)) throw new Error("The package manifest lists no database.");
   const seen = new Set<string>();
   for (const content of manifest.contents as unknown[]) {

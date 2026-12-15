@@ -190,6 +190,13 @@ fn matches_host(headers: &HeaderMap, url: &Url) -> bool {
         })
 }
 
+pub(super) fn on_selected_host(state:&AppState, app:&Deployment, headers:&HeaderMap) -> bool {
+    selected(state, app).is_ok_and(|url| {
+        headers.get(header::HOST).and_then(|host| host.to_str().ok()).is_some_and(|host|
+            host.split(':').next() == url.domain())
+    })
+}
+
 pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap) -> Response {
     let Ok(url) = selected(state, app) else {
         return crate::error(StatusCode::FORBIDDEN, policy::PASSKEY_POLICY);
@@ -268,12 +275,15 @@ pub(super) async fn request(
     let Ok(service) = accounts::app_store(&state, &app) else {
         return refused();
     };
+    let operation = if input["purpose"] == "register" { crate::usage::Operation::Signup } else { crate::usage::Operation::Login };
     let result = service.change(|db| ceremony(db, &url, &token, input));
     match result {
-        Ok(Step::Session(session)) => accounts::app_session_response(
+        Ok(Step::Session(session)) => {
+            crate::usage::count(&state.data_root,&app.id,operation);
+            accounts::app_session_response(
             &crate::app_cookie_name(&state, &app.id, &headers),
             session,
-        ),
+        )},
         Ok(Step::Challenge(options)) => {
             let mut response = crate::security::no_store(Json(options));
             response.headers_mut().insert(
@@ -436,4 +446,30 @@ fn session(db: &Connection, user_id: String, name: String) -> Result<Step> {
             entered_by: None,
         },
     )?))
+}
+
+pub(crate) fn validate_store(path:&std::path::Path, passkeys:bool)->Result<()> {
+    let db=crate::app_recovery::open_read_only(path)?;
+    let mismatch:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_users WHERE (email IS NULL) != ?1 OR
+            (handle IS NOT NULL) != ?1 OR (?1 AND (verified_at IS NOT NULL OR password_hash!='unset' OR display_name IS NULL)))",
+        [passkeys], |r|r.get(0))?;
+    ensure!(!mismatch,"Imported accounts require the same sign-in method.");
+    if passkeys && crate::table_exists(&db,"app_invitations")? {
+        let pending:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM app_invitations WHERE state='pending' AND expires_at>?1)",[auth::now_seconds()],|r|r.get(0))?;
+        ensure!(!pending,"Revoke pending invitations before importing passkey accounts.");
+    }
+    {
+        let mut query=db.prepare("SELECT k.id,k.rp,k.credential,u.handle FROM passkeys k LEFT JOIN app_users u ON k.user_id=u.id")?;
+        let mut rows=query.query([])?;
+        while let Some(row)=rows.next()? {
+            let key:Passkey=serde_json::from_str(&row.get::<_,String>(2)?)?;
+            let rp=row.get::<_,String>(1)?;
+            let handle=row.get::<_,String>(3)?;
+            ensure!(passkeys && URL_SAFE_NO_PAD.encode(key.cred_id())==row.get::<_,String>(0)?
+                && origin(&format!("https://{rp}"))?.domain()==Some(rp.as_str())
+                && Uuid::parse_str(&handle)?.to_string()==handle,"Invalid passkey record.");
+        }
+    }
+    db.verify_read()
 }

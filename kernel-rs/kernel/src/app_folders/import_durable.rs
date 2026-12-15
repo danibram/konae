@@ -262,6 +262,7 @@ async fn replace_configured(
         }
         if let Some(identity) = copy_component(incoming.identity.as_deref(), layout::identity(&stage, id))? {
             AuthService::open(&identity)?;
+            crate::passkeys::validate_store(&identity, crate::app_accounts::policy::passkeys(deployment))?;
             carry_access(&identity, &layout::identity(&state.data_root, id))?;
         }
         let usage = layout::usage(&stage, id);

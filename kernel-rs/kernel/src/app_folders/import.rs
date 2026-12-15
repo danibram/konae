@@ -107,6 +107,10 @@ impl Incoming {
         deployment: &Deployment,
     ) -> Result<Self> {
         let uploads = package.uploads(state, &deployment.project_id)?;
+        if uploads.iter().any(|(content,_)| content.name == "identity") {
+            ensure!(package.uses_passkeys() == crate::app_accounts::policy::passkeys(deployment),
+                "Imported accounts require the same sign-in method.");
+        }
         let find = |name| {
             uploads.iter().find(|(content, _)| content.name == name).map(|(_, path)| path.clone()) };
         Ok(Self {
@@ -350,13 +354,13 @@ pub async fn import_publication(
         let identity = identity.as_ref().expect("local import holds the identity lock");
         let target = package.map(|_| Target::release(&release.input, &deployment.modules)).transpose()?;
         let journal = preparation.record(state, deployment, &backup)?;
-        let result = crate::copies::Pending::during_local_import(journal.id(), async {
+        let result = crate::copies::Pending::during_local_import(journal.id(), Box::pin(async {
             let activation = async {
                 if let Some(target) = &target {
                     let confirmation = release.input.schema_confirmation.as_deref();
-                    replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity)).await?;
+                    Box::pin(replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity))).await?;
                 }
-                crate::deployments::deploy_import_in_switch(state, release, &switch, &journal).await }.await;
+                Box::pin(crate::deployments::deploy_import_in_switch(state, release, &switch, &journal)).await }.await;
             if let Err(failure) = activation {
                 if let Err(restore) = journal.rollback(state, &backup, identity).await {
                     state.app_recovery.mark_unavailable(&deployment.id);
@@ -365,7 +369,7 @@ pub async fn import_publication(
                 }
                 return Ok(Some(failure));
             }
-            Ok(None) }).await?;
+            Ok(None) })).await?;
         if let Err(error) = journal.retire(&state.data_root) {
             eprintln!("Could not retire the local import for {}. {error:#}", deployment.id);
         }
@@ -653,7 +657,11 @@ async fn restore_backup_held(
             publication.as_ref().map(|backup| {
                 let settings: Settings = serde_json::from_value(backup.release["settings"].clone())?;
                 let record: Installed = serde_json::from_value(backup.release["installed"].clone())?;
-                Ok::<_, anyhow::Error>(settings.deployment(record, &state.public_origin))
+                let mut app = settings.deployment(record, &state.public_origin);
+                app.sign_in_methods.clone_from(&deployment.sign_in_methods);
+                app.signup_policy.clone_from(&deployment.signup_policy);
+                crate::app_accounts::policy::validate_app(&app)?;
+                Ok::<_, anyhow::Error>(app)
             }).transpose()? } else { None };
         replace_held_with_access(state, restore_rules.as_ref().unwrap_or(deployment), incoming, None, purpose, local_identity).await?;
     }
@@ -696,6 +704,7 @@ async fn restore_source_release(
             snapshot.contact_email = current.contact_email.clone();
         }
         restored };
+    crate::app_accounts::policy::validate_app(&restored)?;
     let snapshot = match purpose {
         RestorePurpose::Rollback => installed.released.as_ref().or(settings.released.as_ref()),
         RestorePurpose::Requested => settings.released.as_ref(),
@@ -815,6 +824,7 @@ async fn replace_held_with_access(
             let path = live.join("identity.sqlite");
             crate::app_db::forget(&path);
             if requested {
+                crate::passkeys::validate_store(staged, crate::app_accounts::policy::passkeys(deployment))?;
                 carry_access(staged, &path)?;
             }
         }
@@ -871,10 +881,18 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     let live_fence = crate::app_recovery::open_read_only(live)?;
     let live_has_keys = crate::table_exists(&live_fence, "api_keys")?;
     connection.execute("ATTACH DATABASE ?1 AS live", [live.to_string_lossy().as_ref()])?;
+    if crate::table_exists(&live_fence, "passkeys")? {
+        connection.execute_batch(
+            "UPDATE main.passkeys SET revoked=(SELECT revoked FROM live.passkeys l WHERE l.id=main.passkeys.id)
+             WHERE revoked IS NULL AND id IN (SELECT id FROM live.passkeys WHERE revoked IS NOT NULL);
+             UPDATE main.app_users SET state='suspended' WHERE handle IS NOT NULL
+             AND id IN (SELECT id FROM live.app_users WHERE state='suspended');"
+        )?;
+    }
     connection.execute(
         "INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
          SELECT token_hash, user_id, expires_at, entered_by FROM live.app_sessions
-         WHERE user_id IN (SELECT id FROM main.app_users WHERE state = 'active')",
+         WHERE user_id IN (SELECT id FROM main.app_users WHERE state = 'active' AND email IS NOT NULL)",
         [],
     )?;
     if live_has_keys {

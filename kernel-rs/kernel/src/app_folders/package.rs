@@ -954,6 +954,10 @@ pub struct VerifiedPackage<'a> {
 }
 
 impl VerifiedPackage<'_> {
+    pub(super) fn uses_passkeys(&self) -> bool {
+        self.package.manifest.sign_in_methods.as_deref() == Some(&[SignInMethod::Passkey])
+    }
+
     pub fn database_path(&self) -> Result<Option<PathBuf>> {
         Ok(self
             .uploads(self.state, self.project_id)?
@@ -1102,6 +1106,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
     let directory = crate::layout::data(&state.data_root, id);
     let file_limits = state.files.limits;
     let destination = id.to_owned();
+    let passkeys = package.manifest.sign_in_methods.as_deref() == Some(&[SignInMethod::Passkey]);
     file_store::BlockingFiles::run(state.files.store.clone(), id, move |blobs| {
         let find = |name: &str| uploads.iter().find(|(c, _)| c.name == name);
         if let Some((content, source)) = find("database") {
@@ -1113,6 +1118,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
         if let Some((content, source)) = find("identity") {
             copy_verified(source, &identity, content)?;
             AuthService::open(&identity).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            crate::passkeys::validate_store(&identity, passkeys)?;
             revoke_access(&identity)?;
         }
         if let Some((content, source)) = find("files") {
