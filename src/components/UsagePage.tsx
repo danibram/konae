@@ -72,7 +72,7 @@ export function UsagePage({ ownerSession }: { ownerSession: OwnerSession }) {
   const range = usageRange(period);
   const title = selected ? summary?.projectName : undefined;
   useEffect(() => { document.title = title ? `${title} usage · Konae` : "Usage · Konae"; }, [title]);
-  return <div className="account-home" data-flavor="refugio">
+  return <div className="account-home">
     <WorkspaceNav active="usage" projectCount={projectCount} ownerSession={ownerSession} />
     <main className="account-main"><section className="account-content usage-main">
       {selected && <Breadcrumb items={[{ label: "Usage", href: "/usage" }, { label: summary?.projectName ?? "App" }]} />}

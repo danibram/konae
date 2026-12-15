@@ -13,7 +13,7 @@ Choose **Refugio** or **Neutral** for a new app. Both follow the device's light 
 | Colors | Cream and rust by day, navy and apricot at night | Grays with black or white actions |
 | Type on Konae | DM Sans and Bricolage Grotesque | Geist |
 | Corners | 7, 10 and 16px | 4, 6 and 10px |
-| Where Konae uses it | Home, docs, invitations, sign-in and the entire owner workspace, including SQLite | Gallery option and default for new apps |
+| Where Konae uses it | Home, docs, invitations, sign-in, MCP consent and the owner workspace, including SQLite | Gallery option and default for new apps |
 
 A project gets a pixel icon from its title. Select the icon in New project or Projects to choose a different motif or return to **Match the title**. This preference stays in the current browser and belongs to the signed-in owner.
 
