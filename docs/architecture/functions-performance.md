@@ -1,5 +1,7 @@
 # Functions performance
 
+The [StarlingMonkey snapshot measurements](../../spikes/functions-performance/concurrency/estado-inicial.md) count active data bytes per instance and compare warm HTTP reads before and after trimming whitespace from the adapters.
+
 The [JavaScript state restoration experiment](../../spikes/functions-performance/concurrency/restauracion.md) measures instance creation and teardown separately from HTTP reads with two, four and eight workers.
 
 The [Linux worker pool comparison](../../spikes/functions-performance/concurrency/reparto.md) measures worker starts, throughput and latency for six and eight active apps. The [read benchmark](../../spikes/functions-performance/concurrency/lecturas.md) compares public and authenticated reads against Next.js with 20 and 200 rows per response. The [StarlingMonkey adapter test](../../spikes/functions-performance/concurrency/adaptador.md) isolates header processing on short reads.
