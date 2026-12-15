@@ -56,6 +56,7 @@ fn main() -> Result<()> {
         .args([
             adapter_source.to_str().unwrap(),
             "--bundle",
+            "--minify-whitespace",
             "--format=esm",
             "--platform=neutral",
             "--external:konae:worker/host",
@@ -78,6 +79,7 @@ fn main() -> Result<()> {
         .args([
             guest.join("web.js").to_str().unwrap(),
             "--bundle",
+            "--minify-whitespace",
             "--format=esm",
             "--platform=neutral",
             "--main-fields=module,main",
