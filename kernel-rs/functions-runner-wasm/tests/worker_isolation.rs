@@ -540,6 +540,29 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
             }
             return new Response(headers.get('accept') + ':' + refused);
           }
+          if (path === '/header-copy') {
+            const source = new Headers([['X-A', 'a'], ['X-A', 'b'], ['Set-Cookie', 's=1'], ['Set-Cookie', 't=2']]);
+            const copy = new Headers(source);
+            source.append('X-A', 'c');
+            copy.append('X-A', 'd');
+            source.delete('set-cookie');
+            return new Response([source.get('x-a'), copy.get('x-a'), ...copy.getSetCookie()].join(':'));
+          }
+          if (path === '/header-empty') {
+            const source = new Headers([['X-A', 'a'], ['X-A', '']]);
+            return new Response(JSON.stringify([source.get('x-a'), new Headers(source).get('x-a')]));
+          }
+          if (path === '/header-iterator') {
+            const source = new Headers({ a: 'original' });
+            source.entries = function* () { yield ['a', 'entries']; };
+            const first = new Headers(source);
+            source[Symbol.iterator] = function* () { yield ['a', 'iterator']; };
+            const second = new Headers(source);
+            class Derived extends Headers {
+              append(name, value) { super.append(name, value + '!'); }
+            }
+            return new Response([first.get('a'), second.get('a'), new Derived(first).get('a')].join(':'));
+          }
           if (path === '/overridden') {
             const response = new Response('original');
             const alternate = new Response('overridden');
@@ -565,6 +588,9 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
     for (path, expected) in [
         ("/text", "á🌎"),
         ("/headers", "a, b:4"),
+        ("/header-copy", "a, b, c:a, b, d:s=1:t=2"),
+        ("/header-empty", r#"["a, ","a,"]"#),
+        ("/header-iterator", "entries:iterator:entries!"),
         ("/overridden", "overridden"),
         ("/exposed", "observed"),
         ("/buffered", "á🌎"),
