@@ -236,14 +236,15 @@ pub(crate) async fn require_page_session(
     if authenticate_deployment(state, deployment, headers).await?.is_some() {
         return Ok(());
     }
-    if crate::app_accounts::policy::passkeys(deployment) { return Err(crate::passkeys::login_page(state,deployment,headers)); }
+    if crate::app_accounts::policy::passkeys_only(deployment) { return Err(crate::passkeys::login_page(state,deployment,headers)); }
     Err(private_login_page(
         &deployment.project_name, &deployment.signup_policy, state.accounts.verification,
         google::offered_here(state, deployment, headers),
+        crate::passkeys::selected_origin(state, deployment, headers).is_some(),
     ))
 }
 
-pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::Verification, google: bool) -> Response {
+pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::Verification, google: bool, passkeys: bool) -> Response {
     let verified = verification == auth::Verification::Required;
     let (note, create) = match policy.mode {
         SignupMode::Open if verified => (
@@ -278,6 +279,10 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
         r#"</p><h1>Sign in</h1><p>"#,
         note,
         "</p>",
+        if passkeys {
+            concat!(r#"<button type="button" id="passkey">Sign in with a passkey</button><p id="passkey-error" role="alert"></p><script>"#,
+                include_str!("../app_accounts/passkeys.js"), "</script>")
+        } else { "" },
         if google { google::BUTTON } else { "" },
         r#"<form id="auth"><label>Email <input name="email" type="email" required autocomplete="email"></label><label>Password <input name="password" type="password" minlength="8" required autocomplete="current-password"></label><button formaction="/_konae/auth/login">Sign in</button>"#,
         if create && verified {

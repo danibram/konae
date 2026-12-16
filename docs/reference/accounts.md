@@ -39,13 +39,13 @@ When the owner's request leaves access open for an app with accounts, an agent p
 
 ## Sign-in methods
 
-The `auth` module's `signInMethods` option defaults to `["password"]`. Email accounts also support `["password", "google"]`. A private app with Auth on, closed signup and an isolated hostname can choose `["passkey"]` alone. [Changing methods](../guides/manage-modules.md#choose-passkeys-for-a-private-app) needs `manage_users`. An app with accounts or pending invitations cannot switch between email and passkeys.
+The `auth` module's `signInMethods` option defaults to `["password"]`. An app can add Google after configuring its client. On a private app with Auth on and an isolated hostname, append `"passkey"` to either list to add passkeys. A private app with closed signup can choose `["passkey"]` alone. [Changing methods](../guides/manage-modules.md#choose-passkeys-for-a-private-app) needs `manage_users`.
 
 ### Passkey accounts
 
 `modules_read` reports the selected address in `auth.current.passkeyOrigin`. The app uses that exact hostname as the WebAuthn relying party ID. Use HTTPS or a separate development host under `.localhost`. The Kernel checks the request origin, browser transaction, signed response and account state. A challenge lasts three minutes.
 
-Only the owner's editor session can issue a ten-minute [enrollment link](../accounts-and-access.md#passkeys-only). A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave these accounts unchanged. Suspension closes sessions and cancels enrollment. Resume returns an account with a remaining credential to active status and one without a credential to pending status.
+Only the owner's editor session can issue a ten-minute [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps. Only accounts without email support an owner reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
 
 ### The app's Google client
 

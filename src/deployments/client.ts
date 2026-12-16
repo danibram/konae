@@ -54,9 +54,12 @@ export async function deployProject(project: MiniAppProject, visibility: Deploym
     moduleStates.auth.signupPolicy = initialSignupPolicy ?? { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
     if (visibility === "private" || initialSignupPolicy || sourcesUseAuth(Object.values(project.files ?? {}))) moduleStates.auth.on = true;
   }
+  const methods = moduleStates?.auth?.signInMethods;
+  const initialSignInMethods: SignInMethod[] | undefined = passkeys ? ["passkey"]
+    : Array.isArray(methods) && methods.includes("passkey") ? methods : undefined;
   return publishProject<DeploymentReceipt>(client, {
     project,
-    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialSignInMethods: passkeys ? ["passkey"] : undefined, initialModules: moduleStates, observedSourcesRevision }),
+    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialSignInMethods, initialModules: moduleStates, observedSourcesRevision }),
     confirm: confirmSchema });
 }
 
@@ -104,12 +107,27 @@ export function readSignInMethods(deploymentId: string) {
 }
 
 export async function saveSignInMethods(deploymentId: string, google: boolean) {
-  const methods: SignInMethod[] = google ? ["password", "google"] : ["password"];
   const current = await readModules(deploymentId);
+  const existing = current.modules.auth.state.signInMethods;
+  if (Array.isArray(existing) && !existing.includes("password")) throw Error("Enable email sign-in first.");
+  const methods: SignInMethod[] = google ? ["password", "google"] : ["password"];
+  if (Array.isArray(existing) && existing.includes("passkey")) methods.push("passkey");
   await setModule(deploymentId, "auth", current.modules.auth.state, undefined, { signInMethods: methods });
   return readSignInMethods(deploymentId);
 }
 
+
+export async function enableAccountMethod(projectId: string, method: "password" | "passkey") {
+  const { modules } = await readModules(projectId);
+  const state = modules.auth.state;
+  const methods = Array.isArray(state.signInMethods) ? state.signInMethods : ["password"];
+  if (methods.includes(method)) return;
+  const signInMethods = method === "password" ? ["password", ...methods] : [...methods, "passkey"];
+  const saved = await setModule(projectId, "auth", state, true, { signInMethods });
+  if (JSON.stringify(saved.modules.auth.state.signInMethods) !== JSON.stringify(signInMethods)) {
+    throw Error("Could not confirm the sign-in methods. Refresh the accounts list.");
+  }
+}
 
 export const GOOGLE_CLIENT_ID = "google_client_id";
 export const GOOGLE_CLIENT_SECRET = "google_client_secret";
@@ -134,7 +152,7 @@ export type AppUser = {
 };
 export async function managePasskey(
   projectId: string,
-  action: "enroll" | "restart" | "reset" | "revoke",
+  action: "enroll" | "add" | "restart" | "reset" | "revoke",
   target: string,
   options: { key?: string; confirm?: string; password?: string } = {},
 ) {
@@ -153,7 +171,7 @@ export async function managePasskey(
     const user = page.users.find((user) => user.userId === result.userId);
     if (user) {
       if (action === "revoke" && user.credentials?.some((key) => key.id === options.key && key.revoked)) return "";
-      if (user.state === "pending" && "url" in result && typeof result.url === "string") return result.url;
+      if (user.state === (action === "add" ? "active" : "pending") && "url" in result && typeof result.url === "string") return result.url;
       break;
     }
     cursor = page.nextCursor ?? undefined;
@@ -194,8 +212,8 @@ export type InvitationResult =
   | { email: string; status: "already-invited"; invitationId: string; acceptable: boolean }
   | { email: string; status: "already-member" | "suspended" | "invalid-email" };
 
-export function createAppInvitations(deploymentId: string, emails: string[], idempotencyKey: string) {
-  return platformMcp.call<{ deploymentId: string; policy: SignupMode; results: InvitationResult[] }>("app_invitations_create", { projectId: deploymentId, emails, idempotencyKey });
+export function createAppInvitations(deploymentId: string, emails: string[], idempotencyKey: string, displayName?: string) {
+  return platformMcp.call<{ deploymentId: string; policy: SignupMode; results: InvitationResult[] }>("app_invitations_create", { projectId: deploymentId, emails, idempotencyKey, ...(displayName ? { displayName } : {}) });
 }
 
 export function listAppInvitations(deploymentId: string, options: { limit?: number; cursor?: string } = {}) {

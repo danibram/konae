@@ -1,4 +1,4 @@
-import { checkModuleChange } from "./module-state";
+import { checkModuleChange, validSignInMethods } from "./module-state";
 
 export const packageFormat = "konae-package";
 export const packageVersion = 1;
@@ -56,8 +56,7 @@ export function checkPackageManifest(value: unknown): PackageManifest {
       state: { on: manifest.modules?.auth?.on, signInMethods: manifest.signInMethods, signupPolicy: manifest.signupPolicy },
     });
     if (refusal) throw Error(refusal.message);
-    const methods = JSON.stringify(manifest.signInMethods);
-    if (!['["password"]', '["password","google"]', '["passkey"]'].includes(methods)) throw Error("Module auth option signInMethods must be a sign-in-methods.");
+    if (!validSignInMethods(manifest.signInMethods)) throw Error("Module auth option signInMethods must be a sign-in-methods.");
     if (manifest.signInMethods.includes("passkey") && path?.enabled) {
       throw Error("Passkeys require an isolated app hostname.");
     }

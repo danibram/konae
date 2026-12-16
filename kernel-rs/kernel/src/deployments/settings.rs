@@ -231,7 +231,7 @@ impl Settings {
             crate::app_accounts::policy::check_methods(&released.sign_in_methods, released.visibility == "private", modules::is_on(&settings.modules,"auth"), &released.signup_policy)?;
             // A public draft saved before the visibility check must leave the private release reachable.
             if settings.visibility == "public"
-                && released.sign_in_methods == [SignInMethod::Passkey]
+                && released.sign_in_methods.contains(&SignInMethod::Passkey)
                 && settings.sign_in_methods == released.sign_in_methods
                 && layout::record(root, id).is_file()
             {

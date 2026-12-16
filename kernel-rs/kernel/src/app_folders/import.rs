@@ -824,7 +824,7 @@ async fn replace_held_with_access(
             let path = live.join("identity.sqlite");
             crate::app_db::forget(&path);
             if requested {
-                crate::passkeys::validate_store(staged, crate::app_accounts::policy::passkeys(deployment))?;
+                crate::passkeys::validate_store(staged, &deployment.sign_in_methods)?;
                 carry_access(staged, &path)?;
             }
         }
@@ -882,10 +882,14 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     let live_has_keys = crate::table_exists(&live_fence, "api_keys")?;
     connection.execute("ATTACH DATABASE ?1 AS live", [live.to_string_lossy().as_ref()])?;
     crate::passkeys::carry_restrictions(&connection, &live_fence)?;
+    let skip_live_keys = if crate::table_exists(&live_fence, "passkeys")? {
+        " AND user_id NOT IN (SELECT user_id FROM live.passkeys)"
+    } else { "" };
     connection.execute(
-        "INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
+        &format!("INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
          SELECT token_hash, user_id, expires_at, entered_by FROM live.app_sessions
-         WHERE user_id IN (SELECT id FROM main.app_users WHERE state = 'active' AND email IS NOT NULL)",
+         WHERE user_id IN (SELECT id FROM main.app_users WHERE state = 'active' AND email IS NOT NULL)
+           AND user_id NOT IN (SELECT user_id FROM main.passkeys){skip_live_keys}"),
         [],
     )?;
     if live_has_keys {

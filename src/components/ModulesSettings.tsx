@@ -110,8 +110,21 @@ export function ModulesSettings({ projectId, initial, files = [], search, onSign
           }
           if (option.type === "sign-in-methods") {
             const methods = Array.isArray(value) ? value.map(String) : ["password"];
+            const toggle = (method: string, enabled: boolean) => {
+              const next = new Set(methods);
+              if (enabled) next.add(method);
+              else next.delete(method);
+              change(contract.name, option.key, ["password", "google", "passkey"].filter(item => next.has(item)));
+            };
             return <Field key={option.key} {...field}>
-              <label className="module-option-choice"><input type="checkbox" checked={methods.includes("google")} onChange={(event) => change(contract.name, option.key, event.target.checked ? ["password", "google"] : ["password"])} disabled={inputDisabled} /> {option.valueLabels?.google ?? "Google"}</label>
+              <div>{["password", "google", "passkey"].map(method =>
+                <label key={method} className="module-option-choice">
+                  <input type="checkbox" checked={methods.includes(method)} onChange={event => toggle(method, event.target.checked)}
+                    disabled={inputDisabled || (method === "google" && !methods.includes("password"))
+                      || (method === "password" && (!methods.includes("passkey") || methods.includes("google")))
+                      || (method === "passkey" && !methods.includes("password"))} />
+                  {option.valueLabels?.[method] ?? method}
+                </label>)}</div>
             </Field>;
           }
           if (option.type === "boolean") return <Switch key={option.key} checked={value === true} onChange={(next) => change(contract.name, option.key, next)} label={option.label} disabled={inputDisabled} />;

@@ -14,7 +14,7 @@ const COMMANDS: &[&str] = &["passkey", "users", "invite", "suspend", "resume", "
 
 pub fn usage() -> &'static str {
     "Commands on an app this Kernel serves. Add --app <id> when the data directory holds more than one app.
-  kernel passkey enroll <name> | restart <user-id> | reset <user-id> | revoke <user-id> <credential-id>
+  kernel passkey enroll <name> | add <user-id> | restart <user-id> | reset <user-id> | revoke <user-id> <credential-id>
   kernel users [--state pending|active|suspended] [--cursor <email>]
   kernel invite <email>...
   kernel suspend <user id>
@@ -363,7 +363,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
     }
     match name {
         "passkey" => {
-            let action = words.required("enroll, restart, reset or revoke")?;
+            let action = words.required("enroll, add, restart, reset or revoke")?;
             let target = words.required("display name or user ID")?;
             let key = if action == "revoke" { words.required("credential ID")? } else { String::new() };
             ensure!(words.rest().is_empty(), "Use quotes around a display name with spaces.");
