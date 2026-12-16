@@ -399,6 +399,13 @@ pub fn componentize_bindgen(
         .build();
     let js_intrinsics = render_intrinsics(render_args);
     output.push_str(&js_intrinsics);
+    // Wizer snapshots the bindings before the app runs. Exercise the memory
+    // getter and decoder with synthetic data so each fresh instance skips
+    // their first-use costs. Read the current buffer again after memory grows.
+    if bindgen.all_intrinsics.iter().any(|i| i.name() == "TEXT_DECODER_UTF8") {
+        output.push_str("\nnew Uint8Array($memory.buffer, 0, 0);\n");
+        output.push_str("\nTEXT_DECODER_UTF8.decode(new Uint8Array([97]));\n");
+    }
     output.push_str(&bindgen.src);
 
     import_wrappers
