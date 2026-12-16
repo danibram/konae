@@ -567,17 +567,17 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
 pub fn read_json_parent(reader: &mut impl Read) -> io::Result<ParentMessage> {
     let frame = read_frame(reader)?;
     // Small replies cost less to decode once than to probe and then fall back.
-    const MIN_TEXT_FRAME_BYTES: usize = 8 * 1024;
-    if frame.len() >= MIN_TEXT_FRAME_BYTES
+    const MIN_ROW_FRAME_BYTES: usize = 8 * 1024;
+    if frame.len() >= MIN_ROW_FRAME_BYTES
         && frame.starts_with(br#"{"kind":"OperationResult","#)
-        && let Some(reply) = text_rows::decode(&frame)
+        && let Some(reply) = scalar_rows::decode(&frame)
     {
         return Ok(reply);
     }
     decode_parent(frame)
 }
 
-mod text_rows {
+mod scalar_rows {
     use super::{Capability, ParentMessage};
     use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
 
@@ -588,6 +588,44 @@ mod text_rows {
         capability: Capability,
         sequence: u64,
         result: Result<Vec<Row>, String>,
+    }
+
+    // Forward only unescaped strings, integers, booleans and null. Floats can round
+    // when the ordinary decoder parses them and must go through that same conversion.
+    struct Field;
+
+    impl<'de> Deserialize<'de> for Field {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(Field)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Field {
+        type Value = Self;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("unescaped text, an integer, a boolean or null")
+        }
+
+        fn visit_borrowed_str<E: Error>(self, _: &'de str) -> Result<Self, E> {
+            Ok(Field)
+        }
+
+        fn visit_u64<E: Error>(self, _: u64) -> Result<Self, E> {
+            Ok(Field)
+        }
+
+        fn visit_i64<E: Error>(self, _: i64) -> Result<Self, E> {
+            Ok(Field)
+        }
+
+        fn visit_bool<E: Error>(self, _: bool) -> Result<Self, E> {
+            Ok(Field)
+        }
+
+        fn visit_unit<E: Error>(self) -> Result<Self, E> {
+            Ok(Field)
+        }
     }
 
     // A zero-sized row lets Serde check the array without allocating a row tree.
@@ -604,7 +642,7 @@ mod text_rows {
         type Value = Self;
 
         fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
-            out.write_str("a row of text fields")
+            out.write_str("a row of simple fields")
         }
 
         fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
@@ -614,7 +652,7 @@ mod text_rows {
                     return Err(M::Error::custom("unordered row"));
                 }
                 last = Some(key);
-                map.next_value::<&str>()?;
+                map.next_value::<Field>()?;
             }
             Ok(Row)
         }
