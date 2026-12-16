@@ -12,7 +12,7 @@ pub(crate) use serving::remote_failure;
 mod public_asset;
 pub(crate) use public_asset::public_asset;
 mod deployment_host;
-pub(crate) use deployment_host::map_deployment;
+pub(crate) use deployment_host::{map_deployment, shared_deployment_for};
 mod address;
 mod records;
 

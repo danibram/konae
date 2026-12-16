@@ -230,7 +230,7 @@ async fn logical_request(State(state): State<Arc<AppState>>, mut request: Reques
 }
 
 async fn logical_route(State(state): State<Arc<AppState>>, request: Request, next: axum::middleware::Next) -> Response {
-    let deployment = crate::deployment_for(&state, request.headers()).await;
+    let deployment = crate::routing::shared_deployment_for(&state, request.headers(), None).await;
     let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
     if let Some(app) = &deployment
         && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|p| matches!(p.as_str(), "/" | "/{*path}"))
@@ -254,7 +254,7 @@ async fn logical_route(State(state): State<Arc<AppState>>, request: Request, nex
     // A cold open can replace the cached deployment with the authenticated cut.
     // Never dispatch Functions with a route or permissions from the old copy.
     let refreshed = if let Some(id) = app_id {
-        match crate::deployment_for(&state, request.headers()).await {
+        match crate::routing::shared_deployment_for(&state, request.headers(), None).await {
             Some(current) if current.id == id => Some(current),
             _ => return error(StatusCode::SERVICE_UNAVAILABLE, "The app route changed while opening. Retry the request."),
         }
@@ -394,6 +394,24 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn updating_one_app_preserves_outstanding_readers_and_other_apps() {
+        let mut live = crate::deployments::LiveDeployments::default();
+        for host in ["alpha", "other"] {
+            live.insert(host.into(), deployment(host, host));
+        }
+        let alpha = live.shared_by_host("alpha").unwrap();
+        let other = live.shared_by_host("other").unwrap();
+        live.by_id_mut("alpha").unwrap().manifest["visibility"] = serde_json::json!("private");
+        let updated = live.shared_by_id("alpha").unwrap();
+        assert_eq!(alpha.manifest["visibility"], "public");
+        assert_eq!(updated.manifest["visibility"], "private");
+        assert!(Arc::ptr_eq(&other, &live.shared_by_id("other").unwrap()));
+        live.remove("alpha");
+        assert!(live.shared_by_id("alpha").is_none());
+        assert_eq!(updated.manifest["visibility"], "private");
+    }
+
     #[tokio::test]
     async fn a_dormant_app_open_failure_returns_503_without_blocking_another_app() {
         let root = std::env::temp_dir().join(format!("konae-app-open-503-{}", uuid::Uuid::new_v4()));
@@ -401,7 +419,7 @@ mod tests {
         let state = AppState::for_test(&root);
         let broken = deployment("fixture-broken", "broken.localhost");
         let healthy = deployment("fixture-healthy", "healthy.localhost");
-        *state.deployments.write().await = std::collections::HashMap::from([
+        *state.deployments.write().await = crate::deployments::LiveDeployments::from([
             (broken.hostname.clone(), broken),
             (healthy.hostname.clone(), healthy),
         ]);

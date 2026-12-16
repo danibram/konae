@@ -574,19 +574,24 @@ async fn dispatch_checks_current_permissions_after_an_anonymous_route_match() {
     let root = std::env::temp_dir().join(format!("konae-fn-permissions-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let state = AppState::for_test(&root);
-    let observed = publish(&state, &release("orders", "export function handle() {}")).await;
+    let mut current = publish(&state, &release("orders", "export function handle() {}")).await;
     let request = Request::builder()
         .uri("/api/orders")
-        .header("host", &observed.hostname)
+        .header("host", &current.hostname)
         .body(Body::empty())
         .unwrap();
 
-    let mut current = observed.clone();
+    let observed = crate::routing::shared_deployment_for(&state, request.headers(), None).await.unwrap();
+    let by_id = state.deployments.read().await.shared_by_id(&current.id).unwrap();
+    assert!(Arc::ptr_eq(&observed, &by_id));
     let manifest = &mut current.server.as_mut().unwrap().manifest;
     let orders = Arc::make_mut(&mut manifest.functions).get_mut("orders").unwrap();
     orders.access = "authenticated".into();
     crate::deployments::register_deployment(&state, &current).await;
 
+    let refreshed = crate::routing::shared_deployment_for(&state, request.headers(), None).await.unwrap();
+    assert!(!Arc::ptr_eq(&observed, &refreshed));
+    assert_eq!(declaration(&refreshed, "/api/orders").unwrap().1.access, "authenticated");
     assert_eq!(declaration(&observed, "/api/orders").unwrap().1.access, "anonymous");
     let response = dispatch(&Arc::new(state), &observed, request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
