@@ -357,6 +357,39 @@ fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
 }
 
 #[test]
+fn prepared_decoder_reads_fresh_inputs_and_action_replies_after_memory_growth() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const actor = ctx.actor.userId;
+          const buffer = new Uint8Array(8 * 1024 * 1024);
+          buffer[buffer.length - 1] = 23;
+          const reply = await ctx.actions.call("echo", { actor });
+          return Response.json([actor, reply, buffer[buffer.length - 1]]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for actor in ["é", "東京", "a", "𐐷", "é"] {
+        let value = format!("{actor}{}", "ñ".repeat(4096));
+        let reply = worker.invoke_with(
+            "orders",
+            input("/", actor),
+            &Budget::new(timeout),
+            &mut |op, args| {
+                assert_eq!(op, "action");
+                assert_eq!(args, json!({"name": "echo", "input": {"actor": actor}}));
+                Ok(json!(value))
+            },
+        ).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&reply.body).unwrap(), json!([actor, value, 23]));
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn async_actions_preserve_replies_and_discard_failed_request_state() {
     let bundle = Bundle::new(
         r#"
