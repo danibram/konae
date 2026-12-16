@@ -570,6 +570,31 @@ async fn a_join_failure_reports_unknown_if_a_mutation_may_have_committed() {
 }
 
 #[tokio::test]
+async fn dispatch_checks_current_permissions_after_an_anonymous_route_match() {
+    let root = std::env::temp_dir().join(format!("konae-fn-permissions-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let state = AppState::for_test(&root);
+    let observed = publish(&state, &release("orders", "export function handle() {}")).await;
+    let request = Request::builder()
+        .uri("/api/orders")
+        .header("host", &observed.hostname)
+        .body(Body::empty())
+        .unwrap();
+
+    let mut current = observed.clone();
+    let manifest = &mut current.server.as_mut().unwrap().manifest;
+    let orders = Arc::make_mut(&mut manifest.functions).get_mut("orders").unwrap();
+    orders.access = "authenticated".into();
+    crate::deployments::register_deployment(&state, &current).await;
+
+    assert_eq!(declaration(&observed, "/api/orders").unwrap().1.access, "anonymous");
+    let response = dispatch(&state, &observed, request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    crate::usage::flush();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn admission_includes_requests_waiting_for_publication_and_releases_on_drop() {
     let from = crate::usage::day(crate::now_ms());
     let root = std::env::temp_dir().join(format!("konae-function-queue-{}", uuid::Uuid::new_v4()));

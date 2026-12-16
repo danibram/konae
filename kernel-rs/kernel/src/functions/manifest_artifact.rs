@@ -23,7 +23,7 @@ type Checked<T> = std::result::Result<T, Refusal>;
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub version: u8,
-    pub functions: BTreeMap<String, Function>,
+    pub functions: Arc<BTreeMap<String, Function>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub crons: Arc<BTreeMap<String, Cron>>,
 }
@@ -49,7 +49,7 @@ impl Manifest {
         if self.functions.values().any(|function| !function.actions.is_empty()) {
             crate::modules::check_requires("functions", "actions", crate::modules::is_on(modules, "actions"))?;
         }
-        for (name, function) in &self.functions {
+        for (name, function) in self.functions.iter() {
             for operation in &function.operations {
                 let required = &check_operation(operation, name, &function.access, &function.methods)?.module;
                 crate::modules::check_requires("functions", required, crate::modules::is_on(modules, required))?;
@@ -270,7 +270,7 @@ pub fn read(source: &str) -> Checked<Manifest> {
         let client = read_client(value.get("client"), name, access, &methods)?;
         functions.insert(name.clone(), Function { entry: entry.into(), mount: mount.into(), methods, access: access.into(), actions, operations, client });
     }
-    let manifest = Manifest { version: 1, functions, crons: Arc::default() };
+    let manifest = Manifest { version: 1, functions: Arc::new(functions), crons: Arc::default() };
     check_manifest_size(&manifest)?;
     Ok(manifest)
 }
@@ -278,7 +278,7 @@ pub fn read(source: &str) -> Checked<Manifest> {
 pub fn read_sources(functions: Option<&str>, crons: Option<&str>) -> Checked<Option<Manifest>> {
     let mut manifest = functions.map(read).transpose()?;
     if let Some(source) = crons {
-        let declarations = cron::read(source, manifest.as_ref().map(|manifest| &manifest.functions))?;
+        let declarations = cron::read(source, manifest.as_ref().map(|manifest| manifest.functions.as_ref()))?;
         if let Some(manifest) = &mut manifest {
             manifest.crons = Arc::new(declarations);
             check_manifest_size(manifest)?;
@@ -312,11 +312,11 @@ pub fn validate_published(manifest: &Manifest, modules: &BTreeMap<String, Value>
 }
 
 fn validate_context(manifest: &Manifest, files: Option<&BTreeSet<String>>, modules: &BTreeMap<String, Value>, actions: &Value, static_paths: &[String]) -> Checked<()> {
-    for (name, function) in &manifest.functions {
+    for (name, function) in manifest.functions.iter() {
         if files.is_some_and(|files| !files.contains(&function.entry)) { return Err(refuse("function.entry-missing", format!("Function {name} entry {} is missing from the app sources.", function.entry))); }
     }
     manifest.check_modules(modules)?;
-    for (name, function) in &manifest.functions {
+    for (name, function) in manifest.functions.iter() {
         for action in &function.actions {
             let definition = &actions[action];
             if definition.is_null() { return Err(refuse("function.action-missing", format!("Function {name} names unknown action {action}."))); }
@@ -638,6 +638,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn editing_a_cloned_manifest_preserves_the_published_permissions() {
+        let payload = release("permissions", "export const handle=()=>null;");
+        let source = &payload["serverArtifact"]["manifest"];
+        let published: Manifest = serde_json::from_value(source.clone()).unwrap();
+        let mut candidate = published.clone();
+        assert!(Arc::ptr_eq(&published.functions, &candidate.functions));
+
+        let orders = Arc::make_mut(&mut candidate.functions).get_mut("orders").unwrap();
+        orders.access = "authenticated".into();
+        orders.actions.push("orders.read".into());
+
+        assert_ne!(candidate, published);
+        assert_eq!(&serde_json::to_value(&published).unwrap(), source);
+        assert_eq!(published.functions["orders"].access, "anonymous");
+        assert!(published.functions["orders"].actions.is_empty());
+    }
+
+    #[test]
     fn server_artifact_limits_and_correspondence() {
         let input: crate::DeployInput = serde_json::from_value(release("limits", "export const handle=()=>null;")).unwrap();
         let artifact = input.server_artifact.unwrap();
@@ -656,7 +674,7 @@ pub(crate) mod tests {
         let mut changed = artifact.clone();
         for n in 0..8 {
             let name = format!("f{n}");
-            changed.manifest.functions.insert(name.clone(), manifest.functions["orders"].clone());
+            Arc::make_mut(&mut changed.manifest.functions).insert(name.clone(), manifest.functions["orders"].clone());
             changed.bundles.insert(name, full_bundle.clone());
         }
         assert_eq!(validate_artifact(Some(&changed.manifest), Some(&changed)).unwrap_err().code, "function.artifact-size");
@@ -675,7 +693,7 @@ pub(crate) mod tests {
                 files.insert(entry.clone(), case["source"].as_str().unwrap().to_owned());
                 if let Some(helper) = case["helper"].as_str() { files.insert("functions/helper.js".into(), helper.to_owned()); }
             }
-            let manifest = Manifest { version: 1, crons: Default::default(), functions: BTreeMap::from([("test".into(), Function { entry, mount: "/api/test".into(), methods: vec!["GET".into()], access: "anonymous".into(), actions: vec![], operations: vec![], client: None })]) };
+            let manifest = Manifest { version: 1, crons: Default::default(), functions: BTreeMap::from([("test".into(), Function { entry, mount: "/api/test".into(), methods: vec!["GET".into()], access: "anonymous".into(), actions: vec![], operations: vec![], client: None })]).into() };
             let result = validate_function_sources(&manifest, &files);
             if let Some(module) = case["module"].as_str() {
                 let error = result.unwrap_err();

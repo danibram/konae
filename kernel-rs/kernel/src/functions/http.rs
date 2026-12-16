@@ -583,7 +583,7 @@ fn record(
     trace::attach_response(&mut response, trace);
     response
 }
-fn declaration(deployment: &Deployment, path: &str) -> Option<(String, Function)> {
+fn declaration<'a>(deployment: &'a Deployment, path: &str) -> Option<(&'a String, &'a Function)> {
     deployment
         .server
         .as_ref()?
@@ -596,7 +596,6 @@ fn declaration(deployment: &Deployment, path: &str) -> Option<(String, Function)
                     .strip_prefix(&f.mount)
                     .is_some_and(|rest| rest.starts_with('/')))
         })
-        .map(|(name, function)| (name.clone(), function.clone()))
 }
 
 async fn http_actor(
@@ -668,7 +667,7 @@ pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut reques
     {
         return Ok(crate::error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
     }
-    let mut response = invoke(state, observed, observed_name, request, Trigger::Http).await?;
+    let mut response = invoke(state, observed, observed_name.clone(), request, Trigger::Http).await?;
     if verify_read_response {
         response.extensions_mut().insert(crate::server::DatabaseReadResponse);
     }
@@ -756,7 +755,7 @@ pub(super) async fn invoke(
     let deployment = Arc::new(deployment);
     let (name, function) = match trigger {
         Trigger::Http => match declaration(&deployment, request.uri().path()) {
-            Some(function) => function,
+            Some((name, function)) => (name.clone(), function.clone()),
             None => return Err(request),
         },
         Trigger::Cron { id, at, manual } => {
