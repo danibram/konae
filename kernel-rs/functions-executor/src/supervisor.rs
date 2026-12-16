@@ -201,6 +201,7 @@ fn reset_worker_oom_score() -> std::io::Result<()> {
 pub struct Worker {
     child: Option<Child>,
     input: Option<ChildStdin>,
+    replies: Option<io::PipeWriter>,
     output: Option<ChildStdout>,
     frame: protocol::FrameReader,
     stderr_reader: Option<JoinHandle<()>>,
@@ -330,8 +331,21 @@ impl Worker {
                     "disabled"
                 },
 ).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut reply_reader: Option<io::PipeReader> = None;
+        let mut replies = None;
         if let WorkerInit::Prepared(components) = &init {
             let mut inherited: Vec<RawFd> = components.values().map(AsRawFd::as_raw_fd).collect();
+            if cfg!(target_os = "linux") {
+                let (reader, writer) = io::pipe()?;
+                let fd = reader.as_raw_fd();
+                anyhow::ensure!(fd > 2, fail("worker_pipe_failed"));
+                set_nonblocking(fd)?;
+                set_nonblocking(writer.as_raw_fd())?;
+                child_command.env(protocol::REPLY_FD, fd.to_string());
+                inherited.push(fd);
+                reply_reader = Some(reader);
+                replies = Some(writer);
+            }
             inherited.sort_unstable();
             unsafe {
                 child_command.pre_exec(move || {
@@ -426,6 +440,7 @@ impl Worker {
             }
         }
         let mut child = spawn_child(child_command)?;
+        drop(reply_reader);
         if let Err(error) = containment.attach(child.id()) {
             discard_child(&mut child);
             return Err(error);
@@ -466,6 +481,7 @@ impl Worker {
             statm: Statm::open(child.id()),
             child: Some(child),
             input: Some(input),
+            replies,
             output: Some(stdout),
             frame: protocol::FrameReader::default(),
             stderr_reader: Some(stderr_reader),
@@ -512,11 +528,17 @@ impl Worker {
                     abi,
                     generation,
                     engine,
+                    direct_replies,
                 } if abi == protocol::ABI
                     && generation == worker.generation
                     && engine.is_some()
                     && expected_engine.is_none_or(|expected| engine == Some(expected)) =>
                 {
+                    if direct_replies {
+                        anyhow::ensure!(worker.replies.is_some(), fail("worker_protocol_mismatch"));
+                    } else {
+                        worker.replies = None;
+                    }
                     Ok(())
                 }
                 ChildMessage::Failure {
@@ -559,25 +581,23 @@ impl Worker {
     }
     fn send(&mut self, message: &ParentMessage, budget: &impl ExecutionBudget) -> Result<()> {
         let frame = protocol::encode_parent(message).map_err(|_| fail("frame_too_large"))?;
+        let direct = message.reply_capability().is_some();
         let mut offset = 0;
         while offset < frame.len() {
             remaining(budget)?;
             self.memory_check()?;
-            let write_result = match self.input.as_mut() {
-                Some(input) => input.write(&frame[offset..]),
-                None => return Err(self.crash_error("worker_failed")),
+            let (write_result, fd) = if let Some(pipe) = self.replies.as_mut().filter(|_| direct) {
+                (pipe.write(&frame[offset..]), pipe.as_raw_fd())
+            } else if let Some(input) = self.input.as_mut() {
+                (input.write(&frame[offset..]), input.as_raw_fd())
+            } else {
+                return Err(self.crash_error("worker_failed"));
             };
             match write_result {
                 Ok(0) => return Err(self.crash_error("worker_failed")),
                 Ok(n) => offset += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if let Err(error) = poll_writable(
-                        self.input
-                            .as_ref()
-                            .ok_or_else(|| self.crash_error("worker_failed"))?
-                            .as_raw_fd(),
-                        budget,
-                    ) {
+                    if let Err(error) = poll_writable(fd, budget) {
                         if matches!(error_code(&error), "deadline_exceeded" | "cancelled") {
                             return Err(error);
                         }
@@ -965,6 +985,7 @@ impl Worker {
             discard_child(&mut child);
         }
         self.input.take();
+        self.replies.take();
         self.output.take();
         if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
@@ -1135,6 +1156,7 @@ mod tests {
             abi: protocol::ABI.into(),
             generation: "worker-1".into(),
             engine: None,
+            direct_replies: false,
         };
         let bytes = protocol::encode(&message).unwrap();
         writer.write_all(&bytes[..7]).unwrap();

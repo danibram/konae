@@ -1,6 +1,7 @@
 mod bridge;
 mod crypto;
 mod engine_config;
+mod replies;
 mod starling;
 
 use anyhow::{Result, bail};
@@ -114,10 +115,11 @@ fn worker() -> Result<()> {
         bail!("{code}");
     }
 
-    let compiler = Compiler::new()?;
     let (command_tx, command_rx) = mpsc::sync_channel(1);
     let (replies_tx, replies_rx) = mpsc::sync_channel(1);
-    let replies = Arc::new(replies_rx);
+    let replies = Arc::new(replies::Replies::open(replies_rx, &components)?);
+    let direct_replies = replies.is_direct();
+    let compiler = Compiler::new()?;
     let active: Arc<Mutex<Option<Arc<Request>>>> = Arc::new(Mutex::new(None));
     let waiting = active.clone();
     let interrupt = compiler.engine.clone();
@@ -178,6 +180,7 @@ fn worker() -> Result<()> {
         abi,
         generation,
         engine: Some(engine_kind),
+        direct_replies,
     })?;
 
     while let Ok(command) = command_rx.recv() {
