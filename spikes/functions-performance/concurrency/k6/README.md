@@ -110,3 +110,9 @@ El modo `--reads` calienta cada servidor cinco segundos y mide tres minutos de l
 ```sh
 bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --reads
 ```
+
+El modo `--worker-counts` añade una tercera tanda de tres minutos con dos workers por app. El límite global sube de seis a doce procesos. El servidor conserva las mismas seis CPU y k6 mantiene los 24 clientes. El resumen comprueba el número de workers y que sus identificadores coincidan al inicio y al final de cada medición de CPU.
+
+```sh
+bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --worker-counts
+```
