@@ -176,9 +176,11 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     !suffix.is_empty() && host.ends_with(&format!(".{suffix}"))
 }
 
-pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let publication = deployment_for_request(&state, request.headers(), request.uri().path()).await
-        .map(|deployment| PublicationHeaders::from_deployment(&state, &deployment));
+pub async fn headers(State(state): State<std::sync::Arc<AppState>>, mut request: Request, next: Next) -> Response {
+    let publication = crate::routing::map_deployment(
+        &state, request.headers(), Some(request.uri().path()),
+        |deployment| PublicationHeaders::from_deployment(&state, deployment),
+    ).await;
     if state.execution_mode.is_test() && publication.is_some() {
         request.headers_mut().remove(header::IF_NONE_MATCH);
     }
@@ -241,7 +243,7 @@ mod tests {
         let state = AppState { public_origin: "https://public.example".into(), ..AppState::for_test(&root) };
         let app = axum::Router::new().route("/large", axum::routing::get(|| async {
             ([(header::CONTENT_TYPE, "text/html")], Body::from(vec![b'x'; MAX_HASHED_HTML + 1]))
-        })).layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
+        })).layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(state.clone()), headers)).with_state(state);
         use tower::ServiceExt;
         let request = Request::builder().uri("/large").header(header::HOST, "public.example").body(Body::empty()).unwrap();
         let response = app.oneshot(request).await.unwrap();
@@ -268,7 +270,7 @@ mod tests {
         let app = axum::Router::new()
             .route("/fresh", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<script>window.a=1</script>") }))
             .route("/same", axum::routing::get(|| async { StatusCode::NOT_MODIFIED }))
-.layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
+.layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(state.clone()), headers)).with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -294,7 +296,7 @@ mod tests {
         let app = axum::Router::new().route("/probe", axum::routing::get(|headers: HeaderMap| async move {
             if headers.contains_key(header::IF_NONE_MATCH) { StatusCode::NOT_MODIFIED.into_response() }
             else { ([(header::CONTENT_TYPE, "text/html")], "<script>window.testMode=1</script>").into_response() }
-        })).layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
+        })).layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(state.clone()), headers)).with_state(state);
         use tower::ServiceExt;
         let request = Request::builder().uri("/probe").header(header::HOST, visitor[header::HOST].clone())
             .header(header::IF_NONE_MATCH, "\"cached\"").body(Body::empty()).unwrap();

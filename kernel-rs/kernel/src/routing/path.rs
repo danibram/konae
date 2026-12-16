@@ -114,7 +114,7 @@ fn path_segment(path: &str) -> Option<&str> {
     path.strip_prefix("/p/")?.split('/').next()
 }
 
-pub async fn route(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+pub async fn route(State(state): State<std::sync::Arc<AppState>>, mut request: Request, next: Next) -> Response {
     let headers = request.headers_mut();
     headers.remove(RESOLVED_HEADER);
     headers.remove(PREFIX_HEADER);

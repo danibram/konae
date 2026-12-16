@@ -753,6 +753,7 @@ pub(super) async fn invoke(
         trace::attach_response(&mut response, &trace);
         return Ok(response);
     };
+    let deployment = Arc::new(deployment);
     let (name, function) = match trigger {
         Trigger::Http => match declaration(&deployment, request.uri().path()) {
             Some(function) => function,
