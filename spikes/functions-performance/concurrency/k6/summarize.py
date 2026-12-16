@@ -71,6 +71,7 @@ def main(root):
     splits = []
     phases = []
     failed = []
+    worker = []
     jobs = ["next180", "konae180", "default60", "next3600", "konae3600", "default3600"]
     if (root / "runs.json").exists():
         jobs = load(root / "runs.json")
@@ -94,6 +95,18 @@ def main(root):
             failed.append(job)
         elif not job.startswith("next") and (root / (job + ".cpu")).exists():
             cpu.extend(cpu_rows(job, load(root / (job + ".cpu")), run, ok))
+        if job == "trace":
+            count = data.get("worker_samples", {}).get("values", {}).get("count", 0)
+            if not ok or count != ok:
+                raise ValueError(f"Only {count} of {ok} reads had a complete worker profile")
+            stages = (
+                "command load store instantiate input before_action exchange "
+                "after_action finish output reply drop"
+            )
+            for stage in stages.split():
+                values = data["worker_" + stage]["values"]
+                stats = [round(values[k], 3) for k in ("avg", "med", "p(95)", "p(99)")]
+                worker.append((job, stage, count, *stats))
         rps = round(data["valid"]["values"]["rate"], 1)
         overview.append(
             (
@@ -159,6 +172,8 @@ def main(root):
         splits,
     )
     write(root, "usage.tsv", "run app rows cold total_us queue_us init_us execution_us", phases)
+    if worker:
+        write(root, "phases.tsv", "run stage samples avg_us median_us p95_us p99_us", worker)
     if cpu:
         write(root, "cpu.tsv", "run role correct user_us system_us cpu_us minor_faults", cpu)
     print((root / "results.tsv").read_text())

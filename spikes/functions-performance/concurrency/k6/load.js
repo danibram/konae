@@ -1,6 +1,6 @@
 import http from "k6/http";
 import exec from "k6/execution";
-import { Counter } from "k6/metrics";
+import { Counter, Trend } from "k6/metrics";
 import { SharedArray } from "k6/data";
 
 const apps = JSON.parse(open(__ENV.APPS_FILE));
@@ -66,6 +66,21 @@ export const options = {
   summaryTrendStats: ["avg", "med", "p(95)", "p(99)", "max"],
   systemTags: ["method", "name", "scenario", "status", "expected_response"],
 };
+const phases = __ENV.WORKER_PHASES === "1"
+  ? [
+      "command", "load", "store", "instantiate", "input", "before_action",
+      "exchange", "after_action", "finish", "output", "reply", "drop",
+    ].map((key) => new Trend("worker_" + key))
+  : null;
+const samples = phases && new Counter("worker_samples");
+
+function recordCpu(header) {
+  const values = header?.split(",");
+  if (values?.length !== phases.length || values.some((v) => !/^\d+$/.test(v))) return;
+  values.forEach((value, i) => phases[i].add(Number(value) / 1000));
+  samples.add(1);
+}
+
 let shown = false;
 export default function () {
   const scenario = exec.scenario;
@@ -95,6 +110,7 @@ export default function () {
   });
   const mismatch = res.status === 200 && res.body !== rows[i * 49 + j];
   const ok = res.status === 200 && !mismatch;
+  if (phases && ok) recordCpu(res.headers["X-Worker-Cpu-Ns"]);
   valid.add(ok ? 1 : 0, tags);
   invalid.add(ok ? 0 : 1, { ...tags, code: String(res.status) });
   wrong.add(mismatch ? 1 : 0);
