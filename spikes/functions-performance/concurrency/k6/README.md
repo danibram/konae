@@ -100,3 +100,11 @@ Ejecuta `bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d
 Cada tanda arranca un Kernel, calienta las seis apps durante cinco segundos y mide otros treinta. Primero alterna el Kernel actual y la variante en orden A, B, B, A. Después prueba 3600 lecturas/s con 64 clientes preasignados por app. En las tandas `mix`, las dos primeras apps mantienen cuatro clientes cada una y las cuatro restantes reciben 100 lecturas/s cada una. En esas tandas `target_rps` vale cero porque el caudal total depende de las respuestas. Las últimas tandas comparan los límites de workers del Kernel actual.
 
 El informe separa los errores HTTP de las peticiones que k6 no pudo enviar. Las muestras de Usage de las apps con menos de 5000 lecturas pueden incluir el calentamiento o tandas anteriores. Usa el detalle de k6 para comparar esas apps.
+
+## Medir solo lecturas y CPU por petición
+
+El modo `--reads` calienta cada servidor cinco segundos y mide tres minutos de lecturas con cuatro clientes por app. Arranca primero Next.js y luego Konae con seis workers. Escribe `cpu.tsv` con los tiempos del Kernel y de los workers por lectura correcta. El [informe de CPU](cpu/README.md) compara los cambios de la ruta HTTP y calcula el presupuesto para 10.000 lecturas/s.
+
+```sh
+bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --reads
+```

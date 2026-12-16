@@ -41,8 +41,33 @@ def write(root, filename, fields, rows):
         writer.writerows(rows)
 
 
+def cpu_rows(job, snapshots, run, valid):
+    first, last = snapshots
+    if not valid or first.keys() != last.keys():
+        raise ValueError(f"{job} needs a stable pool and successful reads to measure CPU per read")
+    unit = 1e6 / run["hz"]
+    for role, expected in [("kernel", 1), ("worker", 6)]:
+        pids = [p for p in first if first[p]["role"] == role]
+        if len(pids) != expected:
+            raise ValueError(f"{job} expected {expected} {role} processes")
+        delta = {
+            field: sum(last[p][field] - first[p][field] for p in pids) / valid
+            for field in ("user", "system", "minor")
+        }
+        yield (
+            job,
+            role,
+            valid,
+            round(delta["user"] * unit, 2),
+            round(delta["system"] * unit, 2),
+            round((delta["system"] + delta["user"]) * unit, 2),
+            round(delta["minor"], 3),
+        )
+
+
 def main(root):
     overview = []
+    cpu = []
     splits = []
     phases = []
     failed = []
@@ -67,6 +92,8 @@ def main(root):
         successful = data["http_req_duration{expected_response:true}"]["values"]
         if bad or wrong or dropped or run["exit"]:
             failed.append(job)
+        elif not job.startswith("next") and (root / (job + ".cpu")).exists():
+            cpu.extend(cpu_rows(job, load(root / (job + ".cpu")), run, ok))
         rps = round(data["valid"]["values"]["rate"], 1)
         overview.append(
             (
@@ -132,6 +159,8 @@ def main(root):
         splits,
     )
     write(root, "usage.tsv", "run app rows cold total_us queue_us init_us execution_us", phases)
+    if cpu:
+        write(root, "cpu.tsv", "run role correct user_us system_us cpu_us minor_faults", cpu)
     print((root / "results.tsv").read_text())
     if failed:
         raise SystemExit(f"Check errors and dropped iterations in {failed}")
