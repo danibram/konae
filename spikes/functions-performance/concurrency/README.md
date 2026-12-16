@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba del ciclo de Wasmtime](ciclo.md) separa la creación del Store, la instanciación y la limpieza. Compara 203.328 lecturas HTTP y comprueba el aislamiento tras errores con y sin escaneo de páginas.
+
 La [prueba de cabeceras y contexto](contexto.md) separa el coste de construir Request, Response y el contexto de la acción. Compara 406.656 lecturas HTTP y muestra por qué el ahorro dentro del worker no bastó para cambiar el adaptador.
 
 La [comparación de respuestas binarias y JSON](respuestas.md) mide el coste de devolver el cuerpo al Kernel. Incluye 183.600 lecturas HTTP frente a Next.js y 17.280 invocaciones que alternan los formatos en el mismo proceso.
