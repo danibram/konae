@@ -92,3 +92,11 @@ El script construye la imagen de prueba y ejecuta el contenedor sin red externa.
 `--smoke` reduce las cargas a cinco segundos. `--rate-check` usa cinco segundos con cuatro clientes por app y treinta a ritmo fijo con 96 clientes por app. Los nombres de las series se conservan en todos los modos. La columna `seconds` indica la duración real configurada y `target_rps` vale cero cuando cada cliente espera la respuesta para enviar otra petición.
 
 El informe conserva los [resultados](results.tsv), el [detalle por app, ruta e intervalo de 30 segundos](details.tsv) y las [muestras finales del Kernel](usage.tsv). En la carpeta de salida se guardan los resúmenes de k6, los contadores de procesos y las tablas. Para regenerarlas, ejecuta `python3 "$probe/summarize.py" /ruta/a/la/salida`. El análisis escribe los TSV y sale con error si detecta respuestas incorrectas, fallos HTTP o iteraciones omitidas. Es lo que ocurrió en la serie original.
+
+## Comparar el reparto de workers
+
+Ejecuta `bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --sharing` desde la raíz. Docker compila el Kernel actual y otra copia con [el parche de rotación](rotate.patch). Con `BENCH_BINARIES`, añade el segundo Kernel como `candidate` junto a los tres ejecutables habituales. El modo de comparación solo mide Konae.
+
+Cada tanda arranca un Kernel, calienta las seis apps durante cinco segundos y mide otros treinta. Primero alterna el Kernel actual y la variante en orden A, B, B, A. Después prueba 3600 lecturas/s con 64 clientes preasignados por app. En las tandas `mix`, las dos primeras apps mantienen cuatro clientes cada una y las cuatro restantes reciben 100 lecturas/s cada una. En esas tandas `target_rps` vale cero porque el caudal total depende de las respuestas. Las últimas tandas comparan los límites de workers del Kernel actual.
+
+El informe separa los errores HTTP de las peticiones que k6 no pudo enviar. Las muestras de Usage de las apps con menos de 5000 lecturas pueden incluir el calentamiento o tandas anteriores. Usa el detalle de k6 para comparar esas apps.

@@ -39,14 +39,16 @@ function split(tag) {
   thresholds["invalid{" + tag + "}"] = ["count==0"];
 }
 for (let i = 0; i < apps.length; i++) {
+  const background = __ENV.MIXED === "1" && i >= 2;
+  const fixedVUs = __ENV.BENCH_RATE_CHECK === "1" ? 96 : __ENV.SHARING === "1" ? 64 : 0;
   scenarios["app" + i] = {
-    ...(rate
+    ...(rate || background
       ? {
           executor: "constant-arrival-rate",
-          rate: rate / apps.length,
+          rate: background ? 100 : rate / apps.length,
           timeUnit: "1s",
-          preAllocatedVUs: __ENV.BENCH_RATE_CHECK === "1" ? 96 : 16,
-          maxVUs: __ENV.BENCH_RATE_CHECK === "1" ? 96 : 32,
+          preAllocatedVUs: background ? 16 : fixedVUs || 16,
+          maxVUs: background ? 16 : fixedVUs || 32,
         }
       : { executor: "constant-vus", vus: clients }),
     duration: seconds + "s",

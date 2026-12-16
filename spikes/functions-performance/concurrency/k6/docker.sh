@@ -34,6 +34,7 @@ for file in ("run.py","next/package.json","next/package-lock.json"):
     path.write_text(text)
 PY
 target=k6-benchmark
+if [[ "${1:-}" == --sharing ]]; then target=k6-sharing; fi
 options=(--network none)
 if [[ -n "${BENCH_BINARIES:-}" ]];then
   target=k6-client
