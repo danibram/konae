@@ -4,6 +4,8 @@ En tres minutos de lecturas continuas, Next.js sirvió 16.858 lecturas/s y Konae
 
 Con cuatro clientes esperando respuestas por app, un worker por app repartió el caudal de forma más uniforme que la configuración predeterminada. El resultado justifica medir cuánto tiempo retiene cada app el segundo worker cuando otras esperan. En la [prueba posterior con tráfico desigual](sharing/README.md), las dos apps saturadas perdieron un 31 % de caudal al limitar cada app a un worker.
 
+La [comparativa de cuatro y 32 Functions por app](declarations/README.md) mide cuánto cuesta copiar las declaraciones y repite las lecturas contra Next.js con el Kernel actualizado.
+
 ## Cuatro clientes por app
 
 Cada cliente espera la respuesta antes de enviar el siguiente GET. Next.js y Konae con seis workers recibieron tres minutos de tráfico continuo cada uno, tras diez segundos de calentamiento. La comprobación de los límites predeterminados de Konae duró un minuto después de otros diez segundos de calentamiento. Las tres tandas terminaron sin errores ni filas incorrectas.
