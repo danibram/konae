@@ -1,3 +1,4 @@
+use crate::replies::Replies;
 use konae_functions_executor::protocol::ResourceRequest;
 use konae_functions_executor::protocol::{
     self, BODY_CHUNK_BYTES, Capability, ChildMessage, ParentMessage,
@@ -9,7 +10,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::Receiver,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -44,7 +44,7 @@ pub struct Bridge {
     pollables: HashMap<u32, Instant>,
     pub request: Option<Arc<Request>>,
     pub crypto: crate::crypto::Keys,
-    replies: Arc<Receiver<ParentMessage>>,
+    replies: Arc<Replies>,
     max_operations: usize,
     operations: u64,
     body_reads: u64,
@@ -59,7 +59,7 @@ impl Bridge {
     pub fn new(
         limits: StoreLimits,
         request: Option<Arc<Request>>,
-        replies: Arc<Receiver<ParentMessage>>,
+        replies: Arc<Replies>,
         max_operations: usize,
         response_limit: usize,
     ) -> Self {
@@ -157,27 +157,36 @@ impl Bridge {
             .ok_or_else(|| konae_functions_executor::WorkerError::new("capability_expired").into())
     }
 
-    fn exchange(&self, message: ChildMessage, capability: &Capability) -> Result<ParentMessage> {
+    fn exchange(&mut self, message: ChildMessage, capability: &Capability) -> Result<ParentMessage> {
         protocol::write_child(&mut io::stdout(), &message)?;
         loop {
             self.check()?;
-            match self.replies.recv_timeout(Duration::from_millis(1)) {
-                Ok(message) => {
-                    let Some(received) = message.reply_capability() else {
-                        bail!("worker_protocol_error");
-                    };
-                    if received == capability {
-                        self.check()?;
-                        return Ok(message);
-                    }
-                    if received.generation != capability.generation
-                        || received.request >= capability.request { bail!("worker_protocol_error");
+            let reply = match self.replies.receive() {
+                Ok(Some(reply)) => reply,
+                Ok(None) => continue,
+                Err(_) => {
+                    self.failure("worker_protocol_error");
+                    bail!("worker_protocol_error");
+                }
+            };
+            let Some(received) = reply.reply_capability() else {
+                self.failure("worker_protocol_error");
+                bail!("worker_protocol_error");
+            };
+            if received == capability {
+                if matches!(&reply, ParentMessage::OperationResult { result: Err(code), .. }
+                    if code == "cancelled" || code == "deadline_exceeded")
+                {
+                    if let Some(request) = &self.request {
+                        request.cancel();
                     }
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    bail!("worker_protocol_error")
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                self.check()?;
+                return Ok(reply);
+            }
+            if received.generation != capability.generation || received.request >= capability.request {
+                self.failure("worker_protocol_error");
+                bail!("worker_protocol_error");
             }
         }
     }

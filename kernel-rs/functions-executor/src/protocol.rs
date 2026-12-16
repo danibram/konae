@@ -24,6 +24,7 @@ pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
     "wasi:random/random@0.2.12",
 ];
 
+pub const REPLY_FD: &str = "KONAE_INTERNAL_FUNCTIONS_REPLY_FD";
 pub const ABI: &str = "konae-functions-ipc/8";
 pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
 const REPLY_MARKER: u8 = 0xfe;
@@ -355,6 +356,8 @@ pub enum ChildMessage {
         generation: String,
         #[serde(default)]
         engine: Option<EngineKind>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct_replies: bool,
     },
     Operation {
         capability: Capability,
@@ -484,7 +487,7 @@ fn encode_binary(header: BinaryHeader<&Capability>, bytes: &[u8]) -> io::Result<
 }
 // A cancellation can interrupt a frame. The grace period resumes at the same byte.
 #[derive(Default)]
-pub(crate) struct FrameReader {
+pub struct FrameReader {
     header: [u8; 5],
     header_read: usize,
     payload: Vec<u8>,
@@ -492,6 +495,13 @@ pub(crate) struct FrameReader {
 }
 
 impl FrameReader {
+    pub fn try_read_json_parent(
+        &mut self,
+        reader: &mut impl Read,
+    ) -> io::Result<Option<ParentMessage>> {
+        self.try_read(reader)?.map(decode_json_parent).transpose()
+    }
+
     pub(crate) fn try_read_child(
         &mut self,
         reader: &mut impl Read,
@@ -565,7 +575,10 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
 
 // The Kernel writes the tag first. Other field orders use the ordinary decoder.
 pub fn read_json_parent(reader: &mut impl Read) -> io::Result<ParentMessage> {
-    let frame = read_frame(reader)?;
+    decode_json_parent(read_frame(reader)?)
+}
+
+fn decode_json_parent(frame: Vec<u8>) -> io::Result<ParentMessage> {
     // Small replies cost less to decode once than to probe and then fall back.
     const MIN_ROW_FRAME_BYTES: usize = 2 * 1024;
     if frame.len() >= MIN_ROW_FRAME_BYTES
@@ -860,6 +873,23 @@ pub fn write<W: Write, T: Serialize>(writer: &mut W, message: &T) -> io::Result<
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn direct_replies_require_an_explicit_worker_acknowledgement() {
+        for enabled in [false, true] {
+            let ready = ChildMessage::Ready {
+                abi: ABI.into(),
+                generation: "g".into(),
+                engine: Some(EngineKind::Starlingmonkey),
+                direct_replies: enabled,
+            };
+            let frame = encode(&ready).unwrap();
+            let wire: Value = serde_json::from_slice(&frame[4..]).unwrap();
+            assert_eq!(wire.get("direct_replies"), enabled.then_some(&Value::Bool(true)));
+            let decoded = read_child(&mut frame.as_slice()).unwrap();
+            assert!(matches!(decoded, ChildMessage::Ready { direct_replies, .. } if direct_replies == enabled));
+        }
+    }
 
     #[test]
     fn json_frames_prefix_the_exact_serialized_byte_count() {
@@ -1202,6 +1232,7 @@ mod tests {
             abi: ABI.into(),
             generation: "worker-1".into(),
             engine: None,
+            direct_replies: false,
         };
         let resource = ChildMessage::Resource {
             capability: Capability {
