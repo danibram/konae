@@ -268,6 +268,38 @@ def trial(root, servers, name, label, seconds, rate=0, mixed=False):
         print(label, k, metrics.get(k, {}).get("values"), flush=True)
 
 
+def process_cpu(server):
+    sample = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        pid = int(stat.parent.name)
+        try:
+            fields = stat.read_text().rsplit(") ", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if pid == server or int(fields[1]) == server:
+            sample[pid] = {
+                "role": "kernel" if pid == server else "worker",
+                "user": int(fields[11]),
+                "system": int(fields[12]),
+                "minor": int(fields[7]),
+            }
+    return sample
+
+
+def reads(ref, root, apps):
+    labels = ["next180", "konae180"]
+    (OUT / "runs.json").write_text(json.dumps(labels))
+    for label in labels:
+        name = "next" if label == "next180" else "konae"
+        with serve(ref, root, apps, name) as servers:
+            trial(root, servers, name, label + "warm", 5)
+            pid = servers[0][1].pid
+            before = process_cpu(pid) if name == "konae" else None
+            trial(root, servers, name, label, 180)
+            if before is not None:
+                (OUT / (label + ".cpu")).write_text(json.dumps([before, process_cpu(pid)]))
+
+
 def sharing(ref, root, apps):
     candidate = BINS / "candidate"
     for path in [
@@ -300,7 +332,7 @@ def sharing(ref, root, apps):
             trial(root, servers, label, label, 30, rate, mixed)
 
 
-def main(root, smoke, rate_check, compare):
+def main(root, smoke, rate_check, compare, read_only):
     if not set(range(9)).issubset(os.sched_getaffinity(0)):
         raise SystemExit(
             "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
@@ -311,6 +343,8 @@ def main(root, smoke, rate_check, compare):
     apps = seed(ref, root)
     os.environ["SHARING"] = "1" if compare else "0"
     os.environ["BENCH_RATE_CHECK"] = "1" if rate_check else "0"
+    if read_only:
+        return reads(ref, root, apps)
     if compare:
         return sharing(ref, root, apps)
     warm, full, fixed = (3, 5, 5) if smoke else (10, 180, 60)
@@ -352,6 +386,11 @@ if __name__ == "__main__":
     mode.add_argument(
         "--sharing", action="store_true", help="Compare two kernels under equal and uneven load."
     )
+    mode.add_argument(
+        "--reads",
+        action="store_true",
+        help="Run Next.js and Konae for three minutes each and measure Kernel and worker CPU separately.",
+    )
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        main(Path(work), args.smoke, args.rate_check, args.sharing)
+        main(Path(work), args.smoke, args.rate_check, args.sharing, args.reads)
