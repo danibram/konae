@@ -4,11 +4,13 @@ use konae_functions_executor::protocol::{
 use std::io::Cursor;
 
 #[test]
-fn json_worker_forwards_only_ordered_text_rows() {
+fn json_worker_forwards_large_ordered_rows_without_changing_json() {
     let capability = Capability { generation: "g".into(), request: 1, token: "t".into() };
     for size in [1, 8192] {
         let rows = serde_json::json!([
             {}, {"id":"1","name":"café 🍉"}, {"Ok":"", "result":"x".repeat(size)},
+            {"active":true,"id":i64::MIN,"name":"alpha","score":null},
+            {"active":false,"id":u64::MAX,"score":0},
         ]);
         let message = ParentMessage::OperationResult {
             capability: capability.clone(),
@@ -24,7 +26,7 @@ fn json_worker_forwards_only_ordered_text_rows() {
         }
         assert!(encode_parent(&reply).is_err());
         let ParentMessage::OperationJson { sequence, json, .. } = reply else {
-            panic!("expected text rows");
+            panic!("expected validated rows");
         };
         assert_eq!(sequence, 3);
         assert_eq!(json, serde_json::to_string(&Ok::<_, String>(rows)).unwrap());
@@ -34,7 +36,9 @@ fn json_worker_forwards_only_ordered_text_rows() {
 #[test]
 fn json_worker_keeps_normal_decoding_for_other_payloads() {
     for value in [
-        r#"[{"v":0.12371134020618557}]"#, r#"[{"v":null}]"#, r#"[{"v":true}]"#,
+        r#"[{"v":0.12371134020618557}]"#, r#"[{"v":-0}]"#, r#"[{"v":1.0}]"#,
+        r#"[{"v":1e2}]"#, r#"[{"v":18446744073709551616}]"#, r#"[{"v":-9223372036854775809}]"#,
+        r#"[{"id":7,"v":1e999}]"#, r#"[{"v":[1,2]}]"#, r#"[{"v":false,"v":null}]"#,
         r#"[{"v":"a\nb"}]"#, r#"[{"v":{"a":"b"}}]"#, r#"[{"z":"1","a":"2"}]"#,
         r#"[{"v":"one","v":"two"}]"#, r#"[{"v":"\ud800"}]"#, r#"[1e999]"#, "[3,]",
     ] {
