@@ -1,0 +1,138 @@
+"""Rebuild the comparison from k6 summaries and Linux process counters."""
+
+import csv
+import json
+import statistics
+import sys
+from pathlib import Path
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def measure(data, group=""):
+    def value(key, field):
+        return data[key + group]["values"][field]
+
+    ok = int(value("valid", "count"))
+    bad = int(value("invalid", "count"))
+    return (
+        ok,
+        bad,
+        *[round(value("http_req_duration", stat), 3) for stat in ["med", "p(95)", "p(99)"]],
+    )
+
+
+def resources(run):
+    samples = run["samples"]
+    start, end = samples[0], samples[-1]
+    ticks = (end["t"] - start["t"]) * run["hz"]
+    cpu = [round((end[k] - start[k]) / ticks, 2) for k in ["server", "client"]]
+    rss = round(statistics.median(s["rss"] for s in samples) / 2**20, 1)
+    pids = set().union(*(s["workers"] for s in samples))
+    return *cpu, rss, len(pids)
+
+
+def write(root, filename, fields, rows):
+    with (root / filename).open("w", newline="") as f:
+        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
+        writer.writerow(fields.split())
+        writer.writerows(rows)
+
+
+def main(root):
+    overview = []
+    splits = []
+    phases = []
+    failed = []
+    for job in ["next180", "konae180", "default60", "next3600", "konae3600", "default3600"]:
+        run = load(root / (job + ".stats"))
+        data = load(root / (job + ".json"))
+        assert run["label"] == job
+        seconds = run["duration"]
+        ok, bad, *latency = measure(data)
+        assert (
+            ok + bad
+            == data["http_reqs"]["values"]["count"]
+            == data["iterations"]["values"]["count"]
+        )
+        dropped = int(data.get("dropped_iterations", {"values": {"count": 0}})["values"]["count"])
+        wrong = int(data["wrong_data"]["values"]["count"])
+        refused = int(data["invalid{code:429}"]["values"]["count"])
+        busy = int(data["invalid{code:503}"]["values"]["count"])
+        successful = data["http_req_duration{expected_response:true}"]["values"]
+        if bad or wrong or dropped or run["exit"]:
+            failed.append(job)
+        rps = round(data["valid"]["values"]["rate"], 1)
+        overview.append(
+            (
+                job,
+                seconds,
+                run["rate"],
+                ok,
+                bad,
+                wrong,
+                refused,
+                busy,
+                dropped,
+                rps,
+                *latency,
+                round(successful["p(95)"], 3),
+                round(successful["p(99)"], 3),
+                *resources(run),
+            )
+        )
+        for key, values in [
+            ("app", range(6)),
+            ("scope", ["public", "member"]),
+            ("window", range((seconds + 29) // 30)),
+        ]:
+            counts = 0
+            for value in values:
+                n, errors, *p = measure(data, "{" + key + ":" + str(value) + "}")
+                counts += n + errors
+                duration = min(30, seconds - value * 30) if key == "window" else seconds
+                splits.append((job, key, value, n, errors, round(n / duration, 1), *p))
+            assert counts == ok + bad, (job, key, counts, ok + bad)
+        if not job.startswith("next"):
+            rows = load(root / (job + ".usage"))
+            assert [r["app"] for r in rows] == list(range(6))
+            for r in rows:
+                phases.append(
+                    (
+                        job,
+                        *[
+                            r[k]
+                            for k in [
+                                "app",
+                                "rows",
+                                "cold",
+                                "total_us",
+                                "queue_us",
+                                "init_us",
+                                "execution_us",
+                            ]
+                        ],
+                    )
+                )
+    write(
+        root,
+        "results.tsv",
+        "run seconds target_rps correct errors wrong_data http429 http503 dropped correct_rps p50_ms p95_ms p99_ms success_p95_ms success_p99_ms server_cpus client_cpus rss_mib sampled_workers",
+        overview,
+    )
+    write(
+        root,
+        "details.tsv",
+        "run group value correct errors correct_rps p50_ms p95_ms p99_ms",
+        splits,
+    )
+    write(root, "usage.tsv", "run app rows cold total_us queue_us init_us execution_us", phases)
+    print((root / "results.tsv").read_text())
+    if failed:
+        raise SystemExit(f"Check errors and dropped iterations in {failed}")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

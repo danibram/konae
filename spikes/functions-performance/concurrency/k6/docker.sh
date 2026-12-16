@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../../../.."
+probe=spikes/functions-performance/concurrency
+out=${1:-$(mktemp -d)}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+if [[ -n "$(ls -A "$out")" ]]; then
+  echo "Use an empty results directory." >&2
+  exit 1
+fi
+if [[ $# -gt 0 ]]; then shift; fi
+tmp=$(mktemp -d)
+container=
+cleanup() {
+  if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+mkdir "$tmp/fixture"
+git archive a72833edb0f769dd1946e7cf0af97038896f532d:spikes/functions-next \
+  run.py records.mjs workload.json schema.sql next | tar -xf - -C "$tmp/fixture"
+python3 - "$tmp/fixture" <<'PY'
+from pathlib import Path
+import sys
+fixture=Path(sys.argv[1])
+for file in ("run.py","next/package.json","next/package-lock.json"):
+    path=fixture/file
+    text=path.read_text().replace("4.13.13","4.13.19")
+    if file.endswith("lock.json"):
+        import json
+        old=json.loads(text)["packages"]["node_modules/hono"]["integrity"]
+        text=text.replace(old,"sha512-KmXvQAXwcAHV+muzbIwoJ23niEB5nMoDVr9WcRkU8mvjUECm/1+7v4Jgp7P7a+H6MLFrh+vXrGonGrGS+RQfkA==")
+    path.write_text(text)
+PY
+target=k6-benchmark
+mounts=()
+if [[ -n "${BENCH_BINARIES:-}" ]];then
+  target=k6-client
+  mounts=(-v "$(cd "$BENCH_BINARIES" && pwd):/bench:ro")
+fi
+docker buildx build --load --iidfile "$tmp/image" --build-context "fixture=$tmp/fixture" \
+  --build-arg HONO_VERSION=4.13.19 --target "$target" -f "$probe/Dockerfile" .
+container=$(docker create --network none "${mounts[@]}" "$(cat "$tmp/image")" "$@")
+echo "Results go to $out"
+docker start -a "$container" >"$out/log.txt" 2>&1 || status=$?
+docker cp "$container:/results/." "$out/"
+if [[ -n "${status:-}" ]]; then tail -30 "$out/log.txt" >&2; exit "$status"; fi
+python3 "$probe/k6/summarize.py" "$out"
