@@ -113,8 +113,19 @@ fn validate_bundles(bundles: &BTreeMap<String, String>) -> Result<()> {
 fn nonce() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| fail("entropy_unavailable"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(encode_nonce(&bytes))
 }
+
+fn encode_nonce(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 15) as usize] as char);
+    }
+    encoded
+}
+
 fn remaining(budget: &impl ExecutionBudget) -> Result<Duration> {
     let left = budget.deadline().saturating_duration_since(Instant::now());
     if left.is_zero() {
@@ -1110,6 +1121,15 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn nonce_encoding_preserves_every_byte_in_lowercase_hex() {
+        for block in 0..8 {
+            let bytes = std::array::from_fn(|i| (block * 32 + i) as u8);
+            let expected: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(encode_nonce(&bytes), expected);
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
