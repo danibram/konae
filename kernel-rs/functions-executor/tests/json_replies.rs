@@ -34,6 +34,34 @@ fn json_worker_forwards_large_ordered_rows_without_changing_json() {
 }
 
 #[test]
+fn json_worker_counts_the_frame_payload_at_the_row_threshold() {
+    let capability = Capability { generation: "g".into(), request: 1, token: "t".into() };
+    let frame = |padding: usize| {
+        encode_parent(&ParentMessage::OperationResult {
+            capability: capability.clone(),
+            sequence: 4,
+            result: Ok(serde_json::json!([{"id": 7, "name": "x".repeat(padding)}])),
+        }).unwrap()
+    };
+    let overhead = frame(0).len() - 4;
+    for size in [2047, 2048, 2049] {
+        let bytes = frame(size - overhead);
+        assert_eq!(bytes.len(), size + 4);
+        let reply = read_json_parent(&mut Cursor::new(&bytes)).unwrap();
+        assert_eq!(reply.reply_capability(), Some(&capability));
+        let baseline = read_parent(&mut Cursor::new(&bytes)).unwrap();
+        let result = baseline.operation_result(&capability, 4).unwrap();
+        match reply {
+            ParentMessage::OperationJson { sequence: 4, json, .. } if size >= 2048 => {
+                assert_eq!(json, serde_json::to_string(&result).unwrap());
+            }
+            other if size < 2048 => assert_eq!(other.operation_result(&capability, 4), Some(result)),
+            _ => panic!("unexpected decoder for {size} bytes"),
+        }
+    }
+}
+
+#[test]
 fn json_worker_keeps_normal_decoding_for_other_payloads() {
     for value in [
         r#"[{"v":0.12371134020618557}]"#, r#"[{"v":-0}]"#, r#"[{"v":1.0}]"#,

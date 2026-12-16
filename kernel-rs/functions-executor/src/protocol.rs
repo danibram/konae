@@ -567,7 +567,7 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
 pub fn read_json_parent(reader: &mut impl Read) -> io::Result<ParentMessage> {
     let frame = read_frame(reader)?;
     // Small replies cost less to decode once than to probe and then fall back.
-    const MIN_ROW_FRAME_BYTES: usize = 8 * 1024;
+    const MIN_ROW_FRAME_BYTES: usize = 2 * 1024;
     if frame.len() >= MIN_ROW_FRAME_BYTES
         && frame.starts_with(br#"{"kind":"OperationResult","#)
         && let Some(reply) = scalar_rows::decode(&frame)
