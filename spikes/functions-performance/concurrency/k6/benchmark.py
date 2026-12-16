@@ -211,7 +211,7 @@ def resources(pids, client, start):
     }
 
 
-def trial(root, servers, name, label, seconds, rate=0, mixed=False):
+def trial(root, servers, name, label, seconds, rate=0, mixed=False, expected_workers=None):
     pids = {p.pid for _, p in servers}
     report = OUT / (label + ".json")
     clients = 0 if rate else CLIENTS
@@ -251,6 +251,7 @@ def trial(root, servers, name, label, seconds, rate=0, mixed=False):
                 "duration": seconds,
                 "rate": rate,
                 "clients": clients,
+                "expected_workers": expected_workers,
                 "hz": os.sysconf("SC_CLK_TCK"),
                 "samples": samples,
                 "exit": proc.returncode,
@@ -286,22 +287,25 @@ def process_cpu(server):
     return sample
 
 
-def read_trial(ref, root, apps, label, seconds, kernel=KERNEL):
+def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1):
     name = "next" if label == "next180" else label
-    with serve(ref, root, apps, name, kernel=kernel) as servers:
+    workers = len(apps) * slots
+    with serve(ref, root, apps, name, slots, workers, kernel) as servers:
         trial(root, servers, name, label + "warm", 5)
         pid = servers[0][1].pid
         before = process_cpu(pid) if name != "next" else None
-        trial(root, servers, name, label, seconds)
+        trial(root, servers, name, label, seconds, expected_workers=workers if before is not None else None)
         if before is not None:
             (OUT / (label + ".cpu")).write_text(json.dumps([before, process_cpu(pid)]))
 
 
-def reads(ref, root, apps):
-    labels = ["next180", "konae180"]
-    (OUT / "runs.json").write_text(json.dumps(labels))
-    for label in labels:
-        read_trial(ref, root, apps, label, 180)
+def reads(ref, root, apps, compare_workers=False):
+    runs = {"next180": 1, "konae180": 1}
+    if compare_workers:
+        runs["twelve180"] = 2
+    (OUT / "runs.json").write_text(json.dumps(list(runs)))
+    for label, slots in runs.items():
+        read_trial(ref, root, apps, label, 180, slots=slots)
 
 
 def declarations(root):
@@ -393,7 +397,7 @@ def main(root, smoke, rate_check, compare, read_only, compare_declarations, work
         (OUT / "runs.json").write_text(json.dumps([worker_phases]))
         return read_trial(ref, root, apps, worker_phases, 30)
     if read_only:
-        return reads(ref, root, apps)
+        return reads(ref, root, apps, compare_workers=read_only == "workers")
     if compare:
         return sharing(ref, root, apps)
     warm, full, fixed = (3, 5, 5) if smoke else (10, 180, 60)
@@ -436,8 +440,16 @@ if __name__ == "__main__":
         "--sharing", action="store_true", help="Compare two kernels under equal and uneven load."
     )
     mode.add_argument(
+        "--worker-counts",
+        dest="reads",
+        action="store_const",
+        const="workers",
+        help="Run Next.js, then Konae with one and two workers per app for three minutes each.",
+    )
+    mode.add_argument(
         "--reads",
-        action="store_true",
+        action="store_const",
+        const="standard",
         help="Run Next.js and Konae for three minutes each and measure Kernel and worker CPU separately.",
     )
     mode.add_argument(

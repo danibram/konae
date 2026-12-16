@@ -46,7 +46,7 @@ def cpu_rows(job, snapshots, run, valid):
     if not valid or first.keys() != last.keys():
         raise ValueError(f"{job} needs a stable pool and successful reads to measure CPU per read")
     unit = 1e6 / run["hz"]
-    for role, expected in [("kernel", 1), ("worker", 6)]:
+    for role, expected in [("kernel", 1), ("worker", run.get("expected_workers") or 6)]:
         pids = [p for p in first if first[p]["role"] == role]
         if len(pids) != expected:
             raise ValueError(f"{job} expected {expected} {role} processes")
