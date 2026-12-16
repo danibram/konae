@@ -1,0 +1,4 @@
+run	seconds	target_rps	correct	errors	wrong_data	http429	http503	dropped	correct_rps	p50_ms	p95_ms	p99_ms	success_p95_ms	success_p99_ms	server_cpus	client_cpus	rss_mib	sampled_workers
+next3600	30	3600	105363	0	0	0	0	2642	3512.2	0.617	84.072	320.537	84.072	320.537	3.1	0.98	1780.1	0
+konae3600	30	3600	106017	1686	0	0	1686	303	3533.2	0.852	5.266	27.658	4.161	16.809	3.06	0.75	198.4	6
+default3600	30	3600	102939	5045	0	0	5045	21	3430.5	1.237	17.583	41.22	16.095	32.768	3.87	0.94	237.8	30
