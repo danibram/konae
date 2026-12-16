@@ -1,0 +1,10 @@
+dataset	shape	rows	rounds	samples_per_round	ref_us	final_us	saving_pct	wins	ref_p95_us	final_p95_us
+worker	number	20	36	51	341.5	343.19	-0.51	15	404.23	415.77
+worker	number	200	36	51	597.46	507.71	15.96	36	697.77	597.98
+worker	number	1000	36	51	1454.35	994.9	35.02	36	1750.58	1166.02
+worker	string	20	36	51	356.17	356.25	1.23	23	537.73	466.19
+worker	string	200	36	51	521.63	515.98	0.64	19	663.31	673.15
+worker	string	1000	36	51	949.29	960.83	-0.46	16	1229.38	1219.04
+worker	decimal	20	36	51	338.79	336.58	0.68	24	395.19	389.58
+worker	decimal	200	36	51	638.08	630.21	1.32	22	808.48	828.94
+worker	decimal	1000	36	51	1613.98	1624.96	-2.65	17	2074.42	2093.67
