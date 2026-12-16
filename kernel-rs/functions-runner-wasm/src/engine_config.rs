@@ -5,7 +5,7 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
         unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
     }
 
-    fn publish_executable(&self, ptr: *const u8, len: usize) -> anyhow::Result<()> {
+    fn publish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
         if len == 0 {
             return Ok(());
         }
@@ -18,16 +18,16 @@ impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
         }
         let rc = unsafe {
             libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ | libc::PROT_EXEC) };
-        anyhow::ensure!(rc == 0, "mprotect(PROT_READ|PROT_EXEC) failed: {}", std::io::Error::last_os_error());
+        wasmtime::ensure!(rc == 0, "mprotect(PROT_READ|PROT_EXEC) failed: {}", std::io::Error::last_os_error());
         Ok(())
     }
 
-    fn unpublish_executable(&self, ptr: *const u8, len: usize) -> anyhow::Result<()> {
+    fn unpublish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
         if len == 0 {
             return Ok(());
         }
         let rc = unsafe { libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ) };
-        anyhow::ensure!(rc == 0, "mprotect(PROT_READ) failed: {}", std::io::Error::last_os_error());
+        wasmtime::ensure!(rc == 0, "mprotect(PROT_READ) failed: {}", std::io::Error::last_os_error());
         Ok(())
     }
 }
@@ -43,6 +43,7 @@ pub fn starling() -> wasmtime::Config {
     // Starling snapshot's working set mapped and reuse slots across entries.
     #[cfg(target_os = "linux")]
     pool.max_unused_warm_slots(0)
+        .pagemap_scan(wasmtime::Enabled::Auto)
         .linear_memory_keep_resident(10 << 20)
         .table_keep_resident(256 << 10);
     let mut config = wasmtime::Config::new();

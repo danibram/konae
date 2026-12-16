@@ -1,5 +1,5 @@
 use crate::bridge::Bridge;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use konae_functions_executor::{
     WorkerError,
     protocol::{
@@ -42,7 +42,7 @@ impl Compiler {
     }
 }
 
-fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
+fn link_worker_imports(linker: &mut Linker<Bridge>) -> wasmtime::Result<()> {
     let mut host = linker.instance("konae:worker/host")?;
     host.func_wrap("op-worker-call", |mut store, (args,): (String,)| {
         call_operation(store.data_mut(), "action", &args)
@@ -55,7 +55,7 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     )?;
     host.func_wrap(
         "op-worker-resource-read",
-        |mut store, (handle,): (u32,)| -> Result<((Vec<u8>, bool),)> {
+        |mut store, (handle,): (u32,)| -> wasmtime::Result<((Vec<u8>, bool),)> {
             let chunk = store.data_mut().resource(
                 handle,
                 ResourceRequest::Read {
@@ -68,7 +68,7 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     )?;
     host.func_wrap(
         "op-worker-resource-close",
-        |mut store, (handle,): (u32,)| -> Result<()> {
+        |mut store, (handle,): (u32,)| -> wasmtime::Result<()> {
             store
                 .data_mut()
                 .resource(handle, ResourceRequest::Close, Vec::new())?;
@@ -77,11 +77,11 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     )?;
     host.func_wrap(
         "op-worker-resource-write",
-        |mut store, (handle, bytes): (u32, Vec<u8>)| -> Result<()> {
+        |mut store, (handle, bytes): (u32, Vec<u8>)| -> wasmtime::Result<()> {
             let bridge = store.data_mut();
             if bytes.is_empty() || bytes.len() > BODY_CHUNK_BYTES {
                 bridge.failure("worker_protocol_error");
-                bail!("worker_protocol_error");
+                wasmtime::bail!("worker_protocol_error");
             }
             bridge.resource(handle, ResourceRequest::Write, bytes)?;
             Ok(())
@@ -89,20 +89,20 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     )?;
     host.func_wrap(
         "op-worker-body-read",
-        |mut store, ()| -> Result<((Vec<u8>, bool),)> {
+        |mut store, ()| -> wasmtime::Result<((Vec<u8>, bool),)> {
             let chunk = store.data_mut().body(BODY_CHUNK_BYTES)?;
             Ok(((chunk.bytes, chunk.done),))
         },
     )?;
     host.func_wrap(
         "op-worker-response-chunk",
-        |mut store, (bytes,): (Vec<u8>,)| -> Result<(bool,)> {
+        |mut store, (bytes,): (Vec<u8>,)| -> wasmtime::Result<(bool,)> {
             Ok((store.data_mut().response_chunk(bytes)?,))
         },
     )?;
     host.func_wrap(
         "op-worker-failure",
-        |mut store, (code, detail): (String, Option<String>)| -> Result<()> {
+        |mut store, (code, detail): (String, Option<String>)| -> wasmtime::Result<()> {
             let code = match code.as_str() {
                 "unsupported_runtime_api" => "unsupported_runtime_api",
                 "function.wasm-init-effect" => "function.wasm-init-effect",
@@ -122,11 +122,11 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
             Ok(())
         },
     )?;
-    host.func_wrap("now-ms", |store, ()| -> Result<(f64,)> {
+    host.func_wrap("now-ms", |store, ()| -> wasmtime::Result<(f64,)> {
         store.data().check()?;
         Ok((store.data().wall_ms()?,))
     })?;
-    host.func_wrap("random-seed", |_store, ()| -> Result<(u64,)> {
+    host.func_wrap("random-seed", |_store, ()| -> wasmtime::Result<(u64,)> {
         if let Some(seed) = std::env::var_os("KONAE_STARLING_TEST_SEED") {
             let seed = seed.to_string_lossy().parse::<u64>()?;
             return Ok(
@@ -144,7 +144,7 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     crate::crypto::link(linker)
 }
 
-fn call_operation(bridge: &mut Bridge, operation: &str, args: &str) -> Result<(String,)> {
+fn call_operation(bridge: &mut Bridge, operation: &str, args: &str) -> wasmtime::Result<(String,)> {
     if args.len() > MAX_OPERATION_BYTES {
         bridge.failure("operation_too_large");
         return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
@@ -279,6 +279,7 @@ impl PreparedComponents {
             let component = unsafe {
                 Component::deserialize_raw(&compiler.engine, mapping.as_non_null())
             }
+            .map_err(anyhow::Error::from)
             .context("Load the prepared StarlingMonkey component")?;
             let component = Invocation::link(compiler, component)?;
             eprintln!("konae-functions-runner-wasm: loaded {name}");
@@ -333,7 +334,7 @@ impl Invocation {
         linker.allow_shadowing(true);
         linker.define_unknown_imports_as_traps(&component)?;
         link_worker_imports(&mut linker)?;
-        linker.instantiate_pre(&component)
+        Ok(linker.instantiate_pre(&component)?)
     }
 
     pub fn new(
@@ -368,15 +369,16 @@ impl Invocation {
             .into());
         }
         let (output,) = result.map_err(|error| {
+            let error = anyhow::Error::from(error);
             if is_memory_error(&error) {
                 memory_error(error)
             } else {
-                self.store.data().check().err().unwrap_or_else(|| {
-                    WorkerError::with_detail("handler_error", Some(format!("{error:#}"))).into()
-                })
+                match self.store.data().check() {
+                    Err(failure) => failure.into(),
+                    Ok(()) => WorkerError::with_detail("handler_error", Some(format!("{error:#}"))).into(),
+                }
             }
         })?;
-        function.post_return(&mut self.store)?;
         self.store.data().check()?;
         ensure!(
             output.len() <= limit * 6 + 128 * 1024,
@@ -402,22 +404,22 @@ impl Invocation {
     fn call(&mut self, name: &str) -> Result<()> {
         let function: TypedFunc<(), ()> = self.instance.get_typed_func(&mut self.store, name)?;
         function.call(&mut self.store, ())?;
-        function.post_return(&mut self.store)
+        Ok(())
     }
 }
 
-fn link_request_web_imports(linker: &mut Linker<Bridge>) -> Result<()> {
+fn link_request_web_imports(linker: &mut Linker<Bridge>) -> wasmtime::Result<()> {
     link_request_web_imports_version(linker, "0.2.10")?;
     link_request_web_imports_version(linker, "0.2.12")
 }
 
-fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) -> Result<()> {
+fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) -> wasmtime::Result<()> {
     let mut clocks = linker.instance(&format!("wasi:clocks/monotonic-clock@{version}"))?;
-    clocks.func_new("now", |store, _, results| {
+    clocks.func_new("now", |store, _, _, results| {
         results[0] = Val::U64(store.data().monotonic_ns());
         Ok(())
     })?;
-    clocks.func_new("resolution", |_store, _, results| {
+    clocks.func_new("resolution", |_store, _, _, results| {
         results[0] = Val::U64(1);
         Ok(())
     })?;
@@ -425,12 +427,12 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
         ("subscribe-duration", false, "invalid clock duration"),
         ("subscribe-instant", true, "invalid clock instant"),
     ] {
-        clocks.func_new(name, move |mut store, params, results| {
-            let Val::U64(nanos) = params[0] else { bail!("{invalid}"); };
+        clocks.func_new(name, move |mut store, _, params, results| {
+            let Val::U64(nanos) = params[0] else { wasmtime::bail!("{invalid}"); };
             let wait = if absolute { nanos.saturating_sub(store.data().monotonic_ns()) } else { nanos };
             let deadline = Instant::now()
                 .checked_add(Duration::from_nanos(wait))
-                .ok_or_else(|| anyhow::anyhow!("timer duration overflow"))?;
+                .ok_or_else(|| wasmtime::format_err!("timer duration overflow"))?;
             let id = store.data_mut().add_pollable(deadline)?;
             results[0] = Val::Resource(ResourceAny::try_from_resource(
                 Resource::<()>::new_own(id),
@@ -441,7 +443,7 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
     }
 
     let mut wall = linker.instance(&format!("wasi:clocks/wall-clock@{version}"))?;
-    wall.func_new("now", |store, _, results| {
+    wall.func_new("now", |store, _, _, results| {
         let since_epoch = store.data().wall_time()?.duration_since(UNIX_EPOCH)?;
         results[0] = Val::Record(vec![
             ("seconds".into(), Val::U64(since_epoch.as_secs())),
@@ -449,7 +451,7 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
         ]);
         Ok(())
     })?;
-    wall.func_new("resolution", |_store, _, results| {
+    wall.func_new("resolution", |_store, _, _, results| {
         results[0] = Val::Record(vec![
             ("seconds".into(), Val::U64(0)),
             ("nanoseconds".into(), Val::U32(1)),
@@ -458,20 +460,20 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
     })?;
 
     let mut random = linker.instance(&format!("wasi:random/random@{version}"))?;
-    random.func_new("get-random-u64", |mut store, _, results| {
+    random.func_new("get-random-u64", |mut store, _, _, results| {
         require_live_request(&mut store)?;
         let mut bytes = [0u8; 8];
         fill_entropy(&mut bytes)?;
         results[0] = Val::U64(u64::from_le_bytes(bytes));
         Ok(())
     })?;
-    random.func_new("get-random-bytes", |mut store, params, results| {
+    random.func_new("get-random-bytes", |mut store, _, params, results| {
         require_live_request(&mut store)?;
         let Val::U64(length) = params[0] else {
-            bail!("invalid random byte count")
+            wasmtime::bail!("invalid random byte count")
         };
         if length > MAX_RANDOM_BYTES {
-            bail!("random request exceeds its limit: {length}");
+            wasmtime::bail!("random request exceeds its limit: {length}");
         }
         let mut bytes = vec![0; length as usize];
         fill_entropy(&mut bytes)?;
@@ -486,8 +488,8 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
     })?;
     poll.func_wrap(
         "poll",
-        |store, (resources,): (Vec<Resource<()>>,)| -> Result<(Vec<u32>,)> {
-            ensure!(!resources.is_empty(), "cannot poll an empty list");
+        |store, (resources,): (Vec<Resource<()>>,)| -> wasmtime::Result<(Vec<u32>,)> {
+            wasmtime::ensure!(!resources.is_empty(), "cannot poll an empty list");
             loop {
                 store.data().check()?;
                 let now = Instant::now();
@@ -515,13 +517,13 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
     )?;
     poll.func_wrap(
         "[method]pollable.ready",
-        |store, (resource,): (Resource<()>,)| -> Result<(bool,)> {
+        |store, (resource,): (Resource<()>,)| -> wasmtime::Result<(bool,)> {
             Ok((store.data().pollable_deadline(resource.rep())? <= Instant::now(),))
         },
     )?;
     poll.func_wrap(
         "[method]pollable.block",
-        |store, (resource,): (Resource<()>,)| -> Result<()> {
+        |store, (resource,): (Resource<()>,)| -> wasmtime::Result<()> {
             let deadline = store.data().pollable_deadline(resource.rep())?;
             loop {
                 store.data().check()?;
@@ -536,13 +538,13 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
     Ok(())
 }
 
-fn require_live_request(store: &mut wasmtime::StoreContextMut<'_, Bridge>) -> Result<()> {
+fn require_live_request(store: &mut wasmtime::StoreContextMut<'_, Bridge>) -> wasmtime::Result<()> {
     store.data().check()?;
-    ensure!(store.data().request.is_some(), "request capability expired");
+    wasmtime::ensure!(store.data().request.is_some(), "request capability expired");
     Ok(())
 }
 
-pub(crate) fn fill_entropy(output: &mut [u8]) -> Result<()> {
+pub(crate) fn fill_entropy(output: &mut [u8]) -> wasmtime::Result<()> {
     for chunk in output.chunks_mut(256) {
         let result = unsafe { libc::getentropy(chunk.as_mut_ptr().cast(), chunk.len()) };
         if result != 0 {
@@ -552,7 +554,8 @@ pub(crate) fn fill_entropy(output: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-fn memory_error(error: anyhow::Error) -> anyhow::Error {
+fn memory_error(error: impl Into<anyhow::Error>) -> anyhow::Error {
+    let error = error.into();
     if is_memory_error(&error) {
         WorkerError::new("worker_memory_limit").into()
     } else {
