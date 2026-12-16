@@ -116,3 +116,15 @@ El modo `--worker-counts` añade una tercera tanda de tres minutos con dos worke
 ```sh
 bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --worker-counts
 ```
+
+Para añadir una cuarta tanda con doce workers y mimalloc solo en el Kernel, apunta `BENCH_MIMALLOC` al archivo de la biblioteca de Linux para la arquitectura del contenedor. Docker lo monta en modo de lectura. El script comprueba que el Kernel lo haya cargado antes de medir. La instalación de Konae conserva el asignador predeterminado.
+
+```sh
+out=$(mktemp -d)
+docker run --rm debian:bookworm-slim sh -ec '
+  apt-get update >&2
+  apt-get install -y --no-install-recommends libmimalloc2.0 >&2
+  cat /usr/lib/*/libmimalloc.so.2
+' > "$out/libmimalloc.so.2"
+BENCH_MIMALLOC="$out/libmimalloc.so.2" bash spikes/functions-performance/concurrency/k6/docker.sh "$out/results" --worker-counts
+```

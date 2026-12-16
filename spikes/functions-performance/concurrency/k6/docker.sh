@@ -39,6 +39,13 @@ if [[ "${1:-}" == --worker-phases ]]; then target=k6-trace; fi
 if [[ "${1:-}" == --entry-phases ]]; then target=k6-entry; fi
 if [[ "${1:-}" == --reply-phases ]]; then target=k6-reply; fi
 options=(--network none)
+if [[ -n "${BENCH_MIMALLOC:-}" ]]; then
+  if [[ "${1:-}" != --worker-counts || "$BENCH_MIMALLOC" != /* || ! -f "$BENCH_MIMALLOC" ]]; then
+    echo "Use --worker-counts and set BENCH_MIMALLOC to the absolute path of a Linux mimalloc library." >&2
+    exit 1
+  fi
+  options+=(-v "$BENCH_MIMALLOC:/probe/libmimalloc.so.2:ro" -e BENCH_MIMALLOC=1)
+fi
 if [[ -n "${BENCH_BINARIES:-}" ]];then
   target=k6-client
   options+=(-v "$(cd "$BENCH_BINARIES" && pwd):/bench:ro")
