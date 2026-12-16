@@ -1,0 +1,10 @@
+series	variant	rounds	reads_per_round	median_us	median_delta_pct	faster_rounds
+sweep	base	42	101	292.958	0.0	0
+sweep	combo	42	101	264.062	-9.82	42
+sweep	context	42	101	292.312	-0.88	26
+sweep	decode	42	101	276.75	-6.17	42
+sweep	full	42	101	270.021	-8.12	41
+sweep	view	42	101	282.146	-3.71	39
+sweep	warm	42	101	267.52	-8.72	42
+paired	base	64	151	295.208	0.0	0
+paired	candidate	64	151	277.812	-5.65	61

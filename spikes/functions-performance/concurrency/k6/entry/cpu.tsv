@@ -1,0 +1,7 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+prior1	kernel	620351	211.35	83.71	295.06	2.345
+prior1	worker	620351	428.06	24.18	452.24	0.0
+konae180	kernel	1336982	207.41	79.04	286.46	0.008
+konae180	worker	1336982	387.35	22.78	410.13	0.0
+prior2	kernel	629949	206.13	82.26	288.39	2.288
+prior2	worker	629949	423.78	24.86	448.64	0.0
