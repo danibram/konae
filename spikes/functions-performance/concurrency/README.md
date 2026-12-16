@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [comparación con k6](k6/README.md) mide seis apps durante tres minutos en Docker Linux. Separa el caudal con 24 clientes de las respuestas fallidas y las iteraciones omitidas a 3600 lecturas por segundo.
+
 La [prueba de entrada de invocaciones](entrada.md) separa la limpieza de la instancia anterior del tiempo que tarda el hilo de Wasmtime en recibir una petición. Compara 406.656 lecturas HTTP y prueba 440 cancelaciones con la versión integrada.
 
 La [prueba del canal de respuestas](canales.md) mide la entrega directa a StarlingMonkey. Compara 332.928 lecturas HTTP y comprueba la cancelación con respuestas parciales en 12 posiciones.

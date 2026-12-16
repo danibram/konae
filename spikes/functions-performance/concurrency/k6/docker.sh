@@ -34,14 +34,14 @@ for file in ("run.py","next/package.json","next/package-lock.json"):
     path.write_text(text)
 PY
 target=k6-benchmark
-mounts=()
+options=(--network none)
 if [[ -n "${BENCH_BINARIES:-}" ]];then
   target=k6-client
-  mounts=(-v "$(cd "$BENCH_BINARIES" && pwd):/bench:ro")
+  options+=(-v "$(cd "$BENCH_BINARIES" && pwd):/bench:ro")
 fi
 docker buildx build --load --iidfile "$tmp/image" --build-context "fixture=$tmp/fixture" \
   --build-arg HONO_VERSION=4.13.19 --target "$target" -f "$probe/Dockerfile" .
-container=$(docker create --network none "${mounts[@]}" "$(cat "$tmp/image")" "$@")
+container=$(docker create "${options[@]}" "$(cat "$tmp/image")" "$@")
 echo "Results go to $out"
 docker start -a "$container" >"$out/log.txt" 2>&1 || status=$?
 docker cp "$container:/results/." "$out/"
