@@ -80,6 +80,21 @@ BUILD
 FROM k6-client AS k6-trace
 COPY --from=tracing /bench/ /bench/
 
+FROM current AS entry
+COPY spikes/functions-performance/concurrency/k6/entry/entry.patch /tmp/entry.patch
+COPY spikes/functions-performance/concurrency/k6/entry/entry.rs kernel-rs/functions-runner-wasm/src/
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target <<'BUILD'
+set -eu
+git apply /tmp/entry.patch
+export CARGO_TARGET_DIR=/target
+kernel-rs/functions-runner-wasm/linux-cargo.sh build --locked --release
+cargo build --locked --release --manifest-path kernel-rs/functions-prepare/Cargo.toml
+cp /target/release/konae-functions-runner-wasm /target/release/konae-functions-prepare /bench/
+BUILD
+
+FROM k6-client AS k6-entry
+COPY --from=entry /bench/ /bench/
+
 FROM current AS rotating
 COPY spikes/functions-performance/concurrency/k6/rotate.patch /tmp/rotate.patch
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target <<'BUILD'

@@ -375,7 +375,7 @@ def sharing(ref, root, apps):
             trial(root, servers, label, label, 30, rate, mixed)
 
 
-def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=False):
+def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=None):
     if not set(range(9)).issubset(os.sched_getaffinity(0)):
         raise SystemExit(
             "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
@@ -389,9 +389,9 @@ def main(root, smoke, rate_check, compare, read_only, compare_declarations, work
     os.environ["SHARING"] = "1" if compare else "0"
     os.environ["BENCH_RATE_CHECK"] = "1" if rate_check else "0"
     if worker_phases:
-        os.environ["WORKER_PHASES"] = "1"
-        (OUT / "runs.json").write_text(json.dumps(["trace"]))
-        return read_trial(ref, root, apps, "trace", 30)
+        os.environ["WORKER_PHASES"] = worker_phases
+        (OUT / "runs.json").write_text(json.dumps([worker_phases]))
+        return read_trial(ref, root, apps, worker_phases, 30)
     if read_only:
         return reads(ref, root, apps)
     if compare:
@@ -446,8 +446,16 @@ if __name__ == "__main__":
         help="Compare two kernels with four and 32 declared Functions per app.",
     )
     mode.add_argument(
+        "--entry-phases",
+        dest="worker_phases",
+        action="store_const",
+        const="entry",
+        help="Profile the generated bindings and JavaScript up to the first action.",
+    )
+    mode.add_argument(
         "--worker-phases",
-        action="store_true",
+        action="store_const",
+        const="trace",
         help="Profile one action and one response chunk with the instrumented Linux worker.",
     )
     args = cli.parse_args()
