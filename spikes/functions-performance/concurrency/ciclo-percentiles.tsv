@@ -1,0 +1,9 @@
+run	access	quantile	blocks	pooled_ref_ms	pooled_final_ms	median_change_pct	faster
+small	public	0.95	18	4.221	3.84	-10.03	14
+small	public	0.99	18	5.584	5.043	-13.07	13
+small	member	0.95	18	4.304	4.303	-7.4	11
+small	member	0.99	18	5.596	6.393	-4.1	10
+paired	public	0.95	48	4.376	4.115	-5.23	31
+paired	public	0.99	48	5.885	5.494	-1.19	25
+paired	member	0.95	48	4.465	4.204	-6.81	32
+paired	member	0.99	48	6.185	5.862	-5.32	30
