@@ -724,7 +724,7 @@ pub(super) async fn invoke(
     let (locks, deployment) = match tokio::time::timeout_at(deadline, async {
         let generation = state.copies.generations.clone().read_owned().await;
         let publication = crate::AppLock::Publication.acquire(state, &observed.id, false).await;
-        let deployment = crate::deployment_by_id(state, &observed.id).await;
+        let deployment = state.deployments.read().await.shared_by_id(&observed.id);
         let locks = InvocationLocks {
             _publication: publication,
             _generation: generation,
@@ -752,7 +752,6 @@ pub(super) async fn invoke(
         trace::attach_response(&mut response, &trace);
         return Ok(response);
     };
-    let deployment = Arc::new(deployment);
     let (name, function) = match trigger {
         Trigger::Http => match declaration(&deployment, request.uri().path()) {
             Some((name, function)) => (name.clone(), function.clone()),

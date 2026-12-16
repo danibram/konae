@@ -301,7 +301,7 @@ fn send(mail: &dyn AccountMail, challenge: IssuedChallenge, page: &str) -> Resul
     })
 }
 
-fn current_deployment_admits(deployments: &HashMap<String, Deployment>, id: &str, email: &str) -> bool {
+fn current_deployment_admits(deployments: &crate::deployments::LiveDeployments, id: &str, email: &str) -> bool {
     deployments
         .values()
         .find(|current| current.id == id)

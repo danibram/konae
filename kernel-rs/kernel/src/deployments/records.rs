@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use super::LiveDeployments;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -150,7 +150,7 @@ pub fn write_record_for_test(root: &Path, deployment: &Deployment) {
     std::fs::write(layout::record(root, &deployment.id), serde_json::to_vec(&installed).unwrap()).unwrap();
 }
 
-pub async fn load_deployments(root: &Path, public_origin: &str) -> Result<HashMap<String, Deployment>> {
+pub async fn load_deployments(root: &Path, public_origin: &str) -> Result<LiveDeployments> {
     load_deployments_after_recovery(root, public_origin, None).await
 }
 
@@ -166,8 +166,8 @@ pub(crate) async fn load_catalogued_deployments(
     root: &Path,
     public_origin: &str,
     apps: &[String],
-) -> HashMap<String, Deployment> {
-    let mut deployments = HashMap::new();
+) -> LiveDeployments {
+    let mut deployments = LiveDeployments::default();
     for app in apps {
         let pending = layout::private(root, app).join(crate::installation::source_objects::REBUILD_PENDING);
         let held = pending.exists() && (!crate::installation::app_catalog::has_recoverable_build(root, app).unwrap_or(false)
@@ -188,8 +188,8 @@ pub(crate) async fn load_catalogued_deployments(
 
 pub(crate) async fn load_deployments_after_recovery(
     root: &Path, public_origin: &str, recovered: Option<&str>,
-) -> Result<HashMap<String, Deployment>> {
-    let mut result = HashMap::new();
+) -> Result<LiveDeployments> {
+    let mut result = LiveDeployments::default();
     let mut entries = tokio::fs::read_dir(layout::apps(root)).await?;
     let mut recovered_loaded = false;
     while let Some(entry) = entries.next_entry().await? {

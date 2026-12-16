@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::deployments::LiveDeployments;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -136,7 +136,7 @@ pub fn signup_policy_value(deployment: &Deployment) -> Value {
 
 pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, entries: Option<Vec<String>>) -> Result<Value> {
     state.app_recovery.allow_store_change(id, "change the app signup policy")?;
-    let served = |deployments: &HashMap<String, Deployment>| {
+    let served = |deployments: &LiveDeployments| {
         find_project_deployment(deployments, id).ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))
     };
     let current = served(&*state.deployments.read().await)?;
