@@ -202,6 +202,7 @@ pub struct Worker {
     child: Option<Child>,
     input: Option<ChildStdin>,
     replies: Option<io::PipeWriter>,
+    direct_commands: bool,
     output: Option<ChildStdout>,
     frame: protocol::FrameReader,
     stderr_reader: Option<JoinHandle<()>>,
@@ -342,6 +343,7 @@ impl Worker {
                 set_nonblocking(fd)?;
                 set_nonblocking(writer.as_raw_fd())?;
                 child_command.env(protocol::REPLY_FD, fd.to_string());
+                child_command.env(protocol::COMMAND_PIPE, "1");
                 inherited.push(fd);
                 reply_reader = Some(reader);
                 replies = Some(writer);
@@ -482,6 +484,7 @@ impl Worker {
             child: Some(child),
             input: Some(input),
             replies,
+            direct_commands: false,
             output: Some(stdout),
             frame: protocol::FrameReader::default(),
             stderr_reader: Some(stderr_reader),
@@ -529,11 +532,16 @@ impl Worker {
                     generation,
                     engine,
                     direct_replies,
+                    direct_commands,
                 } if abi == protocol::ABI
                     && generation == worker.generation
                     && engine.is_some()
                     && expected_engine.is_none_or(|expected| engine == Some(expected)) =>
                 {
+                    if direct_commands && !direct_replies {
+                        return Err(fail("worker_protocol_mismatch"));
+                    }
+                    worker.direct_commands = direct_commands;
                     if direct_replies {
                         anyhow::ensure!(worker.replies.is_some(), fail("worker_protocol_mismatch"));
                     } else {
@@ -581,7 +589,9 @@ impl Worker {
     }
     fn send(&mut self, message: &ParentMessage, budget: &impl ExecutionBudget) -> Result<()> {
         let frame = protocol::encode_parent(message).map_err(|_| fail("frame_too_large"))?;
-        let direct = message.reply_capability().is_some();
+        let direct = message.reply_capability().is_some()
+            || (self.direct_commands
+                && matches!(message, ParentMessage::Invoke { .. } | ParentMessage::Spin { .. }));
         let mut offset = 0;
         while offset < frame.len() {
             remaining(budget)?;
@@ -1157,6 +1167,7 @@ mod tests {
             generation: "worker-1".into(),
             engine: None,
             direct_replies: false,
+            direct_commands: false,
         };
         let bytes = protocol::encode(&message).unwrap();
         writer.write_all(&bytes[..7]).unwrap();

@@ -30,6 +30,10 @@ impl Request {
         }
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
@@ -89,7 +93,7 @@ impl Bridge {
         if self
             .request
             .as_ref()
-            .is_some_and(|active| active.cancelled.load(Ordering::Acquire))
+            .is_some_and(|active| active.is_cancelled())
         {
             return Err(konae_functions_executor::WorkerError::new("cancelled").into());
         }
