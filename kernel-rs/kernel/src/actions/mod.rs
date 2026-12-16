@@ -26,7 +26,7 @@ pub use execution::{
     Ran, run_mutation, run_mutation_on_connection, run_query,
     run_query_on_connection,
 };
-pub(crate) use execution::{SqlExecution, run_mutation_effects_on_connection};
+pub(crate) use execution::{function_query, SqlExecution, run_mutation_effects_on_connection};
 pub use lock::{ActionLock, action_lock};
 pub use model::{ActionBinding, ActionDefinition, ActionProgram};
 pub use results::{ResultBudget, bounded_row, bounded_rows, sql_json};

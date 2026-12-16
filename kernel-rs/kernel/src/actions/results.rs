@@ -116,17 +116,29 @@ pub(super) fn bounded_object(
     budget: &mut ResultBudget,
 ) -> rusqlite::Result<Option<serde_json::Map<String, Value>>> {
     let mut object = serde_json::Map::new();
+    let fits = bounded_columns(row, names, budget, |name, value| {
+        object.insert(name.to_owned(), value);
+    })?;
+    Ok(fits.then_some(object))
+}
+
+pub(super) fn bounded_columns(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    budget: &mut ResultBudget,
+    mut append: impl FnMut(&str, Value),
+) -> rusqlite::Result<bool> {
     if !budget.begin_row(2) {
-        return Ok(None);
+        return Ok(false);
     }
     for (index, name) in names.iter().enumerate() {
         let value = row.get_ref(index)?;
         if !budget.spend_column(name, value, index == 0) {
-            return Ok(None);
+            return Ok(false);
         }
-        object.insert(name.clone(), sql_json(value));
+        append(name, sql_json(value));
     }
-    Ok(Some(object))
+    Ok(true)
 }
 
 impl Default for ResultBudget {

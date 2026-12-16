@@ -2,6 +2,8 @@ pub mod budget;
 mod containment;
 pub mod protocol;
 mod resources;
+mod rows;
+pub use rows::{OperationOutput, QueryRows};
 pub mod sandbox;
 mod supervisor;
 #[cfg(feature = "webcrypto")]

@@ -213,7 +213,7 @@ pub enum ParentMessage {
     OperationResult {
         capability: Capability,
         sequence: u64,
-        result: Result<Value, String>,
+        result: Result<crate::OperationOutput, String>,
     },
     Cancel {
         capability: Capability,
@@ -257,7 +257,7 @@ impl ParentMessage {
                 capability,
                 sequence: received,
                 result,
-            } if &capability == expected && received == sequence => Some(result),
+            } if &capability == expected && received == sequence => Some(result.map(crate::OperationOutput::into_value)),
             _ => None,
         }
     }

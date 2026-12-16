@@ -552,7 +552,7 @@ impl Lease {
             primary } else { bundle_dir.join(format!("{function}.js")) };
         let source = std::fs::read_to_string(source_path).unwrap_or_default();
         let bundles = BTreeMap::from([(function.to_owned(), source)]);
-        self.run_inner(function, &bundles, input, None, budget, callback)
+        self.run_inner(function, &bundles, input, None, budget, &mut |op, args| callback(op, args).map(Into::into))
     }
 
     pub(crate) fn run_stream(
@@ -563,7 +563,7 @@ impl Lease {
         body: Arc<dyn RequestBody>,
         resources: Option<&dyn InvocationResources>,
         budget: &Budget,
-        callback: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
+        callback: &mut dyn FnMut(&str, Value) -> Result<konae_functions_executor::OperationOutput, String>,
     ) -> RunResult {
         self.run_inner(
             function,
@@ -582,7 +582,7 @@ impl Lease {
         input: Input,
         body: Option<(Arc<dyn RequestBody>, Option<&dyn InvocationResources>)>,
         budget: &Budget,
-        callback: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
+        callback: &mut dyn FnMut(&str, Value) -> Result<konae_functions_executor::OperationOutput, String>,
     ) -> RunResult {
         let cold = self.is_cold();
         let mut initialization = Duration::ZERO;
@@ -640,13 +640,12 @@ impl Lease {
             self.progress.lock().unwrap().execution_started = Some(started);
             let worker = self.allocation.worker.as_mut().unwrap();
             let result = match body {
-                Some((body, Some(resources))) => {
-                    worker.invoke_with_resources(function, input, body, resources, budget, callback)
+                Some((body, resources)) => {
+                    worker.invoke_streaming(function, input, body, resources, budget, callback)
                 }
-                Some((body, None)) => {
-                    worker.invoke_with_body(function, input, body, budget, callback)
-                }
-                None => worker.invoke_with(function, input, budget, callback),
+                None => worker.invoke_with(function, input, budget, &mut |op, args| {
+                    callback(op, args).map(konae_functions_executor::OperationOutput::into_value)
+                }),
             };
             execution = started.elapsed();
             let output = result?;
