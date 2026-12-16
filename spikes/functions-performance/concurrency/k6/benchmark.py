@@ -145,6 +145,8 @@ def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
                 servers.append((port, p))
         else:
             env, port = config(ref, root, slots, instances)
+            if name == "mimalloc180":
+                env["LD_PRELOAD"] = "/probe/libmimalloc.so.2"
             p = stack.enter_context(
                 ref.server(
                     ["taskset", "-c", "0-5", str(kernel)],
@@ -154,6 +156,10 @@ def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
                     "/_konae/health",
                 )
             )
+            if name == "mimalloc180":
+                maps = Path(f"/proc/{p.pid}/maps").read_text()
+                if env["LD_PRELOAD"] not in maps:
+                    raise RuntimeError("The Kernel did not load mimalloc.")
             servers = [(port, p)] * len(apps)
         check(ref, apps, servers)
         yield servers
@@ -303,6 +309,8 @@ def reads(ref, root, apps, compare_workers=False):
     runs = {"next180": 1, "konae180": 1}
     if compare_workers:
         runs["twelve180"] = 2
+        if os.environ.get("BENCH_MIMALLOC") == "1":
+            runs["mimalloc180"] = 2
     (OUT / "runs.json").write_text(json.dumps(list(runs)))
     for label, slots in runs.items():
         read_trial(ref, root, apps, label, 180, slots=slots)
