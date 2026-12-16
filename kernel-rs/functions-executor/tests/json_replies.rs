@@ -15,7 +15,7 @@ fn json_worker_forwards_large_ordered_rows_without_changing_json() {
         let message = ParentMessage::OperationResult {
             capability: capability.clone(),
             sequence: 3,
-            result: Ok(rows.clone()),
+            result: Ok(rows.clone().into()),
         };
         let frame = encode_parent(&message).unwrap();
         let reply = read_json_parent(&mut Cursor::new(frame)).unwrap();
@@ -40,7 +40,7 @@ fn json_worker_counts_the_frame_payload_at_the_row_threshold() {
         encode_parent(&ParentMessage::OperationResult {
             capability: capability.clone(),
             sequence: 4,
-            result: Ok(serde_json::json!([{"id": 7, "name": "x".repeat(padding)}])),
+            result: Ok(serde_json::json!([{"id": 7, "name": "x".repeat(padding)}]).into()),
         }).unwrap()
     };
     let overhead = frame(0).len() - 4;
@@ -103,4 +103,38 @@ fn json_worker_rejects_spoofed_or_malformed_envelopes() {
         frame.extend_from_slice(body.as_bytes());
         assert!(read_json_parent(&mut Cursor::new(frame)).is_err(), "{body}");
     }
+}
+
+#[test]
+fn compact_rows_keep_the_operation_result_wire_format_and_request_scope() {
+    use konae_functions_executor::{OperationOutput, QueryRows};
+    use serde_json::json;
+    let capability = Capability { generation: "g".into(), request: 17, token: "t".into() };
+    let frame = |value| {
+        encode_parent(&ParentMessage::OperationResult {
+            capability: capability.clone(),
+            sequence: 3,
+            result: Ok(value),
+        }).unwrap()
+    };
+    for padding in [0, 4096] {
+        let text = "ñ".repeat(padding);
+        let rows = QueryRows::new(
+            vec!["a".into(), "b".into()],
+            vec![json!(1), json!(text), json!(-2), json!(null)],
+        ).unwrap();
+        assert_eq!(rows.row_count(), 2);
+        let expected = json!([{"a":1,"b":text},{"a":-2,"b":null}]);
+        let encoded = frame(OperationOutput::Rows(rows));
+        assert_eq!(encoded, frame(expected.clone().into()));
+        let read = || read_parent(&mut Cursor::new(&encoded)).unwrap();
+        assert_eq!(read().operation_result(&capability, 3), Some(Ok(expected)));
+        assert!(read().operation_result(&capability, 4).is_none());
+        let next = Capability { request: 18, ..capability.clone() };
+        assert!(read().operation_result(&next, 3).is_none());
+    }
+    assert!(QueryRows::new(vec![], vec![]).is_none());
+    assert!(QueryRows::new(vec!["x".into(), "x".into()], vec![]).is_none());
+    assert!(QueryRows::new(vec!["z".into(), "a".into()], vec![]).is_none());
+    assert!(QueryRows::new(vec!["a".into(), "b".into()], vec![json!(1)]).is_none());
 }

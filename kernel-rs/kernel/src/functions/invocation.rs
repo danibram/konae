@@ -1,7 +1,7 @@
 use super::Function;
 use super::trace::{TraceBuffer, TraceRecord};
 use crate::{ActionProgram, refusal::Refusal};
-use konae_functions_executor::{Budget, BudgetError, MutationOutcomeState, Output};
+use konae_functions_executor::{Budget, BudgetError, MutationOutcomeState, OperationOutput, Output};
 use rusqlite::{ErrorCode, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -314,7 +314,7 @@ fn admit_inner(
 
 impl Invocation {
     pub fn action(&mut self, name: &str, input: &Value) -> Result<Value> {
-        self.action_inner_recorded(name, input, None, 0)
+        self.action_inner_recorded(name, input, None, 0).map(OperationOutput::into_value)
     }
     pub(super) fn action_traced(
         &mut self,
@@ -322,7 +322,7 @@ impl Invocation {
         input: &Value,
         trace: &TraceBuffer,
         sequence: u16,
-    ) -> Result<Value> {
+    ) -> Result<OperationOutput> {
         self.trace = Some(trace.clone());
         self.action_inner_recorded(name, input, Some(trace), sequence)
     }
@@ -332,7 +332,7 @@ impl Invocation {
         input: &Value,
         trace: Option<&TraceBuffer>,
         sequence: u16,
-    ) -> Result<Value> {
+    ) -> Result<OperationOutput> {
         if !self.active {
             return Err(Failure::new("function.invocation-closed", 403, "The function invocation is closed."));
         }
@@ -348,12 +348,14 @@ impl Invocation {
         let span_index = trace.and_then(|trace| trace.push(span));
         let result = self.action_inner(name, input, trace, sequence, span_index);
         if let Some(trace) = trace {
-            let (rows_read, rows_written) =
-                result.as_ref().ok().map_or((None, None), |answer| {
-                    let read = answer.as_array().map(|rows| rows.len().min(u32::MAX as usize) as u32);
-                    let written = answer
-.get("changes").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
-                    (read, written) });
+            let (rows_read, rows_written) = match &result {
+                Ok(OperationOutput::Rows(rows)) => (Some(rows.row_count() as u32), None),
+                Ok(OperationOutput::Json(answer)) => (
+                    answer.as_array().map(|rows| rows.len().min(u32::MAX as usize) as u32),
+                    answer.get("changes").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32),
+                ),
+                Err(_) => (None, None),
+            };
             let code = result.as_ref().err().map(|error| match error.code {
                 "function.invocation-closed" => "function.invocation-closed",
                 "function.action-not-allowed" => "function.action-not-allowed",
@@ -389,7 +391,7 @@ impl Invocation {
         trace: Option<&TraceBuffer>,
         sequence: u16,
         action_span: Option<u8>,
-    ) -> Result<Value> {
+    ) -> Result<OperationOutput> {
         self.budget.check()?;
         let operation = self.context.operation(name).ok_or_else(|| {
             Failure::new(
@@ -430,9 +432,9 @@ impl Invocation {
         let conn = self.connection.as_ref().unwrap();
         let sqlite_started = std::time::Instant::now();
         let result = if action.kind == "query" {
-            crate::run_query_on_connection(conn.db(), &action, params).map(Value::from)
+            crate::actions::function_query(conn.db(), &action, params)
         } else {
-            crate::run_mutation_on_connection(conn.db(), &action, params).map(|ran| ran.answer) };
+            crate::run_mutation_on_connection(conn.db(), &action, params).map(|ran| OperationOutput::Json(ran.answer)) };
         let sqlite_us = sqlite_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         if let Some(trace) = trace {
             let _ = trace.push(TraceRecord {
@@ -447,8 +449,8 @@ impl Invocation {
         }
         self.budget.check()?;
         let answer = result.map_err(|error| Failure::new("function.action-failed", 400, error.to_string()))?;
-        if let crate::guard::Outcome::Refused(message) =
-            crate::guard::outcome(name, &action, &answer)
+        if let OperationOutput::Json(value) = &answer
+            && let crate::guard::Outcome::Refused(message) = crate::guard::outcome(name, &action, value)
         {
             return Err(Failure::new("function.action-refused", 403, message));
         }

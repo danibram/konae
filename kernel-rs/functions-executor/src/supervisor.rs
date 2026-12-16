@@ -668,7 +668,7 @@ impl Worker {
     ) -> Result<Output> {
         let body = std::mem::take(&mut input.body);
         let (message, capability) = self.request(function, input, Some(body.len()))?;
-        self.execute(message, capability, buffered_request(body), None, budget, callback)
+        self.execute(message, capability, buffered_request(body), None, budget, &mut |op, args| callback(op, args).map(Into::into))
     }
     pub fn invoke_with_body(
         &mut self,
@@ -678,7 +678,7 @@ impl Worker {
         budget: &impl ExecutionBudget,
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
-        self.invoke_streaming(function, input, body, None, budget, callback)
+        self.invoke_streaming(function, input, body, None, budget, &mut |op, args| callback(op, args).map(Into::into))
     }
     pub fn invoke_with_resources(
         &mut self,
@@ -689,16 +689,16 @@ impl Worker {
         budget: &impl ExecutionBudget,
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
-        self.invoke_streaming(function, input, body, Some(resources), budget, callback)
+        self.invoke_streaming(function, input, body, Some(resources), budget, &mut |op, args| callback(op, args).map(Into::into))
     }
-    fn invoke_streaming(
+    pub fn invoke_streaming(
         &mut self,
         function: &str,
         input: Input,
         body: Arc<dyn crate::RequestBody>,
         resources: Option<&dyn InvocationResources>,
         budget: &impl ExecutionBudget,
-        callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
+        callback: &mut dyn FnMut(&str, Value) -> std::result::Result<crate::OperationOutput, String>,
     ) -> Result<Output> {
         let (message, capability) = self.request(function, input, None)?;
         self.execute(message, capability, body, resources, budget, callback)
@@ -746,7 +746,7 @@ impl Worker {
         body: Arc<dyn crate::RequestBody>,
         resources: Option<&dyn InvocationResources>,
         budget: &impl ExecutionBudget,
-        callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
+        callback: &mut dyn FnMut(&str, Value) -> std::result::Result<crate::OperationOutput, String>,
     ) -> Result<Output> {
         if self.busy {
             return Err(fail("worker_busy"));
@@ -809,15 +809,16 @@ impl Worker {
                                 operation if (operation == protocol::FILES_OPEN && files_open)
                                     || (operation == protocol::DOCUMENTS_RENDER && documents_render) => {
                                     callback(operation, args).and_then(|value| {
-                                        if operation == protocol::DOCUMENTS_RENDER || !value.is_null() {
-                                            streams.opened(&value)?;
+                                        let resource = value.resource()?;
+                                        if operation == protocol::DOCUMENTS_RENDER || !resource.is_null() {
+                                            streams.opened(resource)?;
                                         }
                                         Ok(value)
                                     })
                                 }
                                 protocol::FILES_SAVE_BEGIN if files_save => {
                                     callback(&operation, args).and_then(|value| {
-                                        streams.began(&value)?;
+                                        streams.began(value.resource()?)?;
                                         Ok(value)
                                     })
                                 }

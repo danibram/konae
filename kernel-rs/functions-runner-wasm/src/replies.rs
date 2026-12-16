@@ -150,7 +150,7 @@ mod tests {
                 token: request.to_string(),
             },
             sequence: 1,
-            result: Ok(serde_json::json!([{"id": request}])),
+            result: Ok(serde_json::json!([{"id": request}]).into()),
         })
         .unwrap()
     }

@@ -1029,26 +1029,26 @@ pub(super) async fn invoke(
                             return match &intake {
                                 Some(event) => files.open_intake(event, args),
                                 None => files.open(args),
-                            };
+                            }.map(Into::into);
                         }
                         FILES_SAVE_BEGIN if files_save => {
                             let _phase = action_trace.phase("konae.function.files_save_begin");
-                            return files.begin_save(args);
+                            return files.begin_save(args).map(Into::into);
                         }
                         FILES_SAVE_FINISH if files_save => {
                             let _phase = action_trace.phase("konae.function.files_save_finish");
-                            return files.finish_save(args);
+                            return files.finish_save(args).map(Into::into);
                         }
                         OCR_SCAN if ocr_scan => {
                             let _phase = action_trace.phase("konae.function.ocr_scan");
                             return match &intake {
                                 Some(event) => files.scan_intake(event, args),
                                 None => files.scan(args),
-                            };
+                            }.map(Into::into);
                         }
                         DOCUMENTS_RENDER if documents_render => {
                             let _phase = action_trace.phase("konae.function.documents_render");
-                            return files.render(args);
+                            return files.render(args).map(Into::into);
                         }
                         _ => {}
                     }
