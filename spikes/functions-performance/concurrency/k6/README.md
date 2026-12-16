@@ -2,7 +2,7 @@
 
 En tres minutos de lecturas continuas, Next.js sirvió 16.858 lecturas/s y Konae 4956. Konae usó cerca de una décima parte de la memoria residente. Las dos versiones devolvieron siempre las filas correctas. La ventaja de caudal que vimos con una sola app no se mantuvo con seis.
 
-Con cuatro clientes esperando respuestas por app, un worker por app repartió el caudal de forma más uniforme que la configuración predeterminada. El resultado justifica medir cuánto tiempo retiene cada app el segundo worker cuando otras esperan. Aún falta probar la misma política con tráfico desigual antes de cambiar el valor predeterminado.
+Con cuatro clientes esperando respuestas por app, un worker por app repartió el caudal de forma más uniforme que la configuración predeterminada. El resultado justifica medir cuánto tiempo retiene cada app el segundo worker cuando otras esperan. En la [prueba posterior con tráfico desigual](sharing/README.md), las dos apps saturadas perdieron un 31 % de caudal al limitar cada app a un worker.
 
 ## Cuatro clientes por app
 
