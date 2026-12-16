@@ -4,7 +4,7 @@ El [ADR-0023](../adr/0023-passkeys-for-private-apps.md) recoge la decisión del 
 
 ## Qué puede hacer el dueño
 
-Publico una app privada, elijo "Solo passkeys" y abro Access > Users. Escribo "Dani" y pulso "Registrar passkey". Mi dispositivo me pide confirmación en el dominio de la app. Al volver con la sesión abierta entro directamente. Cuando caduca, pulso "Entrar con passkey" y vuelvo a la página que pedí. La app carece de formulario de acceso y funciona sin correo ni cliente de Google.
+Publico una app privada y abro Access > Users > App accounts. Pulso "Create user", escribo "Dani", dejo vacío el correo y elijo "Create user and register passkey". Mi dispositivo me pide confirmación en el dominio de la app. Al volver con la sesión abierta entro directamente. Cuando caduca, pulso "Entrar con passkey" y vuelvo a la página que pedí. La app carece de formulario de acceso y funciona sin correo ni cliente de Google.
 
 La primera entrega admite cuentas personales sin email desde el alta. El dueño puede registrar su propia cuenta o pasar el enlace de alta a la persona que usará la cuenta. Quien tenga ese enlace puede registrar la primera credencial hasta que caduque. Hay que mostrar ese aviso antes de copiarlo.
 
@@ -18,12 +18,13 @@ La primera entrega admite cuentas personales sin email desde el alta. El dueño 
 | `["password"]` o `["password", "google"]` | Mantener las reglas actuales |
 | `["passkey"]`, app privada, Auth activo, registro cerrado y dominio propio de la app | Admitir al publicar por primera vez o al cambiar una app sin cuentas ni invitaciones pendientes |
 | Republicación o importación con cuentas de passkey compatibles | Conservar el método, los identificadores y la política |
-| App pública, registro abierto, origen compartido o combinación de métodos nueva | Rechazar el cambio e indicar cómo corregirlo |
+| `["password","passkey"]` o `["password","google","passkey"]`, app privada y origen propio | Conservar el acceso por correo y la política de alta. Añadir passkeys por usuario |
+| App pública con passkeys, registro abierto con passkeys como único método, origen compartido o combinación no admitida | Rechazar el cambio e indicar cómo corregirlo |
 | Cambio que deja cuentas sin acceso o datos importados incompatibles con el método de destino | Rechazar antes de sustituir datos o ajustes |
 
 - [x] Actualizar [el contrato del SDK](../../src/sdk/contract.ts), los tipos de carpeta y paquete, el validador del editor y el Kernel. Regenerar los lectores con `bun run sdk:render`. Compartir casos de aceptación, códigos y mensajes entre la Validation Gate y el Kernel para los datos que ambos conocen.
 - [x] Aplicar los mismos límites en la primera publicación, `module_set`, republicación, cambios de dirección e importación. Usar `modules_read` antes y después de `module_set`, con el estado esperado y el permiso `manage_users`. Comprobar en el Kernel los datos vivos que el editor desconoce.
-- [x] Bloquear en el servidor las rutas de contraseña, alta pública, correo, invitaciones, Google, "Open as" y `kernel enter`. Incluir enlaces emitidos antes del cambio y operaciones en curso. Comprobar de nuevo la política al terminar.
+- [x] En modo exclusivo, bloquear en el servidor las rutas de contraseña, alta pública, correo, invitaciones, Google, "Open as" y `kernel enter`. Incluir enlaces emitidos antes del cambio y operaciones en curso. Comprobar de nuevo la política al terminar.
 
 La fase termina cuando una petición directa a cada vía desactivada falla sin crear cuentas, sesiones ni correo. Probar también el cambio simultáneo de método y la creación de una invitación. Las apps actuales deben pasar sus pruebas sin cambiar ajustes.
 
@@ -85,4 +86,6 @@ Antes de publicar una versión, ejecutar las pruebas de contrato, cuentas, [segu
 
 Si hay que revertir la entrega, detener nuevas altas y conservar un Kernel capaz de leer las cuentas existentes. No volver a una versión que desconozca el método ni activar contraseñas como salida automática.
 
-Una entrega posterior podrá añadir passkeys a usuarios que ya entran con Google o contraseña. Antes habrá que exigir que cada persona demuestre el control de su cuenta, registre y pruebe una passkey, y conserve una vía de recuperación antes de retirar el método anterior. Una sesión de "Open as" no acredita ese control.
+## Ampliación del 16 de diciembre de 2026
+
+El dueño usa "Manage" en la fila de la cuenta para enviar un enlace de un solo uso. Si la cuenta está activa, el Kernel comprueba que la persona tiene una sesión propia de esa cuenta al iniciar y terminar el registro. Una sesión de "Open as" no acredita ese control. El usuario conserva su contraseña o Google y el mismo ID. El alta con correo usa la invitación existente. Solo las cuentas sin correo admiten el restablecimiento por el dueño.

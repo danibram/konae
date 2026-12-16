@@ -22,7 +22,7 @@ pub async fn entered_request(state: &AppState, deployment: &Deployment, headers:
 }
 
 pub async fn issue(state: &AppState, deployment: &Deployment, user_id: &str, entered_by: &str) -> Result<Value> {
-    anyhow::ensure!(!super::policy::passkeys(deployment), super::policy::PASSKEY_POLICY);
+    anyhow::ensure!(!super::policy::passkeys_only(deployment), super::policy::PASSKEY_POLICY);
     crate::modules::require_on(&deployment.modules, "auth")?;
     anyhow::ensure!(!entered_by.trim().is_empty() && entered_by.len() <= 200, LABEL_INVALID);
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -35,7 +35,7 @@ pub async fn issue(state: &AppState, deployment: &Deployment, user_id: &str, ent
             let _identity = identity;
             auth.transaction(|tx| {
                 let account: Option<(String, String)> = tx
-                    .query_row("SELECT email, state FROM app_users WHERE id = ?1", [&user_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .query_row("SELECT email, state FROM app_users WHERE id = ?1 AND email IS NOT NULL", [&user_id], |row| Ok((row.get(0)?, row.get(1)?)))
                     .optional()?;
                 let Some((email, account_state)) = account else { return Ok(Err(NO_ACCOUNT)) };
                 if account_state != "active" {
@@ -77,7 +77,7 @@ async fn enter(State(state): State<AppState>, headers: HeaderMap, request: Reque
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    if super::policy::passkeys(&deployment) { return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY); }
+    if super::policy::passkeys_only(&deployment) { return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY); }
     let cookie_name = app_cookie_name(&state, &deployment.id, &headers);
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), 1024).await else {
         return error(StatusCode::BAD_REQUEST, "The request is too large.");

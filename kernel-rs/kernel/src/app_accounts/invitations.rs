@@ -35,6 +35,9 @@ fn install(connection: &Connection) -> rusqlite::Result<()> {
            delivery TEXT NOT NULL DEFAULT 'not-sent' CHECK (delivery IN ('not-sent', 'queued', 'failed')),
            accepted_at INTEGER,
            revoked_at INTEGER);
+         CREATE TABLE IF NOT EXISTS app_account_names (
+           user_id TEXT PRIMARY KEY REFERENCES app_users(id) ON DELETE CASCADE,
+           name TEXT NOT NULL);
          CREATE UNIQUE INDEX IF NOT EXISTS app_invitations_one_pending ON app_invitations(email) WHERE state = 'pending';
          CREATE INDEX IF NOT EXISTS app_invitations_created ON app_invitations(created_at, id);
          CREATE TABLE IF NOT EXISTS app_invitation_requests (
@@ -64,7 +67,7 @@ pub fn store(state: &AppState, deployment: &Deployment) -> Result<AuthService, A
 
 
 pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> Result<Value, AuthError> {
-    if super::policy::passkeys(deployment) { return Err(AuthError::InvalidChallenge); }
+    if super::policy::passkeys_only(deployment) { return Err(AuthError::InvalidChallenge); }
     state.app_recovery.allow_store_change(&deployment.id, "read app invitation challenges")
         .map_err(|_| AuthError::InvalidChallenge)?;
     let auth = store(state, deployment)?;
@@ -113,7 +116,7 @@ pub async fn accept(
         deployments
             .blocking_read()
             .values()
-.find(|current| current.id == id).is_some_and(|current| !super::policy::passkeys(current) && current.signup_policy.allows_invitation(email)) })).await?;
+.find(|current| current.id == id).is_some_and(|current| !super::policy::passkeys_only(current) && current.signup_policy.allows_invitation(email)) })).await?;
     crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Signup);
     Ok(session)
 }
@@ -239,7 +242,7 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
     let text = |key: &str| a[key].as_str().unwrap_or_default().to_owned();
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
     if name.starts_with("app_invitation") {
-        anyhow::ensure!(!super::policy::passkeys(deployment) && !state.deployments.read().await.values().any(|d| d.id == deployment.id && super::policy::passkeys(d)), super::policy::PASSKEY_POLICY);
+        anyhow::ensure!(!super::policy::passkeys_only(deployment) && !state.deployments.read().await.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)), super::policy::PASSKEY_POLICY);
     }
     let auth = Arc::new(store(state, deployment)?);
     let (inviter, target) = (inviter.to_owned(), deployment.clone());
@@ -268,8 +271,11 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             let prepared = if name == "app_invitations_create" {
                 let emails: Vec<String> = serde_json::from_value(a["emails"].clone())?;
                 anyhow::ensure!(emails.len() <= MAX_BATCH, "Invite at most {MAX_BATCH} people per call.");
+                let display = text("displayName").trim().to_owned();
+                anyhow::ensure!(display.is_empty() || (emails.len() == 1 && display.len() <= 100 && !display.chars().any(char::is_control)),
+                    "Give a single account a display name of up to 100 bytes.");
                 let (auth, inviter, key) = (auth.clone(), inviter.clone(), key.clone());
-                off(move || write(&auth, |tx| create(tx, &auth, &target, &inviter, &key, &emails))).await?
+                off(move || write(&auth, |tx| create(tx, &auth, &target, &inviter, &key, &emails, &display))).await?
             } else {
                 let invitation = text("invitationId");
                 let (auth, inviter, key) = (auth.clone(), inviter.clone(), key.clone());
@@ -385,8 +391,10 @@ fn create(
     inviter: &str,
     key: &str,
     emails: &[String],
+    display: &str,
 ) -> Result<Prepared, Refusal> {
-    let request = format!("create:{}", serde_json::to_string(emails).unwrap_or_default());
+    let mut request = format!("create:{}", serde_json::to_string(emails).unwrap_or_default());
+    if !display.is_empty() { request.push_str(display); }
     if let Some(response) = replay(tx, inviter, key, &request)? {
         return Ok(Prepared { response, issued: Vec::new(), request });
     }
@@ -417,6 +425,9 @@ fn create(
                 continue;
             }
         };
+        if created_user && !display.is_empty() {
+            tx.execute("INSERT INTO app_account_names(user_id,name) VALUES(?1,?2)", params![user_id,display])?;
+        }
         let challenge = auth.issue_challenge(tx, &user_id, &email, Purpose::Invitation)?;
         let invitation = Uuid::new_v4().to_string();
         tx.execute(
@@ -536,7 +547,7 @@ fn set_suspended(
         )?);
         crate::server::app_oauth::revoke_user_tokens_at(root, app, user_id)?;
         if let Some(address) = &email {
-            auth.suspend(address)?;
+            auth.suspend_with(address, |db, id| super::passkeys::invalidate(db, id))?;
         } else {
             auth.transaction(|db| {
                 db.execute(
@@ -573,7 +584,8 @@ fn list_users(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value, AuthError> {
-    let sql = "SELECT id, email, state, verified_at, created_at, display_name FROM app_users
+    let sql = "SELECT id, email, state, verified_at, created_at,
+             coalesce(display_name,(SELECT name FROM app_account_names WHERE user_id=app_users.id)) FROM app_users
              WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
              ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3";
     let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1], |row| {
@@ -598,7 +610,7 @@ fn list_users(
             }
         })
     });
-    for user in users.iter_mut().filter(|u| u["email"].is_null()) {
+    for user in &mut users {
         user["credentials"] = Value::Array(super::passkeys::list(
             db,
             user["userId"].as_str().unwrap_or_default(),

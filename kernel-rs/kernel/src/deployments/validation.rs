@@ -158,9 +158,11 @@ fn validate_release_inner(
     let policy = existing.map(|d| &d.signup_policy)
         .or(input.initial_signup_policy.as_ref())
         .or_else(|| package.and_then(|m| m.signup_policy.as_ref()));
-    if initial_modules.and_then(|m| m.get("auth")).is_some_and(|auth| auth["signInMethods"] == json!(["passkey"])) {
-        anyhow::ensure!(methods.is_some_and(|m| m == &[crate::SignInMethod::Passkey]),
-            "Set initialSignInMethods to [\"passkey\"] when choosing passkeys on first publish.");
+    if let Some(nested) = initial_modules.and_then(|m| m.get("auth")).and_then(|auth| auth["signInMethods"].as_array())
+        && nested.iter().any(|method| method == "passkey")
+    {
+        anyhow::ensure!(methods.is_some_and(|m| json!(m) == json!(nested)),
+            "Set initialSignInMethods to match the passkey methods on first publish.");
     }
     if let Some(methods) = methods {
         crate::app_accounts::policy::check_methods(
@@ -170,8 +172,8 @@ fn validate_release_inner(
             &policy.cloned().unwrap_or_else(|| SignupPolicy::initial(&input.visibility)),
         )?;
         if let Some(package) = package {
-            let imported = package.sign_in_methods.as_ref().is_some_and(|m| m.contains(&crate::SignInMethod::Passkey));
-            anyhow::ensure!(methods.contains(&crate::SignInMethod::Passkey) == imported,
+            let imported = package.sign_in_methods.as_deref().unwrap_or(&[crate::SignInMethod::Password]);
+            anyhow::ensure!([crate::SignInMethod::Passkey, crate::SignInMethod::Password].iter().all(|m| methods.contains(m) == imported.contains(m)),
                 "Imported accounts require the same sign-in method.");
         }
     }

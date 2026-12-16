@@ -12,6 +12,7 @@ type Props = {
 export function InitialBuildSettings({ project, onChange }: Props) {
   const { manifest, initialSettings } = project;
   const passkeys = initialSettings?.signInMethods?.includes("passkey") === true;
+  const keysOnly = passkeys && initialSettings?.signInMethods?.length === 1;
   const mode = initialSettings?.signupPolicy?.mode;
   const signupMode = mode ?? defaultSignupMode(manifest.visibility);
   const functions = initialSettings?.modules?.functions ?? project.modules?.functions;
@@ -36,12 +37,12 @@ export function InitialBuildSettings({ project, onChange }: Props) {
           <option value="public">Anyone with the link</option>
         </Select>
       </Field>
-      {manifest.visibility === "private" && <Switch label="Passkeys only with closed signup" checked={passkeys} onChange={on => onChange({
+      {manifest.visibility === "private" && <Switch label="Passkeys only with closed signup" checked={keysOnly} onChange={on => onChange({
         manifest, initialSettings: { ...initialSettings, signInMethods: on ? ["passkey"] : ["password"], signupPolicy: { mode: "closed", allowlist: [] },
           modules: { ...project.modules, ...initialSettings?.modules, auth: { on: true } } },
       })} />}
       <Field label="Who can create an app account">
-        <Select disabled={passkeys} value={mode ?? ""} onChange={(event) => {
+        <Select disabled={keysOnly} value={mode ?? ""} onChange={(event) => {
           const chosen = signupModes.find(item => item === event.currentTarget.value);
           if (chosen) changeSignup(chosen);
           else {

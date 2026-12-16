@@ -217,7 +217,7 @@ function useSelfInvite(deploymentId: string, isPrivate: boolean, ownerEmail: str
   useEffect(() => {
     if (!isPrivate || !ownerEmail) return;
     return observeRequest(Promise.all([listAppUsers(deploymentId, { limit: 1, state: "active" }), readMailStatus(), readSignInMethods(deploymentId)]), ([page, mail, methods]) => {
-      setState({ noAccounts: !methods.methods.includes("passkey") && page.users.length === 0, mail });
+      setState({ noAccounts: methods.methods.includes("password") && page.users.length === 0, mail });
     }, () => {});
   }, [deploymentId, isPrivate, ownerEmail]);
   return state;
