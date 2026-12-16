@@ -286,18 +286,61 @@ def process_cpu(server):
     return sample
 
 
+def read_trial(ref, root, apps, label, seconds, kernel=KERNEL):
+    name = "next" if label == "next180" else label
+    with serve(ref, root, apps, name, kernel=kernel) as servers:
+        trial(root, servers, name, label + "warm", 5)
+        pid = servers[0][1].pid
+        before = process_cpu(pid) if name != "next" else None
+        trial(root, servers, name, label, seconds)
+        if before is not None:
+            (OUT / (label + ".cpu")).write_text(json.dumps([before, process_cpu(pid)]))
+
+
 def reads(ref, root, apps):
     labels = ["next180", "konae180"]
     (OUT / "runs.json").write_text(json.dumps(labels))
     for label in labels:
-        name = "next" if label == "next180" else "konae"
-        with serve(ref, root, apps, name) as servers:
-            trial(root, servers, name, label + "warm", 5)
-            pid = servers[0][1].pid
-            before = process_cpu(pid) if name == "konae" else None
-            trial(root, servers, name, label, 180)
-            if before is not None:
-                (OUT / (label + ".cpu")).write_text(json.dumps([before, process_cpu(pid)]))
+        read_trial(ref, root, apps, label, 180)
+
+
+def declarations(root):
+    labels = []
+    for prefix, seconds in [("", 25), ("wide", 15)]:
+        folder = root / (prefix or "standard")
+        folder.mkdir(mode=0o700)
+        ref = run.fixture(folder, Path("/fixture"))
+        if prefix:
+            ref.app_source = with_extra_routes(ref)
+        apps = seed(ref, folder)
+        candidate = BINS / "candidate"
+        for suffix, binary in [
+            ("Ref1", KERNEL),
+            ("Arc1", candidate),
+            ("Arc2", candidate),
+            ("Ref2", KERNEL),
+        ]:
+            label = prefix + suffix if prefix else suffix.lower()
+            labels.append(label)
+            read_trial(ref, folder, apps, label, seconds, binary)
+    (OUT / "runs.json").write_text(json.dumps(labels))
+
+
+def with_extra_routes(ref):
+    source = ref.app_source
+
+    def build(folder, layout):
+        app = source(folder, layout)
+        path = folder / "app/functions.json"
+        manifest = json.loads(path.read_text())
+        rules = manifest["functions"]
+        assert len(rules) == 4
+        for i in range(28):
+            rules[f"aux{i:02}"] = dict(rules["public"], mount=f"/api/aux{i:02}")
+        ref.write_json(path, manifest)
+        return app
+
+    return build
 
 
 def sharing(ref, root, apps):
@@ -332,13 +375,15 @@ def sharing(ref, root, apps):
             trial(root, servers, label, label, 30, rate, mixed)
 
 
-def main(root, smoke, rate_check, compare, read_only):
+def main(root, smoke, rate_check, compare, read_only, compare_declarations):
     if not set(range(9)).issubset(os.sched_getaffinity(0)):
         raise SystemExit(
             "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
         )
-    if compare and not os.access(BINS / "candidate", os.X_OK):
+    if (compare or compare_declarations) and not os.access(BINS / "candidate", os.X_OK):
         raise SystemExit("Set BENCH_BINARIES to a directory with both kernel and candidate.")
+    if compare_declarations:
+        return declarations(root)
     ref = run.fixture(root, Path("/fixture"))
     apps = seed(ref, root)
     os.environ["SHARING"] = "1" if compare else "0"
@@ -391,6 +436,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Run Next.js and Konae for three minutes each and measure Kernel and worker CPU separately.",
     )
+    mode.add_argument(
+        "--declarations",
+        action="store_true",
+        help="Compare two kernels with four and 32 declared Functions per app.",
+    )
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        main(Path(work), args.smoke, args.rate_check, args.sharing, args.reads)
+        main(Path(work), args.smoke, args.rate_check, args.sharing, args.reads, args.declarations)
