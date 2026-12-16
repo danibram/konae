@@ -1,0 +1,5 @@
+run	slots_per_app	sampled_workers	seconds	correct	rps	p95_ms	p99_ms	server_cpus	rss_mib
+twelve1	2	12	25	204691	8186.8	5.534	7.546	5.56	284.9
+six1	1	6	25	190604	7622.6	5.92	8.727	4.99	164.4
+six2	1	6	25	187768	7509.3	6.172	8.921	4.96	164.7
+twelve2	2	12	25	208576	8342.2	5.448	7.406	5.58	281.8
