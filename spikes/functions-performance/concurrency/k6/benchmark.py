@@ -453,6 +453,13 @@ if __name__ == "__main__":
         help="Profile the generated bindings and JavaScript up to the first action.",
     )
     mode.add_argument(
+        "--reply-phases",
+        dest="worker_phases",
+        action="store_const",
+        const="reply",
+        help="Profile the worker from the action reply to the first response chunk.",
+    )
+    mode.add_argument(
         "--worker-phases",
         action="store_const",
         const="trace",

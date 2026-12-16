@@ -68,6 +68,10 @@ export const options = {
 };
 const profile = __ENV.WORKER_PHASES;
 const stages = {
+  reply: [
+    "decode", "parse", "resume", "stringify", "hono", "headers", "type",
+    "encode", "finish", "validate", "buffer", "chunk",
+  ],
   entry: [
     "entry", "decode", "adapter", "dispatch_parse", "request", "headers", "url",
     "method", "context", "clients", "handler", "action",
@@ -78,7 +82,7 @@ const stages = {
   ],
 };
 const phases = stages[profile]?.map((key) => new Trend("worker_" + key));
-const cpuHeader = profile === "entry" ? "X-Entry-Ns" : "X-Worker-Cpu-Ns";
+const cpuHeader = profile === "entry" || profile === "reply" ? "X-Entry-Ns" : "X-Worker-Cpu-Ns";
 const samples = phases && new Counter("worker_samples");
 
 function recordCpu(header) {
