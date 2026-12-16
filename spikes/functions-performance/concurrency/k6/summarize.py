@@ -95,7 +95,7 @@ def main(root):
             failed.append(job)
         elif not job.startswith("next") and (root / (job + ".cpu")).exists():
             cpu.extend(cpu_rows(job, load(root / (job + ".cpu")), run, ok))
-        if job in ("trace", "entry"):
+        if job in ("trace", "entry", "reply"):
             count = data.get("worker_samples", {}).get("values", {}).get("count", 0)
             if not ok or count != ok:
                 raise ValueError(f"Only {count} of {ok} reads had a complete worker profile")
@@ -107,6 +107,11 @@ def main(root):
                 stages = (
                     "entry decode adapter dispatch_parse request headers url "
                     "method context clients handler action"
+                )
+            elif job == "reply":
+                stages = (
+                    "decode parse resume stringify hono headers type "
+                    "encode finish validate buffer chunk"
                 )
             for stage in stages.split():
                 values = data["worker_" + stage]["values"]

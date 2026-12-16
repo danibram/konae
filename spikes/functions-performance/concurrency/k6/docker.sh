@@ -37,6 +37,7 @@ target=k6-benchmark
 if [[ "${1:-}" == --sharing ]]; then target=k6-sharing; fi
 if [[ "${1:-}" == --worker-phases ]]; then target=k6-trace; fi
 if [[ "${1:-}" == --entry-phases ]]; then target=k6-entry; fi
+if [[ "${1:-}" == --reply-phases ]]; then target=k6-reply; fi
 options=(--network none)
 if [[ -n "${BENCH_BINARIES:-}" ]];then
   target=k6-client

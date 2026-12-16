@@ -1,0 +1,118 @@
+--- a/kernel-rs/functions-runner-wasm/src/main.rs
++++ b/kernel-rs/functions-runner-wasm/src/main.rs
+@@ -1,3 +1,4 @@
++mod entry;
+ mod bridge;
+ mod crypto;
+ mod engine_config;
+@@ -343,7 +344,12 @@
+                 guest.invoke(input, limits.response_bytes) } else { guest.spin()?;
+                 bail!("unexpected_spin_result") } })();
+         let capability = request.capability.clone();
+-        let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
++        let mut response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
++        if let ChildMessage::Reply { output, .. } = &mut response {
++            if let Some(times) = entry::finish() {
++                output.headers.push(("x-entry-ns".into(), times));
++            }
++        }
+         send(&response)?;
+         drop(instance);
+     }
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -96,6 +96,7 @@
+     host.func_wrap(
+         "op-worker-response-chunk",
+         |mut store, (bytes,): (Vec<u8>,)| -> wasmtime::Result<(bool,)> {
++            crate::entry::mark();
+             Ok((store.data_mut().response_chunk(bytes)?,))
+         },
+     )?;
+@@ -123,6 +124,7 @@
+     )?;
+     host.func_wrap("now-ms", |store, ()| -> wasmtime::Result<(f64,)> {
+         store.data().check()?;
++        crate::entry::mark();
+         Ok((store.data().wall_ms()?,))
+     })?;
+     host.func_wrap("random-seed", |_store, ()| -> wasmtime::Result<(u64,)> {
+@@ -148,7 +150,9 @@
+         bridge.failure("operation_too_large");
+         return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
+     }
+-    Ok((bridge.call(operation, serde_json::from_str::<Value>(args)?)?,))
++    let reply = bridge.call(operation, serde_json::from_str::<Value>(args)?)?;
++    crate::entry::start();
++    Ok((reply,))
+ }
+
+ const WORKER_OVERHEAD_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -3,6 +3,12 @@
+ export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse, requestFromHost) {
+   const parse = JSON.parse;
+   const stringify = JSON.stringify;
++  JSON.stringify = function (...args) {
++    Date.now();
++    const json = stringify(...args);
++    Date.now();
++    return json;
++  };
+   const freeze = Object.freeze;
+   const encoder = new TextEncoder();
+   const encode = encoder.encode.bind(encoder);
+@@ -47,7 +53,10 @@
+       : new Request(input.url, { method: input.method, headers: input.headers });
+     const context = actionContext(input.actor, {
+       async call(name, args = {}) {
+-        const result = parse(call(stringify({ name, input: args })));
++        const text = call(stringify({ name, input: args }));
++        Date.now();
++        const result = parse(text);
++        Date.now();
+         if ('Err' in result) throw new Error(result.Err);
+         return result.Ok;
+       },
+@@ -68,9 +77,12 @@
+       failure('handler_error', handlerDetail(error));
+       throw error;
+     }
++    Date.now();
+     const headers = responseHeaders(response, Response, text => encode(text).length, reject);
++    Date.now();
+     let total = 0;
+     const buffered = bufferedResponse?.(response);
++    Date.now();
+     if (buffered !== undefined) {
+       if (buffered.length > responseLimit) reject('response_too_large');
+       for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
+--- a/kernel-rs/functions-runner-wasm/guest/web.js
++++ b/kernel-rs/functions-runner-wasm/guest/web.js
+@@ -187,6 +187,7 @@
+
+   constructor(value, init, adoptHeaders = false) {
+     this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
++    if (new.target === Response) Date.now();
+     if (init[HOST_BODY] != null && value == null) {
+       this.#source = init[HOST_BODY];
+       return;
+@@ -214,7 +215,9 @@
+       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
+         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
+       if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
++      if (new.target === Response) Date.now();
+       const bytes = bytesOf(value).slice();
++      if (new.target === Response) Date.now();
+       if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
+       else this.#stream = byteStream(bytes);
+     }
+@@ -354,6 +357,7 @@
+
+ export class Response extends Body {
+   constructor(body = null, init = {}, ownership) {
++    if (new.target === Response) Date.now();
+     const status = Number(init.status ?? 200);
+     if (!Number.isInteger(status) || status < 200 || status > 599) throw new RangeError('Invalid response status');
+     if ([204, 205, 304].includes(status) && body != null) throw new TypeError('Status forbids a body');
