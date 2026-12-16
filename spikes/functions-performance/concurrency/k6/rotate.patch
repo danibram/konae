@@ -1,0 +1,94 @@
+--- a/kernel-rs/kernel/src/functions/runtime.rs
++++ b/kernel-rs/kernel/src/functions/runtime.rs
+@@ -59,6 +59,7 @@
+ struct State {
+     slots: HashMap<String, Arc<Slot>>,
+     reaper_running: bool,
++    next_rotation: Option<Instant>,
+ }
+
+ // An extra worker can borrow capacity after a quiet interval. A first worker
+@@ -83,19 +84,26 @@
+
+     // A missing victim means wait for a release or for the returned instant, whichever comes first.
+     fn replacement(
+-        &self,
++        &mut self,
+         deployment: &str,
+         app_full: bool,
+         expanding: bool,
+         first_until: Instant,
++        queued: bool,
+     ) -> Result<String, Option<Instant>> {
+         let now = Instant::now();
+         let mut counts = HashMap::new();
+-        if !expanding && !app_full {
++        let rotate = queued && expanding && !app_full
++            && self.next_rotation.is_none_or(|at| now >= at);
++        if (!expanding || rotate) && !app_full {
+             for key in self.slots.keys() {
+                 *counts.entry(deployment_of(key)).or_insert(0usize) += 1;
+             }
+         }
++        if rotate && counts.values().all(|&count| count <= 1) {
++            self.next_rotation = Some(now + RECENT_USE);
++        }
++        let mut spare = None;
+         let mut retry = None;
+         let mut best = None;
+         for (key, slot) in &self.slots {
+@@ -105,6 +113,11 @@
+             }
+             let last = *slot.last_used.lock().unwrap();
+             if expanding && owner != deployment && last + RECENT_USE > now {
++                if rotate && counts.get(owner).is_some_and(|&n| n > 1)
++                    && spare.is_none_or(|(oldest, _)| last < oldest)
++                {
++                    spare = Some((last, key));
++                }
+                 let ready = last + RECENT_USE;
+                 retry = Some(retry.map_or(ready, |t: Instant| t.min(ready)));
+                 continue;
+@@ -116,6 +129,12 @@
+             }
+         }
+         let Some(((single, _), key)) = best else {
++            // Continuous traffic keeps every spare recent. Let a queued deployment
++            // borrow one idle spare per interval across the whole pool.
++            if let Some((_, key)) = spare {
++                self.next_rotation = Some(now + RECENT_USE);
++                return Ok(key.clone());
++            }
+             return Err(retry);
+         };
+         if single && now < first_until && counts.values().any(|&count| count > 1) {
+@@ -359,9 +378,10 @@
+             None => None,
+         };
+         let capacity = admission.capacity.clone();
++        let queued = capacity.workers.available_permits() == 0;
+         let app_worker = wait(budget, capacity.workers.clone().acquire_owned())
+ .await?.map_err(|_| "worker_failed")?;
+-        let reservation = self.reserve(key, budget).await?;
++        let reservation = self.reserve(key, budget, queued).await?;
+         self.start_reaper();
+         let allocation = wait(budget, reservation.0.allocation.clone().lock_owned()).await?;
+         check(budget)?;
+@@ -410,7 +430,7 @@
+         retire_slots(retired).await;
+     }
+
+-    async fn reserve(&self, key: String, budget: &Budget) -> Result<Reservation, String> {
++    async fn reserve(&self, key: String, budget: &Budget, queued: bool) -> Result<Reservation, String> {
+         let deployment = deployment_of(&key);
+         let same_function = format!("{key}#");
+         let first_until = Instant::now() + FIRST_SLOT_WAIT;
+@@ -445,7 +465,7 @@
+                     state.insert_slot(&key, slot.clone());
+                     return Ok(Reservation(slot, self.slots_changed.clone()));
+                 }
+-                state.replacement(deployment, app_full, expanding, first_until).map(|victim| {
++                state.replacement(deployment, app_full, expanding, first_until, queued && app_slots == 1).map(|victim| {
+                     if victim == key || victim.starts_with(&same_function) {
+                         let slot = state.slots[&victim].clone();
+                         slot.pins.fetch_add(1, Ordering::SeqCst);

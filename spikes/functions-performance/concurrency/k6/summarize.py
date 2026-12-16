@@ -46,7 +46,10 @@ def main(root):
     splits = []
     phases = []
     failed = []
-    for job in ["next180", "konae180", "default60", "next3600", "konae3600", "default3600"]:
+    jobs = ["next180", "konae180", "default60", "next3600", "konae3600", "default3600"]
+    if (root / "runs.json").exists():
+        jobs = load(root / "runs.json")
+    for job in jobs:
         run = load(root / (job + ".stats"))
         data = load(root / (job + ".json"))
         assert run["label"] == job

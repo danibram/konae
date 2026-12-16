@@ -118,7 +118,7 @@ def check(ref, apps, servers):
 
 
 @contextmanager
-def serve(ref, root, apps, name, slots=1, instances=APPS):
+def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
     with ExitStack() as stack:
         servers = []
         if name == "next":
@@ -147,7 +147,7 @@ def serve(ref, root, apps, name, slots=1, instances=APPS):
             env, port = config(ref, root, slots, instances)
             p = stack.enter_context(
                 ref.server(
-                    ["taskset", "-c", "0-5", str(KERNEL)],
+                    ["taskset", "-c", "0-5", str(kernel)],
                     env,
                     root / (name + ".log"),
                     port,
@@ -211,7 +211,7 @@ def resources(pids, client, start):
     }
 
 
-def trial(root, servers, name, label, seconds, rate=0):
+def trial(root, servers, name, label, seconds, rate=0, mixed=False):
     pids = {p.pid for _, p in servers}
     report = OUT / (label + ".json")
     clients = 0 if rate else CLIENTS
@@ -224,6 +224,7 @@ def trial(root, servers, name, label, seconds, rate=0):
         RATE=str(rate),
         CLIENTS=str(clients),
         REPORT=str(report),
+        MIXED="1" if mixed else "0",
         APPS_FILE=str(root / "apps.json"),
     )
     print("start", label, time.ctime(), flush=True)
@@ -267,17 +268,54 @@ def trial(root, servers, name, label, seconds, rate=0):
         print(label, k, metrics.get(k, {}).get("values"), flush=True)
 
 
-def main(root, smoke, rate_check):
+def sharing(ref, root, apps):
+    candidate = BINS / "candidate"
+    for path in [
+        KERNEL,
+        candidate,
+        K6,
+        BINS / "konae-functions-prepare",
+        BINS / "konae-functions-runner-wasm",
+    ]:
+        print(path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+    runs = [
+        ("base1", KERNEL, 2, 8, 0, False),
+        ("rotate1", candidate, 2, 8, 0, False),
+        ("rotate2", candidate, 2, 8, 0, False),
+        ("base2", KERNEL, 2, 8, 0, False),
+        ("rot3600", candidate, 2, 8, RATE, False),
+        ("base3600", KERNEL, 2, 8, RATE, False),
+        ("mixBase", KERNEL, 2, 8, 0, True),
+        ("mixRot", candidate, 2, 8, 0, True),
+        ("mixOne", KERNEL, 1, 8, 0, True),
+        ("one", KERNEL, 1, 8, 0, False),
+        ("twelve", KERNEL, 2, 12, 0, False),
+        ("eight", KERNEL, 2, 8, 0, False),
+        ("twelve3600", KERNEL, 2, 12, RATE, False),
+    ]
+    (OUT / "runs.json").write_text(json.dumps([job[0] for job in runs]))
+    for label, kernel, slots, instances, rate, mixed in runs:
+        with serve(ref, root, apps, label, slots, instances, kernel) as servers:
+            trial(root, servers, label, label + "warm", 5, mixed=mixed)
+            trial(root, servers, label, label, 30, rate, mixed)
+
+
+def main(root, smoke, rate_check, compare):
     if not set(range(9)).issubset(os.sched_getaffinity(0)):
         raise SystemExit(
             "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
         )
+    if compare and not os.access(BINS / "candidate", os.X_OK):
+        raise SystemExit("Set BENCH_BINARIES to a directory with both kernel and candidate.")
     ref = run.fixture(root, Path("/fixture"))
     apps = seed(ref, root)
+    os.environ["SHARING"] = "1" if compare else "0"
+    os.environ["BENCH_RATE_CHECK"] = "1" if rate_check else "0"
+    if compare:
+        return sharing(ref, root, apps)
     warm, full, fixed = (3, 5, 5) if smoke else (10, 180, 60)
     if rate_check:
         warm, full, fixed = 5, 5, 30
-    os.environ["BENCH_RATE_CHECK"] = "1" if rate_check else "0"
     with serve(ref, root, apps, "next") as nxt, serve(ref, root, apps, "konae") as konae:
         for name, servers in [("next", nxt), ("konae", konae)]:
             trial(root, servers, name, name + "warm", warm)
@@ -311,6 +349,9 @@ if __name__ == "__main__":
         action="store_true",
         help="Use 96 preallocated clients per app at the fixed rate for 30 seconds.",
     )
+    mode.add_argument(
+        "--sharing", action="store_true", help="Compare two kernels under equal and uneven load."
+    )
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        main(Path(work), args.smoke, args.rate_check)
+        main(Path(work), args.smoke, args.rate_check, args.sharing)

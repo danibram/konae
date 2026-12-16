@@ -66,6 +66,18 @@ BUILD
 FROM k6-client AS k6-benchmark
 COPY --from=current /bench/ /bench/
 
+FROM current AS rotating
+COPY spikes/functions-performance/concurrency/k6/rotate.patch /tmp/rotate.patch
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target <<'BUILD'
+set -eu
+git apply /tmp/rotate.patch
+CARGO_TARGET_DIR=/target cargo build --locked --release --manifest-path kernel-rs/Cargo.toml -p kernel --bin kernel
+cp /target/release/kernel /bench/candidate
+BUILD
+
+FROM k6-client AS k6-sharing
+COPY --from=rotating /bench/ /bench/
+
 FROM rust AS build
 COPY spikes/functions-performance/concurrency/*.patch /patches/
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target <<'BUILD'
