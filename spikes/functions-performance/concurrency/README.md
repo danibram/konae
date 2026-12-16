@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba del umbral de 2 KiB](umbral.md) mide cuánto cuesta entregar 20 filas a StarlingMonkey. Compara 332.928 lecturas HTTP y muestra qué pasa cuando un decimal obliga a repetir la decodificación.
+
 La [prueba de filas mixtas](mixtas.md) compara 471.456 lecturas HTTP con identificadores de texto y enteros. Mide cuánto tarda el worker en validar los datos de las acciones y pasarlos a JavaScript.
 
 La [prueba de copia en escritura](cow.md) compara el worker con el descriptor de solo lectura y la copia anterior. Incluye dos tandas frente a Next.js, una prueba sin escaneo de páginas y tres minutos con seis apps.
