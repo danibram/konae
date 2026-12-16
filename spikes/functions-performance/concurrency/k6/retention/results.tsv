@@ -1,0 +1,4 @@
+run	seconds	target_rps	correct	errors	wrong_data	http429	http503	dropped	correct_rps	p50_ms	p95_ms	p99_ms	success_p95_ms	success_p99_ms	server_cpus	client_cpus	rss_mib	sampled_workers
+next180	180	0	3337424	0	0	0	0	0	18540.9	0.737	3.935	6.706	3.935	6.706	5.58	2.27	1996.0	0
+konae180	180	0	1663584	0	0	0	0	0	9241.8	2.264	4.085	7.882	4.085	7.882	5.05	1.45	163.3	6
+twelve180	180	0	1747856	0	0	0	0	0	9710.2	2.136	4.477	6.085	4.477	6.085	5.7	1.78	286.6	12

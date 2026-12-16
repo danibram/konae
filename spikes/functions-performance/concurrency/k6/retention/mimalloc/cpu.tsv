@@ -1,0 +1,7 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+mimalloc1	kernel	1734746	119.15	53.93	173.07	0.111
+mimalloc1	worker	1734746	393.03	24.03	417.06	0.0
+mimalloc2	kernel	1823277	113.9	51.48	165.38	0.11
+mimalloc2	worker	1823277	377.41	22.85	400.26	0.0
+mimalloc3	kernel	1849769	113.3	51.65	164.95	0.11
+mimalloc3	worker	1849769	371.37	23.02	394.38	0.0
