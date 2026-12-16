@@ -132,7 +132,7 @@ pub(crate) async fn run_intake(
     let mut request = request;
     request.extensions_mut().insert(operation);
     let Ok(response) = invoke(
-        state,
+        &Arc::new(state.clone()),
         &deployment,
         event.function.clone(),
         request,
