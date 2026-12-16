@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba de filas mixtas](mixtas.md) compara 471.456 lecturas HTTP con identificadores de texto y enteros. Mide cuánto tarda el worker en validar los datos de las acciones y pasarlos a JavaScript.
+
 La [prueba de copia en escritura](cow.md) compara el worker con el descriptor de solo lectura y la copia anterior. Incluye dos tandas frente a Next.js, una prueba sin escaneo de páginas y tres minutos con seis apps.
 
 La [prueba del ciclo de Wasmtime](ciclo.md) separa la creación del Store, la instanciación y la limpieza. Compara 203.328 lecturas HTTP y comprueba el aislamiento tras errores con y sin escaneo de páginas.
