@@ -2,6 +2,7 @@ import { AbortController, AbortSignal, DOMException } from './abort.js';
 import { ReadableStream, ReadableStreamDefaultReader } from 'web-streams-polyfill';
 
 const encoder = new TextEncoder();
+const encodeString = encoder.encode.bind(encoder);
 const decoder = new TextDecoder();
 const bytesOf = (value) => ArrayBuffer.isView(value)
   ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
@@ -90,8 +91,12 @@ export class Headers {
       });
       return;
     }
-    const entries = init[Symbol.iterator] ? init : Object.entries(init);
-    for (const [name, value] of entries) this.append(name, value);
+    if (init[Symbol.iterator]) {
+      for (const [name, value] of init) this.append(name, value);
+    } else {
+      const pairs = Object.entries(init);
+      for (let i = 0; i < pairs.length; i++) this.append(pairs[i][0], pairs[i][1]);
+    }
   }
 
   append(name, value) {
@@ -110,6 +115,14 @@ export class Headers {
   get(name) { return this.#values.get(headerName(name))?.join(', ') ?? null; }
   getSetCookie() { return [...(this.#values.get('set-cookie') ?? [])]; }
   *entries() {
+    if (this.#values.size === 1) {
+      const pair = this.#values.entries().next().value;
+      const values = pair[1];
+      if (values.length === 1) {
+        yield [pair[0], values[0]];
+        return;
+      }
+    }
     for (const name of [...this.#values.keys()].sort()) {
       const values = this.#values.get(name);
       if (name === 'set-cookie') {
@@ -179,6 +192,9 @@ const appendHeader = Headers.prototype.append;
 const headerEntries = Headers.prototype.entries;
 const iterateHeaders = Headers.prototype[Symbol.iterator];
 
+// Exercise header iteration once while preparing the snapshot, before app code runs.
+[...new Headers({ accept: '*/*' })];
+
 class Body {
   #stream;
   #buffer;
@@ -214,7 +230,7 @@ class Body {
       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
       if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
-      const bytes = bytesOf(value).slice();
+      const bytes = typeof value === 'string' ? encodeString(value) : bytesOf(value).slice();
       if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
       else this.#stream = byteStream(bytes);
     }

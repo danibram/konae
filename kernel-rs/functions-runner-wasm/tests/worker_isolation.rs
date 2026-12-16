@@ -923,6 +923,65 @@ fn response_limit_refuses_an_oversized_body() {
 }
 
 #[test]
+fn response_headers_and_buffered_chunks_preserve_boundaries() {
+    let bundle = Bundle::new(
+        r#"
+        export function handle(request) {
+          const path = new URL(request.url).pathname;
+          if (path === '/cookies') {
+            const headers = new Headers();
+            headers.append('Set-Cookie', 's=1');
+            headers.append('Set-Cookie', 's=2');
+            return new Response(null, { headers });
+          }
+          if (path === '/record') {
+            const events = [];
+            const headers = {
+              get Z() { events.push('Z'); return 'first'; },
+              get z() { events.push('z'); return 'second'; },
+              get A() { events.push('A'); return 'last'; },
+            };
+            const response = new Response(null, { headers });
+            if (events.join('') !== 'ZzA') throw new Error('Incorrect property access');
+            return response;
+          }
+          if (path === '/iterator') {
+            const response = new Response(null, { headers: { x: 'old' } });
+            response.headers.entries = function* () { yield ['x', 'new']; };
+            return response;
+          }
+          if (path === '/limit' || path === '/over') {
+            const value = '€'.repeat(5461) + (path === '/over' ? 'x' : '');
+            return new Response(null, { headers: { x: value } });
+          }
+          const length = Number(path.slice(1));
+          return new Response(length ? 'a'.repeat(length - 4) + '🦊' : '');
+        }
+    "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    for size in [0, 65535, 65536, 65537, 65539] {
+        let reply = invoke(&mut worker, input(&format!("/{size}"), ""), timeout).unwrap();
+        let expected = if size == 0 { String::new() } else { "a".repeat(size - 4) + "🦊" };
+        assert_eq!(reply.body, expected, "{size}");
+    }
+    for (path, expected) in [
+        ("/record", vec![("a", "last"), ("z", "first, second")]),
+        ("/cookies", vec![("set-cookie", "s=1"), ("set-cookie", "s=2")]),
+        ("/iterator", vec![("x", "new")]),
+    ] {
+        let reply = invoke(&mut worker, input(path, ""), timeout).unwrap();
+        let pairs: Vec<_> = reply.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, expected, "{path}");
+    }
+    let reply = invoke(&mut worker, input("/limit", ""), timeout).unwrap();
+    assert_eq!(reply.headers, vec![("x".into(), "€".repeat(5461))]);
+    let error = invoke(&mut worker, input("/over", ""), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "response_too_large");
+}
+
+#[test]
 fn reply_chunks_fit_guest_memory_and_preserve_limits() {
     let bundle = Bundle::new(
         r#"

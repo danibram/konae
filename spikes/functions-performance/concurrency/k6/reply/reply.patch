@@ -87,10 +87,10 @@
 +    Date.now();
      if (buffered !== undefined) {
        if (buffered.length > responseLimit) reject('response_too_large');
-       for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
+       if (buffered.length <= 64 * 1024) {
 --- a/kernel-rs/functions-runner-wasm/guest/web.js
 +++ b/kernel-rs/functions-runner-wasm/guest/web.js
-@@ -187,6 +187,7 @@
+@@ -203,6 +203,7 @@
 
    constructor(value, init, adoptHeaders = false) {
      this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
@@ -98,17 +98,17 @@
      if (init[HOST_BODY] != null && value == null) {
        this.#source = init[HOST_BODY];
        return;
-@@ -214,7 +215,9 @@
+@@ -230,7 +231,9 @@
        const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
          : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
        if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
 +      if (new.target === Response) Date.now();
-       const bytes = bytesOf(value).slice();
+       const bytes = typeof value === 'string' ? encodeString(value) : bytesOf(value).slice();
 +      if (new.target === Response) Date.now();
        if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
        else this.#stream = byteStream(bytes);
      }
-@@ -354,6 +357,7 @@
+@@ -370,6 +373,7 @@
 
  export class Response extends Body {
    constructor(body = null, init = {}, ownership) {
