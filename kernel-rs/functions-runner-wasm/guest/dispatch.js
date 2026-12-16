@@ -73,9 +73,11 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
     const buffered = bufferedResponse?.(response);
     if (buffered !== undefined) {
       if (buffered.length > responseLimit) reject('response_too_large');
-      for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
-        if (!writeResponse(buffered.subarray(offset, Math.min(offset + 64 * 1024, buffered.length)))) {
-          reject('response_too_large');
+      if (buffered.length <= 64 * 1024) {
+        if (buffered.length && !writeResponse(buffered)) reject('response_too_large');
+      } else {
+        for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
+          if (!writeResponse(buffered.subarray(offset, offset + 64 * 1024))) reject('response_too_large');
         }
       }
     } else if (response.body) {
