@@ -1,0 +1,122 @@
+--- a/kernel-rs/functions-prepare/src/main.rs
++++ b/kernel-rs/functions-prepare/src/main.rs
+@@ -165,7 +165,10 @@
+         false,
+ ).map_err(|error| anyhow::anyhow!("splicing failed: {error}"))?;
+     write_scratch!(dir, &module, &spliced.wasm);
+-    write_scratch!(dir, &initializer, spliced.js_bindings.as_bytes());
++    let marked = spliced.js_bindings
++        .replace("async function export_handle(arg0, arg1, arg2, arg3) {", "async function export_handle(arg0, arg1, arg2, arg3) { $import_konae_worker_host$nowMs();")
++        .replace("const ret = await handle(result0", "$import_konae_worker_host$nowMs(); const ret = await handle(result0");
++    write_scratch!(dir, &initializer, marked.as_bytes());
+     let wizer_path = dir.join("wizer");
+     write_scratch!(dir, &wizer_path, WIZER);
+     if scratch_exceeds(dir, SCRATCH_LIMIT)? {
+--- a/kernel-rs/functions-runner-wasm/src/main.rs
++++ b/kernel-rs/functions-runner-wasm/src/main.rs
+@@ -1,3 +1,4 @@
++mod entry;
+ mod bridge;
+ mod crypto;
+ mod engine_config;
+@@ -343,7 +344,12 @@
+                 guest.invoke(input, limits.response_bytes) } else { guest.spin()?;
+                 bail!("unexpected_spin_result") } })();
+         let capability = request.capability.clone();
+-        let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
++        let mut response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
++        if let ChildMessage::Reply { output, .. } = &mut response {
++            if let Some(times) = entry::finish() {
++                output.headers.push(("x-entry-ns".into(), times));
++            }
++        }
+         send(&response)?;
+         drop(instance);
+     }
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -123,6 +123,7 @@
+     )?;
+     host.func_wrap("now-ms", |store, ()| -> wasmtime::Result<(f64,)> {
+         store.data().check()?;
++        crate::entry::mark();
+         Ok((store.data().wall_ms()?,))
+     })?;
+     host.func_wrap("random-seed", |_store, ()| -> wasmtime::Result<(u64,)> {
+@@ -148,6 +149,7 @@
+         bridge.failure("operation_too_large");
+         return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
+     }
++    crate::entry::mark();
+     Ok((bridge.call(operation, serde_json::from_str::<Value>(args)?)?,))
+ }
+
+@@ -348,6 +350,7 @@
+         let input = serde_json::to_string(&input)?;
+         let function: TypedFunc<(&str, u32), (String,)> =
+             self.instance.get_typed_func(&mut self.store, "handle")?;
++        crate::entry::start();
+         let result = function.call(&mut self.store, (&input, limit as u32));
+         self.store.data_mut().crypto.clear();
+         if let Some(code) = self.store.data().failure.as_ref() {
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -42,16 +42,20 @@
+
+   async function invoke(handler, encodedInput, responseLimit) {
+     const input = parse(encodedInput);
++    Date.now();
+     const request = input.method === 'POST'
+       ? requestFromHost(input.url, input.method, input.headers, { read })
+       : new Request(input.url, { method: input.method, headers: input.headers });
++    Date.now();
+     const context = actionContext(input.actor, {
+       async call(name, args = {}) {
++        Date.now();
+         const result = parse(call(stringify({ name, input: args })));
+         if ('Err' in result) throw new Error(result.Err);
+         return result.Ok;
+       },
+     }, freeze);
++    Date.now();
+     if (resources) {
+       attachModuleClients(context, input.operations, ReadableStream,
+         (operation, args) => {
+@@ -63,6 +67,7 @@
+     }
+     let response;
+     try {
++      Date.now();
+       response = await handler(request, context);
+     } catch (error) {
+       failure('handler_error', handlerDetail(error));
+--- a/kernel-rs/functions-runner-wasm/guest/web.js
++++ b/kernel-rs/functions-runner-wasm/guest/web.js
+@@ -186,6 +186,7 @@
+   #used = false;
+
+   constructor(value, init, adoptHeaders = false) {
++    if (new.target === Request) Date.now();
+     this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
+     if (init[HOST_BODY] != null && value == null) {
+       this.#source = init[HOST_BODY];
+@@ -336,7 +337,9 @@
+     const forwarded = { headers: init.headers ?? other?.headers };
+     if (HOST_BODY in init) forwarded[HOST_BODY] = init[HOST_BODY];
+     super(body, forwarded);
++    Date.now();
+     this.url = other?.url ?? new URL(input).href;
++    Date.now();
+     this.method = NORMALIZED_METHODS.has(upper) ? upper : method;
+     const given = init.signal ?? (other ? other.signal : null);
+     if (given != null) this.#signal = given;
+--- a/kernel-rs/functions-runner-wasm/guest/starling-runtime.js
++++ b/kernel-rs/functions-runner-wasm/guest/starling-runtime.js
+@@ -153,6 +153,7 @@
+   return {
+     async handle(input, limit) {
+       running = true;
++      Date.now();
+       requestGeneration++;
+       randomState = 0;
+       if (typeof app.handle !== 'function') {

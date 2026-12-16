@@ -95,7 +95,7 @@ def main(root):
             failed.append(job)
         elif not job.startswith("next") and (root / (job + ".cpu")).exists():
             cpu.extend(cpu_rows(job, load(root / (job + ".cpu")), run, ok))
-        if job == "trace":
+        if job in ("trace", "entry"):
             count = data.get("worker_samples", {}).get("values", {}).get("count", 0)
             if not ok or count != ok:
                 raise ValueError(f"Only {count} of {ok} reads had a complete worker profile")
@@ -103,6 +103,11 @@ def main(root):
                 "command load store instantiate input before_action exchange "
                 "after_action finish output reply drop"
             )
+            if job == "entry":
+                stages = (
+                    "entry decode adapter dispatch_parse request headers url "
+                    "method context clients handler action"
+                )
             for stage in stages.split():
                 values = data["worker_" + stage]["values"]
                 stats = [round(values[k], 3) for k in ("avg", "med", "p(95)", "p(99)")]

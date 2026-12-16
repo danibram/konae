@@ -66,12 +66,19 @@ export const options = {
   summaryTrendStats: ["avg", "med", "p(95)", "p(99)", "max"],
   systemTags: ["method", "name", "scenario", "status", "expected_response"],
 };
-const phases = __ENV.WORKER_PHASES === "1"
-  ? [
-      "command", "load", "store", "instantiate", "input", "before_action",
-      "exchange", "after_action", "finish", "output", "reply", "drop",
-    ].map((key) => new Trend("worker_" + key))
-  : null;
+const profile = __ENV.WORKER_PHASES;
+const stages = {
+  entry: [
+    "entry", "decode", "adapter", "dispatch_parse", "request", "headers", "url",
+    "method", "context", "clients", "handler", "action",
+  ],
+  trace: [
+    "command", "load", "store", "instantiate", "input", "before_action",
+    "exchange", "after_action", "finish", "output", "reply", "drop",
+  ],
+};
+const phases = stages[profile]?.map((key) => new Trend("worker_" + key));
+const cpuHeader = profile === "entry" ? "X-Entry-Ns" : "X-Worker-Cpu-Ns";
 const samples = phases && new Counter("worker_samples");
 
 function recordCpu(header) {
@@ -110,7 +117,7 @@ export default function () {
   });
   const mismatch = res.status === 200 && res.body !== rows[i * 49 + j];
   const ok = res.status === 200 && !mismatch;
-  if (phases && ok) recordCpu(res.headers["X-Worker-Cpu-Ns"]);
+  if (phases && ok) recordCpu(res.headers[cpuHeader]);
   valid.add(ok ? 1 : 0, tags);
   invalid.add(ok ? 0 : 1, { ...tags, code: String(res.status) });
   wrong.add(mismatch ? 1 : 0);
