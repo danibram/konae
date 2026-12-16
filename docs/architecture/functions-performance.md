@@ -1,5 +1,7 @@
 # Functions performance
 
+The [Linux copy-on-write benchmark](../../spikes/functions-performance/concurrency/cow.md) compares loading initial memory from the inherited descriptor against copying it for each request. It covers HTTP reads against Next.js, Linux without page scanning and isolation across six apps.
+
 The [SpiderMonkey heap experiment](../../spikes/functions-performance/concurrency/spidermonkey.md) compares GC counters, snapshot writes and HTTP reads with a smaller nursery during initialization.
 
 The [StarlingMonkey snapshot measurements](../../spikes/functions-performance/concurrency/estado-inicial.md) count active data bytes per instance and compare warm HTTP reads before and after trimming whitespace from the adapters.

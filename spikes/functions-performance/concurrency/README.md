@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba de copia en escritura](cow.md) compara el worker con el descriptor de solo lectura y la copia anterior. Incluye dos tandas frente a Next.js, una prueba sin escaneo de páginas y tres minutos con seis apps.
+
 La [prueba del ciclo de Wasmtime](ciclo.md) separa la creación del Store, la instanciación y la limpieza. Compara 203.328 lecturas HTTP y comprueba el aislamiento tras errores con y sin escaneo de páginas.
 
 La [prueba de cabeceras y contexto](contexto.md) separa el coste de construir Request, Response y el contexto de la acción. Compara 406.656 lecturas HTTP y muestra por qué el ahorro dentro del worker no bastó para cambiar el adaptador.
