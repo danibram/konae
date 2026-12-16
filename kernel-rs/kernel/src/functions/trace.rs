@@ -196,21 +196,6 @@ impl InternedName {
 }
 
 impl StoredRecord {
-    const EMPTY: Self = Self {
-        parent: None,
-        name: "",
-        start_us: 0,
-        duration_us: 0,
-        action_name: NO_NAME,
-        origin: None,
-        sequence: None,
-        rows_read: None,
-        rows_written: None,
-        reply_bytes: None,
-        sqlite_us: None,
-        error_code: NO_NAME,
-    };
-
     fn new(record: TraceRecord<'_>, action_name: u8, error_code: u8) -> Self {
         Self {
             parent: record.parent,
@@ -230,54 +215,54 @@ impl StoredRecord {
 }
 
 pub(super) struct Recorder {
-    records: [StoredRecord; MAX_RECORDS],
-    record_count: usize,
-    names: [InternedName; MAX_INTERNED_NAMES],
-    name_count: usize,
+    records: Vec<StoredRecord>,
+    names: Vec<InternedName>,
     truncated: bool,
 }
 
 impl Recorder {
     fn new() -> Self {
         Self {
-            records: [StoredRecord::EMPTY; MAX_RECORDS],
-            record_count: 0,
-            names: [InternedName::EMPTY; MAX_INTERNED_NAMES],
-            name_count: 0,
+            records: Vec::with_capacity(16),
+            names: Vec::with_capacity(4),
             truncated: false,
         }
     }
 
+    fn append<T>(entries: &mut Vec<T>, entry: T, limit: usize) -> u8 {
+        let index = entries.len();
+        if index == entries.capacity() {
+            entries.reserve_exact(index.min(limit - index));
+        }
+        entries.push(entry);
+        index as u8
+    }
+
     fn intern(&mut self, value: Option<&str>) -> u8 {
         let Some(value) = value else { return NO_NAME };
-        for (index, name) in self.names[..self.name_count].iter().enumerate() {
+        for (index, name) in self.names.iter().enumerate() {
             if name.as_str() == value {
                 return index as u8;
             }
         }
-        if self.name_count == MAX_INTERNED_NAMES {
+        if self.names.len() == MAX_INTERNED_NAMES {
             self.truncated = true;
             return NO_NAME;
         }
-        let id = self.name_count as u8;
-        self.names[self.name_count] = InternedName::new(value);
-        self.name_count += 1;
-        id
+        Self::append(&mut self.names, InternedName::new(value), MAX_INTERNED_NAMES)
     }
 
     fn push(&mut self, record: TraceRecord<'_>) -> Option<u8> {
-        if self.record_count >= MAX_RECORDS - 2 {
+        if self.records.len() >= MAX_RECORDS - 2 {
             self.truncated = true;
             return None;
         }
-        let index = self.record_count as u8;
-        self.records[self.record_count] = self.store(record);
-        self.record_count += 1;
-        Some(index)
+        let stored = self.store(record);
+        Some(Self::append(&mut self.records, stored, MAX_RECORDS))
     }
 
     fn update(&mut self, index: u8, record: TraceRecord<'_>) {
-        if index as usize >= self.record_count {
+        if index as usize >= self.records.len() {
             return;
         }
         self.records[index as usize] = self.store(record);
@@ -288,7 +273,7 @@ impl Recorder {
     }
 
     fn rows(&self) -> &[StoredRecord] {
-        &self.records[..self.record_count]
+        &self.records
     }
 
     fn name(&self, id: u8) -> Option<&str> {
@@ -394,7 +379,7 @@ impl TraceBuffer {
     }
     pub fn set_root_error(&self, code: Option<&str>) {
         let mut records = self.0.records();
-        if records.record_count > 0 {
+        if !records.records.is_empty() {
             records.records[0].error_code = records.intern(code);
         }
     }
@@ -424,7 +409,7 @@ impl TraceBuffer {
     pub fn finish(&self, status: u16, outcome: &'static str) {
         {
             let mut records = self.0.records();
-            if records.record_count > 0 {
+            if !records.records.is_empty() {
                 records.records[0].duration_us = self.elapsed_us();
             }
         }
@@ -492,11 +477,14 @@ pub(crate) struct CompletedTrace {
 
 impl CompletedTrace {
     pub(crate) fn span_count(&self) -> usize {
-        self.inner.records().record_count
+        self.inner.records().rows().len()
     }
 
     pub(crate) fn queued_bytes(&self) -> usize {
+        let storage = self.inner.records();
         std::mem::size_of::<Inner>() + std::mem::size_of::<Self>()
+            + storage.records.capacity() * std::mem::size_of::<StoredRecord>()
+            + storage.names.capacity() * std::mem::size_of::<InternedName>()
     }
 
     pub(crate) fn otlp_spans(&self) -> Vec<Value> {
@@ -506,7 +494,7 @@ impl CompletedTrace {
         let start = SystemTime::now()
 .duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(self.inner.started.elapsed());
         let base_ns = start.as_nanos();
-        let span_ids = (0..records.record_count).map(|index| { let mut hash = Sha256::new();
+        let span_ids = (0..records.rows().len()).map(|index| { let mut hash = Sha256::new();
                 hash.update(self.inner.context.trace_id);
                 hash.update((index as u64).to_be_bytes());
                 let digest = hash.finalize();
@@ -648,6 +636,25 @@ mod function_trace_tests {
         let trace = TraceBuffer::new(context, Instant::now(), "deno");
         assert_ne!(trace.0.response_span, context.parent_id);
         assert!(trace.response_header().to_str().unwrap().ends_with("-00"));
+    }
+
+    #[test]
+    fn trace_storage_grows_with_the_request_and_stays_bounded() {
+        let mut recorder = Recorder::new();
+        assert!(recorder.records.capacity() < MAX_RECORDS);
+        assert!(recorder.names.capacity() < MAX_INTERNED_NAMES);
+        for n in 0..MAX_RECORDS - 2 {
+            let action = format!("action-{n}");
+            assert_eq!(recorder.push(TraceRecord {
+                name: "konae.action",
+                action_name: Some(&action),
+                ..TraceRecord::default()
+            }), Some(n as u8));
+        }
+        assert_eq!(recorder.name(recorder.rows()[0].action_name), Some("action-0"));
+        assert_eq!(recorder.name(recorder.rows()[157].action_name), Some("action-157"));
+        assert!(recorder.records.capacity() <= MAX_RECORDS);
+        assert!(recorder.names.capacity() <= MAX_INTERNED_NAMES);
     }
 
     #[test]

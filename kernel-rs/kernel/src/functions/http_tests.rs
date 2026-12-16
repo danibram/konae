@@ -588,7 +588,7 @@ async fn dispatch_checks_current_permissions_after_an_anonymous_route_match() {
     crate::deployments::register_deployment(&state, &current).await;
 
     assert_eq!(declaration(&observed, "/api/orders").unwrap().1.access, "anonymous");
-    let response = dispatch(&state, &observed, request).await.unwrap();
+    let response = dispatch(&Arc::new(state), &observed, request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     crate::usage::flush();
     std::fs::remove_dir_all(root).unwrap();

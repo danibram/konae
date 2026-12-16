@@ -653,7 +653,7 @@ pub(super) enum Trigger<'a> {
 #[derive(Clone)]
 pub(super) struct CronSkipped;
 
-pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut request: Request) -> Result<Response, Request> {
+pub(crate) async fn dispatch(state: &Arc<AppState>, observed: &Deployment, mut request: Request) -> Result<Response, Request> {
     let Some((observed_name, function)) = declaration(observed, request.uri().path()) else {
         return Err(request);
     };
@@ -675,7 +675,7 @@ pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut reques
 }
 
 pub(super) async fn invoke(
-    state: &AppState,
+    state: &Arc<AppState>,
     observed: &Deployment,
     observed_name: String,
     request: Request,
@@ -888,12 +888,16 @@ pub(super) async fn invoke(
 .map_err(|code| executor_failure(&code))? };
         let (body, body_pump) = match trigger {
             Trigger::Http | Trigger::Intake(_) => {
-                let (body, pump) = start_body_pump_with_length(
-                    request_body.unwrap(),
-                    budget.clone(),
-                    declared_length,
-                );
-                (body, Some(pump)) } Trigger::Cron {.. } => (IngressBody::channel(true).1, None), };
+                let body = request_body.unwrap();
+                if axum::body::HttpBody::is_end_stream(&body) {
+                    (IngressBody::channel(true).1, None)
+                } else {
+                    let (body, pump) = start_body_pump_with_length(body, budget.clone(), declared_length);
+                    (body, Some(pump))
+                }
+            }
+            Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
+        };
         let program = crate::actions::checked_program(&state.data_root, &deployment)
             .map_err(|_| {
                 failure(500, "function.program-invalid", "The published actions cannot be read.") })?;

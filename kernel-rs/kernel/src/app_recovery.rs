@@ -946,12 +946,19 @@ pub(crate) fn open_read_only(path: &Path) -> Result<ProtectedConnection> {
 }
 
 pub(crate) fn database_generation(path: &Path) -> Option<uuid::Uuid> {
+    if protected_databases().is_empty() {
+        return None;
+    }
     let key = normalized_path(path).ok()?;
     protected_databases().get(&key)?.upgrade().map(|app| app.reader_generation)
 }
 
 pub(crate) fn protects_path(path: &Path) -> bool {
-    protected_databases()
+    let databases = protected_databases();
+    if databases.is_empty() {
+        return false;
+    }
+    databases
         .get(&normalized_path(path).unwrap_or_else(|_| path.to_path_buf()))
         .is_some_and(|app| app.strong_count() > 0)
 }
