@@ -1,5 +1,7 @@
 # Concurrencia en las Functions de Konae sobre Linux
 
+La [prueba de entrada de invocaciones](entrada.md) separa la limpieza de la instancia anterior del tiempo que tarda el hilo de Wasmtime en recibir una petición. Compara 406.656 lecturas HTTP y prueba 440 cancelaciones con la versión integrada.
+
 La [prueba del canal de respuestas](canales.md) mide la entrega directa a StarlingMonkey. Compara 332.928 lecturas HTTP y comprueba la cancelación con respuestas parciales en 12 posiciones.
 
 La [prueba del umbral de 2 KiB](umbral.md) mide cuánto cuesta entregar 20 filas a StarlingMonkey. Compara 332.928 lecturas HTTP y muestra qué pasa cuando un decimal obliga a repetir la decodificación.
