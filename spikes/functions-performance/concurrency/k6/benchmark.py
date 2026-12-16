@@ -1,0 +1,316 @@
+"""Run six independent deployments on a shared set of Linux CPUs."""
+
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.error import HTTPError
+
+sys.path.insert(0, "/src/spikes/functions-performance/concurrency")
+import run
+
+OUT = Path("/results")
+BINS = Path("/bench")
+KERNEL = BINS / "kernel"
+K6 = Path("/probe/k6")
+APPS = 6
+ACCOUNTS = 48
+CLIENTS = 4
+RATE = 3600
+
+
+def config(ref, root, slots, instances):
+    args = SimpleNamespace(
+        preparer=BINS / "konae-functions-prepare",
+        runner=BINS / "konae-functions-runner-wasm",
+        linux_workers=True,
+        instances=instances,
+        admissions=8,
+    )
+    env = run.kernel_env(ref, root, args, slots, False)
+    return env, int(env["KONAE_KERNEL_PORT"])
+
+
+def seed_app(ref, root, port, host, folder, i):
+    ref.HOST = host
+    tokens = []
+    for j in range(ACCOUNTS):
+        payload = json.dumps(
+            {"email": f"bench-{j}@example.test", "password": "synthetic fixture password"}
+        ).encode()
+        body, headers = ref.local_request(
+            port,
+            "/_konae/auth/signup",
+            payload,
+            {"Content-Type": "application/json", "X-Forwarded-For": f"198.19.{i}.{j + 1}"},
+        )
+        tokens.append(
+            (json.loads(body)["result"]["user"]["userId"], headers["Set-Cookie"].split(";", 1)[0])
+        )
+    assert len({t[0] for t in tokens}) == ACCOUNTS
+    nxt = root / f"next{i}"
+    (nxt / "files").mkdir(parents=True)
+    databases = folder / "data"
+    with sqlite3.connect(databases / "database.sqlite") as db:
+        db.execute("pragma journal_mode=WAL")
+        db.executemany(
+            "insert into records values(?,?,?)",
+            (
+                (actor, f"seed-{n:04d}", f"app{i}-{j:02d}-{n:04d}-" + "a" * 96)
+                for j, actor in enumerate(["public", *[t[0] for t in tokens]])
+                for n in range(256)
+            ),
+        )
+    db.close()
+    for name in ["database.sqlite", "identity.sqlite"]:
+        with sqlite3.connect(databases / name) as src, sqlite3.connect(nxt / name) as dst:
+            src.backup(dst)
+        src.close()
+        dst.close()
+    return {"host": host, "sessions": [t[1] for t in tokens], "folder": str(folder)}
+
+
+def seed(ref, root):
+    hosts = {ref.HOST: ref.app_folder(root, "shared")}
+    for i in range(1, APPS):
+        slug = f"neighbor-{i}"
+        hosts[slug + ".localhost"] = run.create_neighbor(ref, root, slug)
+    (root / "cache").mkdir(mode=0o700)
+    env, port = config(ref, root, 1, 6)
+    with ref.server([str(KERNEL)], env, root / "seed.log", port, "/_konae/health"):
+        apps = [
+            seed_app(ref, root, port, host, folder, i)
+            for i, (host, folder) in enumerate(hosts.items())
+        ]
+    ref.HOST = apps[0]["host"]
+    (root / "apps.json").write_text(json.dumps(apps))
+    return apps
+
+
+def check(ref, apps, servers):
+    for i, app in enumerate(apps):
+        headers = {"Host": app["host"], "Origin": "http://" + app["host"]}
+        port = servers[i][0]
+        try:
+            ref.local_request(port, "/api/records/member", headers=headers)
+            raise RuntimeError("member allowed without session")
+        except HTTPError as err:
+            if err.code != 401:
+                raise
+        for scope, j in [("public", 0), ("member", 1)]:
+            if j:
+                headers["Cookie"] = app["sessions"][0]
+            raw, _ = ref.local_request(port, f"/api/records/{scope}", headers=headers)
+            expected = [
+                {"id": f"seed-{n:04d}", "value": f"app{i}-{j:02d}-{n:04d}-" + "a" * 96}
+                for n in range(20)
+            ]
+            assert raw == json.dumps(expected, separators=(",", ":")).encode(), (app["host"], scope)
+
+
+@contextmanager
+def serve(ref, root, apps, name, slots=1, instances=APPS):
+    with ExitStack() as stack:
+        servers = []
+        if name == "next":
+            for i in range(len(apps)):
+                port = ref.unused_port()
+                env = dict(os.environ, BENCH_NEXT_DATA=str(root / f"next{i}"))
+                cmd = [
+                    "taskset",
+                    "-c",
+                    "0-5",
+                    "node",
+                    "node_modules/next/dist/bin/next",
+                    "start",
+                    "--hostname",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                ]
+                p = stack.enter_context(
+                    ref.server(
+                        cmd, env, root / f"next{i}.log", port, "/api/records/public", "/next"
+                    )
+                )
+                servers.append((port, p))
+        else:
+            env, port = config(ref, root, slots, instances)
+            p = stack.enter_context(
+                ref.server(
+                    ["taskset", "-c", "0-5", str(KERNEL)],
+                    env,
+                    root / (name + ".log"),
+                    port,
+                    "/_konae/health",
+                )
+            )
+            servers = [(port, p)] * len(apps)
+        check(ref, apps, servers)
+        yield servers
+        assert all(p.poll() is None for _, p in servers)
+
+
+def sample(folders):
+    results = []
+    for app, folder in enumerate(folders):
+        path = folder / "data/usage.sqlite"
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+            rows = db.execute("""SELECT total_us,queue_us,initialization_us,execution_us,cold FROM function_latency
+                ORDER BY id DESC LIMIT 5000""").fetchall()
+        db.close()
+        if not rows:
+            raise RuntimeError(f"No Usage samples for app {app}")
+        cols = list(zip(*rows))
+        results.append(
+            dict(
+                app=app,
+                rows=len(rows),
+                cold=sum(cols[-1]),
+                **{
+                    k: statistics.median(c)
+                    for k, c in zip(["total_us", "queue_us", "init_us", "execution_us"], cols)
+                },
+            )
+        )
+    return results
+
+
+def resources(pids, client, start):
+    server = mem = cli = 0
+    workers = []
+    for f in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            v = f.read_text().rsplit(") ", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        pid = int(f.parent.name)
+        ticks = sum(map(int, v[11:15]))
+        if pid == client:
+            cli = ticks
+        if pid in pids or int(v[1]) in pids:
+            server += ticks
+            mem += int(v[21]) * os.sysconf("SC_PAGE_SIZE")
+            if pid not in pids:
+                workers.append(pid)
+    return {
+        "t": round(time.monotonic() - start, 3),
+        "server": server,
+        "client": cli,
+        "rss": mem,
+        "workers": workers,
+    }
+
+
+def trial(root, servers, name, label, seconds, rate=0):
+    pids = {p.pid for _, p in servers}
+    report = OUT / (label + ".json")
+    clients = 0 if rate else CLIENTS
+    env = dict(
+        os.environ,
+        K6_NO_USAGE_REPORT="true",
+        GOMAXPROCS="3",
+        PORTS=json.dumps([port for port, _ in servers]),
+        SECONDS_RUN=str(seconds),
+        RATE=str(rate),
+        CLIENTS=str(clients),
+        REPORT=str(report),
+        APPS_FILE=str(root / "apps.json"),
+    )
+    print("start", label, time.ctime(), flush=True)
+    start = time.monotonic()
+    samples = []
+    with subprocess.Popen(
+        ["taskset", "-c", "6-8", str(K6), "run", "--quiet", "/probe/load.js"], env=env
+    ) as proc:
+        while proc.poll() is None:
+            samples.append(resources(pids, proc.pid, start))
+            if len(samples) % 15 == 0:
+                print(label, samples[-1], flush=True)
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+    if name != "next":
+        print(run.worker_snapshot(servers[0][1].pid))
+    (OUT / (label + ".stats")).write_text(
+        json.dumps(
+            {
+                "name": name,
+                "label": label,
+                "duration": seconds,
+                "rate": rate,
+                "clients": clients,
+                "hz": os.sysconf("SC_CLK_TCK"),
+                "samples": samples,
+                "exit": proc.returncode,
+            }
+        )
+    )
+    if name != "next" and not label.endswith("warm"):
+        time.sleep(3)
+        folders = [Path(app["folder"]) for app in json.loads((root / "apps.json").read_text())]
+        (OUT / (label + ".usage")).write_text(json.dumps(sample(folders)))
+    if proc.returncode not in (0, 99):
+        raise RuntimeError(f"{label} failed with code {proc.returncode}")
+    metrics = json.loads(report.read_text())
+    for k in ["valid", "invalid", "wrong_data", "http_req_duration", "dropped_iterations"]:
+        print(label, k, metrics.get(k, {}).get("values"), flush=True)
+
+
+def main(root, smoke, rate_check):
+    if not set(range(9)).issubset(os.sched_getaffinity(0)):
+        raise SystemExit(
+            "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
+        )
+    ref = run.fixture(root, Path("/fixture"))
+    apps = seed(ref, root)
+    warm, full, fixed = (3, 5, 5) if smoke else (10, 180, 60)
+    if rate_check:
+        warm, full, fixed = 5, 5, 30
+    os.environ["BENCH_RATE_CHECK"] = "1" if rate_check else "0"
+    with serve(ref, root, apps, "next") as nxt, serve(ref, root, apps, "konae") as konae:
+        for name, servers in [("next", nxt), ("konae", konae)]:
+            trial(root, servers, name, name + "warm", warm)
+            time.sleep(3)
+            trial(root, servers, name, name + "180", full)
+        trial(root, konae, "konae", "konae3600", fixed, RATE)
+        trial(root, nxt, "next", "next3600", fixed, RATE)
+    with serve(ref, root, apps, "default", 2, 8) as default:
+        trial(root, default, "default", "defaultwarm", warm)
+        trial(root, default, "default", "default60", 5 if rate_check else fixed)
+        trial(root, default, "default", "default3600", fixed, RATE)
+    print(
+        {
+            file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+            for file in [
+                KERNEL,
+                K6,
+                BINS / "konae-functions-prepare",
+                BINS / "konae-functions-runner-wasm",
+            ]
+        }
+    )
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--smoke", action="store_true", help="Run each load for five seconds.")
+    mode.add_argument(
+        "--rate-check",
+        action="store_true",
+        help="Use 96 preallocated clients per app at the fixed rate for 30 seconds.",
+    )
+    args = cli.parse_args()
+    with tempfile.TemporaryDirectory() as work:
+        main(Path(work), args.smoke, args.rate_check)

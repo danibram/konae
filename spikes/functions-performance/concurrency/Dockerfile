@@ -4,7 +4,8 @@ COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /src
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile && python3 -c 'import sqlite3' && command -v setpriv
-RUN mkdir /fixture-cache && cd /fixture-cache && npm install --no-audit --no-fund --save-exact hono@4.13.13
+ARG HONO_VERSION=4.13.13
+RUN mkdir /fixture-cache && cd /fixture-cache && npm install --no-audit --no-fund --save-exact "hono@$HONO_VERSION"
 COPY scripts ./scripts
 COPY src ./src
 COPY kernel-rs/Cargo.toml ./kernel-rs/
@@ -30,12 +31,43 @@ RUN npm install --no-audit --no-fund --save-exact \
     @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
     @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0 web-streams-polyfill@4.5.1
 
-FROM rust:1.95-bookworm AS build
+FROM rust:1.95-bookworm AS rust
 COPY --from=tools /tools /tools
 WORKDIR /src
 COPY kernel-rs ./kernel-rs
-COPY spikes/functions-performance/concurrency/*.patch /patches/
 ENV KONAE_STARLING_TOOLS=/tools CARGO_BUILD_JOBS=6
+
+FROM node:26.0.0-bookworm AS next
+ENV NEXT_TELEMETRY_DISABLED=1
+WORKDIR /next
+COPY --from=fixture next/ ./
+COPY --from=fixture records.mjs ./
+RUN npm ci --no-audit --no-fund && npm run build
+
+FROM grafana/k6@sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e AS k6
+FROM client AS k6-client
+COPY --from=k6 /usr/bin/k6 /probe/k6
+COPY --from=next /next /next
+COPY spikes/functions-performance/concurrency/k6/benchmark.py spikes/functions-performance/concurrency/k6/load.js /probe/
+ENV NEXT_TELEMETRY_DISABLED=1
+ENTRYPOINT ["setpriv", "--reuid=10001", "--regid=10001", "--clear-groups", "--bounding-set=-all,+setuid,+setgid,+kill", "--inh-caps=+setuid,+setgid,+kill", "--ambient-caps=+setuid,+setgid,+kill", "--", "python3", "-Bu", "/probe/benchmark.py"]
+
+FROM rust AS current
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target <<'BUILD'
+set -eu
+export CARGO_TARGET_DIR=/target
+cargo build --locked --release --manifest-path kernel-rs/Cargo.toml -p kernel --bin kernel
+kernel-rs/functions-runner-wasm/linux-cargo.sh build --locked --release
+cargo build --locked --release --manifest-path kernel-rs/functions-prepare/Cargo.toml
+mkdir /bench
+cp /target/release/kernel /target/release/konae-functions-runner-wasm /target/release/konae-functions-prepare /bench/
+BUILD
+
+FROM k6-client AS k6-benchmark
+COPY --from=current /bench/ /bench/
+
+FROM rust AS build
+COPY spikes/functions-performance/concurrency/*.patch /patches/
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target <<'BUILD'
 set -eu
 export CARGO_TARGET_DIR=/target
