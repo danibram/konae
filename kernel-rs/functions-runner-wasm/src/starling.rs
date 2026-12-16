@@ -12,10 +12,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::FromRawFd,
         unix::fs::MetadataExt,
     },
-    ptr::NonNull,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -162,32 +161,15 @@ pub struct PreparedComponents {
     loaded_lru: VecDeque<LoadedComponent>,
 }
 
-struct MappedComponent {
-    ptr: NonNull<u8>,
-    len: usize,
-}
-unsafe impl Send for MappedComponent {}
-unsafe impl Sync for MappedComponent {}
-impl MappedComponent {
-    fn map(file: &File, size: u64) -> Result<Self> {
-        let len = usize::try_from(size).context("prepared component too large to map")?;
-        let ptr = unsafe {
-            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
-        };
-        ensure!(ptr != libc::MAP_FAILED, "mmap prepared component failed: {}", std::io::Error::last_os_error());
-        Ok(Self { ptr: NonNull::new(ptr.cast()).context("null mmap address")?, len })
-    }
-    fn as_non_null(&self) -> NonNull<[u8]> { NonNull::slice_from_raw_parts(self.ptr, self.len) }
-}
-impl Drop for MappedComponent {
-    fn drop(&mut self) { unsafe { libc::munmap(self.ptr.as_ptr().cast(), self.len); } }
-}
+#[cfg(not(wasmtime_open_file))]
+mod raw;
 
 struct LoadedComponent {
     identity: (u64, u64),
     size: u64,
     component: InstancePre<Bridge>,
-    _mapping: MappedComponent,
+    #[cfg(not(wasmtime_open_file))]
+    _mapping: raw::MappedComponent,
 }
 
 struct ComponentDescriptor {
@@ -216,11 +198,6 @@ impl ComponentDescriptor {
             identity: (metadata.dev(), metadata.ino()),
             size,
         })
-    }
-
-    fn map_file(&self) -> Result<MappedComponent> {
-        ensure!(self.file.metadata()?.len() == self.size, "prepared component size changed");
-        MappedComponent::map(&self.file, self.size)
     }
 }
 
@@ -275,18 +252,30 @@ impl PreparedComponents {
             {
                 mapped -= self.loaded_lru.pop_front().unwrap().size;
             }
-            let mapping = descriptor.map_file()?;
+            ensure!(descriptor.file.metadata()?.len() == descriptor.size, "prepared component size changed");
+            // SAFETY: The Kernel verifies each native artifact and only passes
+            // read-only descriptors. Eviction unlinks files without rewriting them.
+            #[cfg(wasmtime_open_file)]
+            let component = unsafe {
+                Component::deserialize_open_file(&compiler.engine, descriptor.file.try_clone()?)
+            };
+            #[cfg(not(wasmtime_open_file))]
+            let mapping = raw::MappedComponent::map(&descriptor.file, descriptor.size)?;
+            // SAFETY: LoadedComponent keeps the mapping alive until after the component drops.
+            #[cfg(not(wasmtime_open_file))]
             let component = unsafe {
                 Component::deserialize_raw(&compiler.engine, mapping.as_non_null())
-            }
-            .map_err(anyhow::Error::from)
-            .context("Load the prepared StarlingMonkey component")?;
+            };
+            let component = component
+                .map_err(anyhow::Error::from)
+                .context("Load the prepared StarlingMonkey component")?;
             let component = Invocation::link(compiler, component)?;
             eprintln!("konae-functions-runner-wasm: loaded {name}");
             self.loaded_lru.push_back(LoadedComponent {
                 identity: descriptor.identity,
                 size: descriptor.size,
                 component,
+                #[cfg(not(wasmtime_open_file))]
                 _mapping: mapping,
             });
         }

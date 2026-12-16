@@ -48,10 +48,9 @@ for name in base grace recent busy fair; do
   cargo build --locked --release --manifest-path kernel-rs/Cargo.toml -p kernel --bin kernel
   cp /target/release/kernel /bench/$name
 done
-for pkg in functions-runner-wasm functions-prepare; do
-  cargo build --locked --release --manifest-path kernel-rs/$pkg/Cargo.toml
-  cp /target/release/konae-$pkg /bench/
-done
+kernel-rs/functions-runner-wasm/linux-cargo.sh build --locked --release
+cargo build --locked --release --manifest-path kernel-rs/functions-prepare/Cargo.toml
+cp /target/release/konae-functions-runner-wasm /target/release/konae-functions-prepare /bench/
 BUILD
 
 FROM client AS benchmark

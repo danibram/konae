@@ -333,6 +333,7 @@ fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
     );
     let timeout = Duration::from_secs(5);
     let mut worker = worker(&bundle, timeout);
+    fs::remove_file(bundle.path().join("orders.cwasm")).unwrap();
     let pid = worker.pid().unwrap();
     for actor in ["alice", "sparse", "bob", "dense", "sparse", "carol"] {
         let reply = invoke(&mut worker, input("/", actor), timeout);

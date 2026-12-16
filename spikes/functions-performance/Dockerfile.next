@@ -20,7 +20,7 @@ COPY kernel-rs ./kernel-rs
 ENV KONAE_STARLING_TOOLS=/tools CARGO_TARGET_DIR=/target CARGO_BUILD_JOBS=4
 RUN --mount=type=cache,target=/target --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --bin kernel && \
-    cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml && \
+    kernel-rs/functions-runner-wasm/linux-cargo.sh build --release --locked && \
     cargo build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml && \
     mkdir /out && cp /target/release/kernel /target/release/konae-functions-runner-wasm \
     /target/release/konae-functions-prepare /out/

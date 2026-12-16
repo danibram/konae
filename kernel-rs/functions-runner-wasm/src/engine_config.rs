@@ -52,7 +52,7 @@ pub fn starling() -> wasmtime::Config {
         // JS errors carry their own frames. Omit the native-to-Wasm PC map
         // so more distinct entries fit in the worker's mapped byte budget.
         .generate_address_map(false)
-        .memory_init_cow(false)
+        .memory_init_cow(cfg!(all(target_os = "linux", wasmtime_open_file)))
         .with_custom_code_memory(Some(std::sync::Arc::new(MprotectCodeMemory)))
         .allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
     #[cfg(target_os = "macos")]

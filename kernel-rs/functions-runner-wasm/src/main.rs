@@ -51,6 +51,10 @@ fn native_fingerprint_tracks_engine_configuration() {
     let mut config = engine_config::starling();
     let first = wasmtime::Engine::new(&config).unwrap();
     assert_eq!(native_fingerprint(&first), native_fingerprint(&wasmtime::Engine::new(&config).unwrap()));
+    let mut other = engine_config::starling();
+    other.memory_init_cow(!first.get_memory_init_cow());
+    let other = wasmtime::Engine::new(&other).unwrap();
+    assert_ne!(native_fingerprint(&first), native_fingerprint(&other));
     config.epoch_interruption(false);
     let second = wasmtime::Engine::new(&config).unwrap();
     assert_ne!(native_fingerprint(&first), native_fingerprint(&second));

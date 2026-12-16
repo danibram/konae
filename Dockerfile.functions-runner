@@ -7,7 +7,7 @@ RUN npm install --no-audit --no-fund --save-exact \
 FROM rust:1.95-bookworm AS wasm
 WORKDIR /src
 COPY kernel-rs ./kernel-rs
-RUN cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml \
+RUN kernel-rs/functions-runner-wasm/linux-cargo.sh build --release --locked \
   && install -D -m 755 kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm /out/konae-functions-runner-wasm
 
 FROM rust:1.91-bookworm AS build
