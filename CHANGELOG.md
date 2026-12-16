@@ -6,6 +6,12 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-16
+
+### Upgrade notes
+
+- Update the Kernel before the editor. Existing apps keep their sign-in settings. Once you enable passkeys alongside passwords or Google, keep a Kernel that supports those methods together.
+
 ### Added
 
 - Create named users and manage their passkeys in **Access > Users > App accounts**. Private apps can keep password and Google sign-in while adding passkeys. An active user signs in before adding a key. An account without email can start with a single passkey.
