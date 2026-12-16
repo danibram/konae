@@ -24,6 +24,7 @@ pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
     "wasi:random/random@0.2.12",
 ];
 
+pub const COMMAND_PIPE: &str = "KONAE_INTERNAL_FUNCTIONS_COMMAND_PIPE";
 pub const REPLY_FD: &str = "KONAE_INTERNAL_FUNCTIONS_REPLY_FD";
 pub const ABI: &str = "konae-functions-ipc/8";
 pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
@@ -358,6 +359,8 @@ pub enum ChildMessage {
         engine: Option<EngineKind>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         direct_replies: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct_commands: bool,
     },
     Operation {
         capability: Capability,
@@ -875,19 +878,24 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn direct_replies_require_an_explicit_worker_acknowledgement() {
-        for enabled in [false, true] {
+    fn direct_delivery_requires_worker_acknowledgement_for_each_message_type() {
+        for (replies, commands) in [(false, false), (true, false), (true, true)] {
             let ready = ChildMessage::Ready {
                 abi: ABI.into(),
                 generation: "g".into(),
                 engine: Some(EngineKind::Starlingmonkey),
-                direct_replies: enabled,
+                direct_replies: replies,
+                direct_commands: commands,
             };
             let frame = encode(&ready).unwrap();
             let wire: Value = serde_json::from_slice(&frame[4..]).unwrap();
-            assert_eq!(wire.get("direct_replies"), enabled.then_some(&Value::Bool(true)));
+            assert_eq!(wire.get("direct_replies"), replies.then_some(&Value::Bool(true)));
+            assert_eq!(wire.get("direct_commands"), commands.then_some(&Value::Bool(true)));
             let decoded = read_child(&mut frame.as_slice()).unwrap();
-            assert!(matches!(decoded, ChildMessage::Ready { direct_replies, .. } if direct_replies == enabled));
+            assert!(matches!(decoded,
+                ChildMessage::Ready { direct_replies, direct_commands, .. }
+                    if direct_replies == replies && direct_commands == commands
+            ));
         }
     }
 
@@ -1233,6 +1241,7 @@ mod tests {
             generation: "worker-1".into(),
             engine: None,
             direct_replies: false,
+            direct_commands: false,
         };
         let resource = ChildMessage::Resource {
             capability: Capability {

@@ -369,6 +369,7 @@ pub fn worker_main() -> Result<()> {
         generation: generation.clone(),
         engine: Some(protocol::EngineKind::Deno),
         direct_replies: false,
+        direct_commands: false,
     })?;
     let executor = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
 

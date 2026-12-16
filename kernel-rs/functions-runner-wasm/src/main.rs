@@ -83,6 +83,141 @@ enum Command {
     Spin(Arc<Request>),
 }
 
+#[derive(Default)]
+struct Control {
+    active: Option<Arc<Request>>,
+    pending: Option<protocol::Capability>,
+    closed: bool,
+}
+
+impl Control {
+    fn start(&mut self, message: ParentMessage, generation: &str) -> Option<Command> {
+        let (capability, invocation) = match message {
+            ParentMessage::Invoke {
+                capability,
+                function,
+                input,
+            } => (capability, Some((function, input))),
+            ParentMessage::Spin { capability } => (capability, None),
+            _ => return None,
+        };
+        if self.closed
+            || capability.generation != generation
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|last| capability.request <= last.capability.request)
+        {
+            return None;
+        }
+        let request = Arc::new(Request::new(capability));
+        if self.pending.take().as_ref() == Some(&request.capability) {
+            request.cancel();
+        }
+        self.active = Some(request.clone());
+        Some(match invocation {
+            Some((name, input)) => Command::Invoke(request, name, input),
+            None => Command::Spin(request),
+        })
+    }
+
+    fn cancel(&mut self, capability: &protocol::Capability) -> bool {
+        if let Some(active) = &self.active {
+            if active.capability == *capability {
+                active.cancel();
+                return true;
+            }
+            if capability.request <= active.capability.request {
+                return false;
+            }
+        }
+        // Cancel can overtake Invoke on separate pipes. The supervisor admits one
+        // request at a time, so only one matching cancellation can be outstanding.
+        self.pending = Some(capability.clone());
+        false
+    }
+}
+
+fn next_command(
+    pipe: &replies::Replies,
+    control: &Mutex<Control>,
+    generation: &str,
+) -> Result<Option<Command>> {
+    loop {
+        let message = pipe.receive_command()?;
+        let mut state = control.lock().unwrap();
+        if state.closed {
+            return Ok(None);
+        }
+        let Some(message) = message else { continue };
+        if let Some(cap) = message.reply_capability() {
+            if state.active.as_ref().is_some_and(|last| {
+                cap.generation == generation
+                    && (cap.request < last.capability.request || cap == &last.capability)
+            }) {
+                continue;
+            }
+            bail!("worker_protocol_error");
+        }
+        return state
+            .start(message, generation)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::Capability;
+
+    fn capability(request: u64) -> Capability {
+        Capability {
+            generation: "g".into(),
+            request,
+            token: format!("token-{request}"),
+        }
+    }
+
+    fn spin(control: &mut Control, capability: Capability) -> Arc<Request> {
+        let Some(Command::Spin(request)) = control.start(ParentMessage::Spin { capability }, "g")
+        else {
+            panic!("expected a spin command")
+        };
+        request
+    }
+
+    #[test]
+    fn cancellation_can_arrive_before_the_command_on_another_pipe() {
+        let mut state = Control::default();
+        assert!(!state.cancel(&capability(1)));
+        assert!(spin(&mut state, capability(1)).is_cancelled());
+        let next = spin(&mut state, capability(2));
+        assert!(!state.cancel(&capability(1)));
+        assert!(!next.is_cancelled());
+        assert!(state.cancel(&capability(2)));
+        assert!(next.is_cancelled());
+    }
+
+    #[test]
+    fn only_a_matching_capability_can_interrupt_the_next_request() {
+        let mut state = Control::default();
+        let mut wrong = capability(1);
+        wrong.token.push('x');
+        assert!(!state.cancel(&wrong));
+        let current = spin(&mut state, capability(1));
+        assert!(!state.cancel(&wrong));
+        assert!(!current.is_cancelled());
+        let command = |id| ParentMessage::Spin {
+            capability: capability(id),
+        };
+        assert!(state.start(command(1), "g").is_none());
+        assert!(state.start(command(2), "other").is_none());
+        state.closed = true;
+        assert!(state.start(command(2), "g").is_none());
+    }
+}
+
 fn worker() -> Result<()> {
     let sandbox = std::env::var("KONAE_INTERNAL_FUNCTIONS_SANDBOX").unwrap_or_default();
     if sandbox == "linux-v1" {
@@ -120,38 +255,33 @@ fn worker() -> Result<()> {
     let replies = Arc::new(replies::Replies::open(replies_rx, &components)?);
     let direct_replies = replies.is_direct();
     let compiler = Compiler::new()?;
-    let active: Arc<Mutex<Option<Arc<Request>>>> = Arc::new(Mutex::new(None));
-    let waiting = active.clone();
+    let direct_commands = direct_replies && std::env::var_os(protocol::COMMAND_PIPE).is_some();
+    let control = Arc::new(Mutex::new(Control::default()));
+    let waiting = control.clone();
     let interrupt = compiler.engine.clone();
     let invoke_generation = generation.clone();
     thread::spawn(move || {
-        let cancel_active = |capability: &protocol::Capability| {
-            let active = waiting.lock().unwrap();
-            if let Some(request) = active
-.as_ref().filter(|request| request.capability == *capability) { request.cancel();
-                interrupt.increment_epoch();
-            }
-        };
         protocol::dispatch_worker_messages(
             || protocol::read_json_parent(&mut input),
             &replies_tx,
             |message| {
-                let (ParentMessage::Invoke { ref capability, .. }
-                | ParentMessage::Spin { ref capability }) = message else { return false;
-                };
-                if capability.generation != invoke_generation {
+                if direct_commands {
                     return false;
                 }
-                let request = Arc::new(Request::new(capability.clone()));
-                *waiting.lock().unwrap() = Some(request.clone());
-                let command = match message {
-                    ParentMessage::Invoke {
-                        function, input, ..
-                    } => Command::Invoke(request, function, input),
-                    _ => Command::Spin(request),
-                };
-                command_tx.try_send(command).is_ok() }, |capability, _| cancel_active(capability));
-        if let Some(request) = waiting.lock().unwrap().as_ref() {
+                let command = waiting.lock().unwrap().start(message, &invoke_generation);
+                command.is_some_and(|command| command_tx.try_send(command).is_ok())
+            },
+            |capability, _| {
+                if capability.generation == invoke_generation
+                    && waiting.lock().unwrap().cancel(capability)
+                {
+                    interrupt.increment_epoch();
+                }
+            },
+        );
+        let mut state = waiting.lock().unwrap();
+        state.closed = true;
+        if let Some(request) = &state.active {
             request.cancel();
             interrupt.increment_epoch();
         }
@@ -178,12 +308,19 @@ fn worker() -> Result<()> {
     let engine_kind = protocol::EngineKind::Starlingmonkey;
     send(&ChildMessage::Ready {
         abi,
-        generation,
+        generation: generation.clone(),
         engine: Some(engine_kind),
         direct_replies,
+        direct_commands,
     })?;
 
-    while let Ok(command) = command_rx.recv() {
+    loop {
+        let command = if direct_commands {
+            next_command(&replies, &control, &generation)?
+        } else {
+            command_rx.recv().ok()
+        };
+        let Some(command) = command else { break };
         let (request, input) = match command {
             Command::Invoke(request, function, input) => (request, Some((function, input))),
             Command::Spin(request) => (request, None),

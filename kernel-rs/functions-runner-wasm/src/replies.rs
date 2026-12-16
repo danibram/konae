@@ -58,6 +58,13 @@ impl Replies {
         matches!(self, Self::Direct(_))
     }
 
+    pub(crate) fn receive_command(&self) -> io::Result<Option<ParentMessage>> {
+        match self {
+            Self::Direct(pipe) => pipe.borrow_mut().poll_frame(1000),
+            Self::Shared(_) => Err(ErrorKind::InvalidInput.into()),
+        }
+    }
+
     pub(crate) fn receive(&self) -> io::Result<Option<ParentMessage>> {
         match self {
             Self::Shared(rx) => match rx.recv_timeout(WAIT) {
@@ -79,13 +86,17 @@ pub(crate) struct ReplyPipe {
 
 impl ReplyPipe {
     fn receive(&mut self) -> io::Result<Option<ParentMessage>> {
+        self.poll_frame(WAIT.as_millis() as i32)
+    }
+
+    fn poll_frame(&mut self, timeout_ms: i32) -> io::Result<Option<ParentMessage>> {
         if self.reader.buffer().is_empty() {
             let mut fd = libc::pollfd {
                 fd: self.reader.get_ref().as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
-            match unsafe { libc::poll(&mut fd, 1, WAIT.as_millis() as i32) } {
+            match unsafe { libc::poll(&mut fd, 1, timeout_ms) } {
                 0 => return Ok(None),
                 -1 => {
                     let err = io::Error::last_os_error();
