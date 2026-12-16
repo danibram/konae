@@ -314,7 +314,13 @@ fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
         export function handle(request, context) {
           for (let i = 0; i < bytes.length; i += stride) {
             const expected = i % (stride * 17) === 0 ? 37 : 0;
-            if (bytes[i] !== expected || bytes[i + stride - 1] !== 0) throw new Error('stale page');
+            if (bytes[i] !== expected || bytes[i + stride / 2] !== 0 || bytes[i + stride - 1] !== 0) {
+              throw new Error('stale page');
+            }
+          }
+          if (context.actor.userId === 'sparse') {
+            for (let i = 0; i < bytes.length; i += stride * 5) bytes[i + stride / 2] = 81;
+            throw new Error('after sparse writes');
           }
           if (context.actor.userId === 'dense') {
             bytes.fill(99);
@@ -328,9 +334,10 @@ fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
     let timeout = Duration::from_secs(5);
     let mut worker = worker(&bundle, timeout);
     let pid = worker.pid().unwrap();
-    for actor in ["alice", "bob", "dense", "carol"] {
+    for actor in ["alice", "sparse", "bob", "dense", "sparse", "carol"] {
         let reply = invoke(&mut worker, input("/", actor), timeout);
-        if actor == "dense" {
+        if matches!(actor, "dense" | "sparse") {
+            let expected = if actor == "dense" { "after fill" } else { "after sparse writes" };
             let error = reply.unwrap_err();
             assert_eq!(
                 konae_functions_executor::error_code(&error),
@@ -339,7 +346,7 @@ fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
             assert!(
                 konae_functions_executor::error_detail(&error)
                     .unwrap()
-                    .contains("after fill")
+                    .contains(expected)
             );
         } else {
             assert_eq!(reply.unwrap().body, actor);

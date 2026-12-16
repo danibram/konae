@@ -34,7 +34,7 @@ fn main() -> Result<()> {
 
 fn native_target() -> Result<()> {
     let engine = wasmtime::Engine::new(&engine_config::starling())?;
-    println!("{}", serde_json::json!({ "wasmtime": "38.0.4", "targetFingerprint": native_fingerprint(&engine), }));
+    println!("{}", serde_json::json!({ "wasmtime": "48.0.11", "targetFingerprint": native_fingerprint(&engine), }));
     Ok(())
 }
 
