@@ -32,7 +32,7 @@
             "passkey"
           ],
           "valueLabels": {
-            "passkey": "Passkeys only",
+            "passkey": "Passkeys",
             "password": "Email and password",
             "google": "Continue with Google"
           },
@@ -40,7 +40,7 @@
             "password"
           ],
           "label": "Sign-in methods",
-          "help": "Choose passkeys alone for a private app with signup closed, or password with optional Google sign-in."
+          "help": "Private apps can add passkeys alongside password and Google sign-in. Using only passkeys closes signup."
         }
       ],
       "permission": "manage_users",

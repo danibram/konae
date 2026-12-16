@@ -370,7 +370,7 @@ impl AuthService {
         let StoredLogin { user_id, password_hash } = verified.0;
         self.transaction(|tx| {
             let (name, state) = tx.query_row(
-                "SELECT email, state FROM app_users WHERE id=?1 AND password_hash=?2",
+                "SELECT email, state FROM app_users WHERE id=?1 AND email IS NOT NULL AND password_hash=?2",
                 params![user_id, password_hash],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             ).optional()?.ok_or(AuthError::InvalidCredentials)?;
@@ -392,7 +392,7 @@ impl AuthService {
                 return Ok(Err(AuthError::InvalidChallenge));
             }
             let Some((name, state)) = tx.query_row(
-                "SELECT email, state FROM app_users WHERE id=?1",
+                "SELECT email, state FROM app_users WHERE id=?1 AND email IS NOT NULL",
                 [&user_id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             ).optional()? else {
@@ -569,6 +569,7 @@ impl AuthService {
             }
             consume_challenge(transaction, &token_hash, now)?;
             on_consumed(transaction, &user_id, &token_hash)?;
+            retire_unverified_keys(transaction, &user_id)?;
             transaction
                 .execute(
                     "UPDATE app_users SET password_hash = ?1, state = 'active',
@@ -684,6 +685,7 @@ impl AuthService {
                     }
                     consume_challenge(transaction, token_hash, now)?;
                     on_invitation(transaction, &user_id, token_hash)?;
+                    retire_unverified_keys(transaction, &user_id)?;
                     transaction
                         .execute(
                             "UPDATE app_users SET password_hash = CASE
@@ -710,6 +712,7 @@ impl AuthService {
                                 _ => return Err(AuthError::AccountPending),
                             }
                             if verified_at.is_none() {
+                                retire_unverified_keys(transaction, &user_id)?;
                                 transaction
                                     .execute(
                                         "UPDATE app_users SET password_hash = ?1, verified_at = ?2 WHERE id = ?3",
@@ -869,6 +872,18 @@ fn consume_challenge(db: &Connection, token_hash: &str, now: i64) -> Result<(), 
     Ok(())
 }
 
+fn retire_unverified_keys(db: &Connection, user: &str) -> rusqlite::Result<()> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys')
+         AND EXISTS(SELECT 1 FROM app_users WHERE id=?1 AND email IS NOT NULL AND verified_at IS NULL)",
+        [user], |r| r.get::<_,bool>(0),
+    )? {
+        db.execute("UPDATE passkeys SET revoked=?2 WHERE user_id=?1 AND revoked IS NULL", params![user,now_seconds()])?;
+        super::passkeys::invalidate(db, user)?;
+    }
+    Ok(())
+}
+
 fn issue_session_after_challenge(db: &Connection, user_id: String, email: String) -> Result<AuthSession, AuthError> {
     delete_pending_challenges(db, &user_id)?;
     delete_user_sessions(db, &user_id)?;
@@ -881,6 +896,7 @@ fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession,
 
 pub(super) fn issue_session_at(connection: &Connection, user: AuthUser, origin: Option<&str>) -> Result<AuthSession, AuthError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let token = if origin.is_some() { format!("pk_{token}") } else { token };
     let scoped = origin.map(|address| super::passkeys::session_key(address, &token));
     let now = now_seconds();
     connection.execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])?;

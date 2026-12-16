@@ -2,7 +2,7 @@
 
 Status: accepted.
 
-[ADR-0023](0023-passkeys-for-private-apps.md) defines an exception for private apps that use passkeys alone. Those accounts prove control of a credential without claiming an email address.
+[ADR-0023](0023-passkeys-for-private-apps.md) defines an exception for accounts without email in private apps. Those accounts prove control of a credential without claiming an email address.
 
 An email typed into a form proves nothing about who controls it. Konae and each app need the same verification, recovery and suspension rules. An app must also keep working when it moves to an installation with different sign-in providers.
 

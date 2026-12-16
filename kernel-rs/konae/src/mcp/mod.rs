@@ -546,7 +546,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     publish_tools.extend(path_tools());
     publish_tools.push(tool(
         "project_import",
-        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Sessions remain for active email accounts. Passkey users sign in again. A release that takes a public app private changes an Open Signup Policy to Closed. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
+        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Only active email accounts without passkey history keep sessions. A release that takes a public app private changes an Open Signup Policy to Closed. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
         json!({"projectId":text,"replace":{"type":"string","enum":["sources","data","both"]},"transferId":text,"sourcesTransferId":text,"artifactTransferId":text,"package":{"type":"object"},"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
         &["projectId", "replace"],
         false,
@@ -630,8 +630,8 @@ fn invitations_tools() -> Vec<Value> {
         ),
         tool(
             "app_invitations_create",
-            "Invite people to a deployment by email. Each recipient gets an email with a link valid for seven days, so call this only when the owner asked for those invitations. Up to 50 recipients, each with its own result. Retrying with the same idempotencyKey returns the first answer and sends nothing.",
-            json!({"projectId": text, "emails": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 254}, "minItems": 1}, "idempotencyKey": key}),
+            "Invite people to a deployment by email. For one new account you can include displayName. Each recipient gets an email with a link valid for seven days, so call this only when the owner asked for those invitations. Up to 50 recipients, each with its own result. Retrying with the same idempotencyKey returns the first answer and sends nothing.",
+            json!({"projectId": text, "displayName": {"type":"string","maxLength":100}, "emails": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 254}, "minItems": 1}, "idempotencyKey": key}),
             &["projectId", "emails", "idempotencyKey"],
             false,
         ),
@@ -1430,9 +1430,9 @@ pub(super) fn inviter_email(state: &Konae, owner_id: &str) -> Option<String> {
 
 fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
     let client = super::google::client_set(state, deployment);
-    let mut offered = if deployment.sign_in_methods == [SignInMethod::Passkey] { deployment.sign_in_methods.clone() } else { vec![SignInMethod::Password] };
-    if super::google::offered(state, deployment) {
-        offered.push(SignInMethod::Google);
+    let mut offered = deployment.sign_in_methods.clone();
+    if !super::google::offered(state, deployment) {
+        offered.retain(|method| *method != SignInMethod::Google);
     }
     let mut value = json!({
         "deploymentId": deployment.id,
@@ -1448,7 +1448,7 @@ fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
     value
 }
 
-const GOOGLE_CLIENT_MISSING: &str = "This app asks for Google sign-in, but its Google client ID and client secret are not set on this installation, so its sign-in page offers only email and password. Set both, and add this app's redirect URIs to the Google client. Until then, people who signed in with Google sign in with a password, or set one with Forgot your password.";
+const GOOGLE_CLIENT_MISSING: &str = "This app asks for Google sign-in, but its Google client ID and client secret are not set on this installation, so its sign-in page omits Google. Set both, and add this app's redirect URIs to the Google client. Until then, people who signed in with Google sign in with a password, or set one with Forgot your password.";
 
 
 
@@ -2922,6 +2922,9 @@ mod tests {
         let value = sign_in_methods_value(&state, &deployment);
         assert_eq!(value["googleClient"], json!({"clientIdSet": true, "clientSecretSet": true}));
         assert_eq!(value["offered"], json!(["password", "google"]));
+        let mut mixed = deployment.clone();
+        mixed.sign_in_methods = requested_sign_in_methods(&state, &deployment, &json!(["password","google","passkey"])).unwrap();
+        assert_eq!(sign_in_methods_value(&state, &mixed)["offered"], json!(["password","google","passkey"]));
         assert_eq!(value["redirectUris"], json!(["http://practice.localhost:8790/_konae/auth/google/callback"]));
         assert!(!value.to_string().contains("GOCSPX"));
 
@@ -2932,6 +2935,7 @@ mod tests {
         let value = sign_in_methods_value(&state, &deployment);
         assert_eq!((value["methods"].clone(), value["offered"].clone()), (json!(["password", "google"]), json!(["password"])));
         assert_eq!(value["notice"], GOOGLE_CLIENT_MISSING);
+        assert_eq!(sign_in_methods_value(&state, &mixed)["offered"], json!(["password","passkey"]));
         let _ = std::fs::remove_dir_all(root);
     }
 

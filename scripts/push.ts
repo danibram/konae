@@ -5,7 +5,7 @@ import path from "node:path";
 import type { McpClient, Transfer } from "../src/mcp/client";
 import { packageComponentLimits, packageFormat, packageVersion, type PackageComponentName, type PackageContent, type PackageManifest } from "../src/lib/portable-package";
 import { parseSearch, searchIndexObjects, SEARCH_FILE } from "../src/kernel/search-index";
-import { DATA_FOLDER, SOURCES_FOLDER } from "../src/lib/app-folder";
+import { DATA_FOLDER, SOURCES_FOLDER, type AppSettings } from "../src/lib/app-folder";
 import { describeSchemaChange, type SchemaChange } from "../src/deployments/release";
 import { checksumFile, uploadFromFile, writeTarFile } from "./package-files";
 import { errorMessage } from "./events";
@@ -171,7 +171,7 @@ export async function stageData(root: string, scratch: string, limits: FileLimit
           if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) db.run(`DELETE FROM ${table}`);
         }
         if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys'").get()) {
-          result.passkeys = Boolean(db.query("SELECT 1 FROM app_users WHERE handle IS NOT NULL LIMIT 1").get());
+          result.passkeys = Boolean(db.query("SELECT 1 FROM app_users WHERE handle IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys WHERE revoked IS NULL) LIMIT 1").get());
         }
         const has = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_users'").get();
         if (!has) throw Error(`${path.join(DATA_FOLDER, "identity.sqlite")} has no app_users table, so it is not an accounts file. ${NOTHING_SENT}`);
@@ -219,7 +219,7 @@ export type PushOptions = { yes: boolean; confirmSchema?: string; log?: (line: s
 
 export type Pushed = { backupId: string; deploymentId: string; leftInMaintenance: boolean };
 
-export async function pushData(root: string, client: McpClient, project: { id: string; name: string; visibility: "public" | "private"; signInMethods?: string[] }, options: PushOptions): Promise<Pushed> {
+export async function pushData(root: string, client: McpClient, project: Pick<AppSettings, "id" | "name" | "visibility" | "signInMethods" | "signupPolicy">, options: PushOptions): Promise<Pushed> {
   const log = options.log ?? console.log;
   const inspected = await client.call<{ deployment?: { id: string; url?: string; projectId?: string; manifest?: { visibility?: string }; modules?: Record<string, { on?: boolean }> } | null }>("project_inspect", { projectId: project.id });
   const deployment = inspected.deployment;
@@ -269,9 +269,9 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       const visibility = deployment.manifest?.visibility === "public" || deployment.manifest?.visibility === "private" ? deployment.manifest.visibility : project.visibility;
       const manifest = pushManifest({ id: deployment.id, projectId: project.id }, visibility, local.components);
       if (passkeys) {
-        manifest.signInMethods = ["passkey"];
+        manifest.signInMethods = project.signInMethods?.includes("passkey") ? project.signInMethods : ["passkey"];
         manifest.modules = { auth: { on: true }, actions: { on: actionsOn } };
-        manifest.signupPolicy = { mode: "closed", allowlist: [] };
+        manifest.signupPolicy = { mode: project.signupPolicy?.mode ?? "closed", allowlist: project.signupPolicy?.allowlist ?? [] };
       }
       const answer = await client.call<{ imported: boolean; backup?: { id: string }; schema?: SchemaChange }>("project_import", {
         projectId: deployment.id, replace: "data", package: { manifest, components },

@@ -95,18 +95,20 @@ pub(crate) fn carry_restrictions(db: &Connection, live: &Connection) -> Result<(
              SELECT 'credential',id,revoked FROM live.passkeys WHERE revoked IS NOT NULL
              ON CONFLICT(kind,subject) DO UPDATE SET recorded=excluded.recorded;
              INSERT INTO main.passkey_restrictions(kind,subject,recorded)
-             SELECT 'account',id,unixepoch() FROM live.app_users WHERE handle IS NOT NULL AND state='suspended'
+             SELECT 'account',id,unixepoch() FROM live.app_users WHERE state='suspended' AND (handle IS NOT NULL OR id IN (SELECT user_id FROM live.passkeys))
              ON CONFLICT(kind,subject) DO NOTHING;",
         )?;
     }
     db.execute_batch(
         "UPDATE main.passkeys SET revoked=r.recorded FROM main.passkey_restrictions r
          WHERE r.kind='credential' AND r.subject=passkeys.id AND passkeys.revoked IS NULL;
-         UPDATE main.app_users SET state='suspended' WHERE handle IS NOT NULL
+         UPDATE main.app_users SET state='suspended'
+         WHERE (handle IS NOT NULL OR id IN (SELECT user_id FROM main.passkeys))
          AND id IN (SELECT subject FROM main.passkey_restrictions WHERE kind='account');
          DELETE FROM main.passkey_restrictions
          WHERE (kind='credential' AND subject IN (SELECT id FROM main.passkeys WHERE revoked IS NOT NULL))
-            OR (kind='account' AND subject IN (SELECT id FROM main.app_users WHERE handle IS NOT NULL AND state='suspended'));"
+            OR (kind='account' AND subject IN (SELECT id FROM main.app_users WHERE state='suspended'
+                AND (handle IS NOT NULL OR id IN (SELECT user_id FROM main.passkeys))));"
     )?;
     Ok(())
 }
@@ -251,18 +253,26 @@ pub async fn manage(
             )?;
             id
         } else {
-            let status: String = db
+            let (status, email): (String, bool) = db
                 .query_row(
-                    "SELECT state FROM app_users WHERE id=?1 AND handle IS NOT NULL",
+                    "SELECT state,email IS NOT NULL FROM app_users WHERE id=?1",
                     [target],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
-                .context("Choose a passkey account by ID.")?;
+                .context("Choose an app account by ID.")?;
+            ensure!(
+                !email || matches!(action, "add" | "revoke"),
+                "Use email recovery for this account."
+            );
             ensure!(
                 status != "suspended" || action == "revoke",
                 "This account is suspended."
             );
             match action {
+                "add" => ensure!(
+                    status == "active",
+                    "Activate this account before adding a passkey."
+                ),
                 "restart" => ensure!(
                     status == "pending" && list(db, target)?.is_empty(),
                     "Reset access to replace an existing passkey."
@@ -294,7 +304,7 @@ pub async fn manage(
                         db.execute("UPDATE app_users SET state='pending' WHERE id=?1", [target])?;
                     }
                 }
-                _ => anyhow::bail!("Choose enroll, restart, reset or revoke."),
+                _ => anyhow::bail!("Choose enroll, add, restart, reset or revoke."),
             }
             target.to_owned()
         };
@@ -305,12 +315,17 @@ pub async fn manage(
         let mut result = json!({"userId":user});
         if action != "revoke" {
             let token = secret();
-            invalidate(db, &user)?;
+            if action == "add" {
+                db.execute("DELETE FROM passkey_links WHERE user_id=?1", [&user])?;
+            } else {
+                invalidate(db, &user)?;
+            }
             db.execute(
                 "INSERT INTO passkey_links VALUES(?1,?2,?3,?4)",
                 params![auth::hash_token(&token), user, address, now + 600],
             )?;
-            result["url"] = json!(format!("{address}/_konae/passkeys#enroll={token}"));
+            let kind = if action == "add" { "add" } else { "enroll" };
+            result["url"] = json!(format!("{address}/_konae/passkeys#{kind}={token}"));
         }
         Ok((result, keys))
     })?;
@@ -340,10 +355,15 @@ fn matches_host(headers: &HeaderMap, url: &Url) -> bool {
 }
 
 pub(super) fn session_key(address: &str, token: &str) -> String {
-    auth::hash_token(&format!("passkey:{address}\0{token}"))
+    let digest = auth::hash_token(&format!("passkey:{address}\0{token}"));
+    if token.starts_with("pk_") {
+        format!("pk\0{digest}")
+    } else {
+        digest
+    }
 }
 
-pub(super) fn selected_origin(
+pub(crate) fn selected_origin(
     state: &AppState,
     app: &Deployment,
     headers: &HeaderMap,
@@ -360,7 +380,9 @@ pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap
     if !matches_host(headers, &url) {
         return Redirect::temporary(url.as_str()).into_response();
     }
-    accounts::html_page(include_str!("passkeys.html"))
+    accounts::html_page(
+        include_str!("passkeys.html").replace("{{script}}", include_str!("passkeys.js")),
+    )
 }
 
 pub(super) async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -439,7 +461,8 @@ pub(super) async fn request(
     } else {
         crate::usage::Operation::Login
     };
-    let result = service.change(|db| ceremony(db, &url, &token, input));
+    let session = super::identity::session_token(&state, &app, &headers);
+    let result = service.change(|db| ceremony(db, &url, &token, input, session.as_deref()));
     match result {
         Ok(Step::Session(session)) => {
             crate::usage::count(&state.data_root, &app.id, operation);
@@ -479,7 +502,37 @@ enum Step {
     Challenge(Value),
 }
 
-fn ceremony(db: &Connection, url: &Url, token: &str, input: Value) -> Result<Step> {
+fn link_account(
+    db: &Connection,
+    grant: &str,
+    address: &str,
+    session: Option<&str>,
+) -> Result<String> {
+    let user = db.query_row(
+        "SELECT u.id FROM passkey_links l JOIN app_users u ON u.id=l.user_id
+         WHERE l.hash=?1 AND l.origin=?2 AND l.expires>?3 AND (
+           (u.state='pending' AND u.email IS NULL) OR
+           (u.state='active' AND EXISTS(
+             SELECT 1 FROM app_sessions s WHERE s.user_id=u.id AND s.token_hash=?4
+             AND s.entered_by IS NULL AND s.expires_at>?3)))",
+        params![
+            grant,
+            address,
+            auth::now_seconds(),
+            session.map(auth::hash_token)
+        ],
+        |r| r.get(0),
+    )?;
+    Ok(user)
+}
+
+fn ceremony(
+    db: &Connection,
+    url: &Url,
+    token: &str,
+    input: Value,
+    session_token: Option<&str>,
+) -> Result<Step> {
     let now = auth::now_seconds();
     let address = url.origin().ascii_serialization();
     let rp = url.domain().context("Missing RP")?;
@@ -516,22 +569,23 @@ fn ceremony(db: &Connection, url: &Url, token: &str, input: Value) -> Result<Ste
             let id = user.context("Missing account")?;
             if let Some(grant) = grant {
                 ensure!(
+                    link_account(db, &grant, &address, session_token)? == id,
+                    "Wrong account"
+                );
+                ensure!(
                     db.execute(
                         "DELETE FROM passkey_links WHERE hash=?1 AND user_id=?2 AND origin=?3",
                         params![grant, id, address]
                     )? == 1,
                     "Expired link"
                 );
-                ensure!(
-                    db.execute(
-                        "UPDATE app_users SET state='active' WHERE id=?1 AND state='pending'",
-                        [&id]
-                    )? == 1,
-                    "Inactive account"
-                );
+                db.execute(
+                    "UPDATE app_users SET state='active' WHERE id=?1 AND state='pending' AND email IS NULL",
+                    [&id],
+                )?;
             }
             let name: String = db.query_row(
-                "SELECT display_name FROM app_users WHERE id=?1 AND state='active'",
+                "SELECT coalesce(email,display_name) FROM app_users WHERE id=?1 AND state='active'",
                 [&id],
                 |r| r.get(0),
             )?;
@@ -557,8 +611,8 @@ fn ceremony(db: &Connection, url: &Url, token: &str, input: Value) -> Result<Ste
         let (handle, raw) = web.identify_discoverable_authentication(&assertion)?;
         let kid = URL_SAFE_NO_PAD.encode(raw);
         let (id,name,key):(String,String,String) = db.query_row(
-            "SELECT u.id,u.display_name,k.credential FROM passkeys k JOIN app_users u ON u.id=k.user_id
-             WHERE k.id=?1 AND k.rp=?2 AND k.revoked IS NULL AND u.handle=?3 AND u.state='active'",
+            "SELECT u.id,coalesce(u.email,u.display_name),k.credential FROM passkeys k JOIN app_users u ON u.id=k.user_id
+             WHERE k.id=?1 AND k.rp=?2 AND k.revoked IS NULL AND coalesce(u.handle,u.id)=?3 AND u.state='active'",
             params![kid,rp,handle.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         )?;
         let mut key: Passkey = serde_json::from_str(&key)?;
@@ -582,17 +636,12 @@ fn ceremony(db: &Connection, url: &Url, token: &str, input: Value) -> Result<Ste
         account = Some(id);
     } else if purpose == "register" {
         let grant = auth::hash_token(input["token"].as_str().context("Missing link")?);
-        account = Some(db.query_row(
-            "SELECT user_id FROM passkey_links JOIN app_users ON user_id=id
-             WHERE hash=?1 AND origin=?2 AND state='pending'",
-            params![grant, address],
-            |r| r.get(0),
-        )?);
+        account = Some(link_account(db, &grant, &address, session_token)?);
         link = Some(grant);
     }
     let (purpose, options, state) = if let Some(id) = &account {
         let (handle, name): (String, String) = db.query_row(
-            "SELECT handle,display_name FROM app_users WHERE id=?1 AND state!='suspended'",
+            "SELECT coalesce(handle,id),coalesce(email,display_name) FROM app_users WHERE id=?1 AND state!='suspended'",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -638,12 +687,18 @@ fn session(db: &Connection, user_id: String, name: String, address: &str) -> Res
     )?))
 }
 
-pub(crate) fn validate_store(path: &std::path::Path, passkeys: bool) -> Result<()> {
+pub(crate) fn validate_store(
+    path: &std::path::Path,
+    methods: &[crate::SignInMethod],
+) -> Result<()> {
+    let passkeys = methods.contains(&crate::SignInMethod::Passkey);
+    let only = methods == [crate::SignInMethod::Passkey];
     let db = crate::app_recovery::open_read_only(path)?;
     let mismatch: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_users WHERE (email IS NULL) != ?1 OR
-            (handle IS NOT NULL) != ?1 OR (?1 AND (verified_at IS NOT NULL OR password_hash!='unset' OR display_name IS NULL)))",
-        [passkeys],
+        "SELECT EXISTS(SELECT 1 FROM app_users WHERE
+            (email IS NULL AND (NOT ?1 OR handle IS NULL OR verified_at IS NOT NULL OR password_hash!='unset' OR display_name IS NULL))
+            OR (email IS NOT NULL AND (?2 OR handle IS NOT NULL)))",
+        [passkeys, only],
         |row| row.get(0),
     )?;
     ensure!(
@@ -651,7 +706,7 @@ pub(crate) fn validate_store(path: &std::path::Path, passkeys: bool) -> Result<(
         "Imported accounts require the same sign-in method."
     );
     if passkeys {
-        let mut handles = db.prepare("SELECT handle FROM app_users")?;
+        let mut handles = db.prepare("SELECT handle FROM app_users WHERE handle IS NOT NULL")?;
         for handle in handles.query_map([], |row| row.get::<_, String>(0))? {
             let handle = handle?;
             ensure!(
@@ -660,7 +715,7 @@ pub(crate) fn validate_store(path: &std::path::Path, passkeys: bool) -> Result<(
             );
         }
     }
-    if passkeys && crate::table_exists(&db, "app_invitations")? {
+    if only && crate::table_exists(&db, "app_invitations")? {
         let pending: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE state='pending' AND expires_at>?1)",
             [auth::now_seconds()],
@@ -673,7 +728,7 @@ pub(crate) fn validate_store(path: &std::path::Path, passkeys: bool) -> Result<(
     }
     {
         let mut query = db.prepare(
-            "SELECT k.id,k.rp,k.credential,u.id FROM passkeys k
+            "SELECT k.id,k.rp,k.credential,coalesce(u.handle,u.id),k.revoked IS NOT NULL FROM passkeys k
              LEFT JOIN app_users u ON k.user_id=u.id",
         )?;
         let mut rows = query.query([])?;
@@ -682,10 +737,12 @@ pub(crate) fn validate_store(path: &std::path::Path, passkeys: bool) -> Result<(
             let rp = row.get::<_, String>(1)?;
             let account = row.get::<_, Option<String>>(3)?;
             ensure!(
-                passkeys
+                (passkeys || row.get::<_, bool>(4)?)
                     && URL_SAFE_NO_PAD.encode(key.cred_id()) == row.get::<_, String>(0)?
                     && origin(&format!("https://{rp}"))?.domain() == Some(rp.as_str())
-                    && account.is_some(),
+                    && account
+                        .is_some_and(|handle| Uuid::parse_str(&handle)
+                            .is_ok_and(|id| id.to_string() == handle)),
                 "Invalid passkey record."
             );
         }
@@ -705,6 +762,7 @@ mod tests {
             created_at INTEGER, state TEXT, verified_at INTEGER);",
         )?;
         migrate(&db)?;
+        db.execute_batch("CREATE TABLE app_sessions(token_hash TEXT, user_id TEXT, entered_by TEXT, expires_at INTEGER);")?;
         db.execute(
             "INSERT INTO app_users(id,display_name,handle,password_hash,created_at,state)
                     VALUES('a','Dani',?1,'unset',1,'pending')",
@@ -721,14 +779,14 @@ mod tests {
             ],
         )?;
         let other = origin("https://other.example.org")?;
-        assert!(ceremony(&db, &other, "browser", request.clone()).is_err());
+        assert!(ceremony(&db, &other, "browser", request.clone(), None).is_err());
         assert!(matches!(
-            ceremony(&db, &url, "browser", request.clone())?,
+            ceremony(&db, &url, "browser", request.clone(), None)?,
             Step::Challenge(_)
         ));
         db.execute("UPDATE passkey_challenges SET expires=0", [])?;
         db.execute("UPDATE passkey_links SET expires=0", [])?;
-        assert!(ceremony(&db, &url, "browser", request).is_err());
+        assert!(ceremony(&db, &url, "browser", request, None).is_err());
         let remaining: i64 =
             db.query_row("SELECT count(*) FROM passkey_challenges", [], |r| r.get(0))?;
         assert_eq!(remaining, 0);

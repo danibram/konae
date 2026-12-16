@@ -30,15 +30,17 @@ Publishing a Capsule with a cron job enables Functions and the Actions its targe
 
 ## Choose passkeys for a private app
 
-For a new app, set `visibility` to `private`, `modules.auth.on` to `true`, `signInMethods` to `["passkey"]` and `signupPolicy` to `{"mode":"closed","allowlist":[]}` in `konae.json`. Both sign-in settings live at the top level.
+Use a private app with Auth on and a separate HTTPS hostname. Disable shared paths. In `konae.json`, keep `signInMethods` and `signupPolicy` at the top level.
 
-For a published private app, disable the shared path and check for accounts and outstanding invitations. If either exists, keep the current method. Otherwise read `modules_read` and pass the full `modules.auth.state` back as `expected` to `module_set` with `module: "auth"`, `on: true` and these options.
+For a published app, read `modules_read` and pass the full `modules.auth.state` back as `expected` to `module_set` with `module: "auth"` and `on: true`. Choose the options that match the existing accounts.
 
-```json
-{"signInMethods":["passkey"],"signupPolicy":{"mode":"closed","allowlist":[]}}
-```
+| Goal | Options |
+| --- | --- |
+| Keep email sign-in and add passkeys | `{"signInMethods":["password","passkey"]}` |
+| Keep email and Google sign-in and add passkeys | `{"signInMethods":["password","google","passkey"]}` |
+| Start with only passkeys, without accounts or pending invitations | `{"signInMethods":["passkey"],"signupPolicy":{"mode":"closed","allowlist":[]}}` |
 
-This change needs `manage_users`. Read `modules_read` again and check the method, policy and `auth.current.passkeyOrigin`. The owner now [enrolls each user](../accounts-and-access.md#passkeys-only). An agent cannot obtain enrollment links.
+This change needs `manage_users`. Read `modules_read` again and check the methods, policy and `auth.current.passkeyOrigin`. The owner [manages enrollment in App accounts](../accounts-and-access.md#manage-passkeys-in-app-accounts). An agent cannot obtain enrollment links.
 
 ## Search app data
 

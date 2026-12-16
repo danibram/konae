@@ -6,6 +6,10 @@ export type ModuleRefusal = { code: string; message: string };
 
 export { moduleCheckOrder };
 
+export function validSignInMethods(value: unknown) {
+  return ['["password"]', '["password","google"]', '["passkey"]', '["password","passkey"]', '["password","google","passkey"]'].includes(JSON.stringify(value));
+}
+
 type ModuleCase = {
   rule: string;
   module: string;
@@ -69,8 +73,8 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
     const methods = auth.signInMethods;
     const policy = "signupPolicy" in auth ? auth.signupPolicy : null;
     const closed = policy == null || typeof policy === "object" && "mode" in policy && policy.mode === "closed";
-    if (Array.isArray(methods) && methods.includes("passkey") && !(methods.length === 1 && input.value === true && "on" in auth && auth.on === true && closed)) {
-      return { code: "module.requires", message: "Use passkeys alone on a private app with Auth on and signup closed." };
+    if (Array.isArray(methods) && methods.includes("passkey") && !(validSignInMethods(methods) && input.value === true && "on" in auth && auth.on === true && (methods.includes("password") || closed))) {
+      return { code: "module.requires", message: "Use passkeys on a private app with Auth on. Keep signup closed when passkeys are the only method." };
     }
   }
   if (input.rule === "private-auth" && input.requiredState?.on !== true) {
@@ -98,7 +102,7 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
       : option.type === "number" ? typeof input.value === "number"
       : option.type === "enum" ? option.values?.includes(String(input.value)) === true
       : option.type === "signup-policy" ? isSignupPolicy(input.value)
-      : option.type === "sign-in-methods" ? JSON.stringify(input.value) === JSON.stringify(["passkey"]) || JSON.stringify(input.value) === JSON.stringify(["password"]) || JSON.stringify(input.value) === JSON.stringify(["password", "google"])
+      : option.type === "sign-in-methods" ? validSignInMethods(input.value)
       : option.type === "path" ? input.value === null || isRelativePath(input.value) : false);
     if (!valid) {
       const message = option.type === "enum"

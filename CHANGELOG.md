@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Create named users and manage their passkeys in **Access > Users > App accounts**. Private apps can keep password and Google sign-in while adding passkeys. An active user signs in before adding a key. An account without email can start with a single passkey.
+
 ## [0.22.0] - 2026-12-16
 
 ### Upgrade notes

@@ -25,13 +25,16 @@ pub const PASSWORD_REQUIRED: &str = "Password sign-in cannot be turned off, so e
 
 pub fn sign_in_methods_from_input(methods: &[SignInMethod]) -> std::result::Result<Vec<SignInMethod>, String> {
     if methods == [SignInMethod::Passkey] { return Ok(methods.to_vec()); }
-    if methods.contains(&SignInMethod::Passkey) { return Err(PASSKEY_POLICY.into()); }
+    if methods.contains(&SignInMethod::Passkey) && !mixed(methods) { return Err(PASSKEY_POLICY.into()); }
     if !methods.contains(&SignInMethod::Password) {
         return Err(PASSWORD_REQUIRED.into());
     }
     let mut result = vec![SignInMethod::Password];
     if methods.contains(&SignInMethod::Google) {
         result.push(SignInMethod::Google);
+    }
+    if methods.contains(&SignInMethod::Passkey) {
+        result.push(SignInMethod::Passkey);
     }
     Ok(result)
 }
@@ -57,8 +60,17 @@ pub struct SignupPolicy {
 }
 
 pub const PASSKEY_POLICY: &str =
-    "Use passkeys alone on a private app with Auth on and signup closed.";
+    "Use passkeys on a private app with Auth on. Keep signup closed when passkeys are the only method.";
+fn mixed(methods: &[SignInMethod]) -> bool {
+    use SignInMethod::*;
+    matches!(methods, [Password, Passkey] | [Password, Google, Passkey])
+}
+
 pub fn passkeys(app: &Deployment) -> bool {
+    app.sign_in_methods.contains(&SignInMethod::Passkey)
+}
+
+pub fn passkeys_only(app: &Deployment) -> bool {
     app.sign_in_methods == [SignInMethod::Passkey]
 }
 
@@ -71,7 +83,8 @@ pub fn check_passkeys(
     if methods
         .as_array()
         .is_some_and(|values| values.iter().any(|item| item == "passkey"))
-        && !(methods == &json!(["passkey"]) && private && auth && closed)
+        && !(private && auth && ((methods == &json!(["passkey"]) && closed)
+            || serde_json::from_value::<Vec<SignInMethod>>(methods.clone()).is_ok_and(|m| mixed(&m))))
     {
         return Err(crate::refusal::refuse("module.requires", PASSKEY_POLICY));
     }

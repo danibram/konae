@@ -2,7 +2,7 @@ import { platformAccessHref } from "./owner-session";
 import { MailWarning, RefreshCw, Send, TriangleAlert, Users } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  managePasskey, readModules, setModule, createAppInvitations, listAppInvitations, listAppUsers, readMailStatus, readSignInMethods, readSignupPolicy, resendAppInvitation, resumeAppUser,
+  createAppInvitations, listAppInvitations, listAppUsers, readMailStatus, readSignInMethods, readSignupPolicy, resendAppInvitation, resumeAppUser,
   revokeAppInvitation, enterAsAppUser, saveSignInMethods, saveSignupPolicy, setGoogleClientPart, signupModes, suspendAppUser, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
   type AppInvitation, type AppUser, type AppUserState, type InvitationResult, type MailStatus, type SignInMethods, type SignupMode, type SignupPolicy,
 } from "../deployments/client";
@@ -10,6 +10,7 @@ import type { DeploymentVisibility } from "../deployments/manifest";
 import {
   batchKey, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signupModeCopy,
   userStateView, visibilityCopy, MAX_INVITATION_BATCH, type PendingBatch } from "./app-access";
+import { AccountPasskeyDialog } from "./AccountPasskeyDialog";
 import { CopyLine } from "./IntegrationsView";
 import { googleRefusal, redirectUriLabel, type GoogleField } from "./app-access";
 import { Badge, Button, Card, EmptyState, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
@@ -72,49 +73,38 @@ export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibil
     if (!deploymentId) return;
     return observeRequest(readSignInMethods(deploymentId), setSignIn, cause => setPolicyError(message(cause)));
   }, [deploymentId, changed]);
-  const keysOnly = signIn?.deploymentId === deploymentId && signIn?.methods.includes("passkey");
+  const methods = signIn?.deploymentId === deploymentId ? signIn : null;
+  const keysOnly = methods?.methods.length === 1 && methods.methods[0] === "passkey";
   const readiness = mailError ? { ready: false, reason: `Could not read the mail status: ${mailError}` } : mailReadiness(mail);
   const onChanged = useCallback(() => setChanged((value) => value + 1), []);
   const onSignedOut = useCallback(() => setOwnerSignedOut(true), []);
 
-  if (deploymentId && !ownerSignedOut && keysOnly) return <section className="access-view" aria-label="App users">
-    <PasskeyPanel key={deploymentId} deploymentId={deploymentId} origin={signIn?.passkeyOrigin} onChanged={onChanged} />
-    <AccountList deploymentId={deploymentId} changed={changed} onSignedOut={onSignedOut} passkeys />
-  </section>;
   return (
     <section className="access-view" aria-label="App users">
       {!deploymentId ? (
         <Card className="access-card">
-          <EmptyState icon={<Users size={24} />} title="No app accounts yet" description="People create app accounts on the published app, never in this editor. Deploy the app to invite people and see their accounts here." />
+          <EmptyState icon={<Users size={24} />} title="No app accounts yet" description="Deploy the app to create accounts and invite people." />
         </Card>
       ) : ownerSignedOut ? null : (
         <>
-          {visibility === "private" && <Card className="access-card">
-            <h3>Passkeys only</h3>
-            <p className="access-note">For an app with no accounts or pending invitations. Switching closes signup and turns off email and Google sign-in. Test passkeys on the published app. Preview cannot register them.</p>
-            <Button disabled={!signIn} onClick={async () => {
-              try {
-                const before = await readModules(deploymentId);
-                await setModule(deploymentId, "auth", before.modules.auth.state, true, { signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } });
-                setSignIn(await readSignInMethods(deploymentId));
-              } catch (cause) { setPolicyError(message(cause)); }
-            }}>Switch to passkeys</Button>
-          </Card>}
           {policyError && <p role="alert">{policyError}</p>}
+          <AccountList key={deploymentId} deploymentId={deploymentId} changed={changed} onSignedOut={onSignedOut}
+            signIn={methods} privateApp={visibility === "private"} mailReady={readiness.ready} onChanged={onChanged} />
+          {!keysOnly && <>
           {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
           <InviteForm deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} />
           <InvitationList deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
-          <AccountList deploymentId={deploymentId} changed={changed} onSignedOut={onSignedOut} />
+          </>}
         </>
       )}
-      <Card className="access-card" role="group" aria-label={openAccess ? "Who can open and join" : "Who can join"}>
+      {!keysOnly && <Card className="access-card" role="group" aria-label={openAccess ? "Who can open and join" : "Who can join"}>
         <h3>{openAccess ? "Who can open and join" : "Who can join"}</h3>
         {openAccess && <OpenAccessFields visibility={visibility} onSetVisibility={onSetVisibility} />}
         {deploymentId
           ? ownerSignedOut ? <SignedOut /> : <SignupPolicyControl deploymentId={deploymentId} onSignedOut={onSignedOut} onSaved={onChanged} />
           : <p className="access-note">You choose who can create an app account when you deploy. Invitation only is the choice for a private app.</p>}
-      </Card>
-      {deploymentId && projectId && !ownerSignedOut && <GoogleSignIn projectId={projectId} deploymentId={deploymentId} onSignedOut={onSignedOut} />}
+      </Card>}
+      {!keysOnly && deploymentId && projectId && !ownerSignedOut && <GoogleSignIn projectId={projectId} deploymentId={deploymentId} onSignedOut={onSignedOut} />}
     </section>
   );
 }
@@ -235,7 +225,7 @@ function GoogleSignIn({ projectId, deploymentId, onSignedOut }: { projectId: str
 
   const toggle = (next: boolean) => save(async () => {
     setMethods(await saveSignInMethods(deploymentId, next));
-    setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. The sign-in page shows email and password only.");
+    setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. Other sign-in methods stay available.");
   });
 
   let body: ReactNode;
@@ -447,7 +437,12 @@ const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
   { value: "active", label: "Active" },
   { value: "pending", label: "Pending" }, { value: "suspended", label: "Suspended" }];
 
-function AccountList({ deploymentId, changed, onSignedOut, passkeys }: { deploymentId: string; passkeys?: boolean; changed: number; onSignedOut: () => void }) {
+function AccountList({ deploymentId, changed, onSignedOut, signIn, privateApp, mailReady, onChanged }: {
+  deploymentId: string; changed: number; onSignedOut: () => void; signIn: SignInMethods | null;
+  privateApp: boolean; mailReady: boolean; onChanged: () => void;
+}) {
+  const [dialog, setDialog] = useState<"create" | AppUser | null>(null);
+  const passkeys = privateApp || signIn?.methods.includes("passkey");
   const [filter, setFilter] = useState<"" | AppUserState>("");
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
   const cursor = cursors[cursors.length - 1];
@@ -486,26 +481,37 @@ function AccountList({ deploymentId, changed, onSignedOut, passkeys }: { deploym
     <Card className="access-card" role="group" aria-label="App accounts">
       <header className="access-card-head">
         <h3>App accounts</h3>
-        <Select aria-label="Show app accounts" value={filter} onChange={(event) => { setFilter(event.target.value as "" | AppUserState); setCursors([undefined]); }}>
+        <div className="access-actions">
+          <Button size="sm" variant="ghost" aria-label="Refresh accounts" onClick={reload}><RefreshCw size={14} /></Button>
+          <Select aria-label="Show app accounts" value={filter} onChange={(event) => { setFilter(event.target.value as "" | AppUserState); setCursors([undefined]); }}>
           {stateFilters.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </Select>
+          </Select>
+          {passkeys && <Button variant="primary" disabled={!signIn} onClick={() => setDialog("create")}>Create user</Button>}
+        </div>
       </header>
-      {passkeys ? <p className="access-note">Actions use the account ID under each name. A reset keeps that ID and its data.</p> : <p className="access-note">People who use this app. An app account cannot open this editor. The ID under each email is what an action binds as actor.id, and what an app's own roles table stores. Open as signs you in to the app as that person in a new tab; your audit log records it, and Usage and Signals do not count it.</p>}
+      <p className="access-note">Each account keeps the same ID, rows and files when its sign-in methods change.</p>
       {error && <div className="access-error" role="alert">{error}</div>}
       {!rows || accountsPending ? <LoadingBlock label="Loading app accounts" rows={4} /> : rows.length === 0 ? (
         <p className="access-note">{filter ? `No ${userStateView[filter].label.toLowerCase()} app accounts.` : "No app accounts yet."}</p>
       ) : (
         <div className="access-table-wrap">
           <table className="access-table">
-            <thead><tr><th scope="col">{passkeys ? "Account" : "Email"}</th><th scope="col">State</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">{passkeys ? "Account" : "Email"}</th>{passkeys && <th scope="col">Passkeys</th>}<th scope="col">State</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {rows.map((user) => (
                 <tr key={user.userId}>
-                  <td className="access-email">{user.displayName ?? user.email}<small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small>{passkeys && <PasskeyPanel deploymentId={deploymentId} user={user} onChanged={reload} />}</td>
-                  <td><Badge tone={userStateView[user.state].tone} title={passkeys && user.state === "pending" ? "Waiting for passkey enrollment" : userStateView[user.state].sentence}>{userStateView[user.state].label}</Badge>{user.email && user.state !== "pending" && !user.verified && <small> Email not verified</small>}</td>
+                  <td className="access-email">{user.displayName ?? user.email}
+                    {user.displayName && <small className="access-user-id">{user.email ?? "No email"}</small>}
+                    <small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small>
+                  </td>
+                  {passkeys && <td><Button size="sm" disabled={!signIn} onClick={() => setDialog(user)}
+                    aria-label={`Manage passkeys for ${user.displayName ?? user.email}`}>
+                    {user.credentials?.filter(key => !key.revoked).length ?? 0} · Manage
+                  </Button></td>}
+                  <td><Badge tone={userStateView[user.state].tone} title={!user.email && user.state === "pending" ? "Waiting for passkey enrollment" : userStateView[user.state].sentence}>{userStateView[user.state].label}</Badge>{user.email && user.state !== "pending" && !user.verified && <small> Email not verified</small>}</td>
                   <td><small>{formatDate(user.createdAt)}</small></td>
                   <td className="access-row-actions">
-                    {!passkeys && user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.displayName ?? user.email}`} onClick={() => void enter(user)}>Open as</Button>}
+                    {user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.displayName ?? user.email}`} onClick={() => void enter(user)}>Open as</Button>}
                     {user.state === "suspended"
                       ? <Button size="sm" aria-label={`Resume ${user.displayName ?? user.email}`} onClick={() => void resume(user)}>Resume</Button>
                       : <Button size="sm" variant="ghost" aria-label={`Suspend ${user.displayName ?? user.email}`} onClick={() => confirm.ask({
@@ -528,155 +534,10 @@ function AccountList({ deploymentId, changed, onSignedOut, passkeys }: { deploym
           <Button size="sm" disabled={!next} onClick={() => next && setCursors((current) => [...current, next])}>Next</Button>
         </nav>
       )}
+      {dialog && signIn && <AccountPasskeyDialog deploymentId={deploymentId} signIn={signIn} mailReady={mailReady}
+        user={dialog === "create" ? undefined : rows?.find(row => row.userId === dialog.userId) ?? dialog}
+        onChanged={onChanged} onClose={() => { setDialog(null); reload(); }} />}
       {confirm.dialog}
     </Card>
-  );
-}
-
-
-function PasskeyPanel({
-  deploymentId,
-  origin,
-  user,
-  onChanged,
-}: {
-  deploymentId: string;
-  origin?: string;
-  user?: AppUser;
-  onChanged: () => void;
-}) {
-  const [name, setName] = useState("");
-  const [link, setLink] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const credentials = user?.credentials ?? [];
-  const active = credentials.filter((key) => !key.revoked);
-
-  async function change(action: Parameters<typeof managePasskey>[1], key?: string, form?: FormData) {
-    setBusy(true);
-    setLink("");
-    setError("");
-    try {
-      const url = await managePasskey(deploymentId, action, user?.userId ?? name, {
-        key,
-        confirm: String(form?.get("confirm") ?? ""),
-        password: String(form?.get("password") ?? ""),
-      });
-      setLink(url);
-      setName("");
-    } catch (cause) {
-      setError(message(cause));
-    } finally {
-      onChanged();
-      setBusy(false);
-    }
-  }
-
-  const result = (
-    <>
-      {error && (
-        <p className="access-error" role="alert">
-          {error}
-        </p>
-      )}
-      {link && (
-        <div>
-          <p>Anyone with this link can register a passkey for this account for 10 minutes. Share it privately.</p>
-          <a href={link} target="_blank" rel="noreferrer">
-            Create passkey on {new URL(link).hostname}
-          </a>
-          <CopyLine label="One-time enrollment link" text={link} />
-        </div>
-      )}
-    </>
-  );
-  if (!user)
-    return (
-      <Card className="access-card">
-        <h3>Passkeys only</h3>
-        <p>Signup is closed. Register on {origin}. The app stays locked until someone enrolls.</p>
-        <Field label="Display name">
-          <Input value={name} onChange={(event) => setName(event.target.value)} />
-        </Field>
-        <div className="access-actions">
-          <Button variant="primary" disabled={busy || !name.trim()} onClick={() => void change("enroll")}>
-            Register passkey
-          </Button>
-          <Button
-            onClick={() => {
-              setLink("");
-              onChanged();
-            }}
-          >
-            Refresh accounts
-          </Button>
-        </div>
-        {result}
-        {origin && (
-          <a href={origin + "/_konae/passkeys"} target="_blank" rel="noreferrer">
-            Add another passkey using an existing one
-          </a>
-        )}
-      </Card>
-    );
-  return (
-    <div>
-      {credentials.map((key) => (
-        <div key={key.id}>
-          <small>
-            {key.rp} · {key.id.slice(0, 10)} · {formatDate(key.created)}
-            {key.revoked ? " · Revoked" : ""}
-          </small>
-          {!key.revoked && (
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    active.length === 1
-                      ? "Revoke the last passkey? This signs the user out and locks the account until you reset access."
-                      : "Revoke this passkey and end all sessions and enrollment links for this user?",
-                  )
-                )
-                  void change("revoke", key.id);
-              }}
-            >
-              Revoke
-            </Button>
-          )}
-        </div>
-      ))}
-      {user.state !== "suspended" &&
-        (user.state === "pending" && !credentials.length ? (
-          <Button size="sm" disabled={busy} onClick={() => void change("restart")}>
-            Replace enrollment link
-          </Button>
-        ) : (
-          <details>
-            <summary>Reset access</summary>
-            <p>This revokes every passkey and ends all sessions. The new link lets you take over this account.</p>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const form = new FormData(event.currentTarget);
-                event.currentTarget.reset();
-                void change("reset", undefined, form);
-              }}
-            >
-              <Field label="Enter the account ID">
-                <Input required name="confirm" autoComplete="off" />
-              </Field>
-              <Field label="Your Konae password" help="With Clerk, sign in again first and leave this blank.">
-                <Input name="password" type="password" autoComplete="current-password" />
-              </Field>
-              <Button type="submit" disabled={busy}>
-                Revoke all and issue link
-              </Button>
-            </form>
-          </details>
-        ))}
-      {result}
-    </div>
   );
 }

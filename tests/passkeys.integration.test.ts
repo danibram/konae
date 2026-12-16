@@ -254,12 +254,14 @@ test("a private account enrolls once and returns to a private page by discoverab
         await editor.goto(kernel.url + "/app/" + projectId);
         await editor.getByText("Access", { exact: true }).first().click();
         await editor.getByText("Users", { exact: true }).first().click();
+        await editor.getByRole("button", { name: "Manage passkeys for Dani" }).click();
         await editor.getByRole("button", { name: "Replace enrollment link" }).click();
         const href = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
         if (!href || !href.startsWith(new URL(receipt.url).origin + "/_konae/passkeys#enroll="))
           throw Error("Missing enrollment URL");
         expect(href === link.url).toBe(false);
         link = { userId: link.userId, url: href };
+        await editor.getByRole("button", { name: "Done", exact: true }).click();
       }
       const page = await browser.newPage();
       page.setDefaultTimeout(5000);
@@ -351,6 +353,7 @@ test("a private account enrolls once and returns to a private page by discoverab
       async function recover() {
         if (!editor) return manage("reset", link.userId, "", password);
         await editor.getByRole("button", { name: "Refresh accounts" }).click();
+        await editor.getByRole("button", { name: "Manage passkeys for Dani" }).click();
         await editor.getByText("Reset access", { exact: true }).click();
         await editor.locator('input[name="confirm"]').fill(link.userId);
         await editor.locator('input[name="password"]').fill(password);
@@ -724,7 +727,7 @@ test("cold start upgrades legacy identity stores and fences changes against emai
         await owner.cancel(upload.transferId);
       }
     };
-    await expect(saveDraft("public")).rejects.toThrow("Use passkeys alone on a private app");
+    await expect(saveDraft("public")).rejects.toThrow("Use passkeys on a private app");
     expect(await owner.call("project_inspect", { projectId: empty.id })).toMatchObject({ sourcesRevision: 1 });
     await kernel.stop();
     const settingsPath = join(data, "apps", empty.id, "konae.json");
@@ -763,3 +766,175 @@ test("cold start upgrades legacy identity stores and fences changes against emai
     await rm(data, { recursive: true, force: true });
   }
 }, 60000);
+
+test("App accounts adds a passkey to the signed-in user and creates a separate account without email", async () => {
+  const data = await mkdtemp(join(tmpdir(), "konae-mixed-keys-"));
+  const kernel = await startKernel({
+    data, port: 24500 + Math.floor(Math.random() * 400),
+    setupKey: "mixed-test-setup-secret", ownerEmail: "mixed@owner.test",
+    env: process.env.KONAE_EDITOR_DIR ? { KONAE_EDITOR_DIR: process.env.KONAE_EDITOR_DIR } : {},
+  });
+  const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
+  try {
+    const { owner } = kernel;
+    const projectId = "mixedkeys";
+    await owner.call("project_create", { projectId, name: "Mixed" });
+    const files = { "index.html": "<!doctype html><main>Private workspace</main>" };
+    const { receipt } = await release(owner, {
+      project: { id: projectId, name: "Mixed", slug: projectId, manifest: { version: 1, visibility: "private" }, files },
+      visibility: "private", initialSignupPolicy: { mode: "open" },
+      artifact: { version: 1, entrypoint: "index.html", files },
+    }, projectId);
+    const email = "existing@keys.test";
+    const address = new URL(receipt.url);
+    const cookie = await account(kernel, receipt.hostname, "signup", email);
+    const other = await account(kernel, receipt.hostname, "signup", "other@keys.test");
+    const me = runtime(kernel, address.host, cookie);
+    const { userId } = await me.call<{ userId: string }>("auth_session", {});
+    type User = { userId: string; displayName?: string; email: string | null; state: string; credentials: { id: string; revoked: number | null }[] };
+    const users = async () => (await owner.call<{ users: User[] }>("app_users_list", { projectId })).users;
+    const methods = async () => (await owner.call<{ modules: { auth: { state: { signInMethods: string[] } } } }>("modules_read", { projectId })).modules.auth.state;
+    const set = async (signInMethods: string[]) => owner.call("module_set", {
+      projectId, module: "auth", expected: await methods(), options: { signInMethods },
+    });
+    const manage = async (action: string, target: string, key?: string) => {
+      const response = await fetch(kernel.url + "/_konae/owner/passkeys", {
+        method: "POST", headers: { origin: kernel.url, cookie: kernel.ownerCookie, "content-type": "application/json" },
+        body: JSON.stringify({ projectId, action, target, key, password, confirm: target }),
+      });
+      if (!response.ok) throw Error(await response.text());
+      return await response.json() as { url: string };
+    };
+    const editor = process.env.KONAE_EDITOR_DIR ? await browser.newPage() : undefined;
+    const readLink = async () => {
+      if (!editor) throw Error("Editor missing");
+      const link = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
+      if (!link) throw Error("Missing link");
+      await editor.getByRole("button", { name: "Done", exact: true }).click();
+      return link;
+    };
+    let add: string;
+    if (editor) {
+      editor.setDefaultTimeout(9000);
+      const [name, value] = kernel.ownerCookie.split("=");
+      await editor.context().addCookies([{ name, value, url: kernel.url }]);
+      await editor.goto(kernel.url + "/app/" + projectId);
+      await editor.getByText("Access", { exact: true }).first().click();
+      await editor.getByText("Users", { exact: true }).first().click();
+      await editor.getByRole("button", { name: "Manage passkeys for " + email }).click();
+      await editor.getByRole("button", { name: "Add passkey" }).click();
+      add = await readLink();
+    } else {
+      await set(["password", "passkey"]);
+      add = (await manage("add", userId)).url;
+    }
+    expect(await methods()).toMatchObject({ signInMethods: ["password", "passkey"], signupPolicy: { mode: "open" } });
+    expect(await me.call("auth_session", {})).toMatchObject({ userId, name: email });
+    await expect(manage("reset", userId)).rejects.toThrow("email recovery");
+    const start = (as: string) => appFetch(kernel, address.host, "/_konae/passkeys", {
+      method: "POST", headers: { origin: address.origin, cookie: as },
+      body: JSON.stringify({ purpose: "register", token: new URLSearchParams(new URL(add).hash.slice(1)).get("add") }),
+    });
+    expect((await start("")).status).toBe(403);
+    expect((await start(other)).status).toBe(403);
+    const entered = await owner.call<{ url: string }>("app_user_enter", { projectId, userId });
+    const entry = await appFetch(kernel, address.host, "/_konae/enter", {
+      method: "POST", headers: { origin: address.origin }, body: JSON.stringify({ token: new URL(entered.url).hash.slice(7) }),
+    });
+    expect(entry.status).toBe(200);
+    expect((await start(entry.headers.get("set-cookie")!.split(";")[0])).status).toBe(403);
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const device = () => cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+      protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+      isUserVerified: true, automaticPresenceSimulation: true,
+    } });
+    const first = await device();
+    const [name, value] = cookie.split("=");
+    await page.context().addCookies([{ name, value, url: address.href }]);
+    const confirm = async (button: string) => {
+      await page.getByRole("button", { name: button, exact: true }).click();
+      await page.getByText("Private workspace", { exact: true }).waitFor();
+      const session = (await page.context().cookies(address.href)).find(item => item.name.endsWith("app_session"))!;
+      return runtime(kernel, address.host, session.name + "=" + session.value);
+    };
+    await page.goto(add);
+    const firstSession = await confirm("Add passkey");
+    expect(await firstSession.call("auth_session", {})).toMatchObject({ userId, name: email });
+    expect((await start(cookie)).status).toBe(403);
+    await firstSession.call("auth_logout", {});
+    await page.goto(address.href);
+    expect(await page.locator('input[name="email"]').count()).toBe(1);
+    const byKey = await confirm("Sign in with a passkey");
+    expect(await byKey.call("auth_session", {})).toMatchObject({ userId });
+    const credential = (await users()).find(item => item.userId === userId)!.credentials[0];
+    await expect(set(["password"])).rejects.toThrow("Keep passkeys enabled");
+    await manage("revoke", userId, credential.id);
+    expect((await users()).find(item => item.userId === userId)!.credentials[0].revoked).toBeTruthy();
+    await set(["password"]);
+    await kernel.stop();
+    await kernel.start();
+    expect((await methods()).signInMethods).toEqual(["password"]);
+    const passwordCookie = await account(kernel, receipt.hostname, "login", email);
+    expect(await runtime(kernel, address.host, passwordCookie).call("auth_session", {})).toMatchObject({ userId });
+    await cdp.send("WebAuthn.removeVirtualAuthenticator", first);
+    await device();
+    let link: string;
+    if (editor) {
+      await editor.getByRole("button", { name: "Create user", exact: true }).click();
+      await editor.getByLabel("Display name").fill("Personal");
+      await editor.getByRole("button", { name: "Create user and register passkey" }).click();
+      link = await readLink();
+      await editor.getByRole("button", { name: "Create user", exact: true }).click();
+      const dialog = editor.getByRole("dialog", { name: "Create user" });
+      await dialog.getByLabel("Display name").fill("Invited");
+      await dialog.getByLabel("Email (optional)").fill("invite@keys.test");
+      await dialog.getByRole("button", { name: "Send invitation", exact: true }).click();
+      await dialog.getByRole("button", { name: "Done", exact: true }).click();
+      expect(await users()).toContainEqual(expect.objectContaining({ displayName: "Invited", email: "invite@keys.test", state: "pending" }));
+    } else {
+      await set(["password", "passkey"]);
+      link = (await manage("enroll", "Personal")).url;
+    }
+    await page.goto(link);
+    const personal = await confirm("Create passkey");
+    const created = (await users()).find(item => item.displayName === "Personal")!;
+    expect(created.email).toBeNull();
+    expect(await personal.call("auth_session", {})).toMatchObject({ userId: created.userId, name: "Personal" });
+    await expect(owner.call("app_user_enter", { projectId, userId: created.userId })).rejects.toThrow();
+    await expect(set(["password"])).rejects.toThrow("Keep passkeys enabled");
+    await kernel.stop();
+    await kernel.start();
+    expect(await methods()).toMatchObject({ signInMethods: ["password", "passkey"] });
+    expect(await personal.call("auth_session", {})).toMatchObject({ userId: created.userId });
+    const exported = await owner.call<{ manifest: PackageManifest; downloads: Record<string, Transfer>; folder: Transfer }>("project_export", { projectId });
+    expect(exported.manifest.signInMethods).toEqual(["password", "passkey"]);
+    const moved = "mixedcopy";
+    await owner.call("project_create", { projectId: moved, name: "Moved" });
+    const components: Record<string, string> = {};
+    try {
+      for (const { name } of exported.manifest.contents) {
+        const bytes = await owner.download(exported.downloads[name]);
+        components[name] = (await owner.upload(bytes, moved, name)).transferId;
+      }
+      await release(owner, {
+        project: { id: moved, name: "Moved", slug: moved, manifest: { version: 1, visibility: "private" }, files },
+        visibility: "private", initialPackage: { manifest: exported.manifest, components },
+        artifact: { version: 1, entrypoint: "index.html", files },
+      }, moved);
+      const copy = await owner.call<{ users: User[] }>("app_users_list", { projectId: moved });
+      expect(copy.users.find(item => item.userId === created.userId)).toMatchObject({ email: null, displayName: "Personal", state: "active" });
+      expect(copy.users.find(item => item.userId === userId)?.credentials[0].revoked).toBeTruthy();
+      if (editor) expect(copy.users.find(item => item.email === "invite@keys.test")?.displayName).toBe("Invited");
+    } finally {
+      for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(transfer.transferId);
+      for (const transfer of Object.values(components)) await owner.cancel(transfer);
+    }
+  } finally {
+    await browser.close();
+    await kernel.stop();
+    await rm(data, { recursive: true, force: true });
+  }
+}, 90000);
