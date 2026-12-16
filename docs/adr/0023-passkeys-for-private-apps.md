@@ -1,6 +1,6 @@
 # A private app can use passkeys without email
 
-We accepted this decision on 2026-12-15. The Kernel, editor and CLI implement this decision. [Browser and transfer tests](../../tests/passkeys.integration.test.ts) exercise virtual authenticators, local and S3 copies, and standalone recovery. A physical-device check remains before release. See the [implementation plan in Spanish](../plans/passkeys-para-apps-privadas.md).
+We accepted this decision on 2026-12-15 and extended it to existing accounts on 2026-12-16. The Kernel, editor and CLI implement this decision. [Browser and transfer tests](../../tests/passkeys.integration.test.ts) exercise virtual authenticators, local and S3 copies, and standalone recovery. A physical-device check remains before release. See the [implementation plan in Spanish](../plans/passkeys-para-apps-privadas.md).
 
 Someone who builds a private app for personal use should be able to open it without configuring Google, running a mail service or writing a sign-in page. The app still needs an account to own rows and files when it moves to another machine.
 
@@ -8,21 +8,23 @@ Someone who builds a private app for personal use should be able to open it with
 
 ### The app chooses how its users sign in
 
-Add `["passkey"]` to the supported values of `auth.signInMethods` for a private Deployment with Auth on and signup closed. Keep the existing top-level `signInMethods` field in `konae.json` as [ADR-0015](0015-an-app-turns-on-the-modules-it-uses.md) specifies. Apps that omit it still use passwords. The existing password and Google combinations keep their behavior.
+The app controls which methods it offers. Each account owns its credentials. For a private app with Auth on and an isolated hostname, allow `["passkey"]`, `["password","passkey"]` and `["password","google","passkey"]`. Preserve email and Google sign-in and the existing signup policy when adding passkeys. Only the exclusive mode requires closed signup. Keep the top-level `signInMethods` field in `konae.json` as [ADR-0015](0015-an-app-turns-on-the-modules-it-uses.md) specifies.
 
-The first release targets personal apps. An owner can select this mode at first publish or on a private app with no accounts or outstanding invitations. An empty app stays locked until enrollment succeeds. Refuse changes that would strand an account, expose a private app or leave an alternative sign-in route open. Converting existing email accounts and combining passkeys with other methods need a separate migration plan.
-
-Closed signup normally allows invitations. Here the Kernel also refuses email invitations, signup, verification, password login and recovery, and both ends of Google sign-in. It checks the policy on the server even for requests that skip the sign-in page. Owner sign-in to Konae stays unchanged.
+An owner can add a passkey without migrating existing accounts. Refuse removing password sign-in while accounts or invitations exist. Refuse removing passkeys while a user has no email, a key remains active or a registration link is live. A user without email never gains password recovery or impersonation by joining a mixed app. Owner sign-in to Konae stays unchanged.
 
 ### The owner authorizes enrollment and the user creates the passkey
+
+Use a single App accounts list with Create user and a Manage dialog per row. An optional email uses the invitation flow and preserves email verification. For an active account the owner can issue an addition link. The Kernel checks a live session for that same ID at both the start and end of registration. It rejects impersonation sessions. A new addition link cancels the previous one without ending normal sessions.
+
+For a new user without email:
 
 1. In Access > Users the owner chooses a display name and starts enrollment. The Kernel reserves a pending app account and issues a short-lived, single-use enrollment link for that account and app origin. Opening the link alone grants no session.
 2. The link opens a Kernel page on the app's own host. The person confirms creation with their authenticator. The Kernel verifies registration, consumes the authorization and activates the account in one transaction. Cancellation leaves the owner free to restart enrollment for the same ID.
 3. On a later visit the Kernel serves the requested page if the session is valid. Otherwise it offers one button to sign in with a discoverable passkey. The user need not type a name or email. A verified assertion issues the usual app session and returns the person to the requested local page.
 
-An app account has a stable ID, an opaque WebAuthn user handle and a display name. Multiple credentials can belong to it. An account created this way has no email, no usable password and no email verification timestamp. This narrows [ADR-0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) to accounts that use email for verification. Switching verification modes must leave passkey accounts alone. [Account notices](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md) skip recipients without verified addresses.
+An email account uses its existing UUID as the WebAuthn user handle. A user without email has a stable ID, a separate opaque WebAuthn handle and a display name. Multiple credentials can belong to it. An account created this way has no email, no usable password and no email verification timestamp. This narrows [ADR-0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) to accounts that use email for verification. Switching verification modes must leave passkey accounts alone. [Account notices](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md) skip recipients without verified addresses.
 
-Server Actions still authorize the Runtime Actor by `actor.id`. A name grants no permissions. The owner's Konae session cannot open the app. Disable "Open as" and `kernel enter` for this mode so they cannot bypass the passkey requirement.
+Server Actions still authorize the Runtime Actor by `actor.id`. A name grants no permissions. The owner's Konae session cannot open the app. Disable "Open as" and `kernel enter` for accounts without email so they cannot bypass the passkey requirement.
 
 ### Each app has its own WebAuthn scope
 
@@ -34,7 +36,7 @@ Use a maintained server library for [WebAuthn registration and authentication](h
 
 Users can add a second passkey after proving possession of an existing one. Access > Users lists credentials and lets the owner revoke one. Revocation ends the account's sessions and outstanding authorizations. Warn before removing the last usable credential, but allow immediate revocation after loss.
 
-If all credentials are lost, the owner can explicitly reset access for a personal account. Require fresh owner authentication, identify the account by ID, record the operation, revoke old credentials and sessions, and issue a new enrollment link. Recovery preserves the ID and rows. It cannot resume a suspended account. A standalone Kernel needs an equivalent local administrative operation.
+If all credentials are lost, the owner can explicitly reset access for an account without email. Accounts with email keep their existing recovery methods. Require fresh owner authentication, identify the account by ID, record the operation, revoke old credentials and sessions, and issue a new enrollment link. Recovery preserves the ID and rows. It cannot resume a suspended account. A standalone Kernel needs an equivalent local administrative operation.
 
 This gives the owner the power to take over a personal account through a visible reset. Limit that power to accounts created under this policy. Delegated credentials, including those with `manage_users`, cannot obtain enrollment or recovery links. Never put a link or challenge in audit logs.
 

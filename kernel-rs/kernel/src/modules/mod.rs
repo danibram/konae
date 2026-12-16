@@ -315,6 +315,29 @@ fn identity_has_accounts(root: &std::path::Path, id: &str) -> Result<bool> {
     identity_in_use(root, id, false)
 }
 
+pub(crate) fn check_method_change(
+    root: &std::path::Path,
+    id: &str,
+    before: &[crate::SignInMethod],
+    after: &[crate::SignInMethod],
+) -> Result<()> {
+    use crate::SignInMethod::{Password, Passkey};
+    if before.contains(&Password) && !after.contains(&Password) {
+        ensure!(!identity_in_use(root, id, true)?, "Switch sign-in methods only on an app without accounts or pending invitations.");
+    }
+    if before.contains(&Passkey) && !after.contains(&Passkey) {
+        if let Some(db) = crate::app_db::read_optional(&crate::layout::identity(root, id))? {
+            if !crate::table_exists(&db, "passkeys")? { return db.verify_read(); }
+            let needed = db.query_row("SELECT EXISTS(SELECT 1 FROM app_users WHERE email IS NULL)
+                OR EXISTS(SELECT 1 FROM passkeys WHERE revoked IS NULL)
+                OR EXISTS(SELECT 1 FROM passkey_links WHERE expires > unixepoch())", [], |r| r.get::<_,bool>(0))?;
+            db.verify_read()?;
+            ensure!(!needed, "Keep passkeys enabled while an account has no email, a live key or a pending link.");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn identity_in_use(
     root: &std::path::Path,
     id: &str,
@@ -461,7 +484,8 @@ fn check_option(module: &str, description: &Value, key: &str, value: &Value) -> 
         Some("number") => value.is_number(),
         Some("enum") => option["values"].as_array().into_iter().flatten().any(|candidate| candidate == value),
         Some("signup-policy") => value.is_null() || (matches!(value["mode"].as_str(), Some("open" | "invitation" | "closed" | "allowlist")) && value["allowlist"].as_array().is_some_and(|items| items.iter().all(Value::is_string))),
-        Some("sign-in-methods") => value.as_array().is_some_and(|items| items.len() == 1 && (items[0] == "password" || items[0] == "passkey") || items.len() == 2 && items[0] == "password" && items[1] == "google"),
+        Some("sign-in-methods") => serde_json::from_value::<Vec<crate::SignInMethod>>(value.clone())
+            .is_ok_and(|methods| crate::sign_in_methods_from_input(&methods).is_ok_and(|canonical| canonical == methods)),
         Some("path") => value.is_null() || value.as_str().is_some_and(crate::safe_relative_path),
         _ => false,
     };
@@ -704,9 +728,7 @@ fn prepare_change(
         for (key, value) in incoming {
             if module == "auth" && key == "signInMethods" {
                 let methods = crate::google::requested_sign_in_methods(root, id, value)?;
-                if methods.contains(&crate::SignInMethod::Passkey) != settings.sign_in_methods.contains(&crate::SignInMethod::Passkey) {
-                    ensure!(!identity_in_use(root, id, true)?, "Switch sign-in methods only on an app without accounts or pending invitations.");
-                }
+                check_method_change(root, id, &settings.sign_in_methods, &methods)?;
                 settings.sign_in_methods = methods;
                 continue;
             }

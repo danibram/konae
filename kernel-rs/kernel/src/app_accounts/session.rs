@@ -62,7 +62,7 @@ pub async fn auth_request(
     if !modules::is_on(&deployment.modules, "auth") {
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
-    if super::policy::passkeys(&deployment) { return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY); }
+    if super::policy::passkeys_only(&deployment) { return error(StatusCode::FORBIDDEN, super::policy::PASSKEY_POLICY); }
     if signup
         && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app accounts")
     {

@@ -14,48 +14,8 @@
   <small id="host"></small>
   <h1>Private app</h1>
   <p id="help"></p>
-  <button type="button">Sign in with a passkey</button>
-  <p role="alert"></p>
+  <button id="passkey" type="button">Sign in with a passkey</button>
+  <p id="passkey-error" role="alert"></p>
 </main>
-<script>
-const button = document.querySelector("button");
-const accountPage = location.pathname === "/_konae/passkeys";
-const token = accountPage && new URLSearchParams(location.hash.slice(1)).get("enroll");
-const purpose = token ? "register" : accountPage ? "add" : "login";
-if (token) history.replaceState(null, "", location.pathname);
-document.querySelector("#host").textContent = location.host;
-if (accountPage) {
-  button.textContent = token ? "Create passkey" : "Add another passkey";
-  document.querySelector("#help").textContent = token
-    ? "Confirm on your device to open this app. Only continue if you trust the person who sent this link."
-    : "Use an existing passkey first. Then choose where to save the new one.";
-}
-async function post(data) {
-  const response = await fetch("/_konae/passkeys", {
-    method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(data)
-  });
-  const result = await response.json();
-  if (!response.ok) throw Error(result.error || "Try again.");
-  return result;
-}
-button.onclick = async () => {
-  const alert = document.querySelector("[role=alert]");
-  alert.textContent = "";
-  button.disabled = true;
-  try {
-    let step = await post({purpose, token});
-    while (step.options) {
-      const credential = step.purpose === "register"
-        ? await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(step.options)})
-        : await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(step.options)});
-      step = await post({purpose: step.purpose, credential: credential.toJSON()});
-    }
-    if (accountPage) location.replace("/");
-    else location.reload();
-  } catch (error) {
-    alert.textContent = error.name === "NotAllowedError" ? "No passkey confirmed. Try again." : error.message;
-    button.disabled = false;
-  }
-};
-</script>
+<script>{{script}}</script>
 </html>

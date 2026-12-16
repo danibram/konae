@@ -407,7 +407,7 @@ async fn sign_in(
     identity: VerifiedIdentity,
 ) -> std::result::Result<auth::IdentitySignIn, AuthError> {
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
-    if state.deployments.read().await.values().any(|d| d.id == deployment.id && super::policy::passkeys(d)) {
+    if state.deployments.read().await.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)) {
         return Err(AuthError::InvalidChallenge);
     }
     let auth = invitations::store(state, deployment)?;

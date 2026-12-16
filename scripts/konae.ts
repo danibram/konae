@@ -1430,7 +1430,7 @@ export async function main() {
   if (command === "push") {
     if (await pendingPull(root)) throw Error(`Exported data waits in ${path.join(root, PULL_DIRECTORY)}. Run dev --reset before push so the folder's data includes that import.`);
     const settings = await readSettings(root);
-    const pushed = await pushData(root, await ownerClient(), { id: settings.id, name: settings.name, visibility: settings.visibility, signInMethods: settings.signInMethods },
+    const pushed = await pushData(root, await ownerClient(), { id: settings.id, name: settings.name, visibility: settings.visibility, signInMethods: settings.signInMethods, signupPolicy: settings.signupPolicy },
       { yes: args.includes("--yes"), confirmSchema: option("confirm-schema") });
     console.log(`Pushed. To undo it, restore backup ${pushed.backupId} with database_execute { projectId: "${pushed.deploymentId}", operation: "restore-backup", input: { backupId: "${pushed.backupId}" } }.`);
     return;
@@ -1606,7 +1606,8 @@ export async function main() {
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         console.log("Stop dev before registering a local passkey. Run this command, restart dev, then open the link within 10 minutes.");
         console.log(`  env $(cat ${envFile}) ${kernel.binary} passkey enroll "Dani" --app ${settings.id}`);
-      } else if (policy !== "open") {
+      }
+      if (policy !== "open" && (!settings.signInMethods || settings.signInMethods.includes("password"))) {
         const envFile = path.join(folder, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         const mailbox = kernel.mailbox;

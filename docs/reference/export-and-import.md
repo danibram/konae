@@ -10,7 +10,7 @@ The app folder carries the sign-in policy, account IDs, WebAuthn handles, public
 
 If you import a copy from before enrollment, the account disappears from the list. The app keeps the IDs of suspended accounts and revoked credentials. If a later import brings those accounts or credentials back, the restrictions still apply.
 
-Verify the original hostname on the destination before signing in. If the hostname changes, the new host refuses both the old credentials and sessions from the previous host. [Reset access](../accounts-and-access.md#keep-a-second-way-in) for the existing ID on the selected host. Creating another account with the same name gives it a different ID and different access to rows and files.
+Verify the original hostname on the destination before signing in. If the hostname changes, the new host refuses both the old credentials and sessions from the previous host. Email users can sign in and add a new passkey. For a user without email, [reset access](../accounts-and-access.md#keep-a-second-way-in) for the existing ID on the selected host. Creating another account with the same name gives it a different ID and different access to rows and files.
 
 ## Export and import an app
 

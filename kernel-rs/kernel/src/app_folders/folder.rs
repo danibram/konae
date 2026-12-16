@@ -224,7 +224,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         open_auth(state, &deployment)?;
         crate::passkeys::validate_store(
             &layout::identity(root, id),
-            crate::app_accounts::policy::passkeys(&deployment),
+            &deployment.sign_in_methods,
         )?;
     }
     if actions_enabled {
@@ -358,18 +358,17 @@ async fn reload(state: &AppState, deployment: Deployment) {
     let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
     let mut deployments = state.deployments.write().await;
     let Some(current) = deployments.values().find(|item| item.id == deployment.id).cloned() else { return };
-    let was_passkeys = crate::app_accounts::policy::passkeys(&current);
+    let previous = current.sign_in_methods.clone();
     let mut updated = current;
     updated.signup_policy = settings.signup_policy;
     updated.sign_in_methods = settings.sign_in_methods;
     updated.contact_email = settings.contact_email;
     updated.modules = settings.modules;
-    let uses_passkeys = crate::app_accounts::policy::passkeys(&updated);
     if crate::app_accounts::policy::validate_app(&updated).is_err()
-        || (uses_passkeys != was_passkeys
-            && crate::modules::identity_in_use(&state.data_root, &updated.id, true).unwrap_or(true))
+        || crate::modules::check_method_change(&state.data_root, &updated.id, &previous, &updated.sign_in_methods).is_err()
+        || (crate::app_accounts::policy::passkeys(&updated) && crate::path::read_record(state, &updated.id).is_some_and(|p| p.enabled))
     {
-        eprintln!("Kept the sign-in settings of {}. Passkeys require a private app with closed signup and no existing accounts or invitations when switching.", updated.id);
+        eprintln!("Kept the sign-in settings of {}. Check the app address, signup policy and existing accounts.", updated.id);
         return;
     }
     deployments.insert(updated.hostname.clone(), updated);

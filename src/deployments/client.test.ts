@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { HostedDatabaseClient, createAppInvitations, deployProject, listAppUsers, readSignupPolicy, resendAppInvitation, saveSignupPolicy } from "./client";
+import { HostedDatabaseClient, enableAccountMethod, saveSignInMethods, createAppInvitations, deployProject, listAppUsers, readSignupPolicy, resendAppInvitation, saveSignupPolicy } from "./client";
 import { checksum, decodeBase64, encodeBase64 } from "../mcp/client";
 import { starterProject } from "../lib/starter";
 
@@ -121,6 +121,24 @@ function fakeKernel(answer: (name: string, args: Record<string, unknown>) => unk
   }) as typeof fetch;
   return calls;
 }
+
+test("adding passkeys and changing Google keep the other methods and signup policy", async () => {
+  let state = { on: true, signInMethods: ["password", "google"], signupPolicy: { mode: "invitation" } };
+  const calls = fakeKernel((name, args) => {
+    if (name === "module_set") {
+      expect(args.expected).toEqual(state);
+      state = { ...state, ...args.options as object };
+    }
+    return { modules: { auth: { state } } };
+  });
+  await enableAccountMethod("app", "passkey");
+  expect(state.signInMethods).toEqual(["password", "google", "passkey"]);
+  await enableAccountMethod("app", "passkey");
+  expect(calls.filter(c => c.name === "module_set")).toHaveLength(1);
+  expect((await saveSignInMethods("app", false)).methods).toEqual(["password", "passkey"]);
+  expect((await saveSignInMethods("app", true)).methods).toEqual(["password", "google", "passkey"]);
+  expect(state.signupPolicy.mode).toBe("invitation");
+});
 
 describe("first publish signup policy", () => {
   const artifact = { version: 1 as const, entrypoint: "index.html", files: { "index.html": "<main>Test</main>" } };

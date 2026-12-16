@@ -34,7 +34,7 @@ pub(super) fn session_token(state: &AppState, deployment: &Deployment, headers: 
         .map(str::to_owned)
         .or_else(|| cookie_value(headers, &app_cookie_name(state, &deployment.id, headers)))
         .filter(|token| !token.is_empty() && token.len() <= 128)?;
-    if super::policy::passkeys(deployment) {
+    if super::policy::passkeys_only(deployment) || token.starts_with("pk_") {
         let address = super::passkeys::selected_origin(state, deployment, headers)?;
         return Some(super::passkeys::session_key(&address, &token));
     }
