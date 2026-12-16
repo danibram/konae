@@ -1,0 +1,17 @@
+series	variant	rounds	reads_per_round	median_us	median_delta_pct	faster_rounds
+sweep	async	42	101	273.812	-1.25	29
+sweep	base	42	101	278.188	0.0	0
+sweep	entries	42	101	276.896	-0.8	23
+sweep	entries-generator-string-size	42	101	264.291	-4.61	41
+sweep	generator	42	101	275.125	-0.7	25
+sweep	json	42	101	273.812	-1.16	28
+sweep	size	42	101	275.728	-0.28	24
+sweep	string	42	101	274.647	-1.67	25
+second	base	45	101	279.625	0.0	0
+second	entries-generator-string-size	45	101	270.0	-3.92	40
+second	entries-single-string-bound	45	101	272.958	-1.71	35
+second	entries-single-string-plain	45	101	271.792	-2.97	39
+second	entries-single-string-primed	45	101	264.416	-5.4	44
+second	entries-string-bound-direct	45	101	267.5	-4.42	41
+paired	base	64	151	280.729	0.0	0
+paired	candidate	64	151	266.791	-4.5	62
