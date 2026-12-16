@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use super::FunctionActionTiming;
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 pub const MAX_SAMPLES: i64 = 10_000;
@@ -85,7 +85,6 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS function_latency_by_time ON function_latency(at);",
     )?;
     crate::ensure_table_columns(db, "function_latency", &[("error_code", "TEXT"), ("error_detail", "TEXT")])?;
-    db.execute("UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL", [])?;
     Ok(())
 }
 
@@ -115,10 +114,23 @@ pub(super) fn initialize_actions(db: &Connection) -> Result<()> {
 }
 
 pub(super) fn write_action(db: &Connection, at: u64, sample: &FunctionActionTiming) -> Result<()> {
-    db.execute("INSERT INTO function_action_latency(at,action,version,origin,duration_us,sqlite_us,rows_read,rows_written,reply_bytes,error_code)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)", params![at as i64, super::truncate(&sample.action, 64), super::truncate(&sample.version, 128), sample.origin,
-        sample.duration.as_micros() as i64, sample.sqlite.as_micros() as i64, sample.rows_read.map(i64::from), sample.rows_written.map(i64::from), sample.reply_bytes.map(i64::from),
-        sample.error_code.as_deref().map(|code| super::truncate(code, 64))])?;
+    db.prepare_cached(
+        "INSERT INTO function_action_latency(at,action,version,origin,duration_us,sqlite_us,
+          rows_read,rows_written,reply_bytes,error_code)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+    )?
+    .execute(params![
+        at as i64,
+        super::truncate(&sample.action, 64),
+        super::truncate(&sample.version, 128),
+        sample.origin,
+        sample.duration.as_micros() as i64,
+        sample.sqlite.as_micros() as i64,
+        sample.rows_read.map(i64::from),
+        sample.rows_written.map(i64::from),
+        sample.reply_bytes.map(i64::from),
+        sample.error_code.as_deref().map(|code| super::truncate(code, 64)),
+    ])?;
     Ok(())
 }
 
@@ -240,21 +252,39 @@ fn prune_samples(db: &Connection, now: u64, samples: Samples) -> Result<()> {
     }
     let table = samples.table();
     let cutoff = now.saturating_sub(super::USAGE_DAYS as u64 * 86_400_000) as i64;
-    let eligible = format!("at < ?1 OR id IN (SELECT id FROM {table} ORDER BY id DESC LIMIT -1 OFFSET ?2)");
-    let removed: Option<i64> = db.query_row(
-        &format!("SELECT MAX(at) FROM {table} WHERE {eligible}"),
-        params![cutoff, MAX_SAMPLES],
+    // Apply the count limit to the original rows, even when newer IDs have expired.
+    let overflow: Option<i64> = db
+        .query_row(
+            &format!("SELECT id FROM {table} ORDER BY id DESC LIMIT 1 OFFSET ?1"),
+            [MAX_SAMPLES],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let expired: Option<i64> = db.query_row(
+        &format!("SELECT MAX(at) FROM {table} WHERE at < ?1"),
+        [cutoff],
         |row| row.get(0),
     )?;
+    let mut removed = expired;
+    if let Some(id) = overflow {
+        // Scan only the excess rows instead of searching the time index for an older ID.
+        let latest: i64 = db.query_row(
+            &format!("SELECT MAX(at) FROM {table} NOT INDEXED WHERE id <= ?1"),
+            [id],
+            |row| row.get(0),
+        )?;
+        removed = removed.max(Some(latest));
+        db.execute(&format!("DELETE FROM {table} WHERE id <= ?1"), [id])?;
+    }
+    if expired.is_some() {
+        db.execute(&format!("DELETE FROM {table} WHERE at < ?1"), [cutoff])?;
+    }
     if let Some(at) = removed {
         db.execute(
             "INSERT INTO metric_meta(key,value) VALUES(?1,?2)
             ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
             params![format!("{table}_pruned_through"), at],
         )?;
-    }
-    if removed.is_some() || matches!(samples, Samples::Action) {
-        db.execute(&format!("DELETE FROM {table} WHERE {eligible}"), params![cutoff, MAX_SAMPLES])?;
     }
     Ok(())
 }
@@ -383,6 +413,43 @@ mod tests {
     }
 
     #[test]
+    fn retention_counts_sparse_ids_before_expiring_out_of_order_samples() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute("CREATE TABLE metric_meta(key TEXT PRIMARY KEY, value INTEGER)", [])?;
+        let now = crate::usage::USAGE_DAYS as u64 * DAY_MS + 100;
+        for samples in [Samples::Function, Samples::Action] {
+            let table = samples.table();
+            db.execute_batch(&format!(
+                "CREATE TABLE {table}(id INTEGER PRIMARY KEY, at INTEGER NOT NULL);
+                 CREATE INDEX {table}_by_time ON {table}(at);
+                 WITH RECURSIVE seq(n) AS (
+                    VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {MAX_SAMPLES}
+                 ) INSERT INTO {table} SELECT n*3, 100 FROM seq;"
+            ))?;
+            db.execute(&format!("INSERT INTO {table} VALUES(-10, 95)"), [])?;
+            prune_samples(&db, now, samples)?;
+            assert_eq!(samples.retention_bounds(&db)?, (Some(95), Some(100)));
+            prune_samples(&db, now, samples)?;
+            assert_eq!(samples.retention_bounds(&db)?, (Some(95), Some(100)));
+
+            db.execute(&format!("INSERT INTO {table} VALUES(-8, 99), (-1, 200)"), [])?;
+            db.execute(&format!("UPDATE {table} SET at=98 WHERE id=6"), [])?;
+            prune_samples(&db, now, samples)?;
+            let retained: (i64, i64, i64) = db.query_row(
+                &format!("SELECT COUNT(*), MIN(id), MAX(id) FROM {table}"),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(retained, (MAX_SAMPLES - 1, 3, MAX_SAMPLES * 3));
+            assert_eq!(samples.retention_bounds(&db)?, (Some(200), Some(100)));
+
+            prune_samples(&db, now + 1, samples)?;
+            assert_eq!(samples.retention_bounds(&db)?, (Some(200), None));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exact_percentiles_and_budget_ratio_come_from_retained_samples() {
         let fixture = Fixture::new();
         let now = 1_800_000_000_000;
@@ -426,16 +493,18 @@ mod tests {
         assert_eq!(groups[2]["budgetP95Percent"], 110.0);
         assert_eq!(groups[2]["errorCounts"]["deadline_exceeded"], 1);
         assert!(groups[2].get("errors").is_none());
-        let stored_detail: Option<String> = Connection::open(fixture.path())
-.unwrap().query_row("SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
-        assert_eq!(stored_detail, None);
-        Connection::open(fixture.path())
-.unwrap().execute("UPDATE function_latency SET error_detail='private fixture input'", []).unwrap();
-        crate::usage::write(&fixture.0, &Batch::default(), now + 3).unwrap();
-        let db = Connection::open(fixture.path()).unwrap();
-        let cleared: Option<String> = db
-.query_row("SELECT error_detail FROM function_latency ORDER BY id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
-        assert_eq!(cleared, None);
+        let db = fixture.database();
+        let details = || {
+            db.query_row("SELECT COUNT(error_detail) FROM function_latency", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(details(), 0);
+        for next in [batch, Batch::default()] {
+            db.execute("UPDATE function_latency SET error_detail='private fixture input'", []).unwrap();
+            assert!(details() > 0);
+            crate::usage::write(&fixture.0, &next, now + 3).unwrap();
+            assert_eq!(details(), 0);
+        }
         drop(db);
         let safe = read(Some(&fixture.database()), now as i64, now as i64 + 3).unwrap().to_string();
         assert!(!safe.contains("private fixture input"));
