@@ -29,7 +29,7 @@ En una compilación aparte añadimos marcas de tiempo monotónicas a 2.424 invoc
 | 20 | 13,08 | 0,46 | 109,50 | 95,38 |
 | 40 | 13,06 | 0,46 | 114,29 | 100,38 |
 
-El intercambio total incluye la lectura y escritura de mensajes, la conversión de JSON y las esperas. Al empezar una petición de 20 filas, la entrega del comando al hilo de ejecución todavía tarda 12,92 µs. Esa fase puede coincidir con la limpieza de la instancia anterior.
+El intercambio total incluye la lectura y escritura de mensajes, la conversión de JSON y las esperas. Al empezar una petición de 20 filas, la entrega del comando al hilo de ejecución todavía tarda 12,92 µs. La [prueba de entrada de invocaciones](entrada.md) separa la limpieza de la instancia anterior de la espera entre hilos y mide el cambio posterior en la entrega de las órdenes.
 
 ## HTTP frente a Next.js
 

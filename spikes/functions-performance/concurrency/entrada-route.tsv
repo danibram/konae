@@ -1,0 +1,5 @@
+worker	scope	reads	read_us	parse_us	dispatch_us	entry_us	create_us	ready_us	entry_p95_us	prev_drop_active_pct
+newobs-4	member	4800	27.209	3.584	0.334	33.02	11.209	45.5	106.083	6.6
+newobs-4	public	4800	27.042	3.5	0.333	32.438	11.083	44.438	102.625	4.98
+oldobs-4	member	4800	26.542	3.792	23.312	62.791	13.291	85.334	238.583	9.0
+oldobs-4	public	4800	25.48	3.625	22.708	60.875	12.667	82.062	221.75	7.73
