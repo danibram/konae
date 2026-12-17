@@ -1,0 +1,16 @@
+series	metric	variant	reference	median	reference_median	paired_delta_pct	wins	blocks
+worker	worker_cpu_us	cmpBoth	cmpHook	241.18	247.14	-3.0	49	60
+worker	worker_cpu_us	cmpWitCpp	cmpWitJs	263.53	273.12	-3.58	50	60
+worker	worker_cpu_us	cmpWitCpp	cmpBoth	263.53	241.18	10.06	5	60
+worker	worker_cpu_us	cmpWitCpp	cmpHook	263.53	247.14	5.88	7	60
+worker	worker_cpu_us	cmpWitJs	cmpHook	273.12	247.14	9.79	3	60
+http	rps	cmpBoth	cmpHook	7711.55	7399.3	2.23	7	8
+http	rps	cmpWitCpp	cmpWitJs	6903.7	6673.4	10.67	6	8
+http	rps	cmpWitCpp	cmpBoth	6903.7	7711.55	-7.33	3	8
+http	rps	cmpWitCpp	cmpHook	6903.7	7399.3	-5.67	2	8
+http	rps	cmpWitJs	cmpHook	6673.4	7399.3	-10.99	3	8
+http	worker_cpu_us	cmpBoth	cmpHook	502.85	518.95	-2.02	6	8
+http	worker_cpu_us	cmpWitCpp	cmpWitJs	556.91	588.56	-10.84	7	8
+http	worker_cpu_us	cmpWitCpp	cmpBoth	556.91	502.85	8.09	2	8
+http	worker_cpu_us	cmpWitCpp	cmpHook	556.91	518.95	6.98	2	8
+http	worker_cpu_us	cmpWitJs	cmpHook	588.56	518.95	13.27	1	8

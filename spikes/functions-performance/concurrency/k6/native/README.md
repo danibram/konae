@@ -66,6 +66,27 @@ El worker ejecutó el mismo handler de Hono y una acción simulada devolvió sie
 
 La diferencia de las medianas por separado puede dar una impresión equivocada. Frente a la PR original, la mediana de las diferencias entre bloques de la misma ronda fue de +0,04 µs. C++ gastó menos CPU en 30 rondas y más en las otras 30.
 
+## Las mismas conversiones con registros WIT
+
+En esta serie usamos el [validador experimental](../wit/validator.patch) para las cuatro variantes. Todas usan el mismo motor con las dos funciones instaladas. Probamos la entrada y salida JSON y los [registros WIT](../wit/typed.patch), cada formato con las conversiones de JavaScript y las de C++. Las acciones conservan su carga dinámica en JSON.
+
+El [desglose por variante](wit-contrast.tsv) compara el coste de CPU en 60 rondas con una acción simulada y el caudal en [ocho rondas de k6](wit-paired.tsv). En esta segunda serie se compara cada formato con el mismo formato usando el otro adaptador.
+
+Sin SQL, pasar los registros WIT a través de C++ redujo la CPU del worker en 50 de 60 rondas. La mediana del ahorro por ronda fue del 3,58 %. El worker consumió 263,53 µs con C++ y 273,12 µs con los enlaces JavaScript. Frente a JSON con C++ en la misma serie, los registros todavía costaron un 10,06 % más de CPU por ronda.
+
+La variante de registros con C++ pasó nueve pruebas de aislamiento, incluido el caso de U+FEFF al principio del identificador del usuario. Para reconstruirla, aplica el validador WIT y los cambios de `starling.wit`, `dispatch.js` y `starling.rs` del parche de registros. Conserva el `bindgen.rs` de la variante C++. El control de registros con JavaScript usa el parche WIT completo y el mismo motor con las funciones C++ sin invocar.
+
+| Formato de metadatos | Conversión UTF-8 | Mediana de lecturas/s | CPU mediana del worker en µs | Cambio de caudal frente a JavaScript con el mismo formato |
+| --- | --- | ---: | ---: | ---: |
+| JSON | JavaScript | 7.399 | 519,0 | Referencia |
+| JSON | C++ | 7.712 | 502,9 | +2,23 % |
+| Registros WIT | JavaScript | 6.673 | 588,6 | Referencia |
+| Registros WIT | C++ | 6.904 | 556,9 | +10,67 % |
+
+En HTTP, C++ mejoró el caudal de los registros WIT en seis rondas de ocho. Los registros con C++ quedaron un 7,33 % por debajo de JSON con C++ en la mediana de las comparaciones por ronda. El mayor ahorro se dio en el formato que realiza una conversión por cada cadena. La mejora no bastó para compensar el coste de reconstruir los registros y las listas.
+
+En las tablas de datos, `cmpBase` identifica la PR y `cmpStock` el control recompilado. `cmpHook` y `cmpBoth` usan JSON con los enlaces JavaScript y C++ respectivamente. `cmpWitJs` y `cmpWitCpp` corresponden a los registros. La serie `worker` de [tiempos](worker.tsv) corresponde al primer experimento y `wit` al segundo.
+
 ## Aislamiento
 
 La [prueba del runner](../../../../../kernel-rs/functions-runner-wasm/tests/worker_isolation.rs) envía y recibe más de 64 KiB de texto con un carácter nulo, caracteres de distintos alfabetos y un emoji. Repite la operación con distintos usuarios en un mismo proceso después de reservar 8 MiB en el componente. Comprobamos también que la app no ve las funciones privadas en el objeto global.
