@@ -675,13 +675,13 @@ mod scalar_rows {
     }
 
     pub(super) fn decode(frame: &[u8]) -> Option<ParentMessage> {
-        let text = std::str::from_utf8(frame).ok()?;
-        let reply: Reply = serde_json::from_str(text).ok()?;
+        let reply: Reply = serde_json::from_slice(frame).ok()?;
         if reply.kind != "OperationResult" {
             return None;
         }
         reply.result.ok()?;
         // Only the final field can contain the validated row array. Forward its Ok wrapper.
+        let text = std::str::from_utf8(frame).ok()?;
         let (_, json) = text.strip_suffix('}')?.split_once(r#","result":"#)?;
         if !json.starts_with(r#"{"Ok":["#) || !json.ends_with("]}") {
             return None;
