@@ -113,24 +113,26 @@ pub(super) fn initialize_actions(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn write_action(db: &Connection, at: u64, sample: &FunctionActionTiming) -> Result<()> {
-    db.prepare_cached(
+pub(super) fn write_actions(db: &Connection, samples: &[(u64, FunctionActionTiming)]) -> Result<()> {
+    let mut insert = db.prepare_cached(
         "INSERT INTO function_action_latency(at,action,version,origin,duration_us,sqlite_us,
           rows_read,rows_written,reply_bytes,error_code)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-    )?
-    .execute(params![
-        at as i64,
-        super::truncate(&sample.action, 64),
-        super::truncate(&sample.version, 128),
-        sample.origin,
-        sample.duration.as_micros() as i64,
-        sample.sqlite.as_micros() as i64,
-        sample.rows_read.map(i64::from),
-        sample.rows_written.map(i64::from),
-        sample.reply_bytes.map(i64::from),
-        sample.error_code.as_deref().map(|code| super::truncate(code, 64)),
-    ])?;
+    )?;
+    for (at, sample) in samples {
+        insert.execute(params![
+            *at as i64,
+            super::truncate(&sample.action, 64),
+            super::truncate(&sample.version, 128),
+            sample.origin,
+            sample.duration.as_micros() as i64,
+            sample.sqlite.as_micros() as i64,
+            sample.rows_read.map(i64::from),
+            sample.rows_written.map(i64::from),
+            sample.reply_bytes.map(i64::from),
+            sample.error_code.as_deref().map(|code| super::truncate(code, 64)),
+        ])?;
+    }
     Ok(())
 }
 
@@ -186,25 +188,29 @@ pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) ->
     )
 }
 
-pub(super) fn write(db: &Connection, at: u64, sample: &FunctionTiming) -> Result<()> {
-    db.prepare_cached(
+pub(super) fn write_timings(db: &Connection, samples: &[(u64, FunctionTiming)]) -> Result<()> {
+    let mut insert = db.prepare_cached(
         "INSERT INTO function_latency(at,name,version,budget_us,total_us,queue_us,
           initialization_us,execution_us,cold,timed_out,outcome,error_code,error_detail)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-    )?
-    .execute(params![
-        at as i64,
-        sample.name,
-        sample.version,
-        sample.budget.as_micros() as i64,
-        sample.total.as_micros() as i64,
-        sample.queue.as_micros() as i64,
-        sample.initialization.as_micros() as i64,
-        sample.execution.as_micros() as i64,
-        sample.cold,
-        sample.timed_out,
-        sample.outcome.name(),
-        sample.error_code.as_deref().map(|value| super::truncate(value, 64)), None::<&str> ])?;
+    )?;
+    for (at, sample) in samples {
+        insert.execute(params![
+            *at as i64,
+            sample.name,
+            sample.version,
+            sample.budget.as_micros() as i64,
+            sample.total.as_micros() as i64,
+            sample.queue.as_micros() as i64,
+            sample.initialization.as_micros() as i64,
+            sample.execution.as_micros() as i64,
+            sample.cold,
+            sample.timed_out,
+            sample.outcome.name(),
+            sample.error_code.as_deref().map(|value| super::truncate(value, 64)),
+            None::<&str>,
+        ])?;
+    }
     Ok(())
 }
 
