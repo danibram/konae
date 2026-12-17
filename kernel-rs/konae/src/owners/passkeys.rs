@@ -269,15 +269,8 @@ fn perform(state: &Konae, headers: &HeaderMap, origin: &str, action: Action) -> 
                 SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE (SELECT COUNT(*) FROM owner_passkeys WHERE owner=?2 AND rp=?3) < ?8",
                 params![id,owner,rp,name,credential,serde_json::to_string(&key)?,auth::now_seconds(),MAX_KEYS])? == 1, "Duplicate or too many keys");
             dashboard::assign_default(&tx, &owner, &id)?;
+            mcp::record_audit_on(&tx, &owner, "owner_passkey_add", Some(&id), None, true)?;
             tx.commit()?;
-            mcp::record_audit(
-                &state.data_root,
-                &owner,
-                "owner_passkey_add",
-                Some(&id),
-                None,
-                true,
-            );
             Ok(Json(json!({"id":id})).into_response())
         }
         Action::Remove { password, id } => {
@@ -298,15 +291,8 @@ fn perform(state: &Konae, headers: &HeaderMap, origin: &str, action: Action) -> 
                 "DELETE FROM app_sessions WHERE user_id=?1 AND token_hash<>?2",
                 params![user.user_id, current],
             )?;
+            mcp::record_audit_on(&tx, &user.user_id, "owner_passkey_remove", Some(&id), None, true)?;
             tx.commit()?;
-            mcp::record_audit(
-                &state.data_root,
-                &user.user_id,
-                "owner_passkey_remove",
-                Some(&id),
-                None,
-                true,
-            );
             Ok(Json(json!({"ok":true})).into_response())
         }
         Action::Dashboard | Action::Login => {
@@ -391,14 +377,7 @@ fn verify(
         tx.commit()?;
         let counts = dashboard::counts(state, &db)?;
         db.verify_read()?;
-        mcp::record_audit(
-            &state.data_root,
-            &owner,
-            "installation_counts",
-            None,
-            None,
-            true,
-        );
+        mcp::record_audit_on(&db, &owner, "installation_counts", None, None, true)?;
         Ok(Json(counts).into_response())
     } else {
         let signed_in = auth::issue_verified_session(&tx, owner)?;

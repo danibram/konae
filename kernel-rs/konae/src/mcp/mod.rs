@@ -5,7 +5,7 @@ use rusqlite::params;
 use kernel::{CookieSameSite, http_only_cookie};
 
 mod audit;
-pub(crate) use audit::record_audit;
+pub(crate) use audit::record_audit_on;
 mod builds;
 mod design;
 pub(super) use audit::runtime_sink as runtime_audit;
