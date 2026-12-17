@@ -1215,17 +1215,22 @@ mod tests {
         let mut output = BufReader::new(reader);
         let mut frame = protocol::FrameReader::default();
         let wait = Duration::from_secs(1);
-        let ready = |generation: &str| protocol::encode(&ChildMessage::Ready {
-            abi: protocol::ABI.into(),
-            generation: generation.into(),
-            engine: None,
-            direct_replies: false,
-            direct_commands: false,
-        }).unwrap();
+        let ready = |generation: &str| {
+            protocol::encode(&ChildMessage::Ready {
+                abi: protocol::ABI.into(),
+                generation: generation.into(),
+                engine: None,
+                direct_replies: false,
+                direct_commands: false,
+            })
+            .unwrap()
+        };
         let first = ready("first");
         let second = ready("second");
         let third = ready("third");
-        writer.write_all(&[&first[..], &second, &third[..3]].concat()).unwrap();
+        writer
+            .write_all(&[&first[..], &second, &third[..3]].concat())
+            .unwrap();
         for expected in [first, second] {
             let message = poll_child(&mut output, &mut frame, wait).unwrap().unwrap();
             assert_eq!(protocol::encode(&message).unwrap(), expected);
