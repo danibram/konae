@@ -52,7 +52,7 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
         return result.Ok;
       },
     }, freeze);
-    if (resources && input.operations?.length) {
+    if (resources) {
       attachModuleClients(context, input.operations, ReadableStream,
         (operation, args) => {
           const result = parse(resources.call(operation, stringify(args)));
