@@ -1,0 +1,68 @@
+--- a/kernel-rs/functions-prepare/src/interpreter.rs
++++ b/kernel-rs/functions-prepare/src/interpreter.rs
+@@ -67,6 +67,36 @@
+     fast.push(LocalGet { local_index });
+     let ops = function.body.instructions.get_ops_mut()?;
+     ops.splice(pos..pos, fast);
++    // The pinned loop tests a two-way selector before loading the next opcode.
++    // Keep the default for all other indices, including negative values.
++    let sites: Vec<_> = ops[..pos]
++        .windows(2)
++        .enumerate()
++        .filter_map(|(i, pair)| {
++            if let [LocalGet { local_index: 3 }, BrTable { targets }] = pair {
++                if targets.default() == 2
++                    && targets.targets().collect::<Result<Vec<_>, _>>().ok()? == [0, 1]
++                {
++                    return Some(i + 1);
++                }
++            }
++            None
++        })
++        .collect();
++    if let [i] = sites.as_slice() {
++        ops.splice(
++            *i..=*i,
++            [
++                I32Eqz,
++                BrIf { relative_depth: 0 },
++                LocalGet { local_index: 3 },
++                I32Const { value: 1 },
++                I32Eq,
++                BrIf { relative_depth: 1 },
++                Br { relative_depth: 2 },
++            ],
++        );
++    }
+     function.body.num_instructions = ops.len();
+     Ok(())
+ }
+@@ -102,11 +132,25 @@
+             unreachable!()
+         };
+         let depths = targets.targets().collect::<Result<Vec<_>, _>>().unwrap();
+-        assert_eq!(&ops[..pos], &original[..pos]);
+-        let LocalSet { local_index } = ops[pos] else {
++        let diff = ops.iter().zip(&original).position(|(a, b)| a != b).unwrap();
++        assert_eq!(
++            ops[diff..diff + 7],
++            [
++                I32Eqz,
++                BrIf { relative_depth: 0 },
++                LocalGet { local_index: 3 },
++                I32Const { value: 1 },
++                I32Eq,
++                BrIf { relative_depth: 1 },
++                Br { relative_depth: 2 },
++            ]
++        );
++        assert_eq!(&ops[diff + 7..pos + 6], &original[diff + 1..pos]);
++        let at = pos + 6;
++        let LocalSet { local_index } = ops[at] else {
+             panic!("missing dispatch local")
+         };
+-        let mut i = pos + 1;
++        let mut i = at + 1;
+         for index in HOT {
+             assert_eq!(
+                 ops[i..i + 4],
