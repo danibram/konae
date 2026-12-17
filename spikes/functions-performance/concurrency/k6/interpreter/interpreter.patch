@@ -1,0 +1,167 @@
+--- a/kernel-rs/functions-prepare/build.rs
++++ b/kernel-rs/functions-prepare/build.rs
+@@ -110,6 +110,7 @@
+         "cargo:rustc-env=KONAE_BUILDER_FINGERPRINT={}",
+         fingerprint(&root, &guest, [&engine, &adapter_bundle, &web_bundle, &wizer, &adapter])?);
+     println!("cargo:rerun-if-changed=src/main.rs");
++    println!("cargo:rerun-if-changed=src/interpreter.rs");
+     println!("cargo:rerun-if-changed=src/streaming.rs");
+     println!("cargo:rerun-if-changed=src/snapshot.rs");
+     println!("cargo:rerun-if-changed=vendor/spidermonkey-embedding-splicer/src");
+@@ -160,6 +161,7 @@
+         guest.join("text.js"),
+         guest.join("abort.js"),
+         root.join("src/main.rs"),
++        root.join("src/interpreter.rs"),
+         root.join("src/streaming.rs"),
+         root.join("src/snapshot.rs"),
+         root.join("build.rs"),
+--- a/kernel-rs/functions-prepare/src/main.rs
++++ b/kernel-rs/functions-prepare/src/main.rs
+@@ -1,3 +1,4 @@
++mod interpreter;
+ mod snapshot;
+ mod streaming;
+
+--- a/kernel-rs/functions-prepare/src/streaming.rs
++++ b/kernel-rs/functions-prepare/src/streaming.rs
+@@ -21,6 +21,7 @@
+     forward_random(&mut module)?;
+     bound_streaming_allocations(&mut module)?;
+     crate::snapshot::compact(&mut module);
++    crate::interpreter::specialize(&mut module)?;
+     Ok(module.encode()?)
+ }
+
+--- /dev/null
++++ b/kernel-rs/functions-prepare/src/interpreter.rs
+@@ -0,0 +1,129 @@
++use anyhow::Result;
++use wirm::{DataType, Module, ir::id::FunctionID, wasmparser::Operator};
++
++// Indices in the pinned interpreter's br_table, not JS opcode numbers.
++// See spikes/functions-performance/concurrency/k6/interpreter/dispatch.tsv.
++const HOT: [usize; 8] = [6, 140, 1, 100, 133, 86, 127, 5];
++
++fn dispatch(ops: &[Operator<'_>]) -> bool {
++    use Operator::*;
++    matches!(ops, [
++        LocalGet { .. },
++        I32Const { value: 2 },
++        I32Shl,
++        I32Load { memarg },
++        I32Const { value: 2 },
++        I32Sub,
++        BrTable { targets }
++    ] if memarg.memory == 0 && memarg.offset == 2_183_248 && targets.len() == 206)
++}
++
++fn find_dispatch(module: &Module<'_>) -> Option<(FunctionID, usize)> {
++    let mut site = None;
++    for f in module
++        .functions
++        .iter()
++        .filter_map(|f| f.unwrap_local().ok())
++    {
++        for (start, ops) in f.body.instructions.get_ops().windows(7).enumerate() {
++            if dispatch(ops) {
++                if site.is_some() {
++                    return None;
++                }
++                site = Some((f.func_id, start + 6));
++            }
++        }
++    }
++    site
++}
++
++pub fn specialize(module: &mut Module<'_>) -> Result<()> {
++    use Operator::*;
++    let Some((id, pos)) = find_dispatch(module) else {
++        return Ok(());
++    };
++    let function = module.functions.get_mut(id).unwrap_local_mut()?;
++    let BrTable { targets } = &function.body.instructions.get_ops()[pos] else {
++        unreachable!()
++    };
++    let depths = targets.targets().collect::<Result<Vec<_>, _>>()?;
++
++    // Keep the dynamic label lookup, including interrupt handling. br_if
++    // adds no nesting, so each shortcut uses the original branch depth.
++    let local_index = *function.add_local(DataType::I32);
++    let mut fast = vec![LocalSet { local_index }];
++    for index in HOT {
++        fast.extend([
++            LocalGet { local_index },
++            I32Const {
++                value: index as i32,
++            },
++            I32Eq,
++            BrIf {
++                relative_depth: depths[index],
++            },
++        ]);
++    }
++    fast.push(LocalGet { local_index });
++    let ops = function.body.instructions.get_ops_mut()?;
++    ops.splice(pos..pos, fast);
++    function.body.num_instructions = ops.len();
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use Operator::*;
++
++    #[test]
++    fn pinned_dispatch_keeps_the_lookup_and_all_fallback_targets() {
++        let mut module = Module::parse(crate::ENGINE, false, false).unwrap();
++        let (id, pos) = find_dispatch(&module).expect("StarlingMonkey dispatch changed");
++        let original = module
++            .functions
++            .get(id)
++            .unwrap_local()
++            .unwrap()
++            .body
++            .instructions
++            .get_ops()
++            .to_vec();
++        specialize(&mut module).unwrap();
++        let ops = module
++            .functions
++            .get(id)
++            .unwrap_local()
++            .unwrap()
++            .body
++            .instructions
++            .get_ops();
++        let BrTable { targets } = &original[pos] else {
++            unreachable!()
++        };
++        let depths = targets.targets().collect::<Result<Vec<_>, _>>().unwrap();
++        assert_eq!(&ops[..pos], &original[..pos]);
++        let LocalSet { local_index } = ops[pos] else {
++            panic!("missing dispatch local")
++        };
++        let mut i = pos + 1;
++        for index in HOT {
++            assert_eq!(
++                ops[i..i + 4],
++                [
++                    LocalGet { local_index },
++                    I32Const {
++                        value: index as i32
++                    },
++                    I32Eq,
++                    BrIf {
++                        relative_depth: depths[index]
++                    }
++                ]
++            );
++            i += 4;
++        }
++        assert_eq!(ops[i], LocalGet { local_index });
++        assert_eq!(&ops[i + 1..], &original[pos..]);
++    }
++}
