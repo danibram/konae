@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    io::{self, Read, Write},
+    io::{self, BufReader, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
         unix::{fs::MetadataExt, process::CommandExt},
@@ -214,7 +214,7 @@ pub struct Worker {
     input: Option<ChildStdin>,
     replies: Option<io::PipeWriter>,
     direct_commands: bool,
-    output: Option<ChildStdout>,
+    output: Option<BufReader<ChildStdout>>,
     frame: protocol::FrameReader,
     stderr_reader: Option<JoinHandle<()>>,
     stderr: Arc<Mutex<Vec<u8>>>,
@@ -496,7 +496,7 @@ impl Worker {
             input: Some(input),
             replies,
             direct_commands: false,
-            output: Some(stdout),
+            output: Some(BufReader::new(stdout)),
             frame: protocol::FrameReader::default(),
             stderr_reader: Some(stderr_reader),
             stderr,
@@ -1017,12 +1017,16 @@ impl Worker {
 }
 
 fn poll_child(
-    pipe: &mut (impl Read + AsRawFd),
+    pipe: &mut BufReader<impl Read + AsRawFd>,
     frame: &mut protocol::FrameReader,
     left: Duration,
 ) -> io::Result<Option<ChildMessage>> {
+    // A previous read can include the next frame, even after the writer closes.
+    if !pipe.buffer().is_empty() {
+        return frame.try_read_child(pipe);
+    }
     let mut descriptor = libc::pollfd {
-        fd: pipe.as_raw_fd(),
+        fd: pipe.get_ref().as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
@@ -1179,8 +1183,9 @@ mod tests {
 
     #[test]
     fn partial_response_yields_until_readable_and_drains_before_hangup() {
-        let (mut output, mut writer) = io::pipe().unwrap();
-        set_nonblocking(output.as_raw_fd()).unwrap();
+        let (reader, mut writer) = io::pipe().unwrap();
+        set_nonblocking(reader.as_raw_fd()).unwrap();
+        let mut output = BufReader::new(reader);
         let mut frame = protocol::FrameReader::default();
         let wait = Duration::from_secs(2);
         let message = ChildMessage::Ready {
@@ -1200,6 +1205,36 @@ mod tests {
         drop(writer);
         let received = poll_child(&mut output, &mut frame, wait).unwrap().unwrap();
         assert_eq!(protocol::encode(&received).unwrap(), bytes);
+        assert!(poll_child(&mut output, &mut frame, wait).is_err());
+    }
+
+    #[test]
+    fn buffered_child_frames_survive_a_split_header_and_hangup() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        set_nonblocking(reader.as_raw_fd()).unwrap();
+        let mut output = BufReader::new(reader);
+        let mut frame = protocol::FrameReader::default();
+        let wait = Duration::from_secs(1);
+        let ready = |generation: &str| protocol::encode(&ChildMessage::Ready {
+            abi: protocol::ABI.into(),
+            generation: generation.into(),
+            engine: None,
+            direct_replies: false,
+            direct_commands: false,
+        }).unwrap();
+        let first = ready("first");
+        let second = ready("second");
+        let third = ready("third");
+        writer.write_all(&[&first[..], &second, &third[..3]].concat()).unwrap();
+        for expected in [first, second] {
+            let message = poll_child(&mut output, &mut frame, wait).unwrap().unwrap();
+            assert_eq!(protocol::encode(&message).unwrap(), expected);
+        }
+        assert!(poll_child(&mut output, &mut frame, wait).unwrap().is_none());
+        writer.write_all(&third[3..]).unwrap();
+        drop(writer);
+        let message = poll_child(&mut output, &mut frame, wait).unwrap().unwrap();
+        assert_eq!(protocol::encode(&message).unwrap(), third);
         assert!(poll_child(&mut output, &mut frame, wait).is_err());
     }
 
