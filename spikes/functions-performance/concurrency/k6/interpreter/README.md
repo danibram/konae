@@ -26,3 +26,20 @@ El supervisor llama al worker por el protocolo de producción. Comprueba el nomb
 En [100 rondas de 181 lecturas por variante](paired.tsv), la mediana de las medianas de cada bloque pasó de 286,3 a 262,5 µs. La mediana del cambio relativo dentro de cada pareja fue del −7,79 %. La variante ganó en 89 rondas. Un segundo proceso con el componente original idéntico, `refA`, ganó en 62 rondas con un cambio del −1,53 %. Alternamos y rotamos el orden tras dos rondas de calentamiento.
 
 La serie `first` compara la sustitución de la tabla, la unión de instrucciones consecutivas y los saltos antes de consultar la memoria. La serie `second` varía el número de saltos antes de la consulta y después de ella. Las variantes `t` guardan el resultado de la consulta en una variable nueva. Escogimos ocho comparaciones para HTTP. Añadir seis más solo cambió la mediana del −7,79 % al −8,04 % en esta carga.
+
+## Qué cambia al incluir HTTP y SQLite
+
+Ejecutamos dos Kernels con copias de las mismas seis apps. Para cada comparación hicimos dos series de ocho parejas. En la segunda serie intercambiamos el orden de arranque, el directorio de datos y el usuario Linux de los workers. k6 comprobó las 20 filas de cada respuesta. Las 932.264 lecturas de los bloques medidos fueron correctas.
+
+| Prueba | Lecturas/s originales | Lecturas/s con ocho saltos | Cambio por pareja | Parejas con más lecturas/s | Cambio de CPU del worker por lectura |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Alternando bloques de 4 s](http.tsv) | 4.634,0 | 4.645,4 | +2,14 % | 9 de 16 | −5,92 % |
+| [Dos Kernels a la vez, bloques de 5 s](shared.tsv) | 2.253,0 | 2.240,1 | +0,05 % | 8 de 16 | −0,28 % |
+
+Las columnas de lecturas/s muestran la mediana de cada versión. Para los porcentajes calculamos primero el cambio relativo dentro de cada pareja y después la mediana. En los bloques alternos, cada Kernel recibió 24 clientes por turno. El cambio de caudal pasó del −2,10 % en la primera serie al +5,34 % al invertir los grupos. La referencia osciló entre 2.966 y 5.605 lecturas/s.
+
+En la prueba simultánea, cada Kernel recibió 12 clientes y compartió las seis CPU con el otro. Las tasas de la tabla son por Kernel. El cambio de caudal fue del −0,24 % y del +0,41 % por serie. Comprobamos en `/proc/locks` que los dos Kernels tenían abiertos componentes compilados distintos. Esta prueba reduce el efecto de las variaciones de carga del equipo, aunque los dos procesos compiten por CPU. Ninguna de las dos comparaciones demuestra que los ocho saltos aumenten el caudal HTTP de forma repetible.
+
+## Cómo probar el cambio
+
+El [parche experimental](interpreter.patch) contiene la transformación del preparador y una prueba sobre el motor que distribuye ComponentizeJS 0.21.0. Desde la raíz de la PR se puede comprobar con `git apply --check spikes/functions-performance/concurrency/k6/interpreter/interpreter.patch`. Al aplicarlo y recompilar el preparador cambia la huella de construcción, así que el Kernel prepara otros componentes. El runner y el contrato de las Functions siguen iguales.
