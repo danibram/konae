@@ -187,12 +187,17 @@ pub(crate) fn function_query(
             return collect_rows(rows, &names).map(|rows| OperationOutput::Json(Value::Array(rows)));
         }
         let mut budget = ResultBudget::default();
+        let row_bytes = super::results::object_overhead(&names);
         let mut cells = Vec::new();
         let mut count = 0;
         while let Some(row) = rows.next()? {
             anyhow::ensure!(count < 1000, "{QUERY_RESULT_TOO_LARGE}");
-            let fits = super::results::bounded_columns(row, &names, &mut budget, |_, value| cells.push(value))?;
-            anyhow::ensure!(fits, "{QUERY_RESULT_TOO_LARGE}");
+            anyhow::ensure!(budget.begin_row(row_bytes), "{QUERY_RESULT_TOO_LARGE}");
+            for index in 0..names.len() {
+                let value = row.get_ref(index)?;
+                anyhow::ensure!(budget.spend_value(value), "{QUERY_RESULT_TOO_LARGE}");
+                cells.push(super::results::sql_json(value));
+            }
             count += 1;
         }
         Ok(OperationOutput::Rows(QueryRows::new(names, cells).expect("one value per column")))

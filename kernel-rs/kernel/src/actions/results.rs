@@ -106,6 +106,13 @@ pub(crate) fn browse_column_json_cost(column: &Value) -> usize {
         .saturating_add(69)
 }
 
+pub(super) fn object_overhead(names: &[String]) -> usize {
+    let braces_and_commas = 2 + names.len().saturating_sub(1);
+    names.iter().fold(braces_and_commas, |bytes, name| {
+        bytes.saturating_add(json_string_cost(name.as_bytes())).saturating_add(1)
+    })
+}
+
 pub fn bounded_row(row: &rusqlite::Row<'_>, names: &[String], budget: &mut ResultBudget) -> rusqlite::Result<Option<Value>> {
     Ok(bounded_object(row, names, budget)?.map(Value::Object))
 }
@@ -182,6 +189,27 @@ pub fn sql_json(value: rusqlite::types::ValueRef<'_>) -> Value {
 mod tests {
     use super::*;
     use rusqlite::types::ValueRef;
+
+    #[test]
+    fn function_row_budget_matches_per_column_accounting() {
+        let names = ["a", "b\n", "c\"", "d🍉"].map(String::from);
+        let values = [ValueRef::Null, ValueRef::Integer(-123), ValueRef::Text(b"a\tb"), ValueRef::Blob(b"ab")];
+        let mut columns = ResultBudget::default();
+        let mut rows = ResultBudget::default();
+        let overhead = object_overhead(&names);
+        for _ in 0..2 {
+            assert!(columns.begin_row(2));
+            assert!(rows.begin_row(overhead));
+            for (i, value) in values.iter().enumerate() {
+                assert!(columns.spend_column(&names[i], *value, i == 0));
+                assert!(rows.spend_value(*value));
+            }
+            assert_eq!(columns.bytes, rows.bytes);
+        }
+        let remaining = 2 * 1024 * 1024 - rows.bytes;
+        assert!(rows.reserve(remaining));
+        assert!(!rows.begin_row(overhead));
+    }
 
     #[test]
     fn sqlite_json_cost_covers_escaped_text_and_binary_values() {
