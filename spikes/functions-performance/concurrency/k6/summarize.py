@@ -102,9 +102,11 @@ def switch_rows(job, snapshots, valid):
                 if delta < 0:
                     raise ValueError(f"{job} has decreasing context switches for {tid}")
                 totals[i] += delta
+        new = last.keys() - first.keys()
+        new_totals = [sum(last[tid][i] for tid in new) for i in range(2)]
         yield (
-            job, role, valid, len(common), len(first) - len(common), len(last) - len(common),
-            *(round(value / valid, 4) for value in totals),
+            job, role, valid, len(common), len(first) - len(common), len(new),
+            *(round(value / valid, 4) for value in totals + new_totals),
         )
 
 
@@ -249,7 +251,8 @@ def main(root):
         )
     if switches:
         write(root, "switches.tsv",
-              "run role correct stable_threads exited_threads new_threads voluntary_per_ok involuntary_per_ok",
+              "run role correct stable_threads exited_threads new_threads voluntary_per_ok involuntary_per_ok "
+              "new_voluntary_per_ok new_involuntary_per_ok",
               switches)
     if cpu:
         write(root, "cpu.tsv", "run role correct user_us system_us cpu_us minor_faults", cpu)
