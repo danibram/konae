@@ -1,0 +1,10 @@
+run	group	value	correct	errors	correct_rps	p50_ms	p95_ms	p99_ms
+trace	app	0	21512	0	860.5	3.802	9.11	13.997
+trace	app	1	21498	0	859.9	3.792	9.154	13.74
+trace	app	2	21032	0	841.3	3.891	9.243	14.119
+trace	app	3	21299	0	852.0	3.873	9.019	14.225
+trace	app	4	21228	0	849.1	3.853	9.167	14.511
+trace	app	5	21138	0	845.5	3.869	9.325	14.438
+trace	scope	public	102169	0	4086.8	3.745	8.939	13.847
+trace	scope	member	25538	0	1021.5	4.291	9.926	15.547
+trace	window	0	127707	0	5108.3	3.847	9.176	14.155
