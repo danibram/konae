@@ -705,6 +705,55 @@ fn action_rows_respect_the_response_byte_limit() {
 }
 
 #[test]
+fn response_lowering_stays_private_across_thenables_and_rejections() {
+    let bundle = Bundle::new(
+        r#"
+        let previous;
+        export function handle(request, ctx) {
+          if (arguments.length !== 2 || previous) throw new Error("unexpected handler state");
+          previous = ctx.actor.userId;
+          const response = new Response(previous, {
+            status: 201,
+            headers: { "x-actor": previous }
+          });
+          return {
+            then(resolve, reject) {
+              queueMicrotask(() => {
+                if (previous === "bob") reject(new Error("rejected"));
+                else resolve(response);
+              });
+            }
+          };
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for actor in ["alice", "bob", "carol"] {
+        let reply = invoke(&mut worker, input("/", actor), timeout);
+        if actor == "bob" {
+            let error = reply.unwrap_err();
+            assert_eq!(
+                konae_functions_executor::error_code(&error),
+                "handler_error"
+            );
+        } else {
+            let response = reply.unwrap();
+            assert_eq!(response.status, 201);
+            assert_eq!(response.body, actor);
+            assert!(
+                response
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "x-actor" && v == actor)
+            );
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn async_actions_preserve_replies_and_discard_failed_request_state() {
     let bundle = Bundle::new(
         r#"
