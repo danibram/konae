@@ -1,0 +1,11 @@
+layout	phase	grouped_us	spread_us	median_delta_us	spread_slower	rounds
+shared	cpu_us	205.33	203.19	-1.87	12	32
+shared	instantiate_us	5.14	5.07	-0.04	12	32
+shared	before_us	80.41	79.65	-1.07	13	32
+shared	after_us	60.87	60.05	-0.46	12	32
+shared	drop_us	28.21	27.94	-0.22	14	32
+split	cpu_us	258.96	403.94	146.48	32	32
+split	instantiate_us	7.71	35.23	27.6	32	32
+split	before_us	95.93	187.39	90.5	32	32
+split	after_us	75.08	95.1	20.22	32	32
+split	drop_us	31.59	31.94	0.35	23	32

@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+hono	kernel	581738	117.94	53.74	171.68	0.119
+hono	worker	581738	387.12	23.83	410.94	0.0
+direct	kernel	631768	120.77	52.76	173.53	0.105
+direct	worker	631768	335.19	24.33	359.51	0.0
