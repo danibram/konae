@@ -782,9 +782,9 @@ impl Worker {
                 }
             }) });
         let mut can_resynchronize = false;
+        let mut sequence = 0u64;
         let result = (|| {
             self.send_at_frame_boundary(&message, budget, &mut can_resynchronize)?;
-            let mut sequence = 0u64;
             let mut body_sequence = 0u64;
             let mut native_error: Option<String> = None;
             loop {
@@ -944,7 +944,11 @@ impl Worker {
             let interrupted = matches!(code, "deadline_exceeded" | "cancelled");
             let reusable_handler_error = code == "handler_error" && self.synchronized;
             if interrupted && can_resynchronize && !self.synchronized {
-                self.synchronized = self.cancel_and_resynchronize(capability);
+                let next_action = (self.direct_commands
+                    && matches!(message, ParentMessage::Invoke { .. })
+                    && sequence < self.limits.operation_limit as u64)
+                    .then_some(sequence + 1);
+                self.synchronized = self.cancel_and_resynchronize(capability, next_action);
             }
             (!interrupted && !reusable_handler_error) || !self.synchronized } else { false };
         drop(abort);
@@ -965,7 +969,7 @@ impl Worker {
         *can_resynchronize = true;
         Ok(())
     }
-    fn cancel_and_resynchronize(&mut self, capability: Capability) -> bool {
+    fn cancel_and_resynchronize(&mut self, capability: Capability, next_action: Option<u64>) -> bool {
         let grace = Until(Instant::now() + CANCEL_GRACE);
         let message = ParentMessage::Cancel {
             capability: capability.clone(),
@@ -973,17 +977,8 @@ impl Worker {
         if self.send(&message, &grace).is_err() {
             return false;
         }
-        match self.receive(&grace) {
-            Ok(ChildMessage::Failure {
-                capability: Some(received),
-                ..
-            }) => received == capability,
-            Ok(ChildMessage::Reply {
-                capability: received,
-                output,
-            }) => received == capability && validate_output(&output, &self.limits).is_ok(),
-            _ => false,
-        }
+        let limits = self.limits.clone();
+        cancellation_complete(capability, next_action, &limits, || self.receive(&grace))
     }
     pub fn shutdown(&mut self) -> Result<()> {
         if self.child.is_none() {
@@ -1013,6 +1008,31 @@ impl Worker {
             let _ = reader.join();
         }
         self.containment.cleanup()
+    }
+}
+
+fn cancellation_complete(
+    capability: Capability,
+    next_action: Option<u64>,
+    limits: &WorkerLimits,
+    mut receive: impl FnMut() -> Result<ChildMessage>,
+) -> bool {
+    match receive() {
+        Ok(ChildMessage::Failure { capability: Some(received), .. }) => received == capability,
+        Ok(ChildMessage::Reply { capability: received, output }) => {
+            received == capability && validate_output(&output, limits).is_ok()
+        }
+        // Cancel travels on a separate pipe. A synchronous action can already
+        // be waiting on stdout. Never dispatch it or restart the grace period.
+        Ok(ChildMessage::Operation { capability: received, sequence, operation, args })
+            if received == capability && Some(sequence) == next_action
+                && operation == "action" && protocol::operation_fits(&operation, &args) =>
+        {
+            matches!(receive(), Ok(ChildMessage::Failure {
+                capability: Some(ack), code, ..
+            }) if ack == capability && code == "cancelled")
+        }
+        _ => false,
     }
 }
 
@@ -1125,6 +1145,38 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn cancellation_only_drains_one_matching_action_and_its_acknowledgement() {
+        let cap = Capability { generation: "g".into(), request: 7, token: "current".into() };
+        let other = Capability { token: "different".into(), ..cap.clone() };
+        let action = |owner: &Capability, sequence| ChildMessage::Operation {
+            capability: owner.clone(),
+            sequence,
+            operation: "action".into(),
+            args: serde_json::json!({}),
+        };
+        let ack = |owner: &Capability, code: &str| ChildMessage::Failure {
+            capability: Some(owner.clone()),
+            code: code.into(),
+            detail: None,
+        };
+        let drain = |next, frames: Vec<ChildMessage>| {
+            let mut frames = frames.into_iter();
+            cancellation_complete(cap.clone(), next, &WorkerLimits::default(), || {
+                frames.next().ok_or_else(|| fail("deadline_exceeded"))
+            })
+        };
+        let allowed = Some(2);
+        assert!(drain(allowed, vec![action(&cap, 2), ack(&cap, "cancelled")]));
+        assert!(!drain(None, vec![action(&cap, 2), ack(&cap, "cancelled")]));
+        assert!(!drain(allowed, vec![action(&other, 2), ack(&cap, "cancelled")]));
+        assert!(!drain(allowed, vec![action(&cap, 1), ack(&cap, "cancelled")]));
+        assert!(!drain(allowed, vec![action(&cap, 2), ack(&other, "cancelled")]));
+        assert!(!drain(allowed, vec![action(&cap, 2), ack(&cap, "worker_failed")]));
+        assert!(!drain(allowed, vec![action(&cap, 2)]));
+        assert!(!drain(allowed, vec![action(&cap, 2), action(&cap, 3), ack(&cap, "cancelled")]));
+    }
 
     #[test]
     fn nonce_encoding_preserves_every_byte_in_lowercase_hex() {

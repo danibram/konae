@@ -1099,6 +1099,55 @@ fn wasmtime_epoch_reuses_a_synchronized_worker_after_a_loop() {
 }
 
 #[test]
+fn cancel_with_an_unread_action_never_runs_it_or_leaks_its_actor() {
+    use std::{cell::Cell, time::Instant};
+
+    // The small Invoke fits in one write. Pause the supervisor at the next
+    // budget check so the guest can issue its action before we read the pipe.
+    struct CancelBeforeRead {
+        deadline: Instant,
+        sent: Cell<bool>,
+    }
+    impl konae_functions_executor::ExecutionBudget for CancelBeforeRead {
+        fn deadline(&self) -> Instant {
+            self.deadline
+        }
+        fn is_cancelled(&self) -> bool {
+            if !self.sent.replace(true) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            true
+        }
+    }
+
+    let bundle = Bundle::new(r#"
+        let owner;
+        export async function handle(request, context) {
+          owner ??= context.actor.userId;
+          if (new URL(request.url).pathname === "/action") {
+            await context.actions.call("wait", {});
+          }
+          return Response.json({owner});
+        }
+    "#);
+    let mut worker = worker(&bundle, Duration::from_secs(2));
+    let pid = worker.pid().unwrap();
+    invoke(&mut worker, input("/ok", "warm"), Duration::from_secs(2)).unwrap();
+    let budget = CancelBeforeRead {
+        deadline: Instant::now() + Duration::from_secs(2),
+        sent: Cell::new(false),
+    };
+    let error = worker.invoke_with("orders", input("/action", "alice"), &budget, &mut |_, _| {
+        panic!("cancelled action reached the host")
+    }).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "cancelled");
+    assert_eq!(worker.pid(), Some(pid));
+    let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"owner": "bob"}));
+}
+
+#[test]
 fn cooperative_cancellation_reuses_the_runner_worker() {
     let bundle = Bundle::new(
         "export async function handle(request, context) { if (new URL(request.url).pathname === '/cancel') { await context.actions.call('wait', {}); } return Response.json({ alive: true }); }",
