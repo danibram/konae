@@ -26,3 +26,23 @@ En `cmpProbeTrim`, [descartamos las páginas privadas](shrink.patch) tras ocho e
 Usamos Docker Linux arm64, kernel 7.0.14, Wasmtime 48.0.11 y k6 2.4.0. Seis apps compartían las CPU 0 a 5 con dos workers por app. k6 usaba las CPU 6 a 8. Cada app tenía 48 cuentas. Una de cada cinco lecturas usaba sesión. El banco comprobó el rechazo de las lecturas privadas sin sesión y k6 comparó cada respuesta correcta con las filas esperadas para la app y la cuenta.
 
 Para medir el control, aplica [profile.patch](profile.patch) al código de Wasmtime tras el parche de Linux de Konae y [header.patch](header.patch) desde `kernel-rs`. Compila con la copia local de Wasmtime y usa `WORKER_PHASES=drop` en [el cliente](../load.js). La cabecera de diagnóstico solo se usa en el banco. Los tiempos de [phases.tsv](phases.tsv) son medias del reloj de CPU del hilo. `linear_us` incluye el escaneo y la restauración. Los kB son decimales. Los contadores viajan multiplicados por mil porque el cliente divide toda la cabecera entre mil.
+
+## Qué cambia después de subir archivos
+
+El [prototipo de descarte periódico](budget.patch) cuenta cuántas veces seguidas el escaneo de un slot restaura más de 1 MiB. Tras 64, pide a Wasmtime que descarte las páginas privadas en la siguiente limpieza. Usa el mecanismo habitual de Wasmtime para recuperar el contenido de la imagen o ceros. Cada petición sigue recibiendo una instancia y un Store nuevos. El parche solo se aplica en el banco.
+
+Enviamos ocho POST de 256 KiB a `/api/ingress/public` por app, en cuatro tandas de dos por app. Verificamos el tamaño y el SHA-256 de las 48 respuestas. Después medimos solo los GET. En la tanda con sonda, la media de bytes copiados por GET bajó de 2.090 a 858 kB y la limpieza de 139,7 a 72,6 µs.
+
+Para medir el caudal quitamos las sondas. Cada variante tuvo sus propios procesos, una copia de las mismas bases y cinco segundos de calentamiento. Alternamos el orden de los servidores en ocho rondas de cuatro segundos por variante. Todos los bloques usaron 24 clientes. Las subidas se hicieron una sola vez por servidor antes de la primera ronda.
+
+| Carga | Runner | Lecturas/s | p95 | CPU del worker por lectura | Cambio por ronda |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [Lecturas](reads.tsv) | Control | 8.186 | 5,63 ms | 467 µs | |
+| Lecturas | Búfer de 128 regiones | 8.249 | 5,48 ms | 471 µs | +8,33 %, ganó 5 de 8 |
+| Lecturas | Descarte periódico | 7.714 | 5,79 ms | 501 µs | +0,17 %, ganó 4 de 8 |
+| [Tras las subidas](uploads.tsv) | Control | 6.605 | 6,69 ms | 600 µs | |
+| Tras las subidas | Descarte periódico | 8.320 | 5,37 ms | 471 µs | +27,22 %, ganó 8 de 8 |
+
+Cada columna muestra la mediana de ocho valores. La última calcula el cambio de caudal frente al control de la misma ronda antes de tomar la mediana. En las lecturas normales el control osciló entre 4.987 y 8.981 lecturas/s. La variación impide atribuir una mejora estable al cambio de búfer. Esa variante solo cambia `MAX_REGIONS` de 64 a 128 en `src/runtime/vm/sys/unix/pagemap.rs` para que quepan las 98 regiones habituales en una llamada.
+
+Las 1.220.661 lecturas de estos bloques devolvieron las filas esperadas. Los datos miden el coste que persiste después de las subidas. Excluyen el tiempo de subir los archivos.
