@@ -1,0 +1,13 @@
+run	app	outcome	rows	cold	total_us	queue_us	init_us	execution_us
+original12k	0	ok	1607	0	10665	8268	0	1729
+original12k	0	refused	3393	0	3	2	0	0
+original12k	1	ok	1668	0	10024.0	7674.0	0.0	1633.5
+original12k	1	refused	3332	0	3.0	3.0	0.0	0.0
+original12k	2	ok	1641	0	10382	7878	0	1659
+original12k	2	refused	3359	0	2	2	0	0
+original12k	3	ok	1591	0	10404	8149	0	1688
+original12k	3	refused	3409	0	2	2	0	0
+original12k	4	ok	1675	0	9963	7522	0	1609
+original12k	4	refused	3325	0	3	2	0	0
+original12k	5	ok	1667	0	9601	7366	0	1603
+original12k	5	refused	3333	0	3	2	0	0
