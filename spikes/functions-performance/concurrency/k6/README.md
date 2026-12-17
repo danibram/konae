@@ -148,3 +148,14 @@ docker run --rm debian:bookworm-slim sh -ec '
 ' > "$out/libmimalloc.so.2"
 BENCH_MIMALLOC="$out/libmimalloc.so.2" bash spikes/functions-performance/concurrency/k6/docker.sh "$out/results" --worker-counts
 ```
+
+## Medir la espera de CPU de los workers
+
+En Linux, `--reads`, `--worker-counts` y `--target-rps` guardan los contadores de cada hilo antes y después de la carga. Si el contenedor permite leer `schedstat` y los contadores de E/S, `linux.tsv` recoge la CPU, la espera para ejecutar y el número de turnos de los workers por lectura correcta. Las columnas `kernel_reads` y `kernel_writes` incluyen todas las llamadas de lectura y escritura del proceso del Kernel, incluidas las ajenas a las tuberías. En saturación, los contadores incluyen el trabajo de las solicitudes rechazadas.
+
+Con `--pin-workers`, el banco ordena los procesos por PID tras el calentamiento y asigna sus hilos a las CPU 0 a 5 por turnos. El Kernel sigue usando las seis CPU. El banco verifica las máscaras al principio y al final y guarda el reparto en archivos `.pins`. Next.js y k6 mantienen sus afinidades habituales. Con `--target-slots 1` se puede probar la tasa fija con un worker por app en lugar de los dos habituales.
+
+```sh
+bash spikes/functions-performance/concurrency/k6/docker.sh /tmp/konae-pinned --worker-counts --pin-workers
+bash spikes/functions-performance/concurrency/k6/docker.sh /tmp/konae-fixed --target-rps 12000 --target-slots 1 --pin-workers
+```

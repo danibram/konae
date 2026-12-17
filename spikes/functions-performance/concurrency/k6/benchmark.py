@@ -299,22 +299,81 @@ def process_cpu(server):
     return sample
 
 
-def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1, *, rate=0, name=None):
+def linux_counters(pid, processes):
+    # The Kernel reads other files besides worker pipes. Count all of its read and write calls.
+    io = {}
+    try:
+        for line in Path(f"/proc/{pid}/io").read_text().splitlines():
+            key, value = line.split(":")
+            if key in ("syscr", "syscw"):
+                io[key] = int(value)
+        threads = {}
+        for worker, data in processes.items():
+            if data["role"] == "worker":
+                for task in Path(f"/proc/{worker}/task").iterdir():
+                    fields = (task / "schedstat").read_text().split()
+                    threads[task.name] = list(map(int, fields[:3]))
+    except OSError:
+        return None
+    return {"io": io, "threads": threads}
+
+
+def pin_workers(processes, count):
+    workers = sorted(pid for pid, proc in processes.items() if proc["role"] == "worker")
+    if len(workers) != count:
+        raise RuntimeError(f"Expected {count} warm workers, found {len(workers)}")
+    plan = {pid: i % 6 for i, pid in enumerate(workers)}
+    # Only the helper switches to the worker UID. The Kernel keeps all six CPUs.
+    helper = os.fork()
+    if helper == 0:
+        try:
+            os.setgid(10002)
+            os.setuid(10002)
+            for pid, cpu in plan.items():
+                for thread in Path(f"/proc/{pid}/task").iterdir():
+                    os.sched_setaffinity(int(thread.name), {cpu})
+        except OSError as exc:
+            print(exc, file=sys.stderr, flush=True)
+            os._exit(1)
+        os._exit(0)
+    if os.waitpid(helper, 0)[1]:
+        raise RuntimeError("Could not pin the worker threads")
+    verify_pins(plan)
+    return plan
+
+
+def verify_pins(plan):
+    for pid, cpu in plan.items():
+        for thread in Path(f"/proc/{pid}/task").iterdir():
+            if os.sched_getaffinity(int(thread.name)) != {cpu}:
+                raise RuntimeError(f"Worker {pid} left CPU {cpu}")
+
+
+def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1, *, rate=0, name=None, pin=False):
     name = name or ("next" if label == "next180" else label)
     workers = len(apps) * slots
     with serve(ref, root, apps, name, slots, workers, kernel) as servers:
         trial(root, servers, name, label + "warm", 5)
         pid = servers[0][1].pid
         before = process_cpu(pid) if name != "next" else None
+        plan = pin_workers(before, workers) if pin and before else None
+        first = linux_counters(pid, before) if before else None
         trial(
             root, servers, name, label, seconds, rate=rate,
             expected_workers=workers if before is not None else None,
         )
         if before is not None:
-            (OUT / (label + ".cpu")).write_text(json.dumps([before, process_cpu(pid)]))
+            after = process_cpu(pid)
+            (OUT / (label + ".cpu")).write_text(json.dumps([before, after]))
+            last = linux_counters(pid, after)
+            if plan:
+                verify_pins(plan)
+                (OUT / (label + ".pins")).write_text(json.dumps(plan))
+            if first and last:
+                (OUT / (label + ".linux")).write_text(json.dumps([first, last]))
 
 
-def reads(ref, root, apps, compare_workers=False):
+def reads(ref, root, apps, compare_workers=False, pin=False):
     runs = {"next180": 1, "konae180": 1}
     if compare_workers:
         runs["twelve180"] = 2
@@ -322,15 +381,15 @@ def reads(ref, root, apps, compare_workers=False):
             runs["mimalloc180"] = 2
     (OUT / "runs.json").write_text(json.dumps(list(runs)))
     for label, slots in runs.items():
-        read_trial(ref, root, apps, label, 180, slots=slots)
+        read_trial(ref, root, apps, label, 180, slots=slots, pin=pin)
 
 
-def target_reads(ref, root, apps, rate):
+def target_reads(ref, root, apps, rate, slots=2, pin=False):
     kernel = "mimalloc" if os.environ.get("BENCH_MIMALLOC") == "1" else "konae"
     names = ["next", kernel]
     (OUT / "runs.json").write_text(json.dumps([f"{name}{rate}" for name in names]))
     for name in names:
-        read_trial(ref, root, apps, f"{name}{rate}", 30, slots=2, rate=rate, name=name)
+        read_trial(ref, root, apps, f"{name}{rate}", 30, slots=slots, rate=rate, name=name, pin=pin)
 
 
 def declarations(root):
@@ -404,7 +463,7 @@ def sharing(ref, root, apps):
             trial(root, servers, label, label, 30, rate, mixed)
 
 
-def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=None, target_rps=None):
+def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=None, target_rps=None, pin=False, target_slots=2):
     if not set(range(9)).issubset(os.sched_getaffinity(0)):
         raise SystemExit(
             "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
@@ -422,9 +481,9 @@ def main(root, smoke, rate_check, compare, read_only, compare_declarations, work
         (OUT / "runs.json").write_text(json.dumps([worker_phases]))
         return read_trial(ref, root, apps, worker_phases, 30)
     if target_rps:
-        return target_reads(ref, root, apps, target_rps)
+        return target_reads(ref, root, apps, target_rps, target_slots, pin)
     if read_only:
-        return reads(ref, root, apps, compare_workers=read_only == "workers")
+        return reads(ref, root, apps, compare_workers=read_only == "workers", pin=pin)
     if compare:
         return sharing(ref, root, apps)
     warm, full, fixed = (3, 5, 5) if smoke else (10, 180, 60)
@@ -509,11 +568,23 @@ if __name__ == "__main__":
         type=int,
         help="Send a fixed number of reads per second to Next.js and then Konae for 30 seconds each.",
     )
+    cli.add_argument(
+        "--pin-workers", action="store_true",
+        help="After warmup, assign each worker to one of the six server CPUs in PID order.",
+    )
+    cli.add_argument(
+        "--target-slots", type=int, choices=[1, 2],
+        help="Workers per app for --target-rps. Defaults to two.",
+    )
     args = cli.parse_args()
+    if args.pin_workers and not (args.reads or args.target_rps):
+        cli.error("--pin-workers requires --reads, --worker-counts or --target-rps")
+    if args.target_slots and not args.target_rps:
+        cli.error("--target-slots requires --target-rps")
     if args.target_rps is not None and (args.target_rps <= 0 or args.target_rps % APPS):
         cli.error(f"--target-rps must be a positive multiple of {APPS}")
     with tempfile.TemporaryDirectory() as work:
         main(
             Path(work), args.smoke, args.rate_check, args.sharing,
-            args.reads, args.declarations, args.worker_phases, args.target_rps,
+            args.reads, args.declarations, args.worker_phases, args.target_rps, args.pin_workers, args.target_slots or 2,
         )
