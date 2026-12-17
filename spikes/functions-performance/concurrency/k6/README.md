@@ -14,6 +14,8 @@ El [ensayo del decodificador de respuestas](decoder/README.md) compara el coste 
 
 El [perfil del intérprete de SpiderMonkey](interpreter/README.md) identifica las instrucciones más frecuentes en una lectura y mide el coste de los saltos de Wasm.
 
+El [ensayo del intérprete y el paso de datos entre JavaScript y Rust](interop/README.md) compara los cambios del adaptador con cinco variantes de la tabla de saltos de SpiderMonkey.
+
 La [prueba de afinidad y comunicación con el Kernel](affinity/README.md) compara seis y doce workers, la espera de CPU y las llamadas de lectura por petición.
 
 ## Cuatro clientes por app

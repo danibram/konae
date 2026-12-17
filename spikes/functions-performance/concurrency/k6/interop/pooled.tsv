@@ -1,0 +1,13 @@
+variant	metric	pairs	median_delta_pct	wins
+headers	rps	16	0.715	9
+headers	p95_ms	16	0.765	7
+headers	kernel_cpu_us	16	1.718	4
+headers	worker_cpu_us	16	-0.414	10
+mix	rps	16	3.715	13
+mix	p95_ms	16	-1.62	11
+mix	kernel_cpu_us	16	-1.775	12
+mix	worker_cpu_us	16	-4.558	14
+final	rps	16	1.078	10
+final	p95_ms	16	-0.471	10
+final	kernel_cpu_us	16	-0.292	10
+final	worker_cpu_us	16	-2.493	15
