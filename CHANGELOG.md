@@ -6,6 +6,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-17
+
+### Fixed
+
+- On installations that store the owner database in S3, adding or removing an owner passkey or viewing installation counts could block other requests. Konae now writes each audit entry through the database connection it already holds.
+- If registration stalled after saving your passkey, sign in with that key. You can keep the existing entry in your password manager.
+
 ## [0.24.0] - 2026-12-17
 
 ### Added
