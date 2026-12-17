@@ -1,0 +1,211 @@
+--- a/kernel-rs/functions-runner-wasm/src/main.rs
++++ b/kernel-rs/functions-runner-wasm/src/main.rs
+@@ -3,6 +3,7 @@
+ mod engine_config;
+ mod replies;
+ mod starling;
++mod trace;
+
+ use anyhow::{Result, bail};
+ use bridge::{Bridge, Request};
+@@ -316,12 +317,14 @@
+     })?;
+
+     loop {
++        trace::start();
+         let command = if direct_commands {
+             next_command(&replies, &control, &generation)?
+         } else {
+             command_rx.recv().ok()
+         };
+         let Some(command) = command else { break };
++        trace::mark(1);
+         let (request, input) = match command {
+             Command::Invoke(request, function, input) => (request, Some((function, input))),
+             Command::Spin(request) => (request, None),
+@@ -340,11 +343,13 @@
+             bridge.check()?;
+             let function = input.as_ref().map(|(name, _)| name.as_str());
+             let component = prepared.load(&compiler, function)?;
++            trace::mark(2);
+             let guest = instance.insert(Invocation::new(&compiler, bridge, &limits, component)?);
+             if let Some((_, input)) = input {
+                 guest.invoke(input, limits.response_bytes) } else { guest.spin()?;
+                 bail!("unexpected_spin_result") } })();
+         let capability = request.capability.clone();
++        trace::mark(12);
+         let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
+         let response = match response {
+             ChildMessage::Reply { capability, output }
+@@ -356,8 +361,19 @@
+             }
+             other => other,
+         };
+-        send(&response)?;
++        trace::mark(13);
+         drop(instance);
++        trace::mark(14);
++        let mut response = response;
++        if let Some(times) = trace::finish() {
++            let item = |n| ("x-worker-cpu-ns".into(), format!("{times},{n}"));
++            match &mut response {
++                ChildMessage::Reply { output, .. } => output.headers.push(item(0)),
++                ChildMessage::RowReply { headers, .. } => headers.push(item(1)),
++                _ => (),
++            }
++        }
++        send(&response)?;
+     }
+     Ok(())
+ }
+--- a/kernel-rs/functions-runner-wasm/src/bridge.rs
++++ b/kernel-rs/functions-runner-wasm/src/bridge.rs
+@@ -169,6 +169,7 @@
+
+     fn exchange(&mut self, message: ChildMessage, capability: &Capability) -> Result<ParentMessage> {
+         protocol::write_child(&mut io::stdout(), &message)?;
++        crate::trace::mark(7);
+         loop {
+             self.check()?;
+             let reply = match self.replies.receive() {
+@@ -179,6 +180,7 @@
+                     bail!("worker_protocol_error");
+                 }
+             };
++            crate::trace::mark(8);
+             let Some(received) = reply.reply_capability() else {
+                 self.failure("worker_protocol_error");
+                 bail!("worker_protocol_error");
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -45,6 +45,7 @@
+     let mut host = linker.instance("konae:worker/host")?;
+     host.func_wrap("op-worker-call", |mut store, (args,): (String,)| {
+         if args == "#rows" {
++            crate::trace::mark(10);
+             store.data_mut().send_rows()?;
+             return Ok((String::new(),));
+         }
+@@ -100,6 +101,7 @@
+     host.func_wrap(
+         "op-worker-response-chunk",
+         |mut store, (bytes,): (Vec<u8>,)| -> wasmtime::Result<(bool,)> {
++            crate::trace::mark(10);
+             Ok((store.data_mut().response_chunk(bytes)?,))
+         },
+     )?;
+@@ -152,7 +154,10 @@
+         bridge.failure("operation_too_large");
+         return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
+     }
+-    Ok((bridge.call(operation, serde_json::from_str::<Value>(args)?)?,))
++    crate::trace::mark(6);
++    let response = bridge.call(operation, serde_json::from_str::<Value>(args)?)?;
++    crate::trace::mark(9);
++    Ok((response,))
+ }
+
+ const WORKER_OVERHEAD_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
+@@ -344,7 +349,9 @@
+             Ok(UpdateDeadline::Continue(1))
+         });
+         store.data().check()?;
++        crate::trace::mark(3);
+         let instance = component.instantiate(&mut store).map_err(memory_error)?;
++        crate::trace::mark(4);
+         Ok(Self { instance, store })
+     }
+
+@@ -352,7 +359,9 @@
+         let input = serde_json::to_string(&input)?;
+         let function: TypedFunc<(&str, u32), (String,)> =
+             self.instance.get_typed_func(&mut self.store, "handle")?;
++        crate::trace::mark(5);
+         let result = function.call(&mut self.store, (&input, limit as u32));
++        crate::trace::mark(11);
+         self.store.data_mut().crypto.clear();
+         if let Some(code) = self.store.data().failure.as_ref() {
+             return Err(WorkerError::with_detail(
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/src/trace.rs
+@@ -0,0 +1,57 @@
++use std::cell::Cell;
++
++thread_local! {
++    static TIMES: Cell<[u64; 15]> = const { Cell::new([0; 15]) };
++}
++
++fn now() -> u64 {
++    let mut time = libc::timespec {
++        tv_sec: 0,
++        tv_nsec: 0,
++    };
++    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
++    assert_eq!(rc, 0);
++    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
++}
++
++pub fn start() {
++    TIMES.set([0; 15]);
++    mark(0);
++}
++
++pub fn mark(index: usize) {
++    let mut times = TIMES.get();
++    // Reject repeated actions or chunks instead of attributing their cost to another stage.
++    if times[index] != 0 {
++        times[0] = 0;
++    }
++    times[index] = now();
++    TIMES.set(times);
++}
++
++pub fn finish() -> Option<String> {
++    let times = TIMES.get();
++    if times[0] == 0 || times.windows(2).any(|p| p[1] < p[0]) {
++        return None;
++    }
++    let intervals = times.windows(2).map(|p| (p[1] - p[0]).to_string());
++    Some(intervals.collect::<Vec<_>>().join(","))
++}
++
++#[test]
++fn each_request_needs_one_action_and_one_chunk() {
++    start();
++    for index in 1..15 {
++        mark(index);
++    }
++    assert_eq!(finish().unwrap().split(',').count(), 14);
++    start();
++    assert!(finish().is_none());
++    for index in 1..15 {
++        mark(index);
++        if index == 8 {
++            mark(index);
++        }
++    }
++    assert!(finish().is_none());
++}
+--- a/spikes/functions-performance/concurrency/k6/load.js
++++ b/spikes/functions-performance/concurrency/k6/load.js
+@@ -76,6 +76,7 @@ const stages = {
+     "entry", "decode", "adapter", "dispatch_parse", "request", "headers", "url",
+     "method", "context", "clients", "handler", "action",
+   ],
++  split: ["command","load","store","instantiate","input","before_action","send_action","read_action","resolve_action","after_action","finish","output","reply","drop"],
+   trace: [
+     "command", "load", "store", "instantiate", "input", "before_action",
+     "exchange", "after_action", "finish", "output", "reply", "drop",
+@@ -83,10 +84,12 @@ const stages = {
+ };
+ const phases = stages[profile]?.map((key) => new Trend("worker_" + key));
+ const cpuHeader = profile === "entry" || profile === "reply" ? "X-Entry-Ns" : "X-Worker-Cpu-Ns";
++const refs = phases && new Counter("row_references");
+ const samples = phases && new Counter("worker_samples");
+
+ function recordCpu(header) {
+   const values = header?.split(",");
++  if (profile === "split" && values?.length === phases.length + 1) refs.add(Number(values.pop()));
+   if (values?.length !== phases.length || values.some((v) => !/^\d+$/.test(v))) return;
+   values.forEach((value, i) => phases[i].add(Number(value) / 1000));
+   samples.add(1);

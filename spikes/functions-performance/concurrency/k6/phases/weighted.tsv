@@ -1,0 +1,4 @@
+group	correct	worker_us	stages_us	other_us	command	load	store	instantiate	input	before_action	send_action	read_action	resolve_action	after_action	finish	output	reply	drop
+fast	416178	457.93	452.06	5.88	10.63	1.19	2.1	14.92	1.84	184.31	6.46	8.51	1.15	125.99	32.05	1.71	0.3	60.91
+six	249409	368.75	362.95	5.8	10.87	1.08	1.77	12.02	1.48	145.06	6.24	8.39	1.03	103.35	26.07	1.27	0.27	44.05
+plain	214999	445.96	439.28	6.68	10.55	1.18	1.7	14.47	1.83	180.44	6.37	8.44	0.95	122.97	29.38	1.79	0.3	58.89
