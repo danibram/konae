@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+cpp12k	kernel	189681	215.63	97.8	313.42	0.361
+cpp12k	worker	189681	521.4	34.8	556.2	0.0
+base12k	kernel	201450	200.69	88.91	289.6	0.294
+base12k	worker	201450	503.25	36.19	539.44	0.0
