@@ -1,0 +1,142 @@
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -3,6 +3,8 @@
+ export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse, requestFromHost) {
+   const parse = JSON.parse;
+   const stringify = JSON.stringify;
++  const slice = Function.call.bind(String.prototype.slice);
++  const ends = Function.call.bind(String.prototype.endsWith);
+   const freeze = Object.freeze;
+   const encoder = new TextEncoder();
+   const encode = encoder.encode.bind(encoder);
+@@ -45,9 +47,12 @@
+     const request = input.method === 'POST'
+       ? requestFromHost(input.url, input.method, input.headers, { read })
+       : new Request(input.url, { method: input.method, headers: input.headers });
++    let lastRows;
+     const context = actionContext(input.actor, {
+       async call(name, args = {}) {
+-        const result = parse(call(stringify({ name, input: args })));
++        const encoded = call(stringify({ name, input: args }));
++        lastRows = ends(encoded, ',"rows":true}') ? slice(encoded, 6, -13) : undefined;
++        const result = parse(encoded);
+         if ('Err' in result) throw new Error(result.Err);
+         return result.Ok;
+       },
+@@ -70,7 +75,14 @@
+     }
+     const headers = responseHeaders(response, Response, text => encode(text).length, reject);
+     let total = 0;
+-    const buffered = bufferedResponse?.(response);
++    let buffered = bufferedResponse?.(response);
++    if (typeof buffered === 'string') {
++      if (buffered === lastRows) {
++        call('#rows');
++        return stringify({ status: response.status, headers, body: '' });
++      }
++      buffered = encode(buffered);
++    }
+     if (buffered !== undefined) {
+       if (buffered.length > responseLimit) reject('response_too_large');
+       if (buffered.length <= 64 * 1024) {
+--- a/kernel-rs/functions-runner-wasm/guest/web.js
++++ b/kernel-rs/functions-runner-wasm/guest/web.js
+@@ -230,9 +230,14 @@
+       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
+         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
+       if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
+-      const bytes = typeof value === 'string' ? encodeString(value) : bytesOf(value).slice();
+-      if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
+-      else this.#stream = byteStream(bytes);
++      const buffered = new.target === Response && pristineStreamMethods();
++      if (buffered && typeof value === 'string') {
++        this.#buffer = value;
++      } else {
++        const bytes = typeof value === 'string' ? encodeString(value) : bytesOf(value).slice();
++        if (buffered) this.#buffer = bytes;
++        else this.#stream = byteStream(bytes);
++      }
+     }
+   }
+
+@@ -242,7 +247,7 @@
+
+   #materialize() {
+     if (this.#buffer !== undefined) {
+-      this.#stream = byteStream(this.#buffer);
++      this.#stream = byteStream(typeof this.#buffer === 'string' ? encodeString(this.#buffer) : this.#buffer);
+       this.#buffer = undefined;
+     } else if (this.#source !== undefined && this.#stream === undefined) {
+       const source = this.#source;
+--- a/kernel-rs/functions-runner-wasm/src/bridge.rs
++++ b/kernel-rs/functions-runner-wasm/src/bridge.rs
+@@ -55,6 +55,7 @@
+     resource_sequence: u64,
+     response_limit: usize,
+     response_bytes: Vec<u8>,
++    action_rows: Option<Vec<u8>>,
+     pub failure: Option<String>,
+     pub failure_detail: Option<String>,
+ }
+@@ -84,6 +85,7 @@
+             resource_sequence: 0,
+             response_limit,
+             response_bytes: Vec::new(),
++            action_rows: None,
+             failure: None,
+             failure_detail: None,
+         }
+@@ -217,6 +219,13 @@
+             if received != capability || seq != sequence {
+                 bail!("worker_protocol_error");
+             }
++            if operation == "action" {
++                self.action_rows = Some(json.as_bytes()[6..json.len()-1].to_vec());
++                let mut marked = json;
++                marked.pop();
++                marked.push_str(r#","rows":true}"#);
++                return Ok(marked);
++            }
+             return Ok(json);
+         }
+         let result = reply.operation_result(&capability, sequence)
+@@ -245,6 +254,20 @@
+             .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))
+     }
+
++    pub(crate) fn send_rows(&mut self) -> Result<()> {
++        self.check()?;
++        let rows = self.action_rows.take().ok_or_else(|| wasmtime::format_err!("missing action rows"))?;
++        if !self.response_bytes.is_empty() {
++            bail!("worker_protocol_error");
++        }
++        if rows.len() > self.response_limit {
++            self.failure("response_too_large");
++            bail!("response_too_large");
++        }
++        self.response_bytes = rows;
++        Ok(())
++    }
++
+     pub(crate) fn response_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
+         self.check()?;
+         if bytes.len() > BODY_CHUNK_BYTES
+@@ -288,5 +311,3 @@
+         std::mem::take(&mut self.response_bytes)
+     }
+ }
+-
+-
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -44,6 +44,10 @@
+ fn link_worker_imports(linker: &mut Linker<Bridge>) -> wasmtime::Result<()> {
+     let mut host = linker.instance("konae:worker/host")?;
+     host.func_wrap("op-worker-call", |mut store, (args,): (String,)| {
++        if args == "#rows" {
++            store.data_mut().send_rows()?;
++            return Ok((String::new(),));
++        }
+         call_operation(store.data_mut(), "action", &args)
+     })?;
+     host.func_wrap(

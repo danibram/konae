@@ -1,0 +1,7 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+slot45	kernel	208664	320.95	108.5	429.45	0.42
+slot45	worker	208664	665.33	52.05	717.37	0.0
+base45	kernel	202280	299.09	102.23	401.32	0.44
+base45	worker	202280	763.0	50.67	813.67	0.0
+body45	kernel	219369	287.78	94.95	382.73	0.433
+body45	worker	219369	712.09	45.49	757.58	0.0
