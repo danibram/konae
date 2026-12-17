@@ -62,6 +62,20 @@ fn json_worker_counts_the_frame_payload_at_the_row_threshold() {
 }
 
 #[test]
+fn json_worker_rejects_invalid_utf8_in_large_action_replies() {
+    let reply = ParentMessage::OperationResult {
+        capability: Capability { generation: "g".into(), request: 1, token: "t".into() },
+        sequence: 3,
+        result: Ok(serde_json::json!([{"id": 1, "name": "x".repeat(4096)}]).into()),
+    };
+    let mut frame = encode_parent(&reply).unwrap();
+    let end = frame.iter().rposition(|&b| b == b'x').unwrap();
+    frame[end] = 0xff;
+    assert!(read_parent(&mut Cursor::new(&frame)).is_err());
+    assert!(read_json_parent(&mut Cursor::new(&frame)).is_err());
+}
+
+#[test]
 fn json_worker_keeps_normal_decoding_for_other_payloads() {
     for value in [
         r#"[{"v":0.12371134020618557}]"#, r#"[{"v":-0}]"#, r#"[{"v":1.0}]"#,
