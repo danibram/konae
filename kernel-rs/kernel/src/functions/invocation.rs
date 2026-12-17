@@ -410,7 +410,8 @@ impl Invocation {
         bounded_json(input, konae_functions_executor::protocol::MAX_OPERATION_BYTES)
         .map_err(|_| {
             Failure::new("function.input-too-large", 413, "The Server Action input is too large.") })?;
-        let action = self.program.actions.get(operation.name()).ok_or_else(Failure::storage)?.clone();
+        let program = Arc::clone(&self.program);
+        let action = program.actions.get(operation.name()).ok_or_else(Failure::storage)?;
         if self.method == "GET" && action.kind != "query" {
             return Err(Failure::new("function.get-mutation", 405, "GET functions cannot invoke mutations."));
         }
@@ -426,15 +427,15 @@ impl Invocation {
                     "The function actor cannot invoke this Server Action.",
                 ),
             })?;
-        let params = crate::resolve_bindings(&action, input, authorized.binding_id())
+        let params = crate::resolve_bindings(action, input, authorized.binding_id())
             .map_err(|message| Failure::new("function.input-invalid", 400, message))?;
         self.open_connection(trace)?;
         let conn = self.connection.as_ref().unwrap();
         let sqlite_started = std::time::Instant::now();
         let result = if action.kind == "query" {
-            crate::actions::function_query(conn.db(), &action, params)
+            crate::actions::function_query(conn.db(), action, params)
         } else {
-            crate::run_mutation_on_connection(conn.db(), &action, params).map(|ran| OperationOutput::Json(ran.answer)) };
+            crate::run_mutation_on_connection(conn.db(), action, params).map(|ran| OperationOutput::Json(ran.answer)) };
         let sqlite_us = sqlite_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         if let Some(trace) = trace {
             let _ = trace.push(TraceRecord {
@@ -450,7 +451,7 @@ impl Invocation {
         self.budget.check()?;
         let answer = result.map_err(|error| Failure::new("function.action-failed", 400, error.to_string()))?;
         if let OperationOutput::Json(value) = &answer
-            && let crate::guard::Outcome::Refused(message) = crate::guard::outcome(name, &action, value)
+            && let crate::guard::Outcome::Refused(message) = crate::guard::outcome(name, action, value)
         {
             return Err(Failure::new("function.action-refused", 403, message));
         }
