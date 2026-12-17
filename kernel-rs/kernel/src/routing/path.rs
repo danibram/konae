@@ -85,10 +85,8 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
 }
 
 pub fn on_path_host(state: &AppState, headers: &HeaderMap) -> bool {
-    match (request_host(headers), path_host(state)) {
-        (Some(requested), Some(path)) => requested == path,
-        _ => false,
-    }
+    let Some(path) = path_host(state) else { return false; };
+    request_host(headers).is_some_and(|requested| requested == path)
 }
 
 pub struct Resolution {
