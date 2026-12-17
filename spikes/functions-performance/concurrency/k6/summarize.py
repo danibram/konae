@@ -82,10 +82,37 @@ def linux_row(job, snapshots, valid):
     )
 
 
+def switch_rows(job, snapshots, valid):
+    if not all("switches" in sample for sample in snapshots):
+        return
+    if not valid:
+        raise ValueError(f"{job} needs successful reads to measure context switches")
+    for role in ("kernel", "worker"):
+        first, last = [
+            {tid: row[1:] for tid, row in sample["switches"].items() if row[0] == role}
+            for sample in snapshots
+        ]
+        common = first.keys() & last.keys()
+        if not common:
+            raise ValueError(f"{job} has no stable {role} threads")
+        totals = [0, 0]
+        for tid in common:
+            for i in range(2):
+                delta = last[tid][i] - first[tid][i]
+                if delta < 0:
+                    raise ValueError(f"{job} has decreasing context switches for {tid}")
+                totals[i] += delta
+        yield (
+            job, role, valid, len(common), len(first) - len(common), len(last) - len(common),
+            *(round(value / valid, 4) for value in totals),
+        )
+
+
 def main(root):
     overview = []
     cpu = []
     linux = []
+    switches = []
     splits = []
     phases = []
     outcomes = []
@@ -123,7 +150,9 @@ def main(root):
                 cpu.extend(cpu_rows(job, snapshots, run, ok))
                 path = root / (job + ".linux")
                 if path.exists():
-                    linux.append(linux_row(job, load(path), ok))
+                    samples = load(path)
+                    linux.append(linux_row(job, samples, ok))
+                    switches.extend(switch_rows(job, samples, ok))
         if job in ("trace", "entry", "reply"):
             count = data.get("worker_samples", {}).get("values", {}).get("count", 0)
             if not ok or count != ok:
@@ -218,6 +247,10 @@ def main(root):
             "run correct threads worker_cpu_us worker_wait_us worker_slices kernel_reads kernel_writes",
             linux,
         )
+    if switches:
+        write(root, "switches.tsv",
+              "run role correct stable_threads exited_threads new_threads voluntary_per_ok involuntary_per_ok",
+              switches)
     if cpu:
         write(root, "cpu.tsv", "run role correct user_us system_us cpu_us minor_faults", cpu)
     print((root / "results.tsv").read_text())
