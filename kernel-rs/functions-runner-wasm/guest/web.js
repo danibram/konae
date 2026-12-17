@@ -77,8 +77,7 @@ function headerValue(value) {
 export class Headers {
   #values = new Map();
 
-  constructor(init = undefined) {
-    if (init === undefined) return;
+  constructor(init = []) {
     if (init !== null && typeof init === 'object' && #values in init
       && Object.getPrototypeOf(init) === Headers.prototype
       && !Object.hasOwn(init, Symbol.iterator) && !Object.hasOwn(init, 'entries')
@@ -344,7 +343,7 @@ class Body {
 
 export class Request extends Body {
   #signal;
-  constructor(input, init = {}, ownership) {
+  constructor(input, init = {}) {
     const other = input instanceof Request ? input : null;
     const method = String(init.method ?? other?.method ?? 'GET');
     const upper = method.toUpperCase();
@@ -352,7 +351,7 @@ export class Request extends Body {
     if ((upper === 'GET' || upper === 'HEAD') && body != null) throw new TypeError('Method forbids a body');
     const forwarded = { headers: init.headers ?? other?.headers };
     if (HOST_BODY in init) forwarded[HOST_BODY] = init[HOST_BODY];
-    super(body, forwarded, ownership === ownedHeaders);
+    super(body, forwarded);
     this.url = other?.url ?? new URL(input).href;
     this.method = NORMALIZED_METHODS.has(upper) ? upper : method;
     const given = init.signal ?? (other ? other.signal : null);
@@ -366,12 +365,7 @@ export class Request extends Body {
 }
 
 export function requestFromHost(url, method, headers, source) {
-  const RequestClass = source ? Request : globalThis.Request;
-  if (RequestClass !== Request) return new RequestClass(url, { method, headers });
-  // Rust supplies JSON pairs. App-provided iterables still go through the public constructor.
-  const fields = new Headers();
-  for (let i = 0; i < headers.length; i++) fields.append(headers[i][0], headers[i][1]);
-  return new Request(url, { method, headers: fields, [HOST_BODY]: source }, ownedHeaders);
+  return new Request(url, { method, headers, [HOST_BODY]: source });
 }
 
 export class Response extends Body {

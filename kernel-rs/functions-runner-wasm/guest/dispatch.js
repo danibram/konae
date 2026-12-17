@@ -42,8 +42,9 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
 
   async function invoke(handler, encodedInput, responseLimit) {
     const input = parse(encodedInput);
-    const request = requestFromHost(input.url, input.method, input.headers,
-      input.method === 'POST' ? { read } : undefined);
+    const request = input.method === 'POST'
+      ? requestFromHost(input.url, input.method, input.headers, { read })
+      : new Request(input.url, { method: input.method, headers: input.headers });
     const context = actionContext(input.actor, {
       async call(name, args = {}) {
         const result = parse(call(stringify({ name, input: args })));
@@ -51,7 +52,7 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
         return result.Ok;
       },
     }, freeze);
-    if (resources && input.operations?.length) {
+    if (resources) {
       attachModuleClients(context, input.operations, ReadableStream,
         (operation, args) => {
           const result = parse(resources.call(operation, stringify(args)));
