@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -223,7 +223,40 @@ def resources(pids, client, start):
     }
 
 
-def trial(root, servers, name, label, seconds, rate=0, mixed=False, expected_workers=None):
+def counts(apps):
+    result = []
+    for app in apps:
+        db = Path(app["folder"]) / "data/usage.sqlite"
+        if not db.exists():
+            result.append(0)
+            continue
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_daily'").fetchone()
+            query = "SELECT coalesce(sum(count),0) FROM usage_daily WHERE kind='function'"
+            result.append(conn.execute(query).fetchone()[0] if table else 0)
+    return result
+
+
+def wait_counts(apps, previous, summary, checks=0, timeout=8):
+    data = json.loads(summary.read_text())
+    sent = [
+        sum(data[f"{k}{{app:{i}}}"]["values"]["count"] for k in ("valid", "invalid"))
+        for i in range(len(apps))
+    ]
+    if sum(sent) != data["http_reqs"]["values"]["count"] or len(previous) != len(sent):
+        raise RuntimeError("The per-app counters do not cover the HTTP requests")
+    expected = [n + checks + inc for n, inc in zip(previous, sent)]
+    start = time.monotonic()
+    while True:
+        actual = counts(apps)
+        if expected == actual:
+            return dict(counts=actual, wait_s=time.monotonic() - start)
+        if any(a > e for a, e in zip(actual, expected)) or time.monotonic() - start >= timeout:
+            raise RuntimeError(f"Usage totals differ for {summary.stem}. Expected {expected}, observed {actual}")
+        time.sleep(0.05)
+
+
+def trial(root, servers, name, label, seconds, rate=0, mixed=False, expected_workers=None, usage_check=None):
     pids = {p.pid for _, p in servers}
     report = OUT / (label + ".json")
     clients = 0 if rate else CLIENTS
@@ -254,6 +287,9 @@ def trial(root, servers, name, label, seconds, rate=0, mixed=False, expected_wor
             except subprocess.TimeoutExpired:
                 pass
     if name != "next":
+        if os.environ.get("BENCH_USAGE_BARRIER") == "1":
+            counter = process_cpu(servers[0][1].pid)
+            (OUT / (label + ".exit-cpu")).write_text(json.dumps(counter))
         print(run.worker_snapshot(servers[0][1].pid))
     (OUT / (label + ".stats")).write_text(
         json.dumps(
@@ -271,7 +307,12 @@ def trial(root, servers, name, label, seconds, rate=0, mixed=False, expected_wor
         )
     )
     if name != "next" and not label.endswith("warm"):
-        time.sleep(3)
+        if usage_check is None:
+            time.sleep(3)
+        else:
+            apps, warm = usage_check
+            final = wait_counts(apps, warm["counts"], report)
+            (OUT / (label + ".drain")).write_text(json.dumps([warm, final]))
         folders = [Path(app["folder"]) for app in json.loads((root / "apps.json").read_text())]
         (OUT / (label + ".usage")).write_text(json.dumps(sample(folders)))
     if proc.returncode not in (0, 99):
@@ -352,8 +393,14 @@ def verify_pins(plan):
 def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1, *, rate=0, name=None, pin=False):
     name = name or ("next" if label == "next180" else label)
     workers = len(apps) * slots
+    verify_usage = name != "next" and os.environ.get("BENCH_USAGE_BARRIER") == "1"
+    if verify_usage:
+        start_counts = counts(apps)
     with serve(ref, root, apps, name, slots, workers, kernel) as servers:
         trial(root, servers, name, label + "warm", 5)
+        if verify_usage:
+            # check() calls three Functions per app before the warmup.
+            warm = wait_counts(apps, start_counts, OUT / (label + "warm.json"), checks=3)
         pid = servers[0][1].pid
         before = process_cpu(pid) if name != "next" else None
         plan = pin_workers(before, workers) if pin and before else None
@@ -361,6 +408,7 @@ def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1, *, rate=
         trial(
             root, servers, name, label, seconds, rate=rate,
             expected_workers=workers if before is not None else None,
+            usage_check=(apps, warm) if verify_usage else None,
         )
         if before is not None:
             after = process_cpu(pid)
