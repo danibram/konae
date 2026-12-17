@@ -354,6 +354,22 @@ def process_cpu(server):
     return sample
 
 
+def context_switches(processes):
+    counters = {}
+    for pid, proc in processes.items():
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            try:
+                lines = (task / "status").read_text().splitlines()
+                status = dict(line.split(":", 1) for line in lines if ":" in line)
+                started = (task / "stat").read_text().rsplit(") ", 1)[1].split()[19]
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            counters[f"{task.name}/{started}"] = [
+                proc["role"], int(status["voluntary_ctxt_switches"]), int(status["nonvoluntary_ctxt_switches"])
+            ]
+    return counters
+
+
 def linux_counters(pid, processes):
     # The Kernel reads other files besides worker pipes. Count all of its read and write calls.
     io = {}
@@ -368,9 +384,10 @@ def linux_counters(pid, processes):
                 for task in Path(f"/proc/{worker}/task").iterdir():
                     fields = (task / "schedstat").read_text().split()
                     threads[task.name] = list(map(int, fields[:3]))
+        switches = context_switches(processes)
     except OSError:
         return None
-    return {"io": io, "threads": threads}
+    return {"io": io, "threads": threads, "switches": switches}
 
 
 def pin_workers(processes, count):
