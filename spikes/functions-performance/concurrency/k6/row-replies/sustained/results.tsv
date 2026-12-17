@@ -1,0 +1,4 @@
+run	seconds	target_rps	correct	errors	wrong_data	http429	http503	dropped	correct_rps	p50_ms	p95_ms	p99_ms	success_p95_ms	success_p99_ms	server_cpus	client_cpus	rss_mib	sampled_workers
+base90	90	0	679987	0	0	0	0	0	7555.1	2.603	6.207	9.547	6.207	9.547	5.52	1.52	299.6	12
+fast90	90	0	736557	0	0	0	0	0	8183.6	2.464	5.62	7.966	5.62	7.966	5.55	1.58	297.7	12
+next90	90	0	1335652	0	0	0	0	0	14840.0	0.881	4.793	8.377	4.793	8.377	5.61	2.1	1921.7	0
