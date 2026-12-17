@@ -1,0 +1,57 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -401,6 +401,23 @@
+ #[cfg(feature = "std")]
+ #[macro_use]
+ extern crate std;
++#[doc(hidden)]
++pub mod density {
++    use std::{cell::RefCell, string::String, fmt::Write};
++    std::thread_local!(static DATA:RefCell<String>=const{RefCell::new(String::new())});
++    pub fn take() -> String { DATA.take() }
++    pub fn sample(start:usize,a:&[u8],b:&[u8]) {
++        DATA.with_borrow_mut(|s| {
++            for (i,(dst,src)) in a.chunks(4096).zip(b.chunks(4096)).enumerate(){
++                let diff=dst.iter().zip(src).filter(|(x,y)|x!=y).count();
++                let zeros=src.iter().filter(|x|**x==0).count();
++                let mask=dst.chunks(64).zip(src.chunks(64)).enumerate().fold(0u64,|m,(j,(x,y))| m | (((x!=y) as u64)<<j));
++                write!(s,"{}:{}:{}:{:x};",start/4096+i,diff,zeros,mask).unwrap();
++            }
++        });
++    }
++}
++
+ extern crate alloc;
+
+ // Internal `use` statement which isn't used in this module but enable
+--- a/src/runtime/vm/cow.rs
++++ b/src/runtime/vm/cow.rs
+@@ -660,7 +660,9 @@
+             if let Some(len_in_image) = image_end.checked_sub(region_start) {
+                 let len = len_in_image.min(region.len());
+                 let (a, b) = region.split_at_mut(len);
+-                a.copy_from_slice(&image_bytes[region_start - image_start..][..len]);
++                let src=&image_bytes[region_start - image_start..][..len];
++                crate::density::sample(region_start,a,src);
++                a.copy_from_slice(src);
+                 region = b;
+                 region_start += len;
+
+--- a/functions-runner-wasm/src/main.rs
++++ b/functions-runner-wasm/src/main.rs
+@@ -344,8 +344,14 @@
+                 bail!("unexpected_spin_result") } })();
+         let capability = request.capability.clone();
+         let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
++        let mut response=response;
++        wasmtime::density::take();
++        drop(instance);
++        let data=wasmtime::density::take();
++        if let ChildMessage::Reply {output,..} = &mut response {
++            output.headers.push(("x-density".into(),data));
++        }
+         send(&response)?;
+-        drop(instance);
+     }
+     Ok(())
+ }

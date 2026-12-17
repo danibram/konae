@@ -1,0 +1,46 @@
+--- a/src/runtime/vm/cow.rs
++++ b/src/runtime/vm/cow.rs
+@@ -660,8 +660,42 @@
+             if let Some(len_in_image) = image_end.checked_sub(region_start) {
+                 let len = len_in_image.min(region.len());
+                 let (a, b) = region.split_at_mut(len);
+-                a.copy_from_slice(&image_bytes[region_start - image_start..][..len]);
++                let src = &image_bytes[region_start - image_start..][..len];
++                static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++                let size = SIZE.get_or_init(|| {
++                    let exe = std::env::args_os().next().unwrap();
++                    let path = std::path::Path::new(&exe);
++                    match path.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()) {
++                        Some("cmp64") => 64,
++                        Some("cmp128") => 128,
++                        Some("cmp256") => 256,
++                        Some("cmp512") => 512,
++                        Some("cmp1024") => 1024,
++                        Some("cmp4096") => 4096,
++                        _ => 0,
++                    }
++                });
++                fn restore<const N: usize>(dst: &mut [u8], src: &[u8]) {
++                    assert_eq!(dst.len(), src.len());
++                    let (blocks, tail) = dst.as_chunks_mut::<N>();
++                    let (original, rest) = src.as_chunks::<N>();
++                    for (block, initial) in blocks.iter_mut().zip(original) {
++                        if block != initial {
++                            block.copy_from_slice(initial);
++                        }
++                    }
++                    tail.copy_from_slice(rest);
++                }
++                match size {
++                    64 => restore::<64>(a, src),
++                    128 => restore::<128>(a, src),
++                    256 => restore::<256>(a, src),
++                    512 => restore::<512>(a, src),
++                    1024 => restore::<1024>(a, src),
++                    4096 => restore::<4096>(a, src),
++                    _ => a.copy_from_slice(src),
++                }
+                 region = b;
+                 region_start += len;
+
+                 if region.is_empty() {
