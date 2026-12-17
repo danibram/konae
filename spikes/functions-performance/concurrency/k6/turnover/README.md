@@ -31,3 +31,47 @@ python3 -B /turnover/check.py /results /results
 ```
 
 El verificador reconstruye los PID vivos a partir de cada alta y baja y compara el conjunto con Linux después del calentamiento, la carga, las seis lecturas y la espera en reposo. También contrasta los contadores de k6 y Usage por aplicación.
+
+## Qué costó una lectura sin trazas de diagnóstico
+
+En las [ocho parejas de cuatro segundos](paired.tsv), la mediana de CPU por lectura pasó de 657,12 a 644,33 µs. El cambio completó más lecturas en seis parejas de ocho. La mediana de las diferencias relativas dentro de cada pareja fue de +1,54 % en caudal y de −1,53 % en CPU total. Medimos la CPU de cada proceso con los contadores de Linux y comprobamos que los doce PID permanecieran estables. Las 551.418 lecturas de los bloques medidos devolvieron los datos esperados.
+
+| Mediana | Base | Cambio |
+| --- | ---: | ---: |
+| Lecturas/s | 8.558 | 8.717 |
+| p95 en ms | 5,17 | 5,05 |
+| CPU del Kernel en µs | 191,83 | 190,78 |
+| CPU de los workers en µs | 465,20 | 452,53 |
+
+Calculamos la mediana del total después de sumar Kernel y workers en cada bloque. El Kernel usó menos CPU en cuatro parejas. El cambio más visible apareció en los workers pese a que usamos el mismo binario del runner en ambos casos. En una comparación de 30 segundos, la base atendió un 1,1 % más de lecturas. El ensayo HTTP no demuestra una mejora sostenida.
+
+En la base `ae634df6`, Tokio construía dos temporizadores incluso si el permiso estaba libre. En `731aa27d`, la espera comprueba primero si el permiso está disponible y solo programa el siguiente despertar si hace falta. Conserva la comprobación del plazo y la cancelación antes y después de adquirir el permiso. En `a443db27`, el Kernel toma prestada la definición de la acción y calcula una vez por consulta el tamaño JSON de las claves y los separadores. Mantiene el coste de cada valor y los límites de 1.000 filas y 2 MiB.
+
+Para separar estos costes del ruido del servidor, medimos el tiempo de CPU de un hilo en Linux con Rust optimizado y SQLite en memoria. Extraímos la espera y la conversión de filas de ambas revisiones, fijamos el hilo a la CPU 3 y alternamos el orden. Cada bloque incluyó 50.000 adquisiciones de un permiso y un mutex libres, y 10.000 consultas de 20 filas o 1.000 consultas de 200 filas. Comparamos el JSON de ambas versiones antes de medir. La prueba excluye la resolución de permisos, la copia de la acción, el transporte y el intérprete.
+
+| Trabajo aislado | Parejas | Mediana base | Mediana cambio | Parejas con menor coste |
+| --- | ---: | ---: | ---: | ---: |
+| [Dos esperas sin contención](micro.tsv) | 60 | 245 ns | 128 ns | 60 |
+| [Consulta de 20 filas](micro.tsv) | 60 | 4,86 µs | 4,90 µs | 24 |
+| [Consulta de 200 filas](micro200.tsv) | 12 | 44,66 µs | 43,07 µs | 11 |
+
+El ahorro mediano dentro de cada pareja fue de 117 ns para las esperas y de 1,79 µs para 200 filas. Con las 20 filas del ensayo HTTP, la mediana de la diferencia fue de 16 ns más por consulta. Ninguno de estos cambios explica por sí solo la variación del caudal de k6.
+
+## Comparación con Next.js
+
+Docker Linux arm64 asignó las CPU 0 a 5 al servicio y las CPU 6 a 8 a k6 2.4.0. El equipo físico era compartido. El Kernel cargó mimalloc y usó dos workers Wasm por app. Next.js 16.4.6 usó seis procesos de Node 26. Cada app tenía su base SQLite y 48 cuentas. Una de cada cinco lecturas usó sesión. Cada bloque duró 30 segundos tras cinco de calentamiento. k6 comprobó el cuerpo completo de cada HTTP 200.
+
+| Carga | Servicio | Correctas/s | p95 correctas, ms | HTTP 503 | Sin iniciar |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 24 clientes | Konae base | 8.837,8 | 5,01 | 0 | 0 |
+| 24 clientes | Konae con cambios | 8.741,5 | 5,06 | 0 | 0 |
+| 24 clientes | Next.js | 12.272,4 | 5,54 | 0 | 0 |
+| 12.000/s | Next.js | 11.328,0 | 62,27 | 0 | 20.132 |
+| 12.000/s | Konae con cambios | 7.874,7 | 26,04 | 120.812 | 2.905 |
+| 12.000/s | Konae base | 7.043,1 | 30,30 | 142.097 | 6.444 |
+
+En la [prueba a tasa fija](http.tsv) k6 usó hasta 576 usuarios virtuales. Las llegadas sin iniciar no alcanzaron el servidor. No hubo HTTP 504, fallos de transporte ni respuestas con filas incorrectas en los seis bloques medidos. Los contadores de Usage por app cuadraron con k6 y los PID de Konae al principio y al final coincidieron.
+
+Con 24 clientes, el Kernel con cambios gastó 186,67 µs de CPU por lectura y los workers 459,08 µs. El total de 645,75 µs supera en 145,75 µs el presupuesto de 500 µs que dejan seis CPU a 12.000 lecturas/s. A tasa fija, la CPU por lectura correcta incluye también el trabajo de los rechazos.
+
+Pasaron 54 pruebas del Kernel, cuatro de ciclo de vida con procesos reales, seis de aislamiento del runner Wasm y cuatro del banco de Usage. El runner mantuvo separadas las cuentas y las capacidades, restauró la memoria tras un error e interrumpió un bucle. Las pruebas del Kernel cubren la cancelación al adquirir el permiso, el acceso de solo lectura y los límites de filas y bytes.
