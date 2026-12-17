@@ -1,0 +1,3 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+mimalloc12000	kernel	166202	247.77	110.35	358.12	0.421
+mimalloc12000	worker	166202	593.68	39.59	633.27	0.0
