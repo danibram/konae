@@ -172,10 +172,12 @@ pub struct RunResult {
 
 pub struct Lease {
     allocation: OwnedMutexGuard<WorkerAllocation>,
+    // Fields drop in order. Return execution capacity before waking the next
+    // app waiter, which can otherwise sleep for 5 ms on a full pool.
+    active: Option<OwnedSemaphorePermit>,
     _reservation: Reservation,
     _app_worker: OwnedSemaphorePermit,
     _capacity: Arc<DeploymentCapacity>,
-    active: Option<OwnedSemaphorePermit>,
     active_limit: Arc<Semaphore>,
     _admission: Option<Admission>,
     config: Config,
@@ -1154,6 +1156,36 @@ mod tests {
         assert_eq!(runtime.active.available_permits(), available);
         drop(lease);
         assert_eq!(runtime.active.available_permits(), available);
+    }
+
+    #[tokio::test]
+    async fn the_next_app_waiter_sees_the_returned_execution_permit() {
+        use std::task::{Context, Wake, Waker};
+
+        struct Waiter {
+            active: Arc<Semaphore>,
+            woke: AtomicBool,
+        }
+        impl Wake for Waiter {
+            fn wake(self: Arc<Self>) {
+                assert_eq!(self.active.available_permits(), 1);
+                self.woke.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let mut pool = runtime(Duration::from_secs(60));
+        let config = Arc::get_mut(&mut pool).unwrap();
+        config.app_slots = 1;
+        config.active = Arc::new(Semaphore::new(1));
+        let mut lease = pool.lease("app:v:hash".into(), &budget()).await.unwrap();
+        lease.active = Some(pool.active.clone().try_acquire_owned().unwrap());
+
+        let waiter = Arc::new(Waiter { active: pool.active.clone(), woke: AtomicBool::new(false) });
+        let waker = Waker::from(waiter.clone());
+        let mut next = Box::pin(lease._capacity.workers.clone().acquire_owned());
+        assert!(next.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        drop(lease);
+        assert!(waiter.woke.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
