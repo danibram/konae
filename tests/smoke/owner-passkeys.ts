@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,26 @@ import { kernelBinary, password, release, startKernel } from "../kernel-harness"
 const email = "owner@passkeys.test";
 const port = 20200 + Math.floor(Math.random() * 200);
 const origin = `http://localhost:${port}`;
+
+function storageEnv(): Record<string, string> {
+  const endpoint = process.env.KONAE_TEST_S3_ENDPOINT;
+  if (!endpoint) return {};
+  assert.equal(new URL(endpoint).hostname, "127.0.0.1");
+  const env: Record<string, string> = {
+    RUST_MIN_STACK: "16777216",
+    KONAE_STORAGE_BOOTSTRAP: "1",
+    KONAE_STORAGE_SECRET: "disposable owner passkey test storage secret",
+    KONAE_S3_PATH_STYLE: "1",
+  };
+  for (const key of ["ENDPOINT", "BUCKET", "ACCESS_KEY", "SECRET_KEY"]) {
+    const value = process.env["KONAE_TEST_S3_" + key];
+    assert.ok(value);
+    env["KONAE_STORAGE_S3_" + key] = env["KONAE_S3_" + key] = value;
+  }
+  return env;
+}
+
+const storage = storageEnv();
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 const data = await mkdtemp(join(tmpdir(), "konae-passkey-"));
 const kernel = await startKernel({
@@ -15,7 +36,7 @@ const kernel = await startKernel({
   data,
   setupKey: "local-development-key",
   ownerEmail: email,
-  env: { KONAE_PUBLIC_ORIGIN: `http://localhost:${port + 1}`, KONAE_EDITOR_PORT: String(port) },
+  env: { ...storage, KONAE_PUBLIC_ORIGIN: `http://localhost:${port + 1}`, KONAE_EDITOR_PORT: String(port) },
 });
 try {
   const second = await fetch(kernel.url + "/_konae/owner/signup", {
@@ -122,10 +143,18 @@ try {
   if (process.env.PASSKEY_PREVIEW) await page.screenshot({ path: process.env.PASSKEY_PREVIEW });
   await page.setViewportSize({ width: 360, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await operator("revoke");
-  assert.equal((await post("dashboard")).status(), 403);
-  await operator("grant");
-  assert.equal(await page.isVisible("#installation"), true);
+  if (storage.KONAE_STORAGE_BOOTSTRAP) {
+    await kernel.stop();
+    delete kernel.env.KONAE_STORAGE_BOOTSTRAP;
+    await kernel.start();
+    await page.reload();
+    await page.locator("#installation").waitFor();
+  } else {
+    await operator("revoke");
+    assert.equal((await post("dashboard")).status(), 403);
+    await operator("grant");
+    assert.equal(await page.isVisible("#installation"), true);
+  }
   await page.click("#passkeys button");
   await page.fill("#key-password", password);
   const removed = await clickAndWait("#key-save", "remove");
@@ -133,6 +162,18 @@ try {
   assert.deepEqual(await (await post("list")).json(), { keys: [], firstKeyGrantsDashboard: false });
   await page.click("#logout");
   assert.equal((await clickAndWait("#passkey-login", "verify")).status(), 403);
+  const health = await fetch(kernel.url + "/_konae/health", { signal: AbortSignal.timeout(5000) });
+  assert.equal((await health.json()).ok, true);
+  await kernel.stop();
+  const db = new Database(join(data, "konae.sqlite"), { readwrite: true, create: false });
+  try {
+    assert.deepEqual(
+      db.query("SELECT tool FROM audit WHERE ok=1 AND tool IN ('owner_passkey_add','installation_counts','owner_passkey_remove') ORDER BY id").values(),
+      [["owner_passkey_add"], ["installation_counts"], ["owner_passkey_remove"]],
+    );
+  } finally {
+    db.close();
+  }
   console.log("Owner passkey and installation counts smoke test passed.");
 } finally {
   await browser.close();
