@@ -299,14 +299,17 @@ def process_cpu(server):
     return sample
 
 
-def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1):
-    name = "next" if label == "next180" else label
+def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1, *, rate=0, name=None):
+    name = name or ("next" if label == "next180" else label)
     workers = len(apps) * slots
     with serve(ref, root, apps, name, slots, workers, kernel) as servers:
         trial(root, servers, name, label + "warm", 5)
         pid = servers[0][1].pid
         before = process_cpu(pid) if name != "next" else None
-        trial(root, servers, name, label, seconds, expected_workers=workers if before is not None else None)
+        trial(
+            root, servers, name, label, seconds, rate=rate,
+            expected_workers=workers if before is not None else None,
+        )
         if before is not None:
             (OUT / (label + ".cpu")).write_text(json.dumps([before, process_cpu(pid)]))
 
@@ -327,10 +330,7 @@ def target_reads(ref, root, apps, rate):
     names = ["next", kernel]
     (OUT / "runs.json").write_text(json.dumps([f"{name}{rate}" for name in names]))
     for name in names:
-        label = f"{name}{rate}"
-        with serve(ref, root, apps, name, slots=2, instances=2 * APPS) as servers:
-            trial(root, servers, name, label + "warm", 5)
-            trial(root, servers, name, label, 30, rate=rate)
+        read_trial(ref, root, apps, f"{name}{rate}", 30, slots=2, rate=rate, name=name)
 
 
 def declarations(root):
