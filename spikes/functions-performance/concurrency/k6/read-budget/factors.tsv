@@ -1,0 +1,11 @@
+factor	metric	median_delta_pct	wins	rounds	round0_pct	round1_pct	round2_pct	round3_pct	round4_pct	round5_pct	round6_pct	round7_pct
+kernel	kernel_cpu_us	-6.45	7	8	24.82	-10.41	-7.13	-10.69	-0.73	-5.78	-11.25	-0.46
+kernel	worker_cpu_us	-4.21	5	8	24.13	-7.36	-3.92	-9.9	2.72	-4.5	-8.42	1.41
+kernel	total	-4.93	5	8	24.35	-8.34	-4.96	-10.16	1.61	-4.91	-9.34	0.81
+kernel	rps	4.5	5	8	-21.26	13.97	2.7	14.17	-3.19	6.31	13.02	-0.53
+kernel	p95_ms	-7.11	5	8	34.28	-11.45	-7.68	-16.42	2.64	-6.53	-10.35	0.47
+guest	kernel_cpu_us	0.82	4	8	-1.51	-17.31	2.5	4.14	11.89	12.43	-8.47	-0.86
+guest	worker_cpu_us	-1.1	5	8	-1.73	-17.88	-0.47	0.01	10.14	7.79	-9.18	-2.78
+guest	total	-0.59	4	8	-1.66	-17.7	0.47	1.32	10.68	9.26	-8.96	-2.17
+guest	rps	-0.95	4	8	0.5	27.16	-3.84	-2.4	-14.89	-9.44	11.45	2.17
+guest	p95_ms	1.92	3	8	2.2	-23.57	5.8	1.64	18.77	9.5	-8.59	-1.34

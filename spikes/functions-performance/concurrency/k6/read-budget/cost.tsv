@@ -1,0 +1,3 @@
+probe	base_ns	read_ns	saved_ns	wins
+channel	92.13	1.39	90.85	32
+receipt	881.33	16.31	865.59	32
