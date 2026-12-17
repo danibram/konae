@@ -1,0 +1,9 @@
+order	variant	cpu_us	median_paired_pct	lower_of_six
+ab	cmpRelease	232.43	0.0	0
+ab	cmpSmall	238.15	-0.25	3
+ab	cmpBin	231.14	-2.34	4
+ab	cmpLarge	228.82	-2.06	3
+ba	cmpRelease	261.17	0.0	0
+ba	cmpSmall	275.81	-0.53	3
+ba	cmpBin	246.39	4.16	1
+ba	cmpLarge	229.49	7.5	2

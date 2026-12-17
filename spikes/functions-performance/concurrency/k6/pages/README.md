@@ -53,3 +53,29 @@ Para comprobar si la distribución de los huecos libres influye en la copia, usa
 | 768 bloques de cada tamaño de 504, 248, 120, 56 y 24 bytes | 731.136 | 99 | 198 |
 
 La reserva de 112 KiB evitó copiar 40 KiB por lectura en esta Function. Subir la reserva a 714 KiB aumentó la fragmentación respecto al control. Las copias ahorradas son tráfico de memoria por petición. La reserva es espacio ocupado en la imagen. Estas modificaciones se limitan al componente sintético del ensayo.
+
+En las [dos series del worker aislado](reserve.tsv) fijamos el supervisor y los workers a la CPU 0. Cada serie ejecutó seis rondas de 640 lecturas por variante tras el calentamiento. Invertimos el orden de arranque entre series y alternamos el de medición en cada ronda. Con la reserva de 112 KiB, la mediana del cambio por ronda en CPU fue −2,34 % en la primera serie y +4,16 % en la segunda. Reducir el número de páginas no bastó para ahorrar CPU de forma repetible.
+
+## Comparación con Next.js
+
+Docker Linux arm64, seis apps SQLite, 48 cuentas por app, dos workers de Konae por app y seis procesos de Next.js 16.4.6. El servicio usó las CPU 0 a 5 y k6 2.4.0 las CPU 6 a 8. Una de cada cinco lecturas usó sesión. El banco verificó que el Kernel rechazara las lecturas privadas sin sesión. k6 comprobó el cuerpo completo de cada HTTP 200.
+
+En las [tandas de 30 segundos con 24 clientes](sustained.tsv), cada cliente esperaba la respuesta antes de iniciar la lectura siguiente. El control de Konae usó el runner sin parches. Las tres tandas terminaron sin errores.
+
+| Servidor | Lecturas/s | p95 |
+| --- | ---: | ---: |
+| Konae | 5.962 | 7,66 ms |
+| Konae con bloques de 512 bytes | 5.389 | 8,52 ms |
+| Next.js | 8.543 | 7,65 ms |
+
+La variación entre tandas fue grande incluso con el control. Para aislar la copia por bloques damos más peso a las ocho rondas que alternan los modos de un único ejecutable. Para ver si el servicio puede sostener 12.000 lecturas/s contamos las respuestas correctas, las peticiones rechazadas y las iteraciones que k6 no pudo iniciar.
+
+| Servidor | Correctas/s en la [primera serie](fixed.tsv) | Correctas/s en [orden inverso](reverse.tsv) |
+| --- | ---: | ---: |
+| Konae | 2.196 | 3.896 |
+| Konae con bloques de 512 bytes | 4.954 | 4.079 |
+| Next.js | 8.392 | 6.529 |
+
+La primera serie duró 30 segundos por servidor y arrancó con Next.js. La segunda duró 20 segundos por servidor y arrancó con Konae. Ninguno sostuvo el objetivo. Konae devolvió HTTP 503 cuando se llenó la cola. En Next.js todas las respuestas fueron correctas, pero k6 agotó los clientes disponibles y dejó sin iniciar 107.968 y 106.866 iteraciones. No hubo lecturas con datos de otra cuenta o app en ninguna tanda.
+
+Cada variante de 256 y 512 bytes superó los nueve casos de aislamiento seleccionados. En la copia local del test de restauración ampliamos a 132 las invocaciones con cambios de actor, errores y escrituras dispersas y densas en el mismo worker. Los resultados no justifican activar la comparación por bloques ni reservar memoria de las apps. El siguiente experimento debería localizar los sitios que piden memoria a la función 4859 y comprobar cuántos bloques pequeños podrían evitarse por petición.
