@@ -8,6 +8,8 @@ La [comparativa de cuatro y 32 Functions por app](declarations/README.md) mide c
 
 La [prueba del adaptador de StarlingMonkey](dispatch/README.md) compara 24 parejas de bloques HTTP y mide los rechazos al pedir 12.000 lecturas/s con seis apps.
 
+El [perfil de la cola de Functions](queue/README.md) mide cuánto tarda cada app en conseguir un worker y cómo cambia la espera al limitar las solicitudes admitidas.
+
 ## Cuatro clientes por app
 
 Cada cliente espera la respuesta antes de enviar el siguiente GET. Next.js y Konae con seis workers recibieron tres minutos de tráfico continuo cada uno, tras diez segundos de calentamiento. La comprobación de los límites predeterminados de Konae duró un minuto después de otros diez segundos de calentamiento. Las tres tandas terminaron sin errores ni filas incorrectas.
