@@ -1,0 +1,36 @@
+--- a/src/runtime/vm/cow.rs
++++ b/src/runtime/vm/cow.rs
+@@ -339,4 +339,6 @@
+     /// `self.accessible` and `self.static_size` is inaccessible.
+     dirty: bool,
++    trim_enabled: bool,
++    large_resets: u8,
+
+     /// The MPK protection key that this slot's stripe was colored with, if the
+@@ -381,4 +383,8 @@
+             image: None,
+             dirty: false,
++            trim_enabled: std::env::args_os().next().is_some_and(|path| {
++                std::path::Path::new(&path).starts_with("/bench/cmpOn")
++            }),
++            large_resets: 0,
+             pkey,
+         }
+@@ -550,6 +556,17 @@
+         assert!(self.dirty);
+
++        // Periodically discard private copies if resets stay above 1 MiB.
++        let keep_resident = if self.large_resets == 64 {
++            HostAlignedByteCount::ZERO
++        } else {
++            keep_resident
++        };
+         let bytes_resident =
+             unsafe { self.reset_all_memory_contents(pagemap, keep_resident, decommit)? };
++        if self.trim_enabled && pagemap.is_some() && bytes_resident > 1 << 20 {
++            self.large_resets += 1;
++        } else {
++            self.large_resets = 0;
++        }
+
+         self.dirty = false;
