@@ -476,6 +476,110 @@ fn prepared_decoder_reads_fresh_inputs_and_action_replies_after_memory_growth() 
 }
 
 #[test]
+fn action_rows_preserve_mutations_json_hooks_and_actor_boundaries() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const path = new URL(request.url).pathname;
+          const rows = await ctx.actions.call('read', { user: ctx.actor.userId });
+          if (path === '/edit') {
+            if (!Array.isArray(rows) || rows.length !== 2) throw new Error('expected two rows');
+            const row = Object.getOwnPropertyDescriptor(rows, '0').value;
+            row.owner = 'edited';
+            delete row.value;
+            rows.splice(1, 1, { extra: 'new' });
+          }
+          if (path === '/older') await ctx.actions.call('other');
+          if (path === '/replace') {
+            return new Response(JSON.stringify(rows, ['owner'], 2));
+          }
+          if (path === '/hook') {
+            Array.prototype.toJSON = function () { return this[1].owner; };
+            try { return new Response(JSON.stringify(rows)); }
+            finally { delete Array.prototype.toJSON; }
+          }
+          if (path === '/clone') {
+            const response = Response.json(rows);
+            const copy = response.clone();
+            rows[0].owner = 'too late';
+            if (await copy.text() !== await response.text()) throw new Error('clone mismatch');
+            return new Response('cloned');
+          }
+          return Response.json(rows, { status: 201, headers: { 'x-user': ctx.actor.userId } });
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    let padding = "ñ東🦊".repeat(512);
+    for (path, actor) in [
+        ("/", "alice"), ("/edit", "bob"), ("/older", "carol"), ("/replace", "dave"),
+        ("/hook", "erin"), ("/clone", "frank"), ("/numbers", "grace"), ("/", "helen"),
+    ] {
+        let rows = if path == "/numbers" {
+            json!([{"10": "ten", "2": "two", "id": 9007199254740993_u64, "value": padding}])
+        } else {
+            json!([{"owner": actor, "value": padding}, {"owner": "second"}])
+        };
+        let mut calls = 0;
+        let reply = worker.invoke_with(
+            "orders", input(path, actor), &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                calls += 1;
+                if calls == 1 {
+                    assert_eq!(args, json!({"name": "read", "input": {"user": actor}}));
+                    Ok(rows.clone())
+                } else {
+                    assert_eq!(args["name"], "other");
+                    Ok(json!([{"owner": "other", "value": padding}]))
+                }
+            },
+        ).unwrap();
+        assert_eq!(calls, if path == "/older" { 2 } else { 1 });
+        match path {
+            "/replace" => assert_eq!(reply.body, serde_json::to_string_pretty(
+                &json!([{"owner": actor}, {"owner": "second"}])
+            ).unwrap()),
+            "/hook" => assert_eq!(reply.body, r#""second""#),
+            "/clone" => assert_eq!(reply.body, "cloned"),
+            "/edit" => assert_eq!(reply.body, r#"[{"owner":"edited"},{"extra":"new"}]"#),
+            "/numbers" => assert_eq!(reply.body, format!(
+                r#"[{{"2":"two","10":"ten","id":9007199254740992,"value":"{padding}"}}]"#
+            )),
+            _ => {
+                assert_eq!(reply.body, rows.to_string());
+                assert_eq!(reply.status, 201);
+                assert!(reply.headers.iter().any(|(k, v)| k == "x-user" && v == actor));
+            }
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn action_rows_respect_the_response_byte_limit() {
+    let bundle = Bundle::new(
+        r#"export async function handle(request, ctx) {
+          return Response.json(await ctx.actions.call('read'));
+        }"#,
+    );
+    let timeout = Duration::from_secs(5);
+    let limits = WorkerLimits { response_bytes: 4096, ..WorkerLimits::default() };
+    let mut worker = worker_with_limits(&bundle, timeout, limits);
+    let mut run = |size| {
+        let overhead = r#"[{"value":""}]"#.len();
+        let value = "x".repeat(size - overhead);
+        worker.invoke_with("orders", input("/", ""), &Budget::new(timeout), &mut |_, _| {
+            Ok(json!([{"value": value}]))
+        })
+    };
+    assert_eq!(run(4096).unwrap().body.len(), 4096);
+    let error = run(4097).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "response_too_large");
+}
+
+#[test]
 fn async_actions_preserve_replies_and_discard_failed_request_state() {
     let bundle = Bundle::new(
         r#"
