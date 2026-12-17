@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+pin12k	kernel	216003	176.43	84.67	261.11	0.211
+pin12k	worker	216003	411.66	30.18	441.85	0.0
+base12k	kernel	232107	165.83	74.45	240.28	0.24
+base12k	worker	232107	454.92	31.11	486.03	0.0
