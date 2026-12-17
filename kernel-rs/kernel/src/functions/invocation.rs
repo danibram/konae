@@ -863,6 +863,13 @@ fn validate_output(output: &Output) -> Result<()> {
             ));
         }
     }
+    // A JSON escape takes at most six bytes per input byte. Reserve the
+    // envelope with a three-digit status and eight bytes per header pair.
+    const ENVELOPE: usize = br#"{"status":200,"headers":[],"body":""}"#.len();
+    let overhead = ENVELOPE + 8 * output.headers.len();
+    if 6 * (header_bytes + output.body.len()) + overhead <= MAX_RESPONSE_BYTES {
+        return Ok(());
+    }
     bounded_json(output, MAX_RESPONSE_BYTES).map_err(|_| output_too_large())
 }
 fn output_too_large() -> Failure {

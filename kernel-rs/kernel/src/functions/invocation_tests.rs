@@ -390,6 +390,25 @@ fn invalid_output_does_not_commit() {
 }
 
 #[test]
+fn response_budget_covers_worst_case_escapes_with_and_without_headers() {
+    for count in [0, MAX_HEADERS] {
+        let mut response = Output {
+            status: 599,
+            headers: vec![("x".into(), "\"\\\t".into()); count],
+            body: String::new(),
+        };
+        let used = serde_json::to_vec(&response).unwrap().len();
+        let remaining = MAX_RESPONSE_BYTES - used;
+        response.body = "\0".repeat(remaining / 6);
+        response.body.push_str(&"x".repeat(remaining % 6));
+        assert_eq!(serde_json::to_vec(&response).unwrap().len(), MAX_RESPONSE_BYTES);
+        validate_output(&response).unwrap();
+        response.body.push('\0');
+        assert_eq!(validate_output(&response).unwrap_err().code, "function.output-too-large");
+    }
+}
+
+#[test]
 fn response_budget_counts_json_escaping_and_headers_at_the_exact_boundary() {
     let mut response = output(200);
     response.body = "á🍉\n\t\0\\\"".into();
