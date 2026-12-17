@@ -10,8 +10,7 @@ import { installCrypto } from './starling-crypto.js';
 let running = false;
 let requestGeneration = 0;
 let initializationEffect = false;
-const TimerMap = Map;
-let timerRecords;
+const timerRecords = new Map();
 const nativeTimers = {
   setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout,
@@ -32,7 +31,7 @@ function callable(value, api) {
 }
 
 function clearTimer(name, handle) {
-  const record = timerRecords?.get(handle);
+  const record = timerRecords.get(handle);
   if (record) {
     nativeTimers[record.clear](handle);
     timerRecords.delete(handle);
@@ -55,13 +54,11 @@ function scheduleTimer(name, callback, delay, ...args) {
     callback(...callbackArgs);
   };
   handle = nativeTimers[name](wrapped, delay, ...args);
-  timerRecords ??= new TimerMap();
   timerRecords.set(handle, { clear: isInterval ? 'clearInterval' : 'clearTimeout' });
   return handle;
 }
 
 function clearAllTimers() {
-  if (!timerRecords) return;
   for (const [handle, record] of timerRecords) nativeTimers[record.clear](handle);
   timerRecords.clear();
 }
