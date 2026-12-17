@@ -1,0 +1,3 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+repeated12k	kernel	217751	183.83	78.99	262.82	0.237
+repeated12k	worker	217751	480.64	32.24	512.88	0.0

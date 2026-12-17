@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+final90	kernel	747496	140.17	61.65	201.82	0.146
+final90	worker	747496	449.29	29.87	479.16	0.0
+final12k	kernel	197280	202.55	90.48	293.04	0.311
+final12k	worker	197280	513.23	35.23	548.46	0.0

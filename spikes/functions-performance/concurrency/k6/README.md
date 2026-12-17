@@ -14,6 +14,8 @@ El [ensayo del decodificador de respuestas](decoder/README.md) compara el coste 
 
 El [perfil del intérprete de SpiderMonkey](interpreter/README.md) identifica las instrucciones más frecuentes en una lectura y mide el coste de los saltos de Wasm.
 
+La [prueba de afinidad y comunicación con el Kernel](affinity/README.md) compara seis y doce workers, la espera de CPU y las llamadas de lectura por petición.
+
 ## Cuatro clientes por app
 
 Cada cliente espera la respuesta antes de enviar el siguiente GET. Next.js y Konae con seis workers recibieron tres minutos de tráfico continuo cada uno, tras diez segundos de calentamiento. La comprobación de los límites predeterminados de Konae duró un minuto después de otros diez segundos de calentamiento. Las tres tandas terminaron sin errores ni filas incorrectas.

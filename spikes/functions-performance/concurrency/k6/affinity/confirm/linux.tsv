@@ -1,0 +1,5 @@
+run	correct	threads	worker_cpu_us	worker_wait_us	worker_slices	kernel_reads	kernel_writes
+ref1	119545	36	597.48	698.49	2.565	13.315	5.372
+buf1	138222	36	534.21	603.25	2.559	10.674	5.016
+buf2	129689	36	559.22	632.52	2.57	10.985	5.192
+ref2	117849	36	587.23	652.04	2.566	13.374	5.414
