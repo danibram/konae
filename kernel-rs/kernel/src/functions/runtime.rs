@@ -724,9 +724,13 @@ async fn wait<T>(budget: &Budget, future: impl Future<Output = T>) -> Result<T, 
     tokio::pin!(future);
     loop {
         tokio::select! {
+            biased;
             result = &mut future => { check(budget)?; return Ok(result); }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(budget.deadline())) => { check(budget)?; }
-            _ = tokio::time::sleep(Duration::from_millis(5)) => { check(budget)?; }
+            _ = async {
+                let deadline = tokio::time::Instant::from_std(budget.deadline());
+                let next_check = tokio::time::Instant::now() + Duration::from_millis(5);
+                tokio::time::sleep_until(deadline.min(next_check)).await;
+            } => check(budget)?,
         }
     }
 }
@@ -1282,6 +1286,23 @@ mod tests {
         assert!(runtime.admit("available", &budget()).is_ok());
         drop(permits);
         assert!(runtime.admit("busy", &budget()).is_ok());
+    }
+
+    #[test]
+    fn ready_wait_needs_no_timer_and_checks_cancellation_after_acquisition() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            let budget = budget();
+            assert_eq!(wait(&budget, std::future::ready(7)).await.unwrap(), 7);
+            let permit = Arc::new(Semaphore::new(1));
+            let result = wait(&budget, async {
+                let acquired = permit.clone().acquire_owned().await.unwrap();
+                budget.cancel();
+                acquired
+            }).await;
+            assert_eq!(result.unwrap_err(), "cancelled");
+            assert_eq!(permit.available_permits(), 1);
+        });
     }
 
     #[tokio::test]
