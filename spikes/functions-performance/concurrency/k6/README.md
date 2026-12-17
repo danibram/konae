@@ -6,6 +6,8 @@ Con cuatro clientes esperando respuestas por app, un worker por app repartió el
 
 La [comparativa de cuatro y 32 Functions por app](declarations/README.md) mide cuánto cuesta copiar las declaraciones y repite las lecturas contra Next.js con el Kernel actualizado. El [perfil de CPU del worker](worker/README.md) separa las etapas de una lectura y compara cuatro formas de repartir las CPU. El [perfil de entrada](entry/README.md) mide la mejora al inicializar la vista de memoria y el decodificador UTF-8 durante la preparación. El [perfil de respuesta](reply/README.md) mide cuánto cuesta devolver las filas de una acción al cliente y compara las lecturas con Next.js. El [perfil del Kernel](kernel/README.md) compara el coste de preparar la petición y serializar las filas de SQL con seis apps activas. La [prueba con despliegues compartidos](deployments/README.md) mide el ahorro al evitar dos copias por petición y compara uno y dos workers por app. El [informe de Usage](retention/README.md) compara el coste de guardar las latencias y las tandas de tres minutos con glibc y mimalloc.
 
+La [prueba del adaptador de StarlingMonkey](dispatch/README.md) compara 24 parejas de bloques HTTP y mide los rechazos al pedir 12.000 lecturas/s con seis apps.
+
 ## Cuatro clientes por app
 
 Cada cliente espera la respuesta antes de enviar el siguiente GET. Next.js y Konae con seis workers recibieron tres minutos de tráfico continuo cada uno, tras diez segundos de calentamiento. La comprobación de los límites predeterminados de Konae duró un minuto después de otros diez segundos de calentamiento. Las tres tandas terminaron sin errores ni filas incorrectas.
