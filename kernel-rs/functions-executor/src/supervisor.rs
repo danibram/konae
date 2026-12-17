@@ -496,7 +496,7 @@ impl Worker {
             input: Some(input),
             replies,
             direct_commands: false,
-            output: Some(BufReader::new(stdout)),
+            output: Some(BufReader::with_capacity(16 * 1024, stdout)),
             frame: protocol::FrameReader::default(),
             stderr_reader: Some(stderr_reader),
             stderr,
