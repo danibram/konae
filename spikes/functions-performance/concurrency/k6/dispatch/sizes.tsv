@@ -1,0 +1,3 @@
+component	data_section	active_segments	copied_bytes	nonzero_bytes
+/tmp/base.wasm	1	989	4003628	2335747
+/tmp/candidate.wasm	1	992	4003971	2337037

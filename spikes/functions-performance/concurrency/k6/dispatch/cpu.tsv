@@ -1,0 +1,9 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+before90	kernel	873756	118.31	52.76	171.07	0.117
+before90	worker	873756	384.62	23.07	407.69	0.0
+candidate180	kernel	1495966	136.89	60.84	197.73	0.155
+candidate180	worker	1495966	435.56	26.36	461.92	0.0
+after90	kernel	770083	131.38	58.25	189.63	0.149
+after90	worker	770083	428.94	26.62	455.56	0.0
+repeat90	kernel	877859	121.35	53.54	174.89	0.115
+repeat90	worker	877859	381.2	24.22	405.42	0.0
