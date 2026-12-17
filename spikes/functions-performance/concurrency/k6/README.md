@@ -12,6 +12,8 @@ El [perfil de la cola de Functions](queue/README.md) mide cuánto tarda cada app
 
 El [ensayo del decodificador de respuestas](decoder/README.md) compara el coste de validar el texto UTF-8 de las acciones y repite la prueba de 12.000 lecturas/s con k6.
 
+El [perfil del intérprete de SpiderMonkey](interpreter/README.md) identifica las instrucciones más frecuentes en una lectura y mide el coste de los saltos de Wasm.
+
 ## Cuatro clientes por app
 
 Cada cliente espera la respuesta antes de enviar el siguiente GET. Next.js y Konae con seis workers recibieron tres minutos de tráfico continuo cada uno, tras diez segundos de calentamiento. La comprobación de los límites predeterminados de Konae duró un minuto después de otros diez segundos de calentamiento. Las tres tandas terminaron sin errores ni filas incorrectas.
