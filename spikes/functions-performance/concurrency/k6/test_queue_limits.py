@@ -40,3 +40,21 @@ class QueueLimitsTest(unittest.TestCase):
                 self.assertEqual(saved["threads"], limits.threads)
                 self.assertEqual(trial.call_count, 2)
                 self.assertEqual(trial.call_args.kwargs["limits"], limits)
+
+    def test_queue_tail_keeps_refusals_separate(self):
+        import sqlite3
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            (folder / "data").mkdir()
+            with closing(sqlite3.connect(folder / "data/usage.sqlite")) as db, db:
+                db.execute("""CREATE TABLE function_latency(
+                    id INTEGER PRIMARY KEY, total_us, queue_us,
+                    initialization_us, execution_us, cold, outcome)""")
+                db.executemany("INSERT INTO function_latency VALUES(NULL, ?, ?, 0, 1, 0, ?)",
+                               [(q + 1, q, "ok") for q in range(1, 21)] + [(2, 1, "refused")])
+            outcomes = benchmark.sample([folder])[0]["outcomes"]
+            self.assertEqual(outcomes["ok"]["queue_us"], 10.5)
+            self.assertEqual(outcomes["ok"]["queue_p95_us"], 19)
+            self.assertEqual(outcomes["refused"]["queue_p95_us"], 1)
