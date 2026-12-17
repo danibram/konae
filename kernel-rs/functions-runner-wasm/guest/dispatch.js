@@ -4,8 +4,17 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
   const parse = JSON.parse;
   const stringify = JSON.stringify;
   const freeze = Object.freeze;
+  const hasOwn = Object.hasOwn;
   const encoder = new TextEncoder();
   const encode = encoder.encode.bind(encoder);
+
+  const { actor: anonymous, actions } = actionContext(null, {
+    async call(name, args = {}) {
+      const result = parse(call(stringify({ name, input: args })));
+      if ('Err' in result) throw new Error(result.Err);
+      return result.Ok;
+    },
+  }, freeze);
 
   function reject(code) {
     failure(code, null);
@@ -40,71 +49,71 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
     value() { reject('unsupported_runtime_api'); }, writable: false, configurable: false,
   });
 
-  async function invoke(handler, encodedInput, responseLimit) {
-    const input = parse(encodedInput);
-    const request = input.method === 'POST'
-      ? requestFromHost(input.url, input.method, input.headers, { read })
-      : new Request(input.url, { method: input.method, headers: input.headers });
-    const context = actionContext(input.actor, {
-      async call(name, args = {}) {
-        const result = parse(call(stringify({ name, input: args })));
-        if ('Err' in result) throw new Error(result.Err);
-        return result.Ok;
-      },
-    }, freeze);
-    if (resources) {
-      attachModuleClients(context, input.operations, ReadableStream,
-        (operation, args) => {
-          const result = parse(resources.call(operation, stringify(args)));
-          if ('Err' in result) throw new Error(result.Err);
-          return result.Ok;
-        },
-        resources.read, resources.close, resources.write);
-    }
-    let response;
+  async function invoke(handler, encodedInput, responseLimit, finish) {
     try {
-      response = await handler(request, context);
-    } catch (error) {
-      failure('handler_error', handlerDetail(error));
-      throw error;
-    }
-    const headers = responseHeaders(response, Response, text => encode(text).length, reject);
-    let total = 0;
-    const buffered = bufferedResponse?.(response);
-    if (buffered !== undefined) {
-      if (buffered.length > responseLimit) reject('response_too_large');
-      if (buffered.length <= 64 * 1024) {
-        if (buffered.length && !writeResponse(buffered)) reject('response_too_large');
-      } else {
-        for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
-          if (!writeResponse(buffered.subarray(offset, offset + 64 * 1024))) reject('response_too_large');
-        }
+      const input = parse(encodedInput);
+      const request = input.method === 'POST'
+        ? requestFromHost(input.url, input.method, input.headers, { read })
+        : new Request(input.url, { method: input.method, headers: input.headers });
+      const context = input.actor
+        ? actionContext(input.actor, actions, freeze)
+        : { actor: anonymous, actions };
+      if (resources && hasOwn(input, 'operations') && input.operations.length) {
+        attachModuleClients(context, input.operations, ReadableStream,
+          (operation, args) => {
+            const result = parse(resources.call(operation, stringify(args)));
+            if ('Err' in result) throw new Error(result.Err);
+            return result.Ok;
+          },
+          resources.read, resources.close, resources.write);
       }
-    } else if (response.body) {
-      const reader = response.body.getReader();
-      let complete = false;
+      let response;
       try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) {
-            complete = true;
-            break;
+        response = await handler(request, context);
+      } catch (error) {
+        failure('handler_error', handlerDetail(error));
+        throw error;
+      }
+      const headers = responseHeaders(response, Response, text => encode(text).length, reject);
+      let total = 0;
+      const buffered = bufferedResponse?.(response);
+      if (buffered !== undefined) {
+        if (buffered.length > responseLimit) reject('response_too_large');
+        if (buffered.length <= 64 * 1024) {
+          if (buffered.length && !writeResponse(buffered)) reject('response_too_large');
+        } else {
+          for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
+            if (!writeResponse(buffered.subarray(offset, offset + 64 * 1024))) reject('response_too_large');
           }
-          if (!(value instanceof Uint8Array)) reject('invalid_response');
-          total += value.length;
-          if (total > responseLimit) reject('response_too_large');
-          for (let offset = 0; offset < value.length; offset += 64 * 1024) {
-            if (!writeResponse(value.subarray(offset, Math.min(offset + 64 * 1024, value.length)))) {
-              reject('response_too_large');
+        }
+      } else if (response.body) {
+        const reader = response.body.getReader();
+        let complete = false;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+              complete = true;
+              break;
+            }
+            if (!(value instanceof Uint8Array)) reject('invalid_response');
+            total += value.length;
+            if (total > responseLimit) reject('response_too_large');
+            for (let offset = 0; offset < value.length; offset += 64 * 1024) {
+              if (!writeResponse(value.subarray(offset, Math.min(offset + 64 * 1024, value.length)))) {
+                reject('response_too_large');
+              }
             }
           }
+        } finally {
+          if (!complete) await reader.cancel().catch(() => {});
+          reader.releaseLock();
         }
-      } finally {
-        if (!complete) await reader.cancel().catch(() => {});
-        reader.releaseLock();
       }
+      return stringify({ status: response.status, headers, body: '' });
+    } finally {
+      finish();
     }
-    return stringify({ status: response.status, headers, body: '' });
   }
   return { invoke };
 }

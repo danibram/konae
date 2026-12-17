@@ -404,3 +404,7 @@ function pristineStreamMethods() {
 }
 
 export { AbortController, AbortSignal, DOMException, ReadableStream, bufferedResponse };
+
+// Initialize the web constructors before the app evaluates its module.
+new Request('https://example.invalid/', { headers: [['accept', '*/*']] });
+[...Response.json({}).headers];
