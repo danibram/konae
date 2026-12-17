@@ -1,0 +1,6 @@
+run	correct	threads	worker_cpu_us	worker_wait_us	worker_slices	kernel_reads	kernel_writes
+fastA	212965	36	450.81	428.58	2.976	8.625	3.955
+sixA	125446	36	362.0	47.63	2.489	8.69	5.291
+plainA	214999	36	445.83	418.79	2.988	8.682	3.994
+sixB	123963	36	375.66	33.19	2.506	8.699	5.288
+fastB	203213	36	465.46	459.65	3.043	8.687	3.993
