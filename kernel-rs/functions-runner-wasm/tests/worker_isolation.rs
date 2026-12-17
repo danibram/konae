@@ -305,6 +305,55 @@ fn globals_and_context_capabilities_do_not_cross_requests() {
 }
 
 #[test]
+fn host_headers_and_module_clients_follow_the_current_actor() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const user = ctx.actor.userId;
+          const values = request.headers.get('x-user');
+          request.headers.append('x-user', 'local');
+          const result = await ctx.actions.call('echo', { user, values });
+          return Response.json({
+            result, ocr: typeof ctx.ocr?.scan === 'function',
+            actionsFrozen: Object.isFrozen(ctx.actions),
+            header: request.headers.get('x-user'),
+          });
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for (actor, ocr) in [("alice", true), ("bob", false), ("carol", true)] {
+        let mut request = input("/", actor);
+        request.headers = vec![
+            ("X-User".into(), format!(" {actor}\t")),
+            ("x-user".into(), "mañana".into()),
+        ];
+        if ocr {
+            request.operations.push("ocr.scan".into());
+        }
+        let values = format!("{actor}, mañana");
+        let reply = worker
+            .invoke_with("orders", request, &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                assert_eq!(args["name"], "echo");
+                assert_eq!(args["input"], json!({ "user": actor, "values": values }));
+                Ok(json!([actor, "🦊"]))
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.body).unwrap(),
+            json!({
+                "result": [actor, "🦊"], "ocr": ocr, "actionsFrozen": true,
+                "header": format!("{values}, local"),
+            })
+        );
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
     let bundle = Bundle::new(
         r#"
