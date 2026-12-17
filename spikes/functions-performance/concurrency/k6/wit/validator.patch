@@ -1,0 +1,76 @@
+--- a/kernel-rs/kernel/src/functions/wasm_validation.rs
++++ b/kernel-rs/kernel/src/functions/wasm_validation.rs
+@@ -143,8 +143,21 @@
+     }
+     let types = types.as_ref();
+     let supported_imports = imports.iter().all(|(name, kind)| {
+-        ALLOWED_COMPONENT_IMPORTS.contains(&name.as_str())
+-            && *kind == wasmparser::ComponentExternalKind::Instance });
++        use wasmparser::ComponentExternalKind::{Instance, Type};
++        match (name.as_str(), kind) {
++            ("request-meta" | "response-meta", Type) => {
++                let Some(ComponentEntityType::Type {
++                    referenced: wasmparser::component_types::ComponentAnyTypeId::Defined(id),
++                    ..
++                }) = types.component_entity_type_of_import(name) else {
++                    return false;
++                };
++                value_matches(types, ComponentValType::Type(id), name)
++            }
++            (_, Instance) => ALLOWED_COMPONENT_IMPORTS.contains(&name.as_str()),
++            _ => false,
++        }
++    });
+     let has_host = imports.iter().filter(|(name, _)| name == "konae:worker/host").count() == 1;
+     let has_request_web_imports = [
+         "wasi:clocks/monotonic-clock@0.2.10",
+@@ -278,8 +291,13 @@
+ }
+
+ fn runner_exports_match(types: TypesRef<'_>) -> bool {
++    let metadata = |name| {
++        if types.component_entity_type_of_import(name).is_some() { name } else { "string" }
++    };
+     let expected: &[Signature<'_>] = &[
+-        ("handle", &[("input", "string"), ("limit", "u32")], Some("string")), ("spin", &[], None), ];
++        ("handle", &[("input", metadata("request-meta")), ("limit", "u32")], Some(metadata("response-meta"))),
++        ("spin", &[], None),
++    ];
+     functions_match(types, expected, |name| {
+         types.component_entity_type_of_export(name)
+     })
+@@ -325,6 +343,34 @@
+     use ComponentValType::{Primitive as P, Type as T};
+     match (actual, expected) {
+         (P(PrimitiveValType::String), "string") => true,
++        (P(PrimitiveValType::U16), "u16") => true,
++        (T(id), "strings" | "headers") => {
++            let ComponentDefinedType::List(item) = types[id] else { return false };
++            let element = if expected == "strings" { "string" } else { "header" };
++            value_matches(types, item, element)
++        }
++        (T(id), "header") => {
++            let ComponentDefinedType::Tuple(pair) = &types[id] else { return false };
++            pair.types.len() == 2 && pair.types.iter().all(|ty| value_matches(types, *ty, "string"))
++        }
++        (T(id), "request-meta" | "response-meta") => {
++            let ComponentDefinedType::Record(record) = &types[id] else { return false };
++            let fields: &[(&str, &str)] = if expected == "request-meta" {
++                &[
++                    ("url", "string"),
++                    ("method", "string"),
++                    ("headers", "headers"),
++                    ("actor", "string"),
++                    ("operations", "strings"),
++                ]
++            } else {
++                &[("status", "u16"), ("headers", "headers")]
++            };
++            record.fields.len() == fields.len()
++                && record.fields.iter().zip(fields).all(|((key, ty), (name, field))| {
++                    key.as_str() == *name && value_matches(types, *ty, field)
++                })
++        }
+         (P(PrimitiveValType::U32), "u32") => true,
+         (P(PrimitiveValType::Bool), "bool") => true,
+         (P(PrimitiveValType::F64), "f64") => true,
