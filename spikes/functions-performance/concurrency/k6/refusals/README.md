@@ -12,9 +12,11 @@ Cada tanda dura 30 segundos y usa hasta 576 usuarios virtuales. La columna de om
 | 1 | Konae con cambios | 6.785 | 151.904 | 4.499 | 30,67 |
 | 1 | Konae base | 4.657 | 200.418 | 19.805 | 52,93 |
 
-Durante un intento de invertir el orden, la base terminó con un solo worker de los doce esperados. Hubo 193 lecturas correctas, 6.437 errores 503 y 726 errores 504. k6 omitió 333.701 llegadas. El banco detuvo el ensayo al detectar que cambió el conjunto de procesos. Esa ejecución coincidió con una subida de carga del equipo. No permite comparar las variantes y queda fuera de las tablas. El resumen original figura en el archivo de resultados.
+En dos intentos de repetir los 30 segundos en orden inverso, la base terminó con uno y cero workers de los doce esperados. El banco detuvo ambas series antes de medir las otras variantes. En el primer intento hubo 193 lecturas correctas, 6.437 errores 503 y 726 errores 504. k6 omitió 333.701 llegadas. En el segundo hubo 25.778 lecturas correctas, 171.505 errores 503, 272 errores 504 y 162.436 llegadas omitidas. Los dos intentos quedan fuera de la comparación porque cambió el conjunto de procesos. Los resúmenes originales figuran en el archivo de resultados. La carga del equipo varió durante ambas pruebas. No hemos aislado la causa de la pérdida de workers.
 
 En la primera tanda con los cambios, la latencia media de los 200 fue de 10,12 ms y la de los 503 de 5,67 ms. Obtuvimos esta última restando la suma de tiempos de los 200 de la suma total y dividiendo por el número de 503, después de comprobar que todos los errores eran 503. Los contadores completos de Usage coincidieron con las 355.503 respuestas del Kernel.
+
+Para que un fallo en un servicio no impidiera medir los demás, repetimos en bloques independientes de diez segundos en orden inverso. La base completó 117 lecturas/s con 32.004 errores 503 y 10 errores 504. La versión nueva completó 1.259 lecturas/s con 71.378 errores 503. Next.js completó 1.928 lecturas/s y una solicitud agotó el plazo de k6. El generador omitió 86.780, 35.983 y 100.309 llegadas respectivamente. La carga no fue comparable con la de la primera tanda. No calculamos una ganancia entre esas series. En las cargas que terminaron no hubo ninguna respuesta 200 con filas incorrectas.
 
 ## Carga de lectura
 
@@ -74,4 +76,6 @@ BENCH_USAGE_BARRIER=1 BENCH_MIMALLOC=/ruta/libmimalloc.so.2 \
 
 Con la cola llena, la ruta de sesión devolvió 401 en las seis apps al omitir la cookie, malformarla o presentar una sesión de otra app. Las sesiones válidas recibieron 503. Con capacidad, ambos binarios devolvieron 200 con las filas del usuario correcto y 401 en los mismos tres casos. Las pruebas no modifican la autenticación, las cuotas ni el ciclo de vida de Wasmtime.
 
-En la ejecución inicial del Kernel pasaron 70 pruebas de validación, admisión, trazas, rutas y Usage. Cinco pruebas requieren ejecutables externos. El entorno no tenía el runner histórico de IPC v1.
+En el Kernel pasaron 70 pruebas de validación, admisión, trazas, rutas y Usage. Otras cuatro requieren procesos reales. Una superó el límite de preparación del componente en el primer intento. Las cuatro pasaron al repetir con caché y después al empezar con otra caché vacía. El entorno no tenía el runner histórico de IPC v1.
+
+Pasaron los 11 casos seleccionados del runner Wasm. Cinco superaron el plazo de Wizer con dos pruebas en paralelo y pasaron al repetir en serie sin ampliar límites. La copia de prueba amplió a 132 invocaciones la restauración de páginas tras un error. También se verificaron los objetos globales, el contexto del actor, la cancelación, el acceso a filas y el crecimiento de memoria.
