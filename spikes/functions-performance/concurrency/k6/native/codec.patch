@@ -1,0 +1,80 @@
+--- a/embedding/embedding.cpp
++++ b/embedding/embedding.cpp
+@@ -458,6 +458,65 @@
+ }
+
+ namespace componentize::embedding {
++static bool DecodeUtf8(JSContext *cx, unsigned argc, JS::Value *vp) {
++  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
++  if (argc != 2 || !args[0].isInt32() || !args[1].isInt32()) {
++    JS_ReportErrorASCII(cx, "Invalid UTF-8 slice");
++    return false;
++  }
++  const uint32_t ptr = args[0].toInt32();
++  const uint32_t len = args[1].toInt32();
++  if (!len) {
++    args.rval().setString(JS_GetEmptyString(cx));
++    return true;
++  }
++  if (!ptr || uint64_t(ptr) + len > uintptr_t(sbrk(0))) {
++    JS_ReportErrorASCII(cx, "UTF-8 slice outside memory");
++    return false;
++  }
++  JSString *text = JS_NewStringCopyUTF8N(cx, JS::UTF8Chars(reinterpret_cast<char *>(ptr), len));
++  if (!text) {
++    return false;
++  }
++  args.rval().setString(text);
++  return true;
++}
++
++static bool EncodeUtf8(JSContext *cx, unsigned argc, JS::Value *vp) {
++  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
++  if (argc != 1 || !args[0].isString()) {
++    JS_ReportErrorASCII(cx, "Expected a string");
++    return false;
++  }
++  JS::RootedString text(cx, args[0].toString());
++  JSLinearString *linear = JS_EnsureLinearString(cx, text);
++  if (!linear) {
++    return false;
++  }
++  const size_t len = JS::GetDeflatedUTF8StringLength(linear);
++  uintptr_t ptr = 1;
++  if (len) {
++    auto *data = static_cast<char *>(cabi_realloc(nullptr, 0, 1, len));
++    linear = JS_EnsureLinearString(cx, text);
++    if (!linear || JS::DeflateStringToUTF8Buffer(linear, mozilla::Span<char>(data, len)) != len) {
++      JS_free(cx, data);
++      JS_ReportErrorASCII(cx, "Incomplete UTF-8 encoding");
++      return false;
++    }
++    ptr = reinterpret_cast<uintptr_t>(data);
++  }
++  JS::RootedObject result(cx, JS_NewPlainObject(cx));
++  if (!result || !JS_DefineProperty(cx, result, "ptr", uint32_t(ptr), JSPROP_ENUMERATE) ||
++      !JS_DefineProperty(cx, result, "len", uint32_t(len), JSPROP_ENUMERATE)) {
++    if (len) {
++      JS_free(cx, reinterpret_cast<void *>(ptr));
++    }
++    return false;
++  }
++  args.rval().setObject(*result);
++  return true;
++}
++
+ static bool ReallocFn(JSContext *cx, unsigned argc, JS::Value *vp) {
+   JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+   void *old_ptr = (void *)args[0].toInt32();
+@@ -546,6 +605,11 @@
+     return false;
+   }
+
++  if (!JS_DefineFunction(Runtime.cx, mem, "decodeUtf8", DecodeUtf8, 2, 0) ||
++      !JS_DefineFunction(Runtime.cx, mem, "encodeUtf8", EncodeUtf8, 1, 0)) {
++    return false;
++  }
++
+   JS_SetElement(Runtime.cx, import_bindings, 0, mem);
+
+   LOG("(wizer) create the realloc JS function");
