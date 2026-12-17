@@ -21,11 +21,11 @@ class SwitchesTest(unittest.TestCase):
             "9/300": ["worker", 18, 8], "11/350": ["worker", 3, 5],
         }}
 
-    def test_only_threads_present_in_both_samples_contribute(self):
+    def test_separates_new_threads_from_stable_threads_even_if_tid_reused(self):
         rows = list(summarize.switch_rows("read", [self.before, self.after], 10))
         self.assertEqual(rows, [
-            ("read", "kernel", 10, 1, 1, 1, 2.0, 0.4),
-            ("read", "worker", 10, 2, 0, 0, 1.6, 0.5),
+            ("read", "kernel", 10, 1, 1, 1, 2.0, 0.4, 0.5, 0.6),
+            ("read", "worker", 10, 2, 0, 0, 1.6, 0.5, 0.0, 0.0),
         ])
 
     def test_refuses_decreasing_worker_counter(self):
