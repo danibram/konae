@@ -590,6 +590,54 @@ fn action_rows_support_structured_clone_with_shared_references() {
 }
 
 #[test]
+fn action_rows_follow_the_selected_response_across_actions_and_requests() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const path = new URL(request.url).pathname;
+          const first = await ctx.actions.call('first');
+          const body = JSON.stringify(first);
+          const second = await ctx.actions.call('second');
+          const latest = JSON.stringify(second);
+          const text = path === '/first' ? body
+            : path === '/suffix' ? latest + ' '
+            : path === '/empty' ? '' : latest;
+          return new Response(text, { status: 202, headers: { 'x-user': ctx.actor.userId } });
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for (path, actor) in [
+        ("/latest", "alice"), ("/first", "bob"), ("/suffix", "carol"),
+        ("/empty", "dan"), ("/latest", "eve"),
+    ] {
+        let first = json!([{"id": actor, "value": "a".repeat(8192)}]);
+        let second = json!([{"id": actor, "value": "b".repeat(8192)}]);
+        let mut calls = Vec::new();
+        let reply = worker.invoke_with(
+            "orders", input(path, actor), &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                let name = args["name"].as_str().unwrap();
+                calls.push(name.to_owned());
+                Ok(if name == "first" { first.clone() } else { second.clone() })
+            },
+        ).unwrap();
+        assert_eq!(calls, ["first", "second"]);
+        assert_eq!(reply.status, 202);
+        assert!(reply.headers.iter().any(|(key, value)| key == "x-user" && value == actor));
+        assert_eq!(reply.body, match path {
+            "/first" => first.to_string(),
+            "/suffix" => format!("{second} "),
+            "/empty" => String::new(),
+            _ => second.to_string(),
+        });
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn action_rows_respect_the_response_byte_limit() {
     let bundle = Bundle::new(
         r#"export async function handle(request, ctx) {
