@@ -1,0 +1,37 @@
+--- a/src/runtime/vm/cow.rs
++++ b/src/runtime/vm/cow.rs
+@@ -339,4 +339,6 @@
+     /// `self.accessible` and `self.static_size` is inaccessible.
+     dirty: bool,
++    high_water: usize,
++    smaller_runs: u8,
+
+     /// The MPK protection key that this slot's stripe was colored with, if the
+@@ -381,4 +383,6 @@
+             image: None,
+             dirty: false,
++            high_water: 0,
++            smaller_runs: 0,
+             pkey,
+         }
+@@ -550,4 +554,20 @@
+         assert!(self.dirty);
+
++        let mut keep_resident = keep_resident;
++        if pagemap.is_some() {
++            let size = self.accessible.byte_count();
++            self.high_water = self.high_water.max(size);
++            if self.high_water - size >= 2 << 20 {
++                self.smaller_runs += 1;
++                if self.smaller_runs == 8 {
++                    // Discard the private copies once the heap stays small.
++                    keep_resident = HostAlignedByteCount::ZERO;
++                    self.high_water = size;
++                    self.smaller_runs = 0;
++                }
++            } else {
++                self.smaller_runs = 0;
++            }
++        }
+         let bytes_resident =
+             unsafe { self.reset_all_memory_contents(pagemap, keep_resident, decommit)? };
