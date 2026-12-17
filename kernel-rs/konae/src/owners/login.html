@@ -15,6 +15,7 @@
   <label class="check" id="show-key-field" hidden><input type="checkbox" id="show-key"> Show key</label>
   <p class="alert" id="auth-error" role="alert"></p>
   <div class="actions"><button class="button button-primary" id="auth-submit" name="action" value="login">Sign in</button><button class="link" type="button" id="forgot">Forgot your password?</button></div>
+  <button class="button" type="button" id="passkey-login" hidden>Sign in with a passkey</button>
   <hr class="divider"><p class="note"><span id="mode-text">New owner on this installation?</span> <button class="link" type="button" id="mode">Create an owner account</button></p>
   <p class="note"><a href="/local">Try in this browser</a> · make a local app without signing in.</p>
 </form>
@@ -45,6 +46,26 @@
 <section id="connected" class="stack" hidden>
   <div class="account"><span class="brand-mark" aria-hidden="true">✓</span><div><strong id="account-email">Signed in</strong><small>Owner session active in this browser</small></div><button class="button button-sm" type="button" id="logout">Sign out</button></div>
   <div class="actions" id="workspace-actions" hidden><a class="button" id="workspace" href="/">Open your projects</a></div>
+  <section id="installation" class="where stack" aria-labelledby="installation-title" hidden>
+    <div class="section-row"><h2 id="installation-title">Installation</h2><button class="button button-sm" id="show-counts" type="button">View counts</button></div>
+    <p class="note">Confirm with your approved passkey. Totals include all owners and projects. App databases exclude internal stores.</p>
+    <p class="alert" role="alert" id="counts-error"></p>
+    <dl id="counts" aria-live="polite" hidden></dl>
+  </section>
+  <section id="security" class="where stack" aria-labelledby="security-title" hidden>
+    <div class="section-row"><h2 id="security-title">Passkeys</h2><button class="button button-sm" type="button" id="add-key">Add passkey</button></div>
+    <p class="note">Sign in with your device lock or security key. You can still use your password.</p>
+    <p class="note" id="first-owner" hidden>As the first owner, you can view installation totals once you add your first passkey.</p>
+    <ul class="credentials" id="passkeys"></ul>
+    <form class="stack" id="key-form" hidden>
+      <label id="key-label" class="field">Passkey name<input class="input" id="key-name" placeholder="Work laptop" maxlength="64" required></label>
+      <p class="note" id="key-warning" hidden>Removing this passkey also signs out your other browser sessions and removes any installation access tied to this key.</p>
+      <label class="field">Confirm your password<input class="input" id="key-password" type="password" autocomplete="current-password" required></label>
+      <div class="actions"><button id="key-save" class="button button-primary">Register passkey</button><button type="button" id="key-cancel" class="button">Cancel</button></div>
+    </form>
+    <p class="alert" id="key-error" role="alert"></p>
+    <p class="notice" id="key-status" role="status"></p>
+  </section>
   <section class="where stack" aria-labelledby="connect-title">
     <div><h2 id="connect-title">Connect an agent</h2><p class="note">An agent that signs in by itself opens the consent page, where you choose to allow it. Nothing to paste.</p></div>
     <div class="field"><span>Claude Code</span><div class="token-field"><code class="snippet" id="claude-line"></code><button class="button button-sm" type="button" id="copy-claude">Copy</button></div></div>
@@ -100,10 +121,10 @@ document.addEventListener('input',clearFormErrorOnInput);
 document.addEventListener('change',e=>{if(e.target.closest('#project-field'))clearInvalid($('#project-list input'));});
 $('#kicker').textContent=(consent?'Connect an agent · ':'Konae owner · ')+location.host;
 if(consent){let who='An agent';try{const to=new URL(new URLSearchParams(returnTo.split('?')[1]).get('redirect_uri'));who=['127.0.0.1','localhost','[::1]'].includes(to.hostname)?'An agent on this computer ('+to.host+')':'A server at '+to.host;}catch{}$('#agent-note').textContent=who+' asked for access to your projects on '+location.host+'. Sign in, then review exactly what it gets before you allow it.';$('#agent-note').hidden=false;}
-function setMode(next){signup=next;$('#admission-field').hidden=!signup;$('#admission').required=signup;$('#password-field').hidden=signup&&emailVerificationRequired;$('#auth input[name=password]').required=!signup||!emailVerificationRequired;$('#password-help').hidden=!signup||emailVerificationRequired;$('#auth input[name=password]').autocomplete=signup?'new-password':'current-password';$('#auth-submit').value=signup?'signup':'login';$('#auth-submit').textContent=signup?'Create owner account':'Sign in';$('#mode').textContent=signup?'Sign in instead':'Create an owner account';$('#mode-text').textContent=signup?'Already have an owner account?':'New owner on this installation?';$('#forgot').hidden=signup;$('#show-key-field').hidden=!(signup&&admission==='setup-key');show('#auth',signup?'Create an owner account':'Owner sign-in',lead);}
-let clerk=false;
+function setMode(next){signup=next;$('#passkey-login').hidden=signup||!canUsePasskeys();$('#admission-field').hidden=!signup;$('#admission').required=signup;$('#password-field').hidden=signup&&emailVerificationRequired;$('#auth input[name=password]').required=!signup||!emailVerificationRequired;$('#password-help').hidden=!signup||emailVerificationRequired;$('#auth input[name=password]').autocomplete=signup?'new-password':'current-password';$('#auth-submit').value=signup?'signup':'login';$('#auth-submit').textContent=signup?'Create owner account':'Sign in';$('#mode').textContent=signup?'Sign in instead':'Create an owner account';$('#mode-text').textContent=signup?'Already have an owner account?':'New owner on this installation?';$('#forgot').hidden=signup;$('#show-key-field').hidden=!(signup&&admission==='setup-key');show('#auth',signup?'Create an owner account':'Owner sign-in',lead);}
+let clerk=false,passkeyOrigin=null;
 const config=fetch('/_konae/owner/config').then(r=>r.json()).catch(()=>({}));
-config.then(c=>{clerk=c.mode==='clerk';editor=!!c.editor;mailToFile=!!c.mailToFile;emailVerificationRequired=!!c.emailVerificationRequired;where();if(!linkToken)setMode(signup);if(c.admission!=='setup-key')return;admission='setup-key';const input=$('#admission');input.name='setupKey';input.type='password';$('#admission-label').textContent='Installation setup key';$('#admission-help').textContent=c.defaultSetupKey?'Filled in for this computer, which runs with the local development key.':'Lets you create an owner account on this installation. The operator chose it as KONAE_SETUP_KEY when starting Konae.';if(c.defaultSetupKey&&!input.value)input.value=c.defaultSetupKey;$('#show-key-field').hidden=!signup;}).catch(()=>{});
+config.then(c=>{passkeyOrigin=c.passkeyOrigin;clerk=c.mode==='clerk';editor=!!c.editor;mailToFile=!!c.mailToFile;emailVerificationRequired=!!c.emailVerificationRequired;where();if(!linkToken)setMode(signup);if(c.admission!=='setup-key')return;admission='setup-key';const input=$('#admission');input.name='setupKey';input.type='password';$('#admission-label').textContent='Installation setup key';$('#admission-help').textContent=c.defaultSetupKey?'Filled in for this computer, which runs with the local development key.':'Lets you create an owner account on this installation. The operator chose it as KONAE_SETUP_KEY when starting Konae.';if(c.defaultSetupKey&&!input.value)input.value=c.defaultSetupKey;$('#show-key-field').hidden=!signup;}).catch(()=>{});
 $('#show-key').onchange=e=>{$('#admission').type=e.target.checked?'text':'password';};
 let linkPurpose=null,linkToken=null;
 function openAccountLinkFromFragment(){const link=new URLSearchParams(location.hash.slice(1));linkPurpose=link.has('verification')?'verification':link.has('recovery')?'recovery':null;linkToken=linkPurpose&&link.get(linkPurpose);if(!linkToken)return false;history.replaceState(null,'',location.pathname+location.search);const verify=linkPurpose==='verification';show('#answer',verify?'Confirm your email':'Choose a new password',verify?'Choose the password for your owner account. Saving it confirms the address.':'Choose a new password for your owner account. Saving it signs you in.');$('#new-password').closest('.field').firstChild.textContent=verify?'Password':'New password';return true;}
@@ -122,7 +143,7 @@ function signInDestination(arrival){
 async function signedIn(s,arrival){
   const destination=signInDestination(arrival);
   if(destination){location.replace(destination);return;}
-  activeOwnerId=s&&s.ownerId||null;show('#connected','Owner account','');$('#account-email').textContent=s&&s.displayName||'Signed in';for(const e of document.querySelectorAll('.mcp-url'))e.textContent=location.origin+'/mcp';$('#claude-line').textContent=claudeLine();$('#cli-line').textContent='konae login --dir . --url '+location.origin;where();await loadProjects();await refreshTokens().catch(x=>fail('#token-error',x));}
+  activeOwnerId=s&&s.ownerId||null;show('#connected','Owner account','');$('#account-email').textContent=s&&s.displayName||'Signed in';for(const e of document.querySelectorAll('.mcp-url'))e.textContent=location.origin+'/mcp';$('#claude-line').textContent=claudeLine();$('#cli-line').textContent='konae login --dir . --url '+location.origin;where();refreshKeys().catch(x=>{if(canUsePasskeys()){$('#security').hidden=false;fail('#key-error',x);}});await loadProjects();await refreshTokens().catch(x=>fail('#token-error',x));}
 function where(){
   const workspace=$('#workspace');
   if(editorReturn){
@@ -210,6 +231,7 @@ const when=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',hour:'2-
 function expiry(ms){const h=Math.round((ms-Date.now())/3600000);const left=h>=48?'in '+Math.round(h/24)+' days':h>=1?'in '+h+' h':'in under an hour';return 'Expires '+left+' · '+when.format(new Date(ms));}
 async function refreshTokens(){const result=await tool('tokens_list');const list=$('#credentials');list.replaceChildren();$('#no-credentials').hidden=result.credentials.length>0;for(const credential of result.credentials){const item=document.createElement('li');const label=document.createElement('div');const scopes=document.createElement('strong');const reach=JSON.parse(credential.projectIds||'[]');scopes.textContent=describe(JSON.parse(credential.scopes),reach);if(credential.tokenId===tokenId){const b=document.createElement('span');b.className='badge shown';b.textContent='Shown above';scopes.append(b);}const small=document.createElement('small');small.textContent=expiry(credential.expiresAt);label.append(scopes,small);const button=document.createElement('button');button.className='button button-sm';button.type='button';button.textContent='Revoke';const what=describe(JSON.parse(credential.scopes),reach,credential.expiresAt);button.onclick=()=>confirmTokenChange(button,'Revoke it? A client using it loses access now.','Revoke',()=>revoke(credential.tokenId,what));item.append(label,button);list.append(item);}}
 function clearOwnerCaches(ownerId){if(!ownerId)return;const encoded=encodeURIComponent(ownerId),prefixes=['konae:owner:'+encoded+':','konae:durable-recovery:'+encoded+':','konae:durable-executor:'+encoded+':'];for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key&&prefixes.some(prefix=>key.startsWith(prefix)))localStorage.removeItem(key);}if(localStorage.getItem('konae:active-owner-cache')===ownerId)localStorage.removeItem('konae:active-owner-cache');}
-$('#logout').onclick=async()=>{clearOwnerCaches(activeOwnerId);activeOwnerId=null;await fetch('/_konae/owner/logout',{method:'POST'});if(clerk){location.replace('/platform-access?signout=1');return;}setMode(false);$('#auth-notice').textContent='You signed out of this browser. Tokens you created keep working until they expire or you revoke them.';};
+/*PASSKEY_SCRIPT*/
+$('#logout').onclick=async()=>{resetSecurity();clearOwnerCaches(activeOwnerId);activeOwnerId=null;await fetch('/_konae/owner/logout',{method:'POST'});if(clerk){location.replace('/platform-access?signout=1');return;}setMode(false);$('#auth-notice').textContent='You signed out of this browser. Tokens you created keep working until they expire or you revoke them.';};
 if(!openAccountLinkFromFragment()){setMode(false);Promise.all([config,session().catch(()=>null)]).then(([c,s])=>{if(s)signedIn(s);else if(c.mode==='clerk')location.replace('/platform-access'+location.search);});}
 </script></html>

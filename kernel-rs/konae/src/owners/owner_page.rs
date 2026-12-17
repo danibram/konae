@@ -27,6 +27,7 @@ pub(crate) const HEADER: &str = r#"<header class=header><a class=brand href=/_ko
 
 pub(crate) static LOGIN: LazyLock<String> = LazyLock::new(|| {
     include_str!("login.html")
+.replace("/*PASSKEY_SCRIPT*/", include_str!("passkeys.js"))
 .replace("/*OWNER_CSS*/", CSS).replace("<!--OWNER_HEADER-->", HEADER).replace("<!--OWNER_ICON-->", ICON) });
 
 pub fn routes() -> Router<Konae> {

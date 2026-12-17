@@ -2299,6 +2299,7 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+ "webauthn-rs",
 ]
 
 [[package]]
