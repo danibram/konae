@@ -103,6 +103,8 @@ Ejecuta `bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d
 
 Cada tanda arranca un Kernel, calienta las seis apps durante cinco segundos y mide otros treinta. Primero alterna el Kernel actual y la variante en orden A, B, B, A. Después prueba 3600 lecturas/s con 64 clientes preasignados por app. En las tandas `mix`, las dos primeras apps mantienen cuatro clientes cada una y las cuatro restantes reciben 100 lecturas/s cada una. En esas tandas `target_rps` vale cero porque el caudal total depende de las respuestas. Las últimas tandas comparan los límites de workers del Kernel actual.
 
+El archivo `usage-outcomes.tsv` separa las últimas 5000 muestras de cada app por resultado. Para medir la cola de las lecturas que terminaron bien, usa las filas con `outcome=ok`. Los rechazos rápidos pueden bajar la mediana de `usage.tsv` aunque las lecturas correctas esperen más. Los dos archivos usan la misma muestra. Las mediciones antiguas sin resultados desglosados solo generan `usage.tsv`.
+
 El informe separa los errores HTTP de las peticiones que k6 no pudo enviar. Las muestras de Usage de las apps con menos de 5000 lecturas pueden incluir el calentamiento o tandas anteriores. Usa el detalle de k6 para comparar esas apps.
 
 ## Medir solo lecturas y CPU por petición

@@ -167,28 +167,33 @@ def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
         assert all(p.poll() is None for _, p in servers)
 
 
+def latency_summary(rows):
+    cols = list(zip(*rows))
+    return dict(
+        rows=len(rows),
+        cold=sum(cols[4]),
+        **{
+            key: statistics.median(col)
+            for key, col in zip(["total_us", "queue_us", "init_us", "execution_us"], cols)
+        },
+    )
+
+
 def sample(folders):
     results = []
     for app, folder in enumerate(folders):
         path = folder / "data/usage.sqlite"
         with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
-            rows = db.execute("""SELECT total_us,queue_us,initialization_us,execution_us,cold FROM function_latency
+            rows = db.execute("""SELECT total_us,queue_us,initialization_us,execution_us,cold,outcome FROM function_latency
                 ORDER BY id DESC LIMIT 5000""").fetchall()
         db.close()
         if not rows:
             raise RuntimeError(f"No Usage samples for app {app}")
-        cols = list(zip(*rows))
-        results.append(
-            dict(
-                app=app,
-                rows=len(rows),
-                cold=sum(cols[-1]),
-                **{
-                    k: statistics.median(c)
-                    for k, c in zip(["total_us", "queue_us", "init_us", "execution_us"], cols)
-                },
-            )
-        )
+        groups = {}
+        for row in rows:
+            groups.setdefault(row[5], []).append(row)
+        outcomes = {key: latency_summary(group) for key, group in sorted(groups.items())}
+        results.append(dict(app=app, outcomes=outcomes, **latency_summary(rows)))
     return results
 
 

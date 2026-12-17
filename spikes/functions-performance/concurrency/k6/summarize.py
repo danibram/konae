@@ -70,6 +70,8 @@ def main(root):
     cpu = []
     splits = []
     phases = []
+    outcomes = []
+    fields = "rows cold total_us queue_us init_us execution_us".split()
     failed = []
     worker = []
     jobs = ["next180", "konae180", "default60", "next3600", "konae3600", "default3600"]
@@ -152,23 +154,12 @@ def main(root):
             rows = load(root / (job + ".usage"))
             assert [r["app"] for r in rows] == list(range(6))
             for r in rows:
-                phases.append(
-                    (
-                        job,
-                        *[
-                            r[k]
-                            for k in [
-                                "app",
-                                "rows",
-                                "cold",
-                                "total_us",
-                                "queue_us",
-                                "init_us",
-                                "execution_us",
-                            ]
-                        ],
-                    )
-                )
+                phases.append((job, r["app"], *(r[k] for k in fields)))
+                groups = r.get("outcomes", {})
+                if groups:
+                    assert sum(row["rows"] for row in groups.values()) == r["rows"]
+                for name, summary in groups.items():
+                    outcomes.append((job, r["app"], name, *(summary[k] for k in fields)))
     write(
         root,
         "results.tsv",
@@ -181,7 +172,9 @@ def main(root):
         "run group value correct errors correct_rps p50_ms p95_ms p99_ms",
         splits,
     )
-    write(root, "usage.tsv", "run app rows cold total_us queue_us init_us execution_us", phases)
+    write(root, "usage.tsv", "run app " + " ".join(fields), phases)
+    if outcomes:
+        write(root, "usage-outcomes.tsv", "run app outcome " + " ".join(fields), outcomes)
     if worker:
         write(root, "phases.tsv", "run stage samples avg_us median_us p95_us p99_us", worker)
     if cpu:
