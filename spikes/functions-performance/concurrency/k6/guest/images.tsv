@@ -1,0 +1,3 @@
+rows	rounds	requests_per_image	base_us	guest_us	paired_pct	faster
+20	60	151	223.558	216.531	-3.792	51
+200	28	81	379.306	384.342	0.131	14
