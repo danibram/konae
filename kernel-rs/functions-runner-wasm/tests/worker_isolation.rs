@@ -807,7 +807,16 @@ fn caught_top_level_timer_and_crypto_effects_refuse_preparation() {
 #[test]
 fn wasmtime_epoch_reuses_a_synchronized_worker_after_a_loop() {
     let bundle = Bundle::new(
-        "export function handle(request) { if (new URL(request.url).pathname === '/spin') { while (true) {} } return Response.json({ alive: true }); }",
+        r#"
+        let owner;
+        export function handle(request, context) {
+          owner ??= context.actor.userId;
+          if (new URL(request.url).pathname === "/spin") {
+            while (true) {}
+          }
+          return Response.json({ owner });
+        }
+        "#,
     );
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
@@ -815,7 +824,7 @@ fn wasmtime_epoch_reuses_a_synchronized_worker_after_a_loop() {
     assert_eq!(konae_functions_executor::error_code(&error), "deadline_exceeded");
     assert_eq!(worker.pid(), Some(pid));
     let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"alive": true}));
+    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"owner": "bob"}));
     assert_eq!(worker.pid(), Some(pid));
 }
 
