@@ -65,9 +65,27 @@ def cpu_rows(job, snapshots, run, valid):
         )
 
 
+def linux_row(job, snapshots, valid):
+    start, end = snapshots
+    first, last = start["threads"], end["threads"]
+    if not valid or not first or first.keys() != last.keys():
+        raise ValueError(f"{job} needs stable worker threads for scheduler measurements")
+    totals = [sum(last[t][i] - first[t][i] for t in first) for i in range(3)]
+    calls = [end["io"][k] - start["io"][k] for k in ("syscr", "syscw")]
+    if min(totals + calls) < 0:
+        raise ValueError(f"{job} has decreasing Linux counters")
+    return (
+        job, valid, len(first),
+        round(totals[0] / valid / 1000, 2),
+        round(totals[1] / valid / 1000, 2),
+        *(round(count / valid, 3) for count in [totals[2], *calls]),
+    )
+
+
 def main(root):
     overview = []
     cpu = []
+    linux = []
     splits = []
     phases = []
     outcomes = []
@@ -102,6 +120,9 @@ def main(root):
             expected = 1 + (run.get("expected_workers") or 6)
             if job not in failed or (first.keys() == last.keys() and len(first) == expected):
                 cpu.extend(cpu_rows(job, snapshots, run, ok))
+                path = root / (job + ".linux")
+                if path.exists():
+                    linux.append(linux_row(job, load(path), ok))
         if job in ("trace", "entry", "reply"):
             count = data.get("worker_samples", {}).get("values", {}).get("count", 0)
             if not ok or count != ok:
@@ -182,6 +203,13 @@ def main(root):
         write(root, "usage-outcomes.tsv", "run app outcome " + " ".join(fields), outcomes)
     if worker:
         write(root, "phases.tsv", "run stage samples avg_us median_us p95_us p99_us", worker)
+    if linux:
+        write(
+            root,
+            "linux.tsv",
+            "run correct threads worker_cpu_us worker_wait_us worker_slices kernel_reads kernel_writes",
+            linux,
+        )
     if cpu:
         write(root, "cpu.tsv", "run role correct user_us system_us cpu_us minor_faults", cpu)
     print((root / "results.tsv").read_text())
