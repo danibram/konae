@@ -155,6 +155,15 @@ Con `--target-rps`, k6 programa una tasa fija de lecturas durante 30 segundos po
 bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --target-rps 12000
 ```
 
+Para probar una cola más corta, usa `--target-admissions 4`. El límite cuenta las peticiones en ejecución y las que esperan dentro de cada app. `--target-instances` fija el número total de workers y `--target-threads` el de hilos de Tokio en el Kernel. `queue.json` guarda estos ajustes. Sin opciones, el ensayo usa ocho admisiones por app, doce workers y el número de hilos que elige Tokio.
+
+```sh
+BENCH_USAGE_BARRIER=1 bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" \
+  --target-rps 12000 --target-slots 2 --target-instances 12 --target-admissions 4
+```
+
+`queue.tsv` separa las lecturas correctas de los rechazos dentro de las últimas 5.000 filas de Usage por app. El p95 de cola toma el primer valor que cubre al menos el 95 % del grupo ordenado. La cola incluye desde la entrada en la Function HTTP hasta que el Kernel verifica el bundle. Para medir la latencia HTTP del bloque completo, usa `success_p95_ms` en `results.tsv`.
+
 En este modo, `cpu.tsv` divide toda la CPU del Kernel y de los workers entre las lecturas correctas. Incluye la CPU que costó rechazar solicitudes. Las iteraciones que k6 omitió no llegaron al servidor. El resumen omite la medida de CPU si faltan lecturas válidas, si hubo filas incorrectas o si cambiaron los procesos durante una tanda fallida.
 
 El resumen guarda los TSV antes de devolver un error si el servidor rechaza peticiones, devuelve filas incorrectas o k6 omite iteraciones. La columna `dropped` cuenta las iteraciones que k6 no pudo iniciar. También puedes usar `BENCH_MIMALLOC` con `--target-rps` para cambiar el asignador del Kernel.

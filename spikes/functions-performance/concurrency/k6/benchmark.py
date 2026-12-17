@@ -185,6 +185,7 @@ def latency_summary(rows):
     return dict(
         rows=len(rows),
         cold=sum(cols[4]),
+        queue_p95_us=sorted(cols[1])[(95 * len(rows) - 1) // 100],
         **{
             key: statistics.median(col)
             for key, col in zip(["total_us", "queue_us", "init_us", "execution_us"], cols)

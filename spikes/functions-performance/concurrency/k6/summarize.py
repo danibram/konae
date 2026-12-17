@@ -89,6 +89,7 @@ def main(root):
     splits = []
     phases = []
     outcomes = []
+    queues = []
     fields = "rows cold total_us queue_us init_us execution_us".split()
     failed = []
     worker = []
@@ -186,6 +187,11 @@ def main(root):
                     assert sum(row["rows"] for row in groups.values()) == r["rows"]
                 for name, summary in groups.items():
                     outcomes.append((job, r["app"], name, *(summary[k] for k in fields)))
+                    if "queue_p95_us" in summary:
+                        queues.append((
+                            job, r["app"], name, summary["rows"], summary["queue_us"],
+                            summary["queue_p95_us"], summary["execution_us"],
+                        ))
     write(
         root,
         "results.tsv",
@@ -201,6 +207,8 @@ def main(root):
     write(root, "usage.tsv", "run app " + " ".join(fields), phases)
     if outcomes:
         write(root, "usage-outcomes.tsv", "run app outcome " + " ".join(fields), outcomes)
+    if queues:
+        write(root, "queue.tsv", "run app outcome rows queue_median_us queue_p95_us execution_median_us", queues)
     if worker:
         write(root, "phases.tsv", "run stage samples avg_us median_us p95_us p99_us", worker)
     if linux:
