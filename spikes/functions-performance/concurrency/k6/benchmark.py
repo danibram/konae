@@ -145,7 +145,8 @@ def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
                 servers.append((port, p))
         else:
             env, port = config(ref, root, slots, instances)
-            if name == "mimalloc180":
+            use_mimalloc = name in ("mimalloc", "mimalloc180")
+            if use_mimalloc:
                 env["LD_PRELOAD"] = "/probe/libmimalloc.so.2"
             p = stack.enter_context(
                 ref.server(
@@ -156,7 +157,7 @@ def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
                     "/_konae/health",
                 )
             )
-            if name == "mimalloc180":
+            if use_mimalloc:
                 maps = Path(f"/proc/{p.pid}/maps").read_text()
                 if env["LD_PRELOAD"] not in maps:
                     raise RuntimeError("The Kernel did not load mimalloc.")
@@ -316,6 +317,17 @@ def reads(ref, root, apps, compare_workers=False):
         read_trial(ref, root, apps, label, 180, slots=slots)
 
 
+def target_reads(ref, root, apps, rate):
+    kernel = "mimalloc" if os.environ.get("BENCH_MIMALLOC") == "1" else "konae"
+    names = ["next", kernel]
+    (OUT / "runs.json").write_text(json.dumps([f"{name}{rate}" for name in names]))
+    for name in names:
+        label = f"{name}{rate}"
+        with serve(ref, root, apps, name, slots=2, instances=2 * APPS) as servers:
+            trial(root, servers, name, label + "warm", 5)
+            trial(root, servers, name, label, 30, rate=rate)
+
+
 def declarations(root):
     labels = []
     for prefix, seconds in [("", 25), ("wide", 15)]:
@@ -387,7 +399,7 @@ def sharing(ref, root, apps):
             trial(root, servers, label, label, 30, rate, mixed)
 
 
-def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=None):
+def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=None, target_rps=None):
     if not set(range(9)).issubset(os.sched_getaffinity(0)):
         raise SystemExit(
             "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
@@ -399,11 +411,13 @@ def main(root, smoke, rate_check, compare, read_only, compare_declarations, work
     ref = run.fixture(root, Path("/fixture"))
     apps = seed(ref, root)
     os.environ["SHARING"] = "1" if compare else "0"
-    os.environ["BENCH_RATE_CHECK"] = "1" if rate_check else "0"
+    os.environ["BENCH_RATE_CHECK"] = "1" if rate_check or target_rps else "0"
     if worker_phases:
         os.environ["WORKER_PHASES"] = worker_phases
         (OUT / "runs.json").write_text(json.dumps([worker_phases]))
         return read_trial(ref, root, apps, worker_phases, 30)
+    if target_rps:
+        return target_reads(ref, root, apps, target_rps)
     if read_only:
         return reads(ref, root, apps, compare_workers=read_only == "workers")
     if compare:
@@ -485,9 +499,16 @@ if __name__ == "__main__":
         const="trace",
         help="Profile one action and one response chunk with the instrumented Linux worker.",
     )
+    mode.add_argument(
+        "--target-rps",
+        type=int,
+        help="Send a fixed number of reads per second to Next.js and then Konae for 30 seconds each.",
+    )
     args = cli.parse_args()
+    if args.target_rps is not None and (args.target_rps <= 0 or args.target_rps % APPS):
+        cli.error(f"--target-rps must be a positive multiple of {APPS}")
     with tempfile.TemporaryDirectory() as work:
         main(
             Path(work), args.smoke, args.rate_check, args.sharing,
-            args.reads, args.declarations, args.worker_phases,
+            args.reads, args.declarations, args.worker_phases, args.target_rps,
         )

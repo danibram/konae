@@ -111,6 +111,14 @@ El modo `--reads` calienta cada servidor cinco segundos y mide tres minutos de l
 bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --reads
 ```
 
+Con `--target-rps`, k6 programa una tasa fija de lecturas durante 30 segundos por servidor. Primero mide Next.js y luego Konae con dos workers por app. Cada servidor recibe cinco segundos de calentamiento. k6 preasigna 96 clientes por app para la fase de tasa fija. La tasa total debe ser un múltiplo positivo de seis. A 12.000 lecturas/s le corresponden 2000 a cada app.
+
+```sh
+bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --target-rps 12000
+```
+
+El resumen guarda los TSV antes de devolver un error si el servidor rechaza peticiones, devuelve filas incorrectas o k6 omite iteraciones. La columna `dropped` cuenta las iteraciones que k6 no pudo iniciar. También puedes usar `BENCH_MIMALLOC` con `--target-rps` para cambiar el asignador del Kernel.
+
 El modo `--worker-counts` añade una tercera tanda de tres minutos con dos workers por app. El límite global sube de seis a doce procesos. El servidor conserva las mismas seis CPU y k6 mantiene los 24 clientes. El resumen comprueba el número de workers y que sus identificadores coincidan al inicio y al final de cada medición de CPU.
 
 ```sh
