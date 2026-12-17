@@ -254,7 +254,11 @@ fn admit_inner(
     let key = if config.method == "POST" && has_data {
         Some(required_receipt_key(config.idempotency_key)?) } else { None };
     let fingerprint = config.fingerprint;
-    let actor_scope = serde_json::to_string(&config.actor).map_err(|_| Failure::storage())?;
+    let actor_scope = if key.is_some() {
+        serde_json::to_string(&config.actor).map_err(|_| Failure::storage())?
+    } else {
+        String::new()
+    };
     let mut invocation = Invocation {
         context: crate::execution::Context::new(
             config.app_id,
@@ -264,7 +268,7 @@ fn admit_inner(
                     id: config.function_name.clone(),
                     authority: crate::execution::JobAuthority::ScheduledFunction,
                 }
-            } else if let Some(actor) = config.actor.clone() {
+            } else if let Some(actor) = config.actor {
                 crate::execution::Actor::Human(actor)
             } else {
                 crate::execution::Actor::Anonymous
@@ -769,14 +773,7 @@ impl Drop for RequestConnection {
 fn normalize_sql(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-pub fn request_fingerprint_v3(
-    method: &str,
-    path: &str,
-    body_len: usize,
-    body_digest: &[u8; 32],
-    headers: &[(String, String)],
-) -> Result<String> {
-    let mut canonical: BTreeMap<String, Vec<String>> = BTreeMap::new();
+pub(super) fn validate_request_headers(headers: &[(String, String)]) -> Result<()> {
     let mut bytes = 0usize;
     if headers.len() > MAX_HEADERS {
         return Err(Failure::new("invalid_input", 400, "The function request has too many headers."));
@@ -789,6 +786,20 @@ pub fn request_fingerprint_v3(
         {
             return Err(Failure::new("invalid_input", 400, "The function request has invalid headers."));
         }
+    }
+    Ok(())
+}
+
+pub fn request_fingerprint_v3(
+    method: &str,
+    path: &str,
+    body_len: usize,
+    body_digest: &[u8; 32],
+    headers: &[(String, String)],
+) -> Result<String> {
+    let mut canonical: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    validate_request_headers(headers)?;
+    for (name, value) in headers {
         let name = name.to_ascii_lowercase();
         if [
             "cookie",

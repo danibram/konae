@@ -61,7 +61,7 @@ impl BodyState {
     }
 }
 struct IngressBody {
-    receiver: Mutex<tokio::sync::mpsc::Receiver<BodyFrame>>,
+    receiver: Option<Mutex<tokio::sync::mpsc::Receiver<BodyFrame>>>,
     state: Mutex<BodyState>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
@@ -73,7 +73,8 @@ impl konae_functions_executor::RequestBody for IngressBody {
     ) -> Result<konae_functions_executor::RequestBodyChunk, String> {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match self.receiver.lock().unwrap().blocking_recv() {
+        let frame = self.receiver.as_ref().and_then(|rx| rx.lock().unwrap().blocking_recv());
+        match frame {
             Some(BodyFrame::Data(bytes, last, permit)) if bytes.len() <= maximum => {
                 Ok(konae_functions_executor::RequestBodyChunk::retaining(
                     bytes,
@@ -109,19 +110,19 @@ impl IngressBody {
         if method == "POST" {
             intake.and_then(|event| event.request_body_summary()).or_else(|| self.summary())
         } else {
-            Some((0, Sha256::digest([]).into()))
+            static EMPTY_DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
+            Some((0, *EMPTY_DIGEST.get_or_init(|| Sha256::digest([]).into())))
         }
     }
 
-    fn channel(complete: bool) -> (tokio::sync::mpsc::Sender<BodyFrame>, Arc<Self>) {
-        let (sender, receiver) = tokio::sync::mpsc::channel(2);
-        let ingress = Arc::new(Self {
-            receiver: Mutex::new(receiver),
+    fn new(receiver: Option<tokio::sync::mpsc::Receiver<BodyFrame>>) -> Arc<Self> {
+        let complete = receiver.is_none();
+        Arc::new(Self {
+            receiver: receiver.map(Mutex::new),
             state: Mutex::new(BodyState { complete, ..BodyState::default() }),
             #[cfg(test)]
             reads: std::sync::atomic::AtomicUsize::new(0),
-        });
-        (sender, ingress)
+        })
     }
 
     fn drain(&self) -> Result<(), String> {
@@ -168,7 +169,8 @@ fn start_body_pump_with_length(
     budget: Budget,
     declared: Option<usize>,
 ) -> (Arc<IngressBody>, BodyPump) {
-    let (sender, ingress) = IngressBody::channel(false);
+    let (sender, receiver) = tokio::sync::mpsc::channel(2);
+    let ingress = IngressBody::new(Some(receiver));
     let state = ingress.clone();
     let task = tokio::spawn(async move {
         let mut body = body;
@@ -821,7 +823,11 @@ pub(super) async fn invoke(
             .filter_map(|name| {
                 crate::server::header_text(request.headers(), &name)
 .map(|value| (name.as_str().to_owned(), value.trim().to_owned())) }).collect::<Vec<_>>();
-        let key = crate::server::header_text(request.headers(), "idempotency-key").map(str::to_owned);
+        let key = if request.method() == Method::POST {
+            crate::server::header_text(request.headers(), "idempotency-key").map(str::to_owned)
+        } else {
+            None
+        };
         let path = request.uri().path_and_query().map(|value| value.as_str()).unwrap_or("/").to_owned();
         let method = request.method().as_str().to_owned();
         let has_data = !function.actions.is_empty();
@@ -889,13 +895,13 @@ pub(super) async fn invoke(
             Trigger::Http | Trigger::Intake(_) => {
                 let body = request_body.unwrap();
                 if axum::body::HttpBody::is_end_stream(&body) {
-                    (IngressBody::channel(true).1, None)
+                    (IngressBody::new(None), None)
                 } else {
                     let (body, pump) = start_body_pump_with_length(body, budget.clone(), declared_length);
                     (body, Some(pump))
                 }
             }
-            Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
+            Trigger::Cron { .. } => (IngressBody::new(None), None),
         };
         let program = crate::actions::checked_program(&state.data_root, &deployment)
             .map_err(|_| {
@@ -1003,9 +1009,14 @@ pub(super) async fn invoke(
                 let mut config = Some(config);
                 let mut admit_actions = |mut config: InvocationConfig, (body_len, body_digest): (usize, [u8; 32])| {
                     config.body_len = body_len;
-                    config.fingerprint = function_data::request_fingerprint_v3(
-                        &config.method, &config.path, body_len, &body_digest, &config.headers,
-                    ).map_err(ActionAdmissionFailure::Data)?;
+                    if config.method == "GET" {
+                        function_data::validate_request_headers(&config.headers)
+                            .map_err(ActionAdmissionFailure::Data)?;
+                    } else {
+                        config.fingerprint = function_data::request_fingerprint_v3(
+                            &config.method, &config.path, body_len, &body_digest, &config.headers,
+                        ).map_err(ActionAdmissionFailure::Data)?;
+                    }
                     if config.database.is_some() {
                         action_resources = Some(ActionResources::in_worker(
                             &state, &deployment.id, &config.method, &budget, &worker_trace, &files,
