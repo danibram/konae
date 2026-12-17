@@ -123,6 +123,8 @@ Con `--target-rps`, k6 programa una tasa fija de lecturas durante 30 segundos po
 bash spikes/functions-performance/concurrency/k6/docker.sh "$(mktemp -d)" --target-rps 12000
 ```
 
+En este modo, `cpu.tsv` divide toda la CPU del Kernel y de los workers entre las lecturas correctas. Incluye la CPU que costó rechazar solicitudes. Las iteraciones que k6 omitió no llegaron al servidor. El resumen omite la medida de CPU si faltan lecturas válidas, si hubo filas incorrectas o si cambiaron los procesos durante una tanda fallida.
+
 El resumen guarda los TSV antes de devolver un error si el servidor rechaza peticiones, devuelve filas incorrectas o k6 omite iteraciones. La columna `dropped` cuenta las iteraciones que k6 no pudo iniciar. También puedes usar `BENCH_MIMALLOC` con `--target-rps` para cambiar el asignador del Kernel.
 
 El modo `--worker-counts` añade una tercera tanda de tres minutos con dos workers por app. El límite global sube de seis a doce procesos. El servidor conserva las mismas seis CPU y k6 mantiene los 24 clientes. El resumen comprueba el número de workers y que sus identificadores coincidan al inicio y al final de cada medición de CPU.

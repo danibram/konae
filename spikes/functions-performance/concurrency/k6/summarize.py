@@ -95,8 +95,13 @@ def main(root):
         successful = data["http_req_duration{expected_response:true}"]["values"]
         if bad or wrong or dropped or run["exit"]:
             failed.append(job)
-        elif not job.startswith("next") and (root / (job + ".cpu")).exists():
-            cpu.extend(cpu_rows(job, load(root / (job + ".cpu")), run, ok))
+        counters = root / (job + ".cpu")
+        if ok and not wrong and not job.startswith("next") and counters.exists():
+            snapshots = load(counters)
+            first, last = snapshots
+            expected = 1 + (run.get("expected_workers") or 6)
+            if job not in failed or (first.keys() == last.keys() and len(first) == expected):
+                cpu.extend(cpu_rows(job, snapshots, run, ok))
         if job in ("trace", "entry", "reply"):
             count = data.get("worker_samples", {}).get("values", {}).get("count", 0)
             if not ok or count != ok:
