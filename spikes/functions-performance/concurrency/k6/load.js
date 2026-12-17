@@ -68,6 +68,10 @@ export const options = {
 };
 const profile = __ENV.WORKER_PHASES;
 const stages = {
+  drop: [
+    "total", "linear", "scan", "restore", "table_scan", "table_zero",
+    "accessible", "resident", "image", "scans", "regions", "table_scans", "table_regions",
+  ],
   reply: [
     "decode", "parse", "resume", "stringify", "hono", "headers", "type",
     "encode", "finish", "validate", "buffer", "chunk",

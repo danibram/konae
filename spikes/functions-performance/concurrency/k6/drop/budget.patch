@@ -1,0 +1,32 @@
+--- a/src/runtime/vm/cow.rs
++++ b/src/runtime/vm/cow.rs
+@@ -339,4 +339,5 @@
+     /// `self.accessible` and `self.static_size` is inaccessible.
+     dirty: bool,
++    large_resets: u8,
+
+     /// The MPK protection key that this slot's stripe was colored with, if the
+@@ -381,4 +382,5 @@
+             image: None,
+             dirty: false,
++            large_resets: 0,
+             pkey,
+         }
+@@ -550,6 +552,17 @@
+         assert!(self.dirty);
+
++        // Periodically discard private copies if resets stay above 1 MiB.
++        let keep_resident = if self.large_resets == 64 {
++            HostAlignedByteCount::ZERO
++        } else {
++            keep_resident
++        };
+         let bytes_resident =
+             unsafe { self.reset_all_memory_contents(pagemap, keep_resident, decommit)? };
++        if pagemap.is_some() && bytes_resident > 1 << 20 {
++            self.large_resets += 1;
++        } else {
++            self.large_resets = 0;
++        }
+
+         self.dirty = false;

@@ -1,0 +1,94 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -402,4 +402,27 @@
+ #[macro_use]
+ extern crate std;
++
++#[doc(hidden)]
++pub mod drop_profile {
++    std::thread_local! {
++        static METRICS: std::cell::Cell<[u64; 12]> = const { std::cell::Cell::new([0;12]) };
++    }
++    std::thread_local! {
++        pub(crate) static TABLE: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
++    }
++    pub(crate) fn table() -> bool { TABLE.get() }
++    pub fn now() -> u64 {
++        let mut t = libc::timespec {tv_sec:0,tv_nsec:0};
++        assert_eq!(unsafe {libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)},0);
++        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
++    }
++    pub fn add(key: usize, n: u64) {
++        let mut m = METRICS.get();
++        m[key] += n;
++        METRICS.set(m);
++    }
++    pub fn take() -> [u64;12] { METRICS.replace([0;12]) }
++}
++
+ extern crate alloc;
+
+--- a/src/runtime/vm/cow.rs
++++ b/src/runtime/vm/cow.rs
+@@ -550,7 +550,11 @@
+         assert!(self.dirty);
+
++        let tick = crate::drop_profile::now();
++        crate::drop_profile::add(5,self.accessible.byte_count() as u64);
+         let bytes_resident =
+             unsafe { self.reset_all_memory_contents(pagemap, keep_resident, decommit)? };
+
++        crate::drop_profile::add(0,crate::drop_profile::now()-tick);
++        crate::drop_profile::add(6,bytes_resident as u64);
+         self.dirty = false;
+         Ok(bytes_resident)
+@@ -661,4 +665,5 @@
+                 let len = len_in_image.min(region.len());
+                 let (a, b) = region.split_at_mut(len);
++                crate::drop_profile::add(7,len as u64);
+                 a.copy_from_slice(&image_bytes[region_start - image_start..][..len]);
+                 region = b;
+--- a/src/runtime/vm/sys/unix/pagemap.rs
++++ b/src/runtime/vm/sys/unix/pagemap.rs
+@@ -329,4 +329,5 @@
+         // operating on plus all of `scan_arg`, but this relies on `Ioctl`
+         // below being the correct implementation and such.
++        let tick = crate::drop_profile::now();
+         let result = match unsafe { ioctl(&pagemap.0, scan_arg) } {
+             Ok(result) => result,
+@@ -360,4 +361,9 @@
+         // their total size is within `max_pages`, so the budget cannot go
+         // negative here.
++        let in_table = crate::drop_profile::table();
++        crate::drop_profile::add(if in_table {3} else {1}, crate::drop_profile::now()-tick);
++        crate::drop_profile::add(if in_table {10} else {8},1000);
++        crate::drop_profile::add(if in_table {11} else {9},result.regions().len() as u64*1000);
++        let tick = crate::drop_profile::now();
+         for region in result.regions() {
+             // SAFETY: we're relying on Linux to pass in valid region ranges
+@@ -370,4 +376,5 @@
+         }
+
++        crate::drop_profile::add(if in_table {4} else {2},crate::drop_profile::now()-tick);
+         let regions_full = result.regions().len() == MAX_REGIONS;
+         cursor = result.walk_end();
+--- a/src/runtime/vm/instance/allocator/pooling/table_pool.rs
++++ b/src/runtime/vm/instance/allocator/pooling/table_pool.rs
+@@ -237,5 +237,6 @@
+         // SAFETY: The `base` pointer is valid for `size` bytes and is safe to
+         // mutate here given the contract of our own function.
+-        unsafe {
++        crate::drop_profile::TABLE.set(true);
++        let result = unsafe {
+             reset_with_pagemap(
+                 pagemap,
+@@ -246,6 +247,8 @@
+                 decommit,
+             )
+-        }
++        };
++        crate::drop_profile::TABLE.set(false);
++        result
+     }
+
+     pub fn unused_warm_slots(&self) -> u32 {

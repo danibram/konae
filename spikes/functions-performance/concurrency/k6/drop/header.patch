@@ -1,0 +1,19 @@
+--- a/functions-runner-wasm/src/main.rs
++++ b/functions-runner-wasm/src/main.rs
+@@ -345,6 +345,15 @@
+         let capability = request.capability.clone();
+         let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
++        wasmtime::drop_profile::take();
++        let start = wasmtime::drop_profile::now();
++        drop(instance);
++        let elapsed = wasmtime::drop_profile::now() - start;
++        let metrics = wasmtime::drop_profile::take();
++        let mut response = response;
++        if let ChildMessage::Reply {output,..} = &mut response {
++            let header=std::iter::once(elapsed).chain(metrics).map(|v| v.to_string()).collect::<Vec<_>>().join(",");
++            output.headers.push(("x-worker-cpu-ns".into(),header));
++        }
+         send(&response)?;
+-        drop(instance);
+     }
+     Ok(())
