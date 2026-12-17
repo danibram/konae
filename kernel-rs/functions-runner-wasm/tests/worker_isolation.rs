@@ -386,6 +386,50 @@ fn prepared_action_objects_start_clean_for_each_actor_even_after_an_error() {
 }
 
 #[test]
+fn get_request_mutations_do_not_survive_an_error_or_actor_change() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const clone = request.clone();
+          const seen = [request.method, request.url, request.headers.get('x-user'),
+            request.body === null, request.bodyUsed, request.signal.marker ?? null,
+            request.marker ?? null, ctx.actor.userId];
+          request.signal.marker = 'used';
+          request.marker = 'used';
+          request.headers.set('x-user', 'changed');
+          request.url = 'https://other.invalid';
+          request.method = 'POST';
+          if (ctx.actor.userId === 'bob') throw new Error('after mutation');
+          return Response.json([...seen, clone.headers.get('x-user'), clone.url]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for actor in ["alice", "bob", "", "carol"] {
+        let mut req = input(&format!("/{actor}?q=1"), actor);
+        let url = req.url.clone();
+        let user = (!actor.is_empty()).then_some(actor);
+        if let Some(value) = user {
+            req.headers.push(("X-User".into(), value.into()));
+        }
+        let reply = invoke(&mut worker, req, timeout);
+        if actor == "bob" {
+            let error = reply.unwrap_err();
+            assert_eq!(konae_functions_executor::error_code(&error), "handler_error");
+        } else {
+            let result: Value = serde_json::from_str(&reply.unwrap().body).unwrap();
+            assert_eq!(
+                result,
+                json!(["GET", url, user, true, false, null, null, user, user, url])
+            );
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn host_headers_and_module_clients_follow_the_current_actor() {
     let bundle = Bundle::new(
         r#"
