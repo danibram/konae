@@ -1,0 +1,127 @@
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -1,6 +1,8 @@
+ import { actionContext, attachModuleClients, responseHeaders } from '../../functions-guest/runtime.cjs';
+
+ export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse, requestFromHost) {
++  const resolve = Promise.resolve.bind(Promise);
++  const rejectAction = Promise.reject.bind(Promise);
+   const parse = JSON.parse;
+   const stringify = JSON.stringify;
+   const freeze = Object.freeze;
+@@ -8,13 +10,22 @@
+   const encoder = new TextEncoder();
+   const encode = encoder.encode.bind(encoder);
+
+-  const { actor: anonymous, actions } = actionContext(null, {
+-    async call(name, args = {}) {
+-      const result = parse(call(stringify({ name, input: args })));
+-      if ('Err' in result) throw new Error(result.Err);
+-      return result.Ok;
++  const anonymous = actionContext(null, {
++    call(name, args = {}) {
++      try {
++        const result = parse(call(stringify({ name, input: args })));
++        if ('Err' in result) throw new Error(result.Err);
++        return resolve(result.Ok);
++      } catch (error) {
++        return rejectAction(error);
++      }
+     },
+   }, freeze);
++
++  const actions = anonymous.actions;
++  const byteLength = text => encode(text).length;
++
++  const responseHead = { status: 0, headers: null, body: '' };
+
+   function reject(code) {
+     failure(code, null);
+@@ -57,7 +68,7 @@
+         : new Request(input.url, { method: input.method, headers: input.headers });
+       const context = input.actor
+         ? actionContext(input.actor, actions, freeze)
+-        : { actor: anonymous, actions };
++        : anonymous;
+       if (resources && hasOwn(input, 'operations') && input.operations.length) {
+         attachModuleClients(context, input.operations, ReadableStream,
+           (operation, args) => {
+@@ -74,7 +85,7 @@
+         failure('handler_error', handlerDetail(error));
+         throw error;
+       }
+-      const headers = responseHeaders(response, Response, text => encode(text).length, reject);
++      const headers = responseHeaders(response, Response, byteLength, reject);
+       let total = 0;
+       const buffered = bufferedResponse?.(response);
+       if (buffered !== undefined) {
+@@ -110,7 +121,9 @@
+           reader.releaseLock();
+         }
+       }
+-      return stringify({ status: response.status, headers, body: '' });
++      responseHead.status = response.status;
++      responseHead.headers = headers;
++      return stringify(responseHead);
+     } finally {
+       finish();
+     }
+--- a/kernel-rs/functions-runner-wasm/guest/web.js
++++ b/kernel-rs/functions-runner-wasm/guest/web.js
+@@ -77,7 +77,8 @@
+ export class Headers {
+   #values = new Map();
+
+-  constructor(init = []) {
++  constructor(init) {
++    if (init === undefined) return;
+     if (init !== null && typeof init === 'object' && #values in init
+       && Object.getPrototypeOf(init) === Headers.prototype
+       && !Object.hasOwn(init, Symbol.iterator) && !Object.hasOwn(init, 'entries')
+@@ -119,7 +120,8 @@
+       const pair = this.#values.entries().next().value;
+       const values = pair[1];
+       if (values.length === 1) {
+-        yield [pair[0], values[0]];
++        pair[1] = values[0];
++        yield pair;
+         return;
+       }
+     }
+@@ -372,7 +374,7 @@
+   constructor(body = null, init = {}, ownership) {
+     const status = Number(init.status ?? 200);
+     if (!Number.isInteger(status) || status < 200 || status > 599) throw new RangeError('Invalid response status');
+-    if ([204, 205, 304].includes(status) && body != null) throw new TypeError('Status forbids a body');
++    if ((status === 204 || status === 205 || status === 304) && body != null) throw new TypeError('Status forbids a body');
+     super(body, init, ownership === ownedHeaders);
+     this.status = status;
+     this.statusText = init.statusText ?? '';
+--- a/kernel-rs/functions-runner-wasm/guest/starling-runtime.js
++++ b/kernel-rs/functions-runner-wasm/guest/starling-runtime.js
+@@ -149,6 +149,12 @@
+   write: opWorkerResourceWrite,
+ }, response => bufferedResponse?.(response), (...args) => requestFromHost(...args));
+
++function finish() {
++  handlingRequest = false;
++  clearAllTimers();
++  running = false;
++}
++
+ export function hostRuntime(app, readBufferedResponse, fromHost) {
+   bufferedResponse = readBufferedResponse;
+   requestFromHost = fromHost;
+@@ -162,11 +168,7 @@
+         throw new Error('The bundle must export handle');
+       }
+       handlingRequest = true;
+-      return runtime.invoke(app.handle, input, limit, () => {
+-        handlingRequest = false;
+-        clearAllTimers();
+-        running = false;
+-      });
++      return runtime.invoke(app.handle, input, limit, finish);
+     },
+     spin() { while (true) {} },
+   };
