@@ -558,6 +558,38 @@ fn action_rows_preserve_mutations_json_hooks_and_actor_boundaries() {
 }
 
 #[test]
+fn action_rows_support_structured_clone_with_shared_references() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const rows = await ctx.actions.call('read');
+          let copy;
+          try {
+            copy = structuredClone({ first: rows, second: rows });
+          } catch (error) {
+            return new Response(String(error));
+          }
+          copy.first[0].owner = 'edited';
+          return Response.json([
+            copy.first === copy.second, copy.first !== rows,
+            copy.second[0].owner, rows[0].owner, copy.second[0].value.length
+          ]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let reply = worker.invoke_with(
+        "orders", input("/", "alice"), &Budget::new(timeout), &mut |op, args| {
+            assert_eq!(op, "action");
+            assert_eq!(args["name"], "read");
+            Ok(json!([{"owner": "alice", "value": "x".repeat(4096)}]))
+        },
+    ).unwrap();
+    assert_eq!(reply.body, r#"[true,true,"edited","alice",4096]"#);
+}
+
+#[test]
 fn action_rows_respect_the_response_byte_limit() {
     let bundle = Bundle::new(
         r#"export async function handle(request, ctx) {
