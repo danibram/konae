@@ -1,0 +1,7 @@
+component	data_section	active_segments	copied_bytes	nonzero_bytes
+/tmp/cmpBase.wasm	1	1004	3984188	2324301
+/tmp/cmpBase2.wasm	1	1004	3984186	2324284
+/tmp/cmpBase3.wasm	1	1004	3984188	2324306
+/tmp/cmpFold.wasm	1	980	4011834	2338534
+/tmp/cmpFold2.wasm	1	980	4011836	2338566
+/tmp/cmpFold3.wasm	1	980	4011834	2338536
