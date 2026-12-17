@@ -750,6 +750,7 @@ impl JsBindgen<'_> {
             AbiVariant::GuestExport,
             &iface_name,
             requires_async_porcelain,
+            None,
         );
         self.src.push_str("\n");
 
@@ -884,6 +885,7 @@ impl JsBindgen<'_> {
         abi: AbiVariant,
         iface_name: &Option<String>,
         requires_async_porcelain: bool,
+        handle_retptr_param: Option<usize>,
     ) {
         self.src.push_str("(");
         let mut params = Vec::new();
@@ -951,7 +953,11 @@ impl JsBindgen<'_> {
         let direct = matches!(func.kind, FunctionKind::Freestanding)
             && resource_map.is_empty()
             && js.err != ErrHandling::ResultCatchHandler;
-        let mut f = WorkerBindings { js, direct };
+        let mut f = WorkerBindings {
+            js,
+            direct,
+            handle_retptr_param,
+        };
         abi::call(
             self.resolve,
             abi,
@@ -1008,7 +1014,18 @@ impl JsBindgen<'_> {
         );
 
         // all exports are supported as async functions
-        uwrite!(self.src, "\nasync function {binding_name}");
+        // The worker adapter returns its own promise. Give it the lowering
+        // function and the caller's result pointer for this WIT signature.
+        let handle = !iface
+            && fn_name == "handle"
+            && matches!(func.kind, FunctionKind::Freestanding)
+            && func.params.iter().map(|p| p.ty).eq([Type::String, Type::U32])
+            && func.result == Some(Type::String);
+        if handle {
+            uwrite!(self.src, "\nfunction {binding_name}");
+        } else {
+            uwrite!(self.src, "\nasync function {binding_name}");
+        }
 
         // exports are canonicalized as imports because
         // the function bindgen as currently written still makes this assumption
@@ -1031,6 +1048,10 @@ impl JsBindgen<'_> {
             AbiVariant::GuestImport,
             &iface_name,
             requires_async_porcelain,
+            handle.then(|| {
+                assert!(sig.retptr && !sig.indirect_params);
+                sig.params.len() - 1
+            }),
         );
         self.src.push_str("\n");
 
@@ -1097,6 +1118,7 @@ impl JsBindgen<'_> {
 struct WorkerBindings<'a> {
     js: FunctionBindgen<'a>,
     direct: bool,
+    handle_retptr_param: Option<usize>,
 }
 
 impl abi::Bindgen for WorkerBindings<'_> {
@@ -1159,6 +1181,18 @@ impl abi::Bindgen for WorkerBindings<'_> {
                 func,
                 async_: false,
             } => {
+                if let Some(ptr) = self.handle_retptr_param {
+                    uwriteln!(
+                        f.src,
+                        "return {}({}, $lowerHandle, arg{ptr});",
+                        f.callee,
+                        operands.join(", ")
+                    );
+                    f.src
+                        .push_str(&format!("}}\nfunction $lowerHandle(ret, arg{ptr}) {{\n"));
+                    results.push("ret".into());
+                    return;
+                }
                 uwriteln!(
                     f.src,
                     "const ret = await {}({});",

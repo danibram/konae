@@ -49,7 +49,8 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
     value() { reject('unsupported_runtime_api'); }, writable: false, configurable: false,
   });
 
-  async function invoke(handler, encodedInput, responseLimit, finish) {
+  async function invoke(handler, encodedInput, responseLimit, lower, address, finish) {
+    let encoded;
     try {
       const input = parse(encodedInput);
       const request = input.method === 'POST'
@@ -110,10 +111,11 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
           reader.releaseLock();
         }
       }
-      return stringify({ status: response.status, headers, body: '' });
+      encoded = stringify({ status: response.status, headers, body: '' });
     } finally {
       finish();
     }
+    return lower(encoded, address);
   }
   return { invoke };
 }

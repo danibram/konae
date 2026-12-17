@@ -153,7 +153,7 @@ export function hostRuntime(app, readBufferedResponse, fromHost) {
   bufferedResponse = readBufferedResponse;
   requestFromHost = fromHost;
   return {
-    handle(input, limit) {
+    handle(input, limit, lower, address) {
       running = true;
       requestGeneration++;
       randomState = 0;
@@ -162,7 +162,7 @@ export function hostRuntime(app, readBufferedResponse, fromHost) {
         throw new Error('The bundle must export handle');
       }
       handlingRequest = true;
-      return runtime.invoke(app.handle, input, limit, () => {
+      return runtime.invoke(app.handle, input, limit, lower, address, () => {
         handlingRequest = false;
         clearAllTimers();
         running = false;
