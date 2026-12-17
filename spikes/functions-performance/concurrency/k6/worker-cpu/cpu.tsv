@@ -1,0 +1,13 @@
+series	run	role	correct	user_us	system_us	cpu_us	minor_faults
+closed	base24	kernel	235808	146.39	64.93	211.32	0.145
+closed	base24	worker	235808	473.18	30.41	503.59	0.0
+closed	hot24	kernel	231698	152.53	66.47	218.99	0.145
+closed	hot24	worker	231698	474.58	32.2	506.78	0.0
+fixed	hot12	kernel	197743	202.54	89.71	292.25	0.287
+fixed	hot12	worker	197743	515.97	36.71	552.69	0.0
+fixed	base12	kernel	190922	213.18	94.91	308.08	0.325
+fixed	base12	worker	190922	528.07	35.93	564.0	0.0
+profile	sampleBase	kernel	112638	163.18	72.71	235.89	0.221
+profile	sampleBase	worker	112638	506.49	39.33	545.82	0.0
+profile	sampleHot	kernel	103568	175.15	76.95	252.1	0.264
+profile	sampleHot	worker	103568	541.19	44.61	585.8	0.0
