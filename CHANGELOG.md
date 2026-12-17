@@ -6,6 +6,18 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-17
+
+### Added
+
+- Native Konae owners can register passkeys in **Owner account** and use them to sign in. Passwords remain available for recovery.
+- **Owner account > Installation** shows counts of owners, projects, deployments and app databases. The first native owner's first passkey gets access automatically. Each read requires passkey verification.
+
+### Upgrade notes
+
+- On upgrade, Konae selects the earliest native owner. The operator can grant or revoke access for individual keys with `owner-dashboard-grant` and `owner-dashboard-revoke`.
+- A password reset clears that owner's passkeys. A full installation restore clears all owner passkeys and dashboard grants. Register replacement keys and have the operator grant access again.
+
 ## [0.23.0] - 2026-12-16
 
 ### Upgrade notes
