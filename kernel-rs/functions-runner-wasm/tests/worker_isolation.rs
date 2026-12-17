@@ -665,6 +665,18 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
               key: key instanceof CryptoKey,
             });
           }
+          if (path === '/first-timer') {
+            clearTimeout(0);
+            clearInterval(0);
+            const original = globalThis.Map;
+            try {
+              globalThis.Map = class { constructor() { throw new Error('app Map'); } };
+              await new Promise(resolve => setTimeout(resolve, 1));
+            } finally {
+              globalThis.Map = original;
+            }
+            return new Response('fired');
+          }
           if (path === '/timer') {
             const before = performance.now();
             const wall = Date.now();
@@ -711,6 +723,7 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let crypto_next: Value = serde_json::from_str(&invoke(&mut worker, input("/crypto", "alice"), timeout).unwrap().body).unwrap();
     assert_ne!(crypto["random"], crypto_next["random"]);
 
+    assert_eq!(invoke(&mut worker, input("/first-timer", "alice"), timeout).unwrap().body, "fired");
     let timer: Value = serde_json::from_str(&invoke(&mut worker, input("/timer", "alice"), timeout).unwrap().body).unwrap();
     assert!(timer["elapsed"].as_f64().unwrap() >= 20.0);
     assert!(timer["wallElapsed"].as_f64().unwrap() >= 20.0);
