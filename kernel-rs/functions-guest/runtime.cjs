@@ -40,7 +40,13 @@ function responseHeaders(response, ResponseClass, byteLength, reject) {
   if (!(response instanceof ResponseClass)) reject('invalid_response');
   const headers = [...response.headers];
   let size = 0;
-  for (const [name, value] of headers) size += byteLength(name) + byteLength(value);
+  for (let i = 0; i < headers.length; i++) {
+    const [name, value] = headers[i];
+    // Each UTF-16 code unit needs at most three UTF-8 bytes.
+    if (headers.length === 1 && typeof name === 'string' && typeof value === 'string'
+      && (name.length + value.length) * 3 <= 16384) return headers;
+    size += byteLength(name) + byteLength(value);
+  }
   if (headers.length > 128 || size > 16384) reject('response_too_large');
   return headers;
 }
