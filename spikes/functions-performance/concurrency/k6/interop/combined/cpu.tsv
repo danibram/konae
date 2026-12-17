@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+mix90	kernel	792418	134.46	60.23	194.7	0.14
+mix90	worker	792418	417.82	26.87	444.69	0.0
+mix12k	kernel	214058	192.42	83.81	276.23	0.282
+mix12k	worker	214058	479.68	33.26	512.95	0.0

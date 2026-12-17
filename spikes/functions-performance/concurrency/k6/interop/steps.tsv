@@ -1,0 +1,13 @@
+variant	dispatches	delta_pct
+adapter	5787	-10.69
+base	6480	0.0
+context	6292	-2.9
+final	5893	-9.06
+headers	6226	-3.92
+in-context-out-dump	5818	-10.22
+in	6262	-3.36
+lean-host-short	6112	-5.68
+lean-once	6035	-6.87
+lean	6291	-2.92
+out	6224	-3.95
+slim-out	6031	-6.93
