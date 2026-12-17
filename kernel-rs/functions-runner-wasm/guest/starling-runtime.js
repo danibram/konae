@@ -137,7 +137,7 @@ const runtime = dispatch(opWorkerCall, () => {
   const [bytes, done] = opWorkerBodyRead();
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   return { bytes: view, done };
-}, bytes => opWorkerResponseChunk(bytes), opWorkerFailure, {
+}, opWorkerResponseChunk, opWorkerFailure, {
   call: opWorkerOperation,
   read(handle) {
     const [bytes, done] = opWorkerResourceRead(handle);
@@ -145,7 +145,8 @@ const runtime = dispatch(opWorkerCall, () => {
   },
   close: opWorkerResourceClose,
   write: opWorkerResourceWrite,
-}, response => bufferedResponse?.(response), (...args) => requestFromHost(...args));
+}, response => bufferedResponse?.(response),
+  (url, method, headers, source) => requestFromHost(url, method, headers, source));
 
 export function hostRuntime(app, readBufferedResponse, fromHost) {
   bufferedResponse = readBufferedResponse;
