@@ -449,7 +449,8 @@ fn prepared_decoder_reads_fresh_inputs_and_action_replies_after_memory_growth() 
           const actor = ctx.actor.userId;
           const buffer = new Uint8Array(8 * 1024 * 1024);
           buffer[buffer.length - 1] = 23;
-          const reply = await ctx.actions.call("echo", { actor });
+          const value = actor + '\0' + 'ñ東🦊'.repeat(8192);
+          const reply = await ctx.actions.call("echo", { actor, value });
           return Response.json([actor, reply, buffer[buffer.length - 1]]);
         }
         "#,
@@ -458,14 +459,14 @@ fn prepared_decoder_reads_fresh_inputs_and_action_replies_after_memory_growth() 
     let mut worker = worker(&bundle, timeout);
     let pid = worker.pid().unwrap();
     for actor in ["é", "東京", "a", "𐐷", "é"] {
-        let value = format!("{actor}{}", "ñ".repeat(4096));
+        let value = format!("{actor}\0{}", "ñ東🦊".repeat(8192));
         let reply = worker.invoke_with(
             "orders",
             input("/", actor),
             &Budget::new(timeout),
             &mut |op, args| {
                 assert_eq!(op, "action");
-                assert_eq!(args, json!({"name": "echo", "input": {"actor": actor}}));
+                assert_eq!(args, json!({"name": "echo", "input": {"actor": actor, "value": value}}));
                 Ok(json!(value))
             },
         ).unwrap();
@@ -975,7 +976,7 @@ fn no_host_apis_or_raw_ipc_imports_are_visible_to_javascript() {
         export function handle() {
             const names = ['Deno', 'process', 'require', 'WebAssembly',
                 '__konae', 'op_worker_call', 'op_worker_body_read',
-                'op_worker_failure'];
+                'op_worker_failure', '$bindings', '$memory', '$realloc', 'decodeUtf8', 'encodeUtf8'];
             return Response.json(names.filter(name => globalThis[name] !== undefined));
         }
     "#,
