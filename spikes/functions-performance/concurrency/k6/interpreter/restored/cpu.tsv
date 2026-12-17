@@ -1,0 +1,3 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+original90	kernel	529118	197.44	87.37	284.81	0.244
+original90	worker	529118	614.21	41.96	656.17	0.0

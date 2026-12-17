@@ -1,0 +1,7 @@
+run	app	rows	cold	total_us	queue_us	init_us	execution_us
+original12k	0	5000	0	8.0	7.5	0.0	0.0
+original12k	1	5000	0	8.0	8.0	0.0	0.0
+original12k	2	5000	0	8.0	7.0	0.0	0.0
+original12k	3	5000	0	7.0	6.0	0.0	0.0
+original12k	4	5000	0	10.0	9.0	0.0	0.0
+original12k	5	5000	0	9.5	9.0	0.0	0.0
