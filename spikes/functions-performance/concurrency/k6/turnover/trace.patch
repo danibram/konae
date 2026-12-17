@@ -1,0 +1,216 @@
+--- a/kernel-rs/functions-executor/src/supervisor.rs
++++ b/kernel-rs/functions-executor/src/supervisor.rs
+@@ -230,6 +230,24 @@
+     #[cfg(target_os = "linux")]
+     statm: Option<Statm>,
+ }
++fn trace(pid: u32, event: &'static str, cause: &'static str) {
++    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
++    eprintln!("kf06 {ms} {pid} {event} {cause}");
++}
++
++fn cause(code: &str) -> &'static str {
++    match code {
++        "deadline_exceeded" => "deadline",
++        "cancelled" => "cancel",
++        "worker_memory_limit" => "memory_limit",
++        "worker_protocol_error" | "worker_protocol_mismatch" | "capability_expired" => "protocol",
++        "worker_failed" | "worker_pipe_failed" => "worker_io",
++        "invalid_response" => "invalid_response",
++        "pending_work" => "pending_work",
++        _ => "other",
++    }
++}
++
+ impl Worker {
+     pub fn spawn_with_policy(
+         executable: &Path,
+@@ -453,13 +471,16 @@
+             }
+         }
+         let mut child = spawn_child(child_command)?;
++        trace(child.id(), "start", "spawn");
+         drop(reply_reader);
+         if let Err(error) = containment.attach(child.id()) {
++            trace(child.id(), "stop", "attach");
+             discard_child(&mut child);
+             return Err(error);
+         }
+         let mut input = child.stdin.take().unwrap();
+         if strict_linux && input.write_all(&protocol::STRICT_WORKER_BOOTSTRAP).is_err() {
++            trace(child.id(), "stop", "bootstrap");
+             discard_child(&mut child);
+             containment.kill();
+             containment.cleanup();
+@@ -470,6 +491,7 @@
+         if set_nonblocking(input.as_raw_fd()).is_err()
+             || set_nonblocking(stdout.as_raw_fd()).is_err()
+         {
++            trace(child.id(), "stop", "pipe");
+             discard_child(&mut child);
+             return Err(fail("worker_pipe_failed"));
+         }
+@@ -528,7 +550,7 @@
+             let ready = match worker.receive(budget) {
+                 Ok(message) => message,
+                 Err(error) => {
+-                    worker.stop();
++                    worker.stop(cause(error_code(&error)));
+                     let stderr = worker.stderr.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                     if stderr
+                         .windows(b"invalid_init".len())
+@@ -569,9 +591,10 @@
+             }
+         })();
+         if let Err(error) = initialized {
+-            worker.stop();
++            worker.stop(cause(error_code(&error)));
+             return Err(error);
+         }
++        trace(worker.pid().unwrap(), "ready", "initialized");
+         Ok(worker)
+     }
+     pub fn pid(&self) -> Option<u32> {
+@@ -949,11 +972,22 @@
+                     && sequence < self.limits.operation_limit as u64)
+                     .then_some(sequence + 1);
+                 self.synchronized = self.cancel_and_resynchronize(capability, next_action);
++                trace(self.pid().unwrap(), "sync", if self.synchronized { "terminal" } else { "unconfirmed" });
+             }
+             (!interrupted && !reusable_handler_error) || !self.synchronized } else { false };
+         drop(abort);
+         if should_stop {
+-            self.stop();
++            let code = error_code(result.as_ref().unwrap_err());
++            let reason = match code {
++                "deadline_exceeded" if can_resynchronize => "deadline_unconfirmed",
++                "cancelled" if can_resynchronize => "cancel_unconfirmed",
++                "deadline_exceeded" => "deadline_send",
++                "cancelled" => "cancel_send",
++                _ => cause(code),
++            };
++            self.stop(reason);
++        } else if let Err(error) = &result {
++            trace(self.pid().unwrap(), "retained", cause(error_code(error)));
+         }
+         self.busy = false;
+         result
+@@ -974,18 +1008,34 @@
+         let message = ParentMessage::Cancel {
+             capability: capability.clone(),
+         };
+-        if self.send(&message, &grace).is_err() {
++        if let Err(error) = self.send(&message, &grace) {
++            trace(self.pid().unwrap(), "cancel_send_error", cause(error_code(&error)));
+             return false;
+         }
+         let limits = self.limits.clone();
+-        cancellation_complete(capability, next_action, &limits, || self.receive(&grace))
++        cancellation_complete(capability, next_action, &limits, || {
++            let reply = self.receive(&grace);
++            let kind = match &reply {
++                Ok(ChildMessage::Failure { code, .. }) if code == "cancelled" => "cancelled",
++                Ok(ChildMessage::Failure { .. }) => "failure",
++                Ok(ChildMessage::Reply { .. }) => "reply",
++                Ok(ChildMessage::Operation { .. }) => "operation",
++                Ok(_) => "unexpected",
++                Err(error) => cause(error_code(error)),
++            };
++            trace(self.pid().unwrap(), "cancel_read", kind);
++            reply
++        })
+     }
+     pub fn shutdown(&mut self) -> Result<()> {
++        self.shutdown_for("shutdown")
++    }
++    pub fn shutdown_for(&mut self, reason: &'static str) -> Result<()> {
+         if self.child.is_none() {
+             return Ok(());
+         }
+         let busy = self.busy;
+-        let stopped = self.stop();
++        let stopped = self.stop(reason);
+         if busy {
+             return Err(fail("worker_busy"));
+         }
+@@ -994,7 +1044,10 @@
+         }
+         Ok(())
+     }
+-    fn stop(&mut self) -> bool {
++    fn stop(&mut self, reason: &'static str) -> bool {
++        if let Some(pid) = self.pid() {
++            trace(pid, "stop", reason);
++        }
+         self.synchronized = false;
+         self.containment.kill();
+         if let Some(mut child) = self.child.take() {
+--- a/kernel-rs/kernel/src/functions/runtime.rs
++++ b/kernel-rs/kernel/src/functions/runtime.rs
+@@ -387,7 +387,7 @@
+             key.strip_prefix(app).and_then(|tail| tail.strip_prefix(':'))
+                 .and_then(|key| key.split_once(':').map(|(version, _)| version))
+ .is_some_and(|installed| installed != version) }).map(|(_, slot)| slot).collect();
+-        retire_slots(retired).await;
++        retire_slots(retired, "version").await;
+     }
+
+     pub(crate) async fn close_idle_resources(&self, idle: Duration) {
+@@ -401,7 +401,7 @@
+         let retired = self.state.lock().unwrap().slots.extract_if(|_, slot| {
+             slot.pins.load(Ordering::SeqCst) == 0 && slot.last_used.lock().unwrap().elapsed() >= idle
+         }).map(|(_, slot)| slot).collect();
+-        retire_slots(retired).await;
++        retire_slots(retired, "idle").await;
+     }
+
+     pub(crate) async fn release_app(&self, app: &str) {
+@@ -409,7 +409,7 @@
+         let retired = self.state.lock().unwrap().slots.extract_if(|key, _| {
+             key.strip_prefix(app).is_some_and(|tail| tail.is_empty() || tail.starts_with([':', '#']))
+         }).map(|(_, slot)| slot).collect();
+-        retire_slots(retired).await;
++        retire_slots(retired, "release").await;
+     }
+
+     async fn reserve(&self, key: String, budget: &Budget) -> Result<Reservation, String> {
+@@ -467,7 +467,7 @@
+                     return wait(
+                         budget,
+                         tokio::task::spawn_blocking(move || {
+-                            let _ = old.shutdown();
++                            let _ = old.shutdown_for("replacement");
+                             drop(old);
+                             reservation
+                         }),
+@@ -510,7 +510,7 @@
+                     }
+                     (retired, empty) };
+                 drop(runtime);
+-                retire_slots(retired).await;
++                retire_slots(retired, "idle").await;
+                 if empty {
+                     return;
+                 }
+@@ -697,14 +697,14 @@
+     Ok(value)
+ }
+
+-async fn retire_slots(slots: Vec<Arc<Slot>>) {
++async fn retire_slots(slots: Vec<Arc<Slot>>, reason: &'static str) {
+     if !slots.is_empty() {
+-        let _ = tokio::task::spawn_blocking(move || slots.into_iter().for_each(retire)).await;
+-    }
+-}
+-
+-fn retire(slot: Arc<Slot>) {
++        let _ = tokio::task::spawn_blocking(move || slots.into_iter().for_each(|slot| retire(slot, reason))).await;
++    }
++}
++
++fn retire(slot: Arc<Slot>, reason: &'static str) {
+     if let Some(mut worker) = slot.allocation.blocking_lock().worker.take() {
+-        let _ = worker.shutdown();
++        let _ = worker.shutdown_for(reason);
+     }
+ }
