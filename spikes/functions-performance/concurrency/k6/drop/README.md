@@ -46,3 +46,43 @@ Para medir el caudal quitamos las sondas. Cada variante tuvo sus propios proceso
 Cada columna muestra la mediana de ocho valores. La última calcula el cambio de caudal frente al control de la misma ronda antes de tomar la mediana. En las lecturas normales el control osciló entre 4.987 y 8.981 lecturas/s. La variación impide atribuir una mejora estable al cambio de búfer. Esa variante solo cambia `MAX_REGIONS` de 64 a 128 en `src/runtime/vm/sys/unix/pagemap.rs` para que quepan las 98 regiones habituales en una llamada.
 
 Las 1.220.661 lecturas de estos bloques devolvieron las filas esperadas. Los datos miden el coste que persiste después de las subidas. Excluyen el tiempo de subir los archivos.
+
+## Objetivo de 12.000 lecturas/s
+
+En la [prueba de tasa fija](fixed.tsv), k6 intentó iniciar 2.000 lecturas/s por app durante 30 segundos, con hasta 96 clientes por app. Arrancamos servidores nuevos sin subidas previas. Ninguno completó las 12.000 lecturas/s. Next.js 16.4.6 respondió correctamente a todas las peticiones que recibió. k6 agotó los clientes disponibles y omitió parte de las iteraciones. En Konae, el Kernel rechazó peticiones cuando se llenó la cola.
+
+| Servidor | Correctas/s | HTTP 503 | Sin iniciar | p95 de los aciertos |
+| --- | ---: | ---: | ---: | ---: |
+| Konae | 7.671 | 126.709 | 3.133 | 28,77 ms |
+| Konae con descarte periódico | 7.648 | 128.357 | 2.170 | 28,52 ms |
+| Next.js | 10.824 | 0 | 34.514 | 76,93 ms |
+
+Los rechazos y las iteraciones sin iniciar son totales de los 30 segundos. El p95 de los aciertos deja fuera ambos grupos, así que hay que leerlo junto con el caudal.
+
+En otra [tanda de 30 segundos con 24 clientes](sustained.tsv), cada cliente esperaba la respuesta antes de pedir la siguiente lectura. Next.js completó 12.748 lecturas/s, Konae 6.510 y la variante de descarte 7.532. Las tres devolvieron siempre las filas correctas. Estos servidores empezaron sin subidas. La sonda situó las lecturas normales por debajo del umbral de descarte. Una sola tanda con binarios distintos no permite atribuir la diferencia a la política.
+
+## Cómo separar la política de la compilación
+
+En el [ensayo con dos binarios](mix.tsv), la versión con descarte consumió un 22,7 % más de CPU incluso cuando todas las lecturas eran pequeñas. Para aislar la política, compilamos [una variante de prueba](toggle.patch) y creamos dos enlaces al mismo ejecutable. El runner decide al crear el slot si activa el contador según la ruta de arranque. Ninguna app controla ese ajuste.
+
+El [ensayo con un único binario](toggle.tsv) alterna dos workers con la misma Function y simula las respuestas de la acción. El periodo indica cada cuántas invocaciones llega una fila con 256 KiB de relleno. Con periodo 0 todas las respuestas son pequeñas. Cada serie descarta el primer bloque y compara seis rondas. Se comprueba cada respuesta y se mide la CPU de todos los hilos del worker en Linux.
+
+En las [ocho rondas de k6 con el mismo ejecutable](same.tsv) repetimos las 48 subidas y las lecturas posteriores. El descarte ganó siete rondas en caudal y redujo la CPU del worker en las ocho. La mediana del cambio por ronda fue +11,84 % en lecturas/s y −14,21 % en CPU por lectura. Las medianas por servidor pasaron de 5.620 a 6.690 lecturas/s y de 688 a 562 µs de CPU. Las 409.545 lecturas devolvieron los datos esperados.
+
+El coste de volver a cargar las páginas se concentró al principio. En el primer bloque Linux registró 3.197 fallos menores de página en los doce workers con descarte y 56 en el control. En los siete bloques restantes no hubo fallos menores en ninguno de los dos grupos.
+
+## Cuándo compensa descartar páginas
+
+Con el mismo ejecutable, el mismo componente y acceso a las CPU 0 a 5, aún medimos un 18,6 % de diferencia en CPU cuando todas las lecturas eran pequeñas. Repetimos el ensayo de un solo worker fijando los dos procesos y el cliente a la CPU 0. Invertimos el orden de arranque entre las dos series. La diferencia en lecturas pequeñas bajó a menos del 3 % en ambas. La prueba cambia la afinidad de los tres procesos, así que no identifica qué parte de la diferencia corresponde a cada uno.
+
+| Frecuencia de respuestas grandes | Cambio de CPU al [arrancar el control primero](pinAB.tsv) | Cambio de CPU al [arrancar el prototipo primero](pinned.tsv) |
+| --- | ---: | ---: |
+| Ninguna | −0,70 % | −2,87 % |
+| Una de cada 256 | −9,29 % | −10,89 % |
+| Una de cada 64 | −4,15 % | −5,16 % |
+| Una de cada 8 | −0,62 % | −5,34 % |
+| Todas | −10,12 % | +2,08 % |
+
+El ahorro más repetible aparece tras una respuesta grande ocasional. Con una cada 256, el descarte ahorró CPU en las doce rondas, pero la mediana del cambio del p99 subió un 7,17 % en una serie y un 21,19 % en la otra. Con respuestas grandes continuas, hasta el signo del cambio de CPU dependió de la serie. Mantenemos el parche en el banco. Antes de cambiar el runner conviene medir el coste de la primera petición tras cada descarte y probar otros intervalos.
+
+Los dos prototipos sin sonda de la primera comparación, búfer ampliado y descarte periódico, pasaron nueve casos de aislamiento cada uno. La copia de la prueba de memoria en Docker repitió 132 invocaciones en el mismo PID, alternando actores, escrituras dispersas y densas y errores del handler. Los demás casos cubrieron el estado global, las capacidades, las filas de acciones, el crecimiento de memoria, los límites de respuesta, la cancelación y la interrupción de un bucle.
