@@ -305,6 +305,42 @@ fn globals_and_context_capabilities_do_not_cross_requests() {
 }
 
 #[test]
+fn metadata_preserves_leading_unicode_and_rejects_status_truncation() {
+    let bundle = Bundle::new(
+        r#"
+        export function handle(request, ctx) {
+          const headers = new Headers();
+          headers.append('set-cookie', 'a=1');
+          headers.append('set-cookie', 'b=2');
+          const response = Response.json([ctx.actor.userId, request.headers.get('x-name')], { headers });
+          if (request.url.endsWith('/overflow')) response.status = 65536 + 200;
+          return response;
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    let mut request = input("/", "\u{feff}alice");
+    request.headers.push(("x-name".into(), "\u{feff}mañana🦊".into()));
+    let response = invoke(&mut worker, request, timeout).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&response.body).unwrap(),
+        json!(["\u{feff}alice", "\u{feff}mañana🦊"])
+    );
+    let cookies: Vec<_> = response.headers.iter()
+        .filter(|(name, _)| name == "set-cookie")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(cookies, ["a=1", "b=2"]);
+    let anonymous = invoke(&mut worker, input("/", ""), timeout).unwrap();
+    assert_eq!(anonymous.body, "[null,null]");
+    assert_eq!(worker.pid(), Some(pid));
+    let error = invoke(&mut worker, input("/overflow", ""), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "invalid_response");
+}
+
+#[test]
 fn host_headers_and_module_clients_follow_the_current_actor() {
     let bundle = Bundle::new(
         r#"
