@@ -341,6 +341,51 @@ fn metadata_preserves_leading_unicode_and_rejects_status_truncation() {
 }
 
 #[test]
+fn prepared_action_objects_start_clean_for_each_actor_even_after_an_error() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const { actions, actor } = ctx;
+          const previous = actions.call.previous;
+          actions.call.previous = actor.userId ?? "anonymous";
+          ctx.extra = true;
+          if (request.url.endsWith("/fail")) throw new Error("after mutation");
+          return Response.json([
+            previous ?? null, actor.userId, Object.isFrozen(actor),
+            Object.isFrozen(actions), ctx.extra, typeof ctx.ocr?.scan,
+            await actions.call("echo", { actor: actor.userId })
+          ]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    let error = invoke(&mut worker, input("/fail", "alice"), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "handler_error");
+    for (actor, ocr) in [("", true), ("bob", false), ("", false), ("carol", true)] {
+        let expected = if actor.is_empty() { Value::Null } else { json!(actor) };
+        let mut request = input("/", actor);
+        if ocr {
+            request.operations.push("ocr.scan".into());
+        }
+        let reply = worker
+            .invoke_with("orders", request, &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                assert_eq!(args, json!({"name": "echo", "input": {"actor": expected}}));
+                Ok(expected.clone())
+            })
+            .unwrap();
+        let method = if ocr { "function" } else { "undefined" };
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.body).unwrap(),
+            json!([null, expected, true, true, true, method, expected])
+        );
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn host_headers_and_module_clients_follow_the_current_actor() {
     let bundle = Bundle::new(
         r#"
