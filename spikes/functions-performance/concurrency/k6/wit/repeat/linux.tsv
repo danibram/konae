@@ -1,0 +1,3 @@
+run	correct	threads	worker_cpu_us	worker_wait_us	worker_slices	kernel_reads	kernel_writes
+base12k	144687	36	663.69	751.69	2.587	12.44	6.02
+typed12k	152177	36	699.05	809.51	2.619	12.229	5.896
