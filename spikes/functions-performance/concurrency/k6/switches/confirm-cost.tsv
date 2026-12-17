@@ -1,0 +1,5 @@
+mode	wall_us	cpu_us	extra_cpu_us	voluntary
+local	2.604	2.604	0.0	0.0
+same	4.317	4.317	1.732	2.004
+separate	43.398	24.517	21.931	4.0
+free	43.702	24.73	22.103	3.999
