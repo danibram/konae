@@ -1,0 +1,143 @@
+--- a/kernel-rs/functions-runner-wasm/guest/starling.wit
++++ b/kernel-rs/functions-runner-wasm/guest/starling.wit
+@@ -25,6 +25,19 @@
+ world ipc {
+     import host;
+     import crypto;
+-    export handle: func(input: string, limit: u32) -> string;
++    record request-meta {
++        url: string,
++        method: string,
++        headers: list<tuple<string, string>>,
++        actor: string,
++        operations: list<string>,
++    }
++
++    record response-meta {
++        status: u16,
++        headers: list<tuple<string, string>>,
++    }
++
++    export handle: func(input: request-meta, limit: u32) -> response-meta;
+     export spin: func();
+ }
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -1,6 +1,7 @@
+ import { actionContext, attachModuleClients, responseHeaders } from '../../functions-guest/runtime.cjs';
+
+ export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse, requestFromHost) {
++  const isInteger = Number.isInteger;
+   const parse = JSON.parse;
+   const stringify = JSON.stringify;
+   const freeze = Object.freeze;
+@@ -40,8 +41,7 @@
+     value() { reject('unsupported_runtime_api'); }, writable: false, configurable: false,
+   });
+
+-  async function invoke(handler, encodedInput, responseLimit) {
+-    const input = parse(encodedInput);
++  async function invoke(handler, input, responseLimit) {
+     const request = input.method === 'POST'
+       ? requestFromHost(input.url, input.method, input.headers, { read })
+       : new Request(input.url, { method: input.method, headers: input.headers });
+@@ -104,7 +104,9 @@
+         reader.releaseLock();
+       }
+     }
+-    return stringify({ status: response.status, headers, body: '' });
++    const status = response.status;
++    if (!isInteger(status) || status < 200 || status > 599) reject('invalid_response');
++    return { status, headers };
+   }
+   return { invoke };
+ }
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -283,6 +283,23 @@
+     }
+ }
+
++#[derive(wasmtime::component::ComponentType, wasmtime::component::Lower)]
++#[component(record)]
++struct RequestMeta {
++    url: String,
++    method: String,
++    headers: Vec<(String, String)>,
++    actor: String,
++    operations: Vec<String>,
++}
++
++#[derive(wasmtime::component::ComponentType, wasmtime::component::Lift)]
++#[component(record)]
++struct ResponseMeta {
++    status: u16,
++    headers: Vec<(String, String)>,
++}
++
+ pub struct Invocation {
+     instance: Instance,
+     store: Store<Bridge>,
+@@ -345,10 +362,16 @@
+     }
+
+     pub fn invoke(&mut self, input: Input, limit: usize) -> Result<Output> {
+-        let input = serde_json::to_string(&input)?;
+-        let function: TypedFunc<(&str, u32), (String,)> =
++        let input = RequestMeta {
++            url: input.url,
++            method: input.method,
++            headers: input.headers,
++            actor: input.actor,
++            operations: input.operations,
++        };
++        let function: TypedFunc<(RequestMeta, u32), (ResponseMeta,)> =
+             self.instance.get_typed_func(&mut self.store, "handle")?;
+-        let result = function.call(&mut self.store, (&input, limit as u32));
++        let result = function.call(&mut self.store, (input, limit as u32));
+         self.store.data_mut().crypto.clear();
+         if let Some(code) = self.store.data().failure.as_ref() {
+             return Err(WorkerError::with_detail(
+@@ -369,18 +392,19 @@
+             }
+         })?;
+         self.store.data().check()?;
+-        ensure!(
+-            output.len() <= limit * 6 + 128 * 1024,
+-            "Oversized component output"
+-        );
+-        let mut response: Output =
+-            serde_json::from_str(&output).map_err(|_| WorkerError::new("invalid_response"))?;
++        if !(200..=599).contains(&output.status) {
++            return Err(WorkerError::new("invalid_response").into());
++        }
++        let bytes = output.headers.iter().map(|(name, value)| name.len() + value.len()).sum::<usize>();
++        if output.headers.len() > 128 || bytes > 16384 {
++            return Err(WorkerError::new("response_too_large").into());
++        }
+         let mut body = String::from_utf8(self.store.data_mut().take_response())
+             .map_err(|_| WorkerError::new("invalid_response"))?;
+         if body.starts_with('\u{feff}') {
+             body.remove(0);
+         }
+-        response.body = body;
++        let response = Output { status: output.status, headers: output.headers, body };
+         self.store.data_mut().clear_pollables();
+         self.store.data_mut().request = None;
+         Ok(response)
+--- a/kernel-rs/functions-prepare/vendor/spidermonkey-embedding-splicer/src/bindgen.rs
++++ b/kernel-rs/functions-prepare/vendor/spidermonkey-embedding-splicer/src/bindgen.rs
+@@ -398,7 +398,12 @@
+         .transpile_opts(&transpile_opts)
+         .build();
+     let js_intrinsics = render_intrinsics(render_args);
+-    output.push_str(&js_intrinsics);
++    let decoder = "const TEXT_DECODER_UTF8 = new TextDecoder();";
++    assert!(js_intrinsics.contains(decoder));
++    output.push_str(&js_intrinsics.replace(
++        decoder,
++        "const TEXT_DECODER_UTF8 = new TextDecoder('utf-8', { ignoreBOM: true });",
++    ));
+     // Wizer snapshots the bindings before the app runs. Exercise the memory
+     // getter and decoder with synthetic data so each fresh instance skips
+     // their first-use costs. Read the current buffer again after memory grows.
