@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -28,15 +29,27 @@ CLIENTS = 4
 RATE = 3600
 
 
-def config(ref, root, slots, instances):
+@dataclass(frozen=True)
+class QueueLimits:
+    admissions: int = 8
+    threads: int | None = None
+    instances: int | None = None
+
+    def workers(self, slots):
+        return self.instances if self.instances is not None else APPS * slots
+
+
+def config(ref, root, slots, instances, limits=QueueLimits()):
     args = SimpleNamespace(
         preparer=BINS / "konae-functions-prepare",
         runner=BINS / "konae-functions-runner-wasm",
         linux_workers=True,
         instances=instances,
-        admissions=8,
+        admissions=limits.admissions,
     )
     env = run.kernel_env(ref, root, args, slots, False)
+    if limits.threads is not None:
+        env["TOKIO_WORKER_THREADS"] = str(limits.threads)
     return env, int(env["KONAE_KERNEL_PORT"])
 
 
@@ -118,7 +131,7 @@ def check(ref, apps, servers):
 
 
 @contextmanager
-def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
+def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL, limits=QueueLimits()):
     with ExitStack() as stack:
         servers = []
         if name == "next":
@@ -144,7 +157,7 @@ def serve(ref, root, apps, name, slots=1, instances=APPS, kernel=KERNEL):
                 )
                 servers.append((port, p))
         else:
-            env, port = config(ref, root, slots, instances)
+            env, port = config(ref, root, slots, instances, limits)
             use_mimalloc = name in ("mimalloc", "mimalloc180")
             if use_mimalloc:
                 env["LD_PRELOAD"] = "/probe/libmimalloc.so.2"
@@ -390,13 +403,13 @@ def verify_pins(plan):
                 raise RuntimeError(f"Worker {pid} left CPU {cpu}")
 
 
-def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1, *, rate=0, name=None, pin=False):
+def read_trial(ref, root, apps, label, seconds, kernel=KERNEL, slots=1, *, rate=0, name=None, pin=False, limits=QueueLimits()):
     name = name or ("next" if label == "next180" else label)
-    workers = len(apps) * slots
+    workers = limits.workers(slots)
     verify_usage = name != "next" and os.environ.get("BENCH_USAGE_BARRIER") == "1"
     if verify_usage:
         start_counts = counts(apps)
-    with serve(ref, root, apps, name, slots, workers, kernel) as servers:
+    with serve(ref, root, apps, name, slots, workers, kernel, limits) as servers:
         trial(root, servers, name, label + "warm", 5)
         if verify_usage:
             # check() calls three Functions per app before the warmup.
@@ -432,12 +445,14 @@ def reads(ref, root, apps, compare_workers=False, pin=False):
         read_trial(ref, root, apps, label, 180, slots=slots, pin=pin)
 
 
-def target_reads(ref, root, apps, rate, slots=2, pin=False):
+def target_reads(ref, root, apps, rate, slots=2, pin=False, limits=QueueLimits()):
+    settings = dict(asdict(limits), slots=slots, instances=limits.workers(slots), pin=pin)
+    (OUT / "queue.json").write_text(json.dumps(settings))
     kernel = "mimalloc" if os.environ.get("BENCH_MIMALLOC") == "1" else "konae"
     names = ["next", kernel]
     (OUT / "runs.json").write_text(json.dumps([f"{name}{rate}" for name in names]))
     for name in names:
-        read_trial(ref, root, apps, f"{name}{rate}", 30, slots=slots, rate=rate, name=name, pin=pin)
+        read_trial(ref, root, apps, f"{name}{rate}", 30, slots=slots, rate=rate, name=name, pin=pin, limits=limits)
 
 
 def declarations(root):
@@ -511,7 +526,7 @@ def sharing(ref, root, apps):
             trial(root, servers, label, label, 30, rate, mixed)
 
 
-def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=None, target_rps=None, pin=False, target_slots=2):
+def main(root, smoke, rate_check, compare, read_only, compare_declarations, worker_phases=None, target_rps=None, pin=False, target_slots=2, limits=QueueLimits()):
     if not set(range(9)).issubset(os.sched_getaffinity(0)):
         raise SystemExit(
             "Expose CPUs 0 through 8 to Docker for six server CPUs and three client CPUs."
@@ -529,7 +544,7 @@ def main(root, smoke, rate_check, compare, read_only, compare_declarations, work
         (OUT / "runs.json").write_text(json.dumps([worker_phases]))
         return read_trial(ref, root, apps, worker_phases, 30)
     if target_rps:
-        return target_reads(ref, root, apps, target_rps, target_slots, pin)
+        return target_reads(ref, root, apps, target_rps, target_slots, pin, limits)
     if read_only:
         return reads(ref, root, apps, compare_workers=read_only == "workers", pin=pin)
     if compare:
@@ -624,15 +639,31 @@ if __name__ == "__main__":
         "--target-slots", type=int, choices=[1, 2],
         help="Workers per app for --target-rps. Defaults to two.",
     )
+    cli.add_argument("--target-admissions", type=int, help="In-flight requests per app, including running workers. Default 8.")
+    cli.add_argument("--target-instances", type=int, help="Total workers across the six apps. Default six times --target-slots.")
+    cli.add_argument("--target-threads", type=int, help="Tokio runtime threads in the Kernel. Default set by Tokio.")
     args = cli.parse_args()
     if args.pin_workers and not (args.reads or args.target_rps):
         cli.error("--pin-workers requires --reads, --worker-counts or --target-rps")
-    if args.target_slots and not args.target_rps:
-        cli.error("--target-slots requires --target-rps")
+    for option in ("slots", "admissions", "instances", "threads"):
+        if getattr(args, "target_" + option) is not None and not args.target_rps:
+            cli.error(f"--target-{option} requires --target-rps")
+    slots = args.target_slots or 2
+    limits = QueueLimits(
+        args.target_admissions if args.target_admissions is not None else 8,
+        args.target_threads,
+        args.target_instances,
+    )
+    if not slots <= limits.admissions <= 4096:
+        cli.error("--target-admissions must allow each app to fill its slots and cannot exceed 4096")
+    if not APPS <= limits.workers(slots) <= APPS * slots:
+        cli.error(f"--target-instances must be between {APPS} and {APPS * slots}")
+    if limits.threads is not None and not 1 <= limits.threads <= 6:
+        cli.error("--target-threads must be between 1 and the six server CPUs")
     if args.target_rps is not None and (args.target_rps <= 0 or args.target_rps % APPS):
         cli.error(f"--target-rps must be a positive multiple of {APPS}")
     with tempfile.TemporaryDirectory() as work:
         main(
             Path(work), args.smoke, args.rate_check, args.sharing,
-            args.reads, args.declarations, args.worker_phases, args.target_rps, args.pin_workers, args.target_slots or 2,
+            args.reads, args.declarations, args.worker_phases, args.target_rps, args.pin_workers, slots, limits,
         )

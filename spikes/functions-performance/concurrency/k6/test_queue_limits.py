@@ -1,0 +1,42 @@
+"""Check which limits reach the Kernel and the k6 worker census."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import benchmark
+
+
+class QueueLimitsTest(unittest.TestCase):
+    def test_per_app_and_global_limits_are_independent(self):
+        ref = SimpleNamespace(unused_port=lambda: 8000)
+        limits = benchmark.QueueLimits(admissions=4, threads=2, instances=9)
+        env, _ = benchmark.config(ref, Path("/tmp/fixture"), 2, limits.workers(2), limits)
+        self.assertEqual(env["KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION"], "4")
+        self.assertEqual(env["KONAE_FUNCTIONS_INSTANCES"], "9")
+        self.assertEqual(env["KONAE_FUNCTIONS_APP_SLOTS"], "2")
+        self.assertEqual(env["TOKIO_WORKER_THREADS"], "2")
+        self.assertEqual(env["KONAE_FUNCTIONS_DEVELOPMENT"], "0")
+        self.assertEqual(env["KONAE_FUNCTIONS_UID"], "10002")
+
+    def test_target_defaults_and_overrides_are_saved(self):
+        for slots, limits, workers in [
+            (1, benchmark.QueueLimits(), 6),
+            (2, benchmark.QueueLimits(), 12),
+            (2, benchmark.QueueLimits(4, 2, 8), 8),
+        ]:
+            with self.subTest(slots=slots, limits=limits), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                with patch.object(benchmark, "OUT", root), patch.object(benchmark, "read_trial") as trial:
+                    benchmark.target_reads(None, root, [], 12000, slots=slots, limits=limits)
+                saved = json.loads((root / "queue.json").read_text())
+                self.assertEqual(saved["instances"], workers)
+                self.assertEqual(saved["admissions"], limits.admissions)
+                self.assertEqual(saved["threads"], limits.threads)
+                self.assertEqual(trial.call_count, 2)
+                self.assertEqual(trial.call_args.kwargs["limits"], limits)
