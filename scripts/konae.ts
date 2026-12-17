@@ -108,7 +108,7 @@ export const NO_INSTALLATION = "No installation to talk to. Pass --url <installa
 export const DOMAIN_NEEDS_DEPLOYMENT = "Name the Deployment with --deployment <id>, or with --dir <folder> whose konae.json carries its id. project_inspect shows the ID.";
 
 
-export const SERVER_COMMANDS = ["owner-code-create", "owner-code-list", "owner-code-revoke", "owner-account-suspend", "owner-account-resume", "restore", "reconcile", "files-migrate", "files-reconcile"];
+export const SERVER_COMMANDS = ["owner-code-create", "owner-code-list", "owner-code-revoke", "owner-account-suspend", "owner-account-resume", "owner-dashboard-grant", "owner-dashboard-revoke", "restore", "reconcile", "files-migrate", "files-reconcile"];
 
 
 export function serverCommandMessage(command: string) {

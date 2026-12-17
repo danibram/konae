@@ -710,6 +710,32 @@ Owners sign in at `/_konae/owner/login`. The editor opens that page directly. `/
 
 Browser sign-in establishes the owner's session. From that session, the owner can create a delegated token for 1, 7 or 30 days. Clerk caps it at one hour. CLI `konae login` creates its own delegated token, usually for 24 hours, and for one hour when the installation uses Clerk.
 
+### Owner passkeys and installation counts
+
+On a native Konae installation, open **Owner account** at `/_konae/owner/login`. Choose **Add passkey**, name the key and confirm your password. Follow the device prompt. Sign out and choose **Sign in with a passkey** to test it. Keep your password for recovery. Clerk installations keep their existing sign-in flow.
+
+Use the editor's configured HTTPS hostname or `http://localhost` with the configured port for development. The browser must support WebAuthn JSON conversion. With `bun run dev:local`, set `KONAE_DEV_AUTO_LOGIN=0` to test manual sign-in at the editor URL. On a new hostname, sign in with your password and register a new passkey.
+
+The **Installation** panel shows four totals. It counts native owner accounts in all states, projects including drafts, published apps including sleeping apps, and their main databases. It excludes account, Usage and secret stores from the database count. The panel reveals no names, addresses, project details or app data.
+
+The first native owner gets access automatically when they register their first passkey. From **Owner account**, choose **Installation > View counts** and confirm with that key. No command or restart is needed. The page clears the totals after ten minutes.
+
+On upgrade, Konae selects the earliest native owner by creation time, breaking ties by insertion order. If that owner already has passkeys, Konae checks their earliest key. It keeps existing grants and respects recorded revocations. It never gives the default to a later owner. The automatic grant happens once. After revocation, key removal or recovery, adding another key does not restore access.
+
+To approve an additional key or another owner, ask the owner to confirm the reference shown under the chosen passkey. Stop Konae and run the server binary with the same installation settings and `KONAE_DATA_DIR`. Replace the sample email and reference with that owner's values.
+
+```sh
+konae owner-dashboard-grant owner@example.com 12345678-1234-4123-8123-123456789abc
+```
+
+Restart Konae after granting access. To revoke access, stop Konae, run the following command and restart it.
+
+```sh
+konae owner-dashboard-revoke owner@example.com 12345678-1234-4123-8123-123456789abc
+```
+
+Removing a key signs out the owner's other browser sessions and removes that key's grant. Suspension clears all dashboard grants for the owner. Resetting the password removes that owner's passkeys. A full installation restore clears all owner passkeys and grants so a lost key cannot regain access through an older copy. Register replacement keys and grant access again. Moving or restoring one app leaves owner access alone.
+
 ### The setup key
 
 The setup key creates an account only while the owner tables in `konae.sqlite` hold no account and no code has ever been issued. A first owner whose verification link was lost can sign up again with the key for a new link, or use **Forgot your password?**.

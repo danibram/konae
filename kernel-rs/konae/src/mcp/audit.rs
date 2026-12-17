@@ -104,7 +104,7 @@ pub(crate) fn runtime_sink(root: PathBuf) -> crate::runtime::AuditSink {
     })
 }
 
-fn record_audit(
+pub(crate) fn record_audit(
     root: &Path,
     principal: &str,
     name: &str,

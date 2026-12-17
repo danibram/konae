@@ -7,11 +7,13 @@ pub(crate) mod admission;
 pub(crate) mod clerk;
 pub(crate) mod oauth;
 pub(crate) mod owner_page;
+pub(crate) mod passkeys;
 
 pub(crate) const CREATOR_SCOPE: &str = "creator";
 
 pub fn routes() -> Router<Konae> {
     Router::new()
+        .route("/_konae/owner/account-passkeys", post(passkeys::handle))
         .route("/_konae/owner/verify", post(creator_verify))
         .route("/_konae/owner/reset", post(creator_reset))
         .route("/_konae/owner/recover", post(creator_recover))
@@ -63,7 +65,10 @@ async fn complete_creator(state: &Konae, purpose: Purpose, token: &str, password
     let _guard = database_lock(state, "owner-auth").await;
     let auth = creator_store(state)?;
     let token = token.to_owned();
-    blocking(move || auth.complete_challenge(purpose, &token, chosen, |_| true)).await
+    blocking(move || auth.complete_challenge_with(purpose, &token, chosen, |_| true, |tx, owner, _| {
+        tx.execute("DELETE FROM owner_passkeys WHERE owner=?1", [owner])?;
+        Ok(())
+    })).await
 }
 
 
@@ -149,6 +154,9 @@ fn run_operator_command(root: &Path, suspend: bool, email: &str) -> Result<Strin
         return Ok(format!("Resumed owner {id}. The account is {state}; it signs in again to get a session."));
     }
     let id = auth.suspend_with(email, |tx, id| {
+        if crate::exact_table_exists(tx, "owner_passkeys")? {
+            tx.execute("UPDATE owner_passkeys SET dashboard=0 WHERE owner=?1", [id])?;
+        }
         let entry = super::recovery::Entry::new("creator", None, id, "suspended");
         tx.execute_batch("CREATE TABLE IF NOT EXISTS pending_owner_suspensions(owner TEXT PRIMARY KEY, entry_id TEXT NOT NULL, at INTEGER NOT NULL)")?;
         tx.execute("INSERT INTO pending_owner_suspensions VALUES (?1,?2,?3)", rusqlite::params![id, entry.id, entry.at])?;

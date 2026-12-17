@@ -890,6 +890,14 @@ fn issue_session_after_challenge(db: &Connection, user_id: String, email: String
     issue_session(db, AuthUser { user_id, name: email, entered_by: None })
 }
 
+pub fn issue_verified_session(connection: &Connection, user_id: String) -> Result<AuthSession, AuthError> {
+    let name = connection.query_row(
+        "SELECT email FROM app_users WHERE id=?1 AND state='active'",
+        [&user_id], |row| row.get(0),
+    ).optional()?.ok_or(AuthError::InvalidCredentials)?;
+    issue_session(connection, AuthUser { user_id, name, entered_by: None })
+}
+
 fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
     issue_session_at(connection, user, None)
 }

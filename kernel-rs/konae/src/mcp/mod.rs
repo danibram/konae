@@ -5,6 +5,7 @@ use rusqlite::params;
 use kernel::{CookieSameSite, http_only_cookie};
 
 mod audit;
+pub(crate) use audit::record_audit;
 mod builds;
 mod design;
 pub(super) use audit::runtime_sink as runtime_audit;
@@ -1466,7 +1467,7 @@ async fn owner_config(State(state): State<Konae>, headers: HeaderMap) -> Respons
 
             let local = url::Url::parse(&state.public_origin).ok().and_then(|u| u.host_str().map(crate::is_local_host)).unwrap_or(false);
             let default_key = local && state.setup_key == crate::DEFAULT_SETUP_KEY;
-            Json(json!({"mode":"local","admission":super::owners::admission::mode(&state).as_str(),"emailVerificationRequired":state.accounts.verification == auth::Verification::Required,"editor":editor,"mailToFile":mail == "development","defaultSetupKey":default_key.then_some(crate::DEFAULT_SETUP_KEY)})).into_response()
+            Json(json!({"mode":"local","passkeyOrigin":super::owners::passkeys::editor_origin(&state),"admission":super::owners::admission::mode(&state).as_str(),"emailVerificationRequired":state.accounts.verification == auth::Verification::Required,"editor":editor,"mailToFile":mail == "development","defaultSetupKey":default_key.then_some(crate::DEFAULT_SETUP_KEY)})).into_response()
         }
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "Owner identity is not configured."),
     }

@@ -19,6 +19,7 @@ pub fn installation() -> super::installation::Installation {
         "app_oauth_codes",
         "app_oauth_tokens",
         "app_sessions",
+        "owner_passkeys",
         "creator_sessions",
         "account_challenges",
         "entry_links",
@@ -147,6 +148,7 @@ pub fn initialize_store(root: &Path) -> Result<()> {
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, tool TEXT NOT NULL, target TEXT, ok INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor, id);")?;
 
+    crate::owners::passkeys::install(&db)?;
     ensure_columns(&db, "credentials", &[("audience", "TEXT")])?;
     ensure_columns(&db, "audit", &[("detail", "TEXT")])?;
     ensure_columns(
