@@ -1,0 +1,11 @@
+version	trial	paused_ms	correct	http504	http503	retained	final	all_apps_ok_ms
+before	kernel0	1078.5	15887	19	0	12	12	9
+before	kernel1	1082.7	8998	18	0	12	12	26
+before	kernel2	1086.5	8691	9	0	12	12	14
+before	kernel3	1085.6	6923	18	0	12	12	43
+before	workers	1356.2	10137	24	0	0	12	293
+after	kernel0	1081.3	10251	17	0	12	12	16
+after	kernel1	1077.2	9475	14	0	12	12	21
+after	kernel2	1077.0	9389	14	0	12	12	11
+after	kernel3	1079.8	8376	7	0	12	12	20
+after	workers	1360.3	6348	24	0	0	12	32
