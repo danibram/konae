@@ -1,0 +1,219 @@
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -3,6 +3,57 @@
+ export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse, requestFromHost) {
+   const parse = JSON.parse;
+   const stringify = JSON.stringify;
++  const arrayPrototype = Array.prototype;
++  const objectPrototype = Object.prototype;
++  const prototype = Object.getPrototypeOf;
++  const define = Object.defineProperty;
++  const get = Reflect.get;
++  const slice = Function.call.bind(String.prototype.slice);
++  const ends = Function.call.bind(String.prototype.endsWith);
++
++  // The snapshot contains an empty array. Only the first eligible reply can
++  // claim it in each fresh instance. Later calls must never rebind the array.
++  let pending;
++  function materialize(target) {
++    if (pending == null) return;
++    const rows = parse(pending);
++    const descriptor = { __proto__: null, writable: true, enumerable: true, configurable: true, value: null };
++    for (let i = 0; i < rows.length; i++) {
++      descriptor.value = rows[i];
++      define(target, i, descriptor);
++    }
++    pending = null;
++  }
++
++  const traps = {
++    __proto__: null,
++    get(target, key, receiver) {
++      // Promise resolution checks for a thenable before the caller sees the array.
++      if (key !== 'then') materialize(target);
++      return get(target, key, receiver);
++    },
++  };
++  for (const op of ['defineProperty', 'deleteProperty', 'getOwnPropertyDescriptor', 'getPrototypeOf',
++    'has', 'isExtensible', 'ownKeys', 'preventExtensions', 'set', 'setPrototypeOf']) {
++    const reflect = Reflect[op];
++    traps[op] = (target, a, b, c) => {
++      materialize(target);
++      return reflect(target, a, b, c);
++    };
++  }
++  const deferred = new Proxy([], traps);
++
++  JSON.stringify = {
++    stringify(value, replacer, space) {
++      if (value === deferred && pending != null && replacer === undefined && space === undefined
++          && prototype(arrayPrototype) === objectPrototype
++          && prototype(objectPrototype) === null && !('toJSON' in arrayPrototype)) {
++        return pending;
++      }
++      return stringify(value, replacer, space);
++    },
++  }.stringify;
++
+   const freeze = Object.freeze;
+   const encoder = new TextEncoder();
+   const encode = encoder.encode.bind(encoder);
+@@ -45,9 +96,16 @@
+     const request = input.method === 'POST'
+       ? requestFromHost(input.url, input.method, input.headers, { read })
+       : new Request(input.url, { method: input.method, headers: input.headers });
++    let lastRows;
+     const context = actionContext(input.actor, {
+       async call(name, args = {}) {
+-        const result = parse(call(stringify({ name, input: args })));
++        const encoded = call(stringify({ name, input: args }));
++        lastRows = ends(encoded, ',"rows":true}') ? slice(encoded, 6, -13) : undefined;
++        if (lastRows !== undefined && pending === undefined) {
++          pending = lastRows;
++          return deferred;
++        }
++        const result = parse(encoded);
+         if ('Err' in result) throw new Error(result.Err);
+         return result.Ok;
+       },
+@@ -70,7 +128,14 @@
+     }
+     const headers = responseHeaders(response, Response, text => encode(text).length, reject);
+     let total = 0;
+-    const buffered = bufferedResponse?.(response);
++    let buffered = bufferedResponse?.(response);
++    if (typeof buffered === 'string') {
++      if (buffered === lastRows) {
++        call('#rows');
++        return stringify({ status: response.status, headers, body: '' });
++      }
++      buffered = encode(buffered);
++    }
+     if (buffered !== undefined) {
+       if (buffered.length > responseLimit) reject('response_too_large');
+       if (buffered.length <= 64 * 1024) {
+--- a/kernel-rs/functions-runner-wasm/guest/web.js
++++ b/kernel-rs/functions-runner-wasm/guest/web.js
+@@ -230,9 +230,14 @@
+       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
+         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
+       if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
+-      const bytes = typeof value === 'string' ? encodeString(value) : bytesOf(value).slice();
+-      if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
+-      else this.#stream = byteStream(bytes);
++      const buffered = new.target === Response && pristineStreamMethods();
++      if (buffered && typeof value === 'string') {
++        this.#buffer = value;
++      } else {
++        const bytes = typeof value === 'string' ? encodeString(value) : bytesOf(value).slice();
++        if (buffered) this.#buffer = bytes;
++        else this.#stream = byteStream(bytes);
++      }
+     }
+   }
+
+@@ -242,7 +247,7 @@
+
+   #materialize() {
+     if (this.#buffer !== undefined) {
+-      this.#stream = byteStream(this.#buffer);
++      this.#stream = byteStream(typeof this.#buffer === 'string' ? encodeString(this.#buffer) : this.#buffer);
+       this.#buffer = undefined;
+     } else if (this.#source !== undefined && this.#stream === undefined) {
+       const source = this.#source;
+--- a/kernel-rs/functions-runner-wasm/src/bridge.rs
++++ b/kernel-rs/functions-runner-wasm/src/bridge.rs
+@@ -55,6 +55,7 @@
+     resource_sequence: u64,
+     response_limit: usize,
+     response_bytes: Vec<u8>,
++    action_rows: Option<Vec<u8>>,
+     pub failure: Option<String>,
+     pub failure_detail: Option<String>,
+ }
+@@ -84,6 +85,7 @@
+             resource_sequence: 0,
+             response_limit,
+             response_bytes: Vec::new(),
++            action_rows: None,
+             failure: None,
+             failure_detail: None,
+         }
+@@ -217,6 +219,13 @@
+             if received != capability || seq != sequence {
+                 bail!("worker_protocol_error");
+             }
++            if operation == "action" && reusable_rows(&json) {
++                self.action_rows = Some(json.as_bytes()[6..json.len()-1].to_vec());
++                let mut marked = json;
++                marked.pop();
++                marked.push_str(r#","rows":true}"#);
++                return Ok(marked);
++            }
+             return Ok(json);
+         }
+         let result = reply.operation_result(&capability, sequence)
+@@ -243,6 +252,20 @@
+             .filter(|(_, chunk)| chunk.done || !chunk.bytes.is_empty())
+             .map(|(_, chunk)| chunk)
+             .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))
++    }
++
++    pub(crate) fn send_rows(&mut self) -> Result<()> {
++        self.check()?;
++        let rows = self.action_rows.take().ok_or_else(|| wasmtime::format_err!("missing action rows"))?;
++        if !self.response_bytes.is_empty() {
++            bail!("worker_protocol_error");
++        }
++        if rows.len() > self.response_limit {
++            self.failure("response_too_large");
++            bail!("response_too_large");
++        }
++        self.response_bytes = rows;
++        Ok(())
+     }
+
+     pub(crate) fn response_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
+@@ -290,3 +313,29 @@
+ }
+
+
++
++// OperationJson has already checked that the rows are flat, have ordered
++// unique keys and contain no escaped strings. Restrict reuse to compact
++// string fields with non-index keys so JS preserves their order and spelling.
++fn reusable_rows(json: &str) -> bool {
++    let Some(rows) = json.strip_prefix(r#"{"Ok":"#).and_then(|s| s.strip_suffix('}')) else {
++        return false;
++    };
++    let mut parts = rows.split('"');
++    if parts.next() != Some("[{") {
++        return false;
++    }
++    while let Some(key) = parts.next() {
++        if key.as_bytes().first().is_some_and(u8::is_ascii_digit)
++            || parts.next() != Some(":") || parts.next().is_none()
++        {
++            return false;
++        }
++        match parts.next() {
++            Some("},{" | ",") => {}
++            Some("}]") => return parts.next().is_none(),
++            _ => return false,
++        }
++    }
++    false
++}
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -44,6 +44,10 @@
+ fn link_worker_imports(linker: &mut Linker<Bridge>) -> wasmtime::Result<()> {
+     let mut host = linker.instance("konae:worker/host")?;
+     host.func_wrap("op-worker-call", |mut store, (args,): (String,)| {
++        if args == "#rows" {
++            store.data_mut().send_rows()?;
++            return Ok((String::new(),));
++        }
+         call_operation(store.data_mut(), "action", &args)
+     })?;
+     host.func_wrap(
