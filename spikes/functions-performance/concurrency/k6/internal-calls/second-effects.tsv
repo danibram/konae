@@ -1,0 +1,37 @@
+rate	variant	metric	low	median	high	paired_pct	pairs	higher	lower
+0	cmpBase	rps	4141.2	7097.65	7811.2	0.0	6	0	0
+0	cmpBase	p95_ms	5.678	6.485	12.01	0.0	6	0	0
+0	cmpBase	kernel_us	226.76	248.925	414.06	0.0	6	0	0
+0	cmpBase	worker_us	485.77	527.25	849.8	0.0	6	0	0
+0	cmpBase	total_us	712.53	776.175	1263.86	0.0	6	0	0
+0	cmpBase	refused_pct	0.0	0.0	0.0		0	0	0
+0	cmpBase	cpus	5.01	5.43	5.49	0.0	6	0	0
+0	cmpBase	k6_cpus	1.33	1.625	1.67	0.0	6	0	0
+0	cmpBase	rss_mib	292.3	305.0	309.6	0.0	6	0	0
+0	cmpInline	rps	4461.0	6227.15	7700.4	-2.8	6	3	3
+0	cmpInline	p95_ms	5.973	7.536	12.676	5.061	6	4	2
+0	cmpInline	kernel_us	225.56	283.7	385.68	3.69	6	4	2
+0	cmpInline	worker_us	491.6	599.81	797.8	3.598	6	4	2
+0	cmpInline	total_us	717.16	883.51	1183.48	3.624	6	4	2
+0	cmpInline	refused_pct	0.0	0.0	0.0		0	0	0
+0	cmpInline	cpus	4.3	5.37	5.44	-0.916	6	1	4
+0	cmpInline	k6_cpus	1.28	1.55	1.68	-3.068	6	2	4
+0	cmpInline	rss_mib	281.6	293.6	295.9	-4.043	6	0	6
+12000	cmpBase	rps	3939.5	6260.8	6646.3	0.0	6	0	0
+12000	cmpBase	p95_ms	35.304	43.298	80.364	0.0	6	0	0
+12000	cmpBase	kernel_us	304.49	323.485	541.4	0.0	6	0	0
+12000	cmpBase	worker_us	520.69	542.265	777.54	0.0	6	0	0
+12000	cmpBase	total_us	825.18	865.75	1318.94	0.0	6	0	0
+12000	cmpBase	refused_pct	43.37	45.84	62.12	0.0	6	0	0
+12000	cmpBase	cpus	4.93	5.26	5.33	0.0	6	0	0
+12000	cmpBase	k6_cpus	2.3	2.325	2.51	0.0	6	0	0
+12000	cmpBase	rss_mib	309.5	315.45	321.1	0.0	6	0	0
+12000	cmpInline	rps	3690.5	5489.25	6644.0	-5.361	6	2	4
+12000	cmpInline	p95_ms	41.75	49.913	82.057	9.107	6	5	1
+12000	cmpInline	kernel_us	301.03	379.69	564.44	5.864	6	4	2
+12000	cmpInline	worker_us	520.57	605.245	792.91	4.625	6	4	2
+12000	cmpInline	total_us	821.6	984.935	1357.35	5.13	6	4	2
+12000	cmpInline	refused_pct	43.67	51.915	63.42	4.355	6	4	2
+12000	cmpInline	cpus	4.77	5.165	5.3	-2.092	6	2	4
+12000	cmpInline	k6_cpus	2.3	2.375	2.54	0.812	6	4	1
+12000	cmpInline	rss_mib	299.0	304.45	308.3	-3.614	6	0	6

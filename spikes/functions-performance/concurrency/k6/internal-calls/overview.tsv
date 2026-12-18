@@ -1,0 +1,5 @@
+series	run	workers	per_app	tokio	pinned	global_limit	seconds	target	ok	http503	refused_pct	dropped	ok_rps	http_p95_ms	http_p99_ms	queue_us	queue_p95_us	execution_us	kernel_cpu_us	worker_cpu_us	worker_wait_us	slowest_rps	fastest_rps	spread_pct	rss_mib
+sustained	base24	12	8	auto	0	64	30	0	170034	0	0.0	0	5661.2	8.316	13.514	1054.75	4029.0	1180.25	300.65	655.99	681.96	936.4	949.1	1.36	299.4
+sustained	next24						30	0	268346	0	0.0	0	8943.5	7.425	13.411							1447.8	1512.9	4.5	1888.6
+sustained	next12						30	12000	265925	0	0.0	94086	8839.8	127.038	202.811							1455.1	1497.3	2.9	1997.2
+sustained	base12	12	8	auto	0	64	30	12000	199785	150571	42.98	9652	6658.3	37.38	58.743	3693.5	7284.0	828.0	302.68	517.06	576.86	1086.7	1132.5	4.21	310.1
