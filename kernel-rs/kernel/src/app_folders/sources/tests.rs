@@ -91,8 +91,10 @@ async fn metadata_read_does_not_open_saved_files() {
     tokio::fs::remove_file(layout::sources(&root, "app_a").join("image.png")).await.unwrap();
     let metadata = read_metadata(&root, "app_a").await.unwrap().unwrap();
     assert_eq!(metadata["id"], "app_a");
+    assert_eq!(metadata["sourceDigest"], digest([("image.png", &[0u8][..])]));
     let exported = settings_for_export(&root, "app_a").await.unwrap();
     assert!(exported.source_encodings.is_empty());
+    assert!(exported.saved_source_digest.is_none());
     assert_eq!(metadata["name"], "A");
     assert_eq!(metadata["manifest"]["version"], 1);
     assert!(read_metadata(&root, "missing").await.unwrap().is_none());
@@ -214,6 +216,9 @@ async fn saving_ahead_sources_keeps_the_released_rules_after_reload() {
         "id":id,"name":"Draft app","slug":"draft-app","files":{"actions.json":"new actions","schema.sql":"CREATE TABLE draft(id INTEGER);","index.html":"<main>draft</main>"},
         "directories":[],"manifest":{"version":1,"visibility":"public","routing":"spa"},"updatedAt":30 });
     write(&root, id, &draft).await.unwrap();
+    let metadata = read_metadata(&root, id).await.unwrap().unwrap();
+    assert_eq!(metadata["sourceDigest"], digest_folder(&app).await.unwrap());
+    assert_eq!(metadata["updatedAt"], 30);
     let running = crate::load_deployments(&root, "http://localhost").await.unwrap().remove("live-app.localhost").unwrap();
     assert_eq!(running.project_name, "Live app");
     assert_eq!(running.manifest["visibility"], "private");

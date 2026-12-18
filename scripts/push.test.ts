@@ -97,6 +97,32 @@ describe("konae push", () => {
     expect(calls).toContain("project_import");
   });
 
+  test("push preserves mixed passkeys and the signup policy in the identity package", async () => {
+    const root = await folder();
+    await mkdir(path.join(root, "data"), { recursive: true });
+    const identity = new Database(path.join(root, "data/identity.sqlite"));
+    identity.exec("CREATE TABLE app_users(id TEXT PRIMARY KEY, handle TEXT); INSERT INTO app_users VALUES ('email',NULL); CREATE TABLE passkeys(user_id TEXT, revoked INTEGER); INSERT INTO passkeys VALUES ('email',NULL);");
+    identity.close();
+    const methods: ("password" | "google" | "passkey")[] = ["password", "google", "passkey"];
+    const signupPolicy = { mode: "invitation" as const, allowlist: [] };
+    let manifest: unknown;
+    const client = {
+      call: async (name: string, args?: { package?: { manifest: unknown } }) => {
+        if (name === "project_inspect") return { deployment: { id: "p", modules: { actions: { on: false } } } };
+        if (name === "platform_describe") return { files: limits };
+        if (name === "transfer_begin") return { transferId: "t", chunkBytes: 4096 };
+        if (name === "project_import") {
+          manifest = args?.package?.manifest;
+          return { imported: true, backup: { id: "backup" } };
+        }
+        if (name === "database_execute") return [{ id: "backup" }];
+        return {};
+      }, cancel: async () => {},
+    };
+    await pushData(root, client as never, { id: "p", name: "Mixed", visibility: "private", signInMethods: methods, signupPolicy }, { yes: true, log: () => {} });
+    expect(manifest).toMatchObject({ signInMethods: methods, signupPolicy });
+  });
+
   test("refuses a file over the per-file limit, naming the largest and the totals", async () => {
     const { root } = await appFolder([{ id: id(1), name: "small.png", size: 10 }, { id: id(2), name: "big.mov", size: 3 * 1024 * 1024 }, { id: id(3), name: "bigger.mov", size: 5 * 1024 * 1024 }]);
     const refusal = await checkFiles(path.join(root, "data/files"), limits, undefined).catch((error: Error) => error.message);

@@ -6,6 +6,52 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-17
+
+### Fixed
+
+- On installations that store the owner database in S3, adding or removing an owner passkey or viewing installation counts could block other requests. Konae now writes each audit entry through the database connection it already holds.
+- If registration stalled after saving your passkey, sign in with that key. You can keep the existing entry in your password manager.
+
+## [0.24.0] - 2026-12-17
+
+### Added
+
+- Native Konae owners can register passkeys in **Owner account** and use them to sign in. Passwords remain available for recovery.
+- **Owner account > Installation** shows counts of owners, projects, deployments and app databases. The first native owner's first passkey gets access automatically. Each read requires passkey verification.
+
+### Upgrade notes
+
+- On upgrade, Konae selects the earliest native owner. The operator can grant or revoke access for individual keys with `owner-dashboard-grant` and `owner-dashboard-revoke`.
+- A password reset clears that owner's passkeys. A full installation restore clears all owner passkeys and dashboard grants. Register replacement keys and have the operator grant access again.
+
+## [0.23.0] - 2026-12-16
+
+### Upgrade notes
+
+- Update the Kernel before the editor. Existing apps keep their sign-in settings. Once you enable passkeys alongside passwords or Google, keep a Kernel that supports those methods together.
+
+### Added
+
+- Create named users and manage their passkeys in **Access > Users > App accounts**. Private apps can keep password and Google sign-in while adding passkeys. An active user signs in before adding a key. An account without email can start with a single passkey.
+
+## [0.22.0] - 2026-12-16
+
+### Upgrade notes
+
+- Update the Kernel before installing the new editor. Existing email and Google accounts keep their sign-in methods. After enrolling passkey users, keep a Kernel that supports the new identity schema.
+- Passkeys require a private app on its own HTTPS hostname with signup closed. To switch an existing app, it must have no accounts or pending invitations. A hostname change requires enrolling again on the new host.
+
+### Added
+
+- Choose **Passkeys only** on first publish or in **Access > Users**. Create a named app account without email, register on the device, add a second passkey, revoke a lost key or reset access while keeping the same private rows and files.
+- Export and restore passkey accounts with their public keys and access rules. The Kernel keeps revocations and suspensions across data replacements and restores, including backups made before passkeys existed.
+
+### Fixed
+
+- Owner screens now keep the Refugio colors and typography from Projects. App previews keep the design selected for each app.
+- Project cards hide missing edit dates instead of showing January 1, 1970. They compare saved source digests when available to avoid false unpublished-change warnings before files load.
+
 ## [0.21.0] - 2026-12-14
 
 ### Upgrade notes

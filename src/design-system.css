@@ -171,7 +171,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; }
 }
 .ui-dialog-close { position: absolute; z-index: 2; right: 14px; top: 14px; }
 .ui-dialog-heading { padding: 24px 52px 20px 24px; border-bottom: 1px solid var(--ds-line); }
-.ui-dialog-heading h2 { margin: 0 0 6px; font-size: 20px; line-height: 1.3; font-weight: 700; letter-spacing: -.03em; }
+.ui-dialog-heading h2 { margin: 0 0 6px; font-family: var(--ds-display); font-size: 20px; line-height: 1.3; font-weight: 700; letter-spacing: -.03em; }
 .ui-dialog-heading p { margin: 0; color: var(--ds-muted); font-size: 13px; line-height: 1.6; }
 .ui-dialog-body { padding: 24px; }
 .ui-dialog-footer {
@@ -351,7 +351,7 @@ a.account-person:hover { background: var(--ds-subtle); }
   color: var(--ds-danger);
   box-shadow: var(--ds-shadow-sm);
 }
-.app-crash h1 { margin: 16px 0 8px; font: 700 22px/1.3 var(--ds-font); letter-spacing: -.02em; }
+.app-crash h1 { margin: 16px 0 8px; font: 700 22px/1.3 var(--ds-display); letter-spacing: -.02em; }
 .app-crash p { margin: 0 0 16px; color: var(--ds-muted); font-size: 14px; line-height: 1.6; }
 .app-crash pre {
   max-height: 160px;
@@ -498,6 +498,10 @@ a.account-person:hover { background: var(--ds-subtle); }
 .ui-loading-shapes { display: grid; gap: var(--ds-space-3); }
 .ui-loading-card { padding: var(--ds-space-4); border: 1px solid var(--ds-border); border-radius: var(--ds-radius); background: var(--ds-surface); }
 .boot-gap { margin-top: var(--ds-space-2); }
+.workshop[aria-busy="true"] { grid-template-areas: none; grid-template-rows: 56px 44px minmax(0, 1fr); }
+.workshop[aria-busy="true"] > .topbar { grid-area: auto; display: flex; gap: var(--ds-space-3); }
+.workshop[aria-busy="true"] .top-actions { margin-left: auto; }
+.boot-editor-nav { min-height: 44px; background: var(--ds-surface); border-bottom: 1px solid var(--ds-line); }
 .boot-editor-body { padding: var(--ds-space-6); display: grid; align-content: start; }
 .account-person.is-checking { cursor: default; }
 .account-person.is-checking > div { display: grid; gap: var(--ds-space-2); }

@@ -112,29 +112,37 @@ fn record_audit(
     detail: Option<&str>,
     ok: bool,
 ) {
-    let written = kernel::installation::database::open(root).and_then(|db| {
-        let text = |value: &str| value.chars().take(AUDIT_TEXT_CHARACTERS).collect::<String>();
-        db.execute(
-            "INSERT INTO audit(at,actor,tool,target,ok,detail) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![now_ms(), text(principal), text(name), target.map(text), ok, detail.map(text)],
-        )?;
-        let id = db.last_insert_rowid();
-        if id % AUDIT_PRUNE_INTERVAL == 0 {
-            db.execute("DELETE FROM audit WHERE at<?1", [now_ms().saturating_sub(AUDIT_RETENTION_MS)])?;
-
-
-
-            let actor = text(principal);
-            let (low, high) = audit_partition(&actor);
-            db.execute(
-                "DELETE FROM audit WHERE actor>=?1 AND actor<?2 AND id<=(SELECT id FROM audit WHERE actor>=?1 AND actor<?2 ORDER BY id DESC LIMIT 1 OFFSET ?3)",
-                params![low, high, AUDIT_MAX_ROWS],
-            )?;
-        }
-        Ok(()) });
+    let written = kernel::installation::database::open(root)
+        .and_then(|db| record_audit_on(&db, principal, name, target, detail, ok));
     if let Err(error_value) = written {
         eprintln!("Could not write the audit row for {principal} {name}: {error_value}");
     }
+}
+
+pub(crate) fn record_audit_on(
+    db: &rusqlite::Connection,
+    principal: &str,
+    name: &str,
+    target: Option<&str>,
+    detail: Option<&str>,
+    ok: bool,
+) -> rusqlite::Result<()> {
+    let text = |value: &str| value.chars().take(AUDIT_TEXT_CHARACTERS).collect::<String>();
+    db.execute(
+        "INSERT INTO audit(at,actor,tool,target,ok,detail) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![now_ms(), text(principal), text(name), target.map(text), ok, detail.map(text)],
+    )?;
+    let id = db.last_insert_rowid();
+    if id % AUDIT_PRUNE_INTERVAL == 0 {
+        db.execute("DELETE FROM audit WHERE at<?1", [now_ms().saturating_sub(AUDIT_RETENTION_MS)])?;
+        let actor = text(principal);
+        let (low, high) = audit_partition(&actor);
+        db.execute(
+            "DELETE FROM audit WHERE actor>=?1 AND actor<?2 AND id<=(SELECT id FROM audit WHERE actor>=?1 AND actor<?2 ORDER BY id DESC LIMIT 1 OFFSET ?3)",
+            params![low, high, AUDIT_MAX_ROWS],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn audit_partition(actor: &str) -> (String, String) {

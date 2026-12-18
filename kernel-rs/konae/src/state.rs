@@ -8,6 +8,7 @@ use crate::editor::Editor;
 #[derive(Clone)]
 pub(crate) struct Konae {
     pub kernel: AppState,
+    pub passkeys: crate::owners::passkeys::Challenges,
     pub reviews: crate::projects::build_review::Reviews,
     pub setup_key: String,
     pub editor: Option<Arc<Editor>>,
@@ -37,6 +38,7 @@ impl Konae {
         crate::mcp::initialize_store(&kernel.data_root).expect("initialize the test Konae catalogue");
         Self {
             kernel,
+            passkeys: Default::default(),
             reviews: Default::default(),
             setup_key: "test-admin".into(),
             editor: None,

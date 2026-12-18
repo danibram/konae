@@ -104,7 +104,22 @@ The Kernel checks the copy as a release and brings the local `data/database.sqli
 
 **Which Kernel.** From a checkout, `dev` uses that checkout's Kernel binary and builds it with Cargo if absent. The compiled CLI downloads the Kernel release for its version and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary.
 
-**The test account.** The app keeps the Signup Policy in `konae.json`. When it is not Open and the app holds no account yet, `dev` invites `test@example.com`. It waits up to 15 seconds for the invitation to reach the mailbox and prints `Test account: open <link> and choose a password.`
+**Local passkeys.** For a [private passkey app](./guides/manage-modules.md#choose-passkeys-for-a-private-app), `dev` prints the local enrollment command. Apps that allow password sign-in keep their email test flow. Start once to prepare the folder. Stop the server, run the printed command and restart with the same hostname and port. Open the returned link within ten minutes and confirm on your device.
+
+For a standalone Kernel, use the same data directory and origin as the server. Stop it before running these commands. Add `--app <app-id>` when the installation serves multiple apps.
+
+| Command | Effect |
+| --- | --- |
+| `kernel users` | List accounts and credential IDs. |
+| `kernel passkey enroll "Dani"` | Reserve a new account and get an enrollment link. |
+| `kernel passkey add <user-id>` | Issue a one-time link that requires the active user's own session. |
+| `kernel passkey restart <user-id>` | Replace a pending first enrollment link. |
+| `kernel passkey revoke <user-id> <credential-id>` | Revoke that credential and close the account's sessions. |
+| `kernel passkey reset <user-id>` | Revoke all passkeys and issue a new link for the same account. |
+
+Local access to these commands lets an operator take over a personal account. Keep links private. Restart the server before opening one. `kernel enter` cannot open an account without email.
+
+**The email test account.** The app keeps the Signup Policy in `konae.json`. When it is not Open and the app holds no account yet, `dev` invites `test@example.com`. It waits up to 15 seconds for the invitation to reach the mailbox and prints `Test account: open <link> and choose a password.`
 
 When the app holds an account, as after `--reset` with pulled data or on a second run, it invites no one. For another address it prints the `kernel` binary's `invite` command.
 

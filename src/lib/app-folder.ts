@@ -34,7 +34,7 @@ export type AppSettings = {
   slug: string;
   visibility: "public" | "private";
   signupPolicy?: SignupPolicy;
-  signInMethods?: ("password" | "google")[];
+  signInMethods?: ("password" | "google" | "passkey")[];
   contactEmail?: string;
   modules?: Record<string, { on: boolean; [option: string]: unknown }>;
 

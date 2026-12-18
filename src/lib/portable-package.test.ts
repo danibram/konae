@@ -6,6 +6,26 @@ const manifest = () => ({
   visibility: "private", publishedRevision: 1, excluded: [], contents: [{ name: "database", size: 4096, sha256: "a".repeat(64) }] });
 
 describe("package manifests", () => {
+  test("a passkey package must keep signup closed and Auth on in a private app", () => {
+    const keys = { ...manifest(), signInMethods: ["passkey"], modules: { auth: { on: true } }, signupPolicy: { mode: "closed" } };
+    for (const signInMethods of [["password", "passkey"], ["password", "google", "passkey"]]) {
+      expect(checkPackageManifest({ ...keys, signInMethods, signupPolicy: { mode: "invitation" } }).signInMethods).toEqual(signInMethods);
+    }
+    expect(checkPackageManifest(keys).signInMethods).toEqual(["passkey"]);
+    for (const acceptSharedOrigin of [true, false]) {
+      expect(() => checkPackageManifest({ ...keys, path: { enabled: true, acceptSharedOrigin } }))
+        .toThrow("Passkeys require an isolated app hostname.");
+    }
+    for (const path of [{}, { enabled: 0 }, { enabled: false, name: 1 }, { enabled: false, acceptSharedOrigin: "yes" }]) {
+      expect(() => checkPackageManifest({ ...keys, path })).toThrow("invalid path address");
+    }
+    expect(checkPackageManifest({ ...keys, path: { enabled: false } }).signInMethods).toEqual(["passkey"]);
+    expect(checkPackageManifest({ ...manifest(), signInMethods: ["password"], path: { enabled: true } }).signInMethods).toEqual(["password"]);
+    for (const change of [{ visibility: "public" }, { signupPolicy: { mode: "open" } }, { modules: {} }, { signInMethods: ["passkey", "google"] }]) {
+      expect(() => checkPackageManifest({ ...keys, ...change })).toThrow("Use passkeys on a private app with Auth on. Keep signup closed when passkeys are the only method.");
+    }
+  });
+
   test("accept version 1 with a database", () => {
     expect(checkPackageManifest(manifest()).contents[0].name).toBe("database");
   });

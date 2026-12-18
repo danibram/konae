@@ -53,6 +53,7 @@ process.on("SIGTERM", () => stop(0));
 const kernelEnv: NodeJS.ProcessEnv = {
   ...process.env,
   KONAE_KERNEL_PORT: kernelPort,
+  KONAE_EDITOR_PORT: editorPort,
   KONAE_DATA_DIR: dataRoot,
   KONAE_PUBLIC_ORIGIN: process.env.KONAE_PUBLIC_ORIGIN ?? `http://localhost:${kernelPort}`,
   KONAE_HOST_SUFFIX: process.env.KONAE_HOST_SUFFIX ?? "localhost",

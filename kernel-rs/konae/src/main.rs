@@ -57,6 +57,7 @@ async fn main() -> Result<()> {
     if kernel::inventory::command("konae", &installation)? { return Ok(()); }
     if kernel::operator_command(&installation).await? { return Ok(()); }
     if matches!(std::env::args().nth(1).as_deref(), Some("queues" | "rebuild")) && kernel::operator::command(&installation).await? { return Ok(()); }
+    if owners::passkeys::operator_command()? { return Ok(()); }
     if owners::operator_command()? { return Ok(()); }
     if owners::admission::operator_command()? { return Ok(()); }
     refuse_old_setup_key(
@@ -83,6 +84,7 @@ async fn main() -> Result<()> {
     let reviews = projects::build_review::Reviews::configure(&mut running.state).await;
     let konae = Konae {
         kernel: running.state.clone(),
+        passkeys: Default::default(),
         reviews,
         setup_key,
         editor: editor.clone(),

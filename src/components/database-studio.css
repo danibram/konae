@@ -8,7 +8,7 @@
   font: 400 13px/1.5 var(--ds-font);
   display: flex;
   flex-direction: column;
-  background: var(--ds-surface);
+  background: var(--ds-canvas);
   color: var(--ds-text);
 }
 .workshop .database-studio > .database-studio-header { padding: 0 16px; gap: 0 10px; min-height: 48px; }
@@ -16,8 +16,8 @@
 .workshop .database-studio .ui-tablist { gap: 11px; height: 100%; }
 .workshop .database-studio .ui-tablist [role=tab] { font: 500 13px var(--ds-font); padding: 0 7px; gap: 7px; }
 .workshop .database-studio .ui-tablist [role=tab][aria-selected=true] { color: var(--ds-text); font-weight: 600; box-shadow: inset 0 -2px var(--ds-brand); }
-.database-studio .ui-segmented { border-radius: 8px; padding: 3px; border-color: var(--ds-border); background: var(--ds-subtle); }
-.database-studio .ui-segmented button { padding: 0 10px; min-height: 27px; border: 0; border-radius: 5px; font-weight: 500; }
+.database-studio .ui-segmented { border-radius: var(--ds-radius); padding: 3px; border-color: var(--ds-border); background: var(--ds-subtle); }
+.database-studio .ui-segmented button { padding: 0 10px; min-height: 27px; border: 0; border-radius: var(--ds-radius-sm); font-weight: 500; }
 .database-studio .ui-segmented [role=radio][aria-checked=true] { background: var(--ds-surface); color: var(--ds-text); box-shadow: 0 1px 4px #0001, 0 0 0 1px var(--ds-border); }
 .database-studio .live-database-banner { color: var(--ds-warning); background: var(--ds-warning-soft); border-color: var(--ds-warning); padding: 8px 18px; font: 12px var(--ds-font); }
 .database-studio :is(.ui-select,.ui-input), .database-studio .ui-button.ui-button-icon {
@@ -29,11 +29,11 @@
 .database-studio .ui-button.ui-button-primary { border-color: transparent; font-weight: 600; }
 .database-studio .ui-button:not(.ui-button-primary):not(.ui-button-danger):hover:not(:disabled) { background: var(--ds-subtle); color: var(--ds-text); border-color: var(--ds-stroke); }
 .database-studio :is(.ui-select,.ui-input):focus { border-color: var(--ds-accent); outline: 3px solid var(--ds-accent-soft); outline-offset: 0; background: var(--ds-field); }
-.db-note { display: flex; align-items: center; gap: 7px; margin: 8px 0; padding: 4px 9px; font-size: 12px; color: var(--ds-muted); background: var(--ds-subtle); border: 1px solid var(--ds-border); border-radius: 6px; }
+.db-note { display: flex; align-items: center; gap: 7px; margin: 8px 0; padding: 4px 9px; font-size: 12px; color: var(--ds-muted); background: var(--ds-subtle); border: 1px solid var(--ds-border); border-radius: var(--ds-radius-sm); }
 .db-note svg { color: var(--ds-accent); }
 .db-error { padding: 9px 14px; font-size: 13px; background: var(--ds-danger-soft); color: var(--ds-danger); overflow-wrap: anywhere; }
 .db-empty { display: flex; align-items: center; flex-direction: column; gap: 5px; margin: 64px auto 28px; text-align: center; color: var(--ds-muted); font-size: 13px; }
-.db-empty svg { box-sizing: content-box; padding: 11px; margin-bottom: 8px; border-radius: 12px; background: var(--ds-accent-soft); color: var(--ds-accent); }
+.db-empty svg { box-sizing: content-box; padding: 11px; margin-bottom: 8px; border-radius: var(--ds-radius-lg); background: var(--ds-accent-soft); color: var(--ds-accent); }
 .db-empty strong { font-size: 15px; color: var(--ds-text); font-weight: 600; }
 .database-studio [hidden], .database-studio > .db-workspace[hidden] { display: none; }
 .database-studio > .db-workspace {
@@ -46,7 +46,7 @@
 .db-sidebar { position: absolute; inset: 0 auto 0 0; background: var(--ds-subtle); width: clamp(186px, 20%, 236px); border-right: 1px solid var(--ds-border); display: flex; flex-direction: column; }
 .db-table-count { display: flex; justify-content: space-between; align-items: center; padding: 18px 17px 13px; font-size: 15px; font-weight: 600; letter-spacing: -.025em; }
 .db-table-count span, .db-list small { font: 11px var(--db-mono); color: var(--ds-muted); }
-.db-table-count span { background: var(--ds-border); padding: 1px 6px; border-radius: 5px; }
+.db-table-count span { background: var(--ds-border); padding: 1px 6px; border-radius: var(--ds-radius-sm); }
 :is(.db-sidebar,.db-picker) > label { position: relative; margin: 0 13px 12px; }
 :is(.db-sidebar,.db-picker) > label svg { position: absolute; top: 50%; left: 9px; transform: translateY(-50%); color: var(--ds-muted); }
 .database-studio :is(.db-sidebar,.db-picker) > label input { padding: 5px 8px 5px 30px; min-height: 32px; width: 100%; font-size: 12px; box-shadow: var(--db-shadow); }

@@ -1,3 +1,5 @@
+@font-face { font-family: "Bricolage Grotesque Variable"; src: url("refugio/bricolage-grotesque-latin-wght-normal.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("refugio/dm-sans.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 body { font-family: var(--ds-font); overflow-x: hidden; }
 main:focus { outline: none; }
 .ui-bar nav { align-items: center; }

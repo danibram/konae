@@ -92,6 +92,7 @@ impl AccountMail for MemoryMailbox {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/_konae/passkeys", get(super::passkeys::page).post(super::passkeys::request))
         .route("/_konae/account", get(app_account_page))
         .route("/_konae/auth/verify", post(app_verify))
         .route("/_konae/auth/reset", post(app_reset))
@@ -335,6 +336,7 @@ pub async fn recover_app(
     email: &str,
     client: std::net::IpAddr,
 ) -> Result<(), AuthError> {
+    if super::policy::passkeys_only(deployment) { return Err(AuthError::SignupClosed); }
     let mail = mail(state)?;
     let email = email.to_owned();
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
@@ -355,6 +357,7 @@ pub async fn complete_app(
     let chosen = blocking(move || NewPassword::prepare(&password)).await?;
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
     let deployments = state.deployments.read().await.clone();
+    if super::policy::passkeys_only(deployment) || deployments.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)) { return Err(AuthError::SignupClosed); }
     let id = deployment.id.clone();
     let auth = app_store(state, deployment)?;
     let token = token.to_owned();

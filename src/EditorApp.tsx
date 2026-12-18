@@ -1749,7 +1749,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return pending.message;
   }
 
-  const deploy = async (visibility: DeploymentVisibility, signupMode?: SignupMode) => {
+  const deploy = async (visibility: DeploymentVisibility, signupMode?: SignupMode, passkeys = false) => {
     if (publishing || pendingPublications.current.has(project.id)) return;
     const request = agentPublishRequest.current;
     const sharedAgent = durableRecoveryStaging && durableRecoveryRef.current ? agentRef.current : null;
@@ -1817,7 +1817,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         const buildProject = deployment ? { ...project, modules: await readModuleStates(deployment.id) } : project;
         const artifact = await buildProjectInBrowser(buildProject);
         const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
-        return deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient);
+        return deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient, passkeys);
       };
       const { plan, receipt, sourcesRevision } = await publish().catch((error: unknown) => {
         if (!(error instanceof ReleaseOutcomeUnknown)) throw error;
@@ -2019,10 +2019,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     </>;
   }
 
-  if (screen === "editor" && missing.some((item) => item.id === route.projectId)) return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>Could not open this app</h1><p role="alert">This app has no readable app/ source folder. The editor did not replace its files.</p><Button onClick={() => window.location.reload()}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></section></div></main>;
+  if (screen === "editor" && missing.some((item) => item.id === route.projectId)) return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>Could not open this app</h1><p role="alert">This app has no readable app/ source folder. The editor did not replace its files.</p><Button onClick={() => window.location.reload()}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></section></div></main>;
 
   if (screen === "editor" && loadingProjectId === route.projectId) {
-    return <main className="platform-page" data-flavor="refugio"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button></> : <p>Loading the app files…</p>}<Button variant="secondary" onClick={goToProjects}>Back to Projects</Button></section></div></main>;
+    return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button></> : <p>Loading the app files…</p>}<Button variant="secondary" onClick={goToProjects}>Back to Projects</Button></section></div></main>;
   }
 
   const signInHref = platformAccessHref(window.location.pathname);
@@ -2340,7 +2340,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           event.preventDefault();
           goToProjects();
         }}>
-          <img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />
+          <img className="konae-mark" src="/favicon.svg" alt="" width="28" height="27" />
           <span>Konae</span>
         </a>
 
@@ -2471,7 +2471,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       {deployOpen && <DeployDialog managedBuild={managedBuild.managed ? {
         artifactDigest: managedBuild.reviewed?.artifactDigest,
         onOpenBuilds: () => { setDeployOpen(false); managedBuild.openConsole(); },
-      } : undefined} project={project} deployment={deployment} unchanged={sameAsLive} ownerEmail={ownerSession.email} publishing={publishing} awaitingReadback={pendingPublications.current.has(project.id)} error={deployError} errorCode={deployErrorCode} session={ownerSession} signInHref={signInHref} onClose={closeDeployDialog} current={activeDeployment} onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }} onDeploy={(visibility, signupMode) => void deploy(visibility, signupMode)} onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }} onOpenActions={() => { setDeployOpen(false); openRefusal(); }} onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }} onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }} />}
+      } : undefined} project={project} deployment={deployment} unchanged={sameAsLive} ownerEmail={ownerSession.email} publishing={publishing} awaitingReadback={pendingPublications.current.has(project.id)} error={deployError} errorCode={deployErrorCode} session={ownerSession} signInHref={signInHref} onClose={closeDeployDialog} current={activeDeployment} onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }} onDeploy={(visibility, signupMode, passkeys) => void deploy(visibility, signupMode, passkeys)} onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }} onOpenActions={() => { setDeployOpen(false); openRefusal(); }} onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }} onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }} />}
       {schemaChange && <SchemaChangeDialog change={schemaChange.change} onAnswer={(confirmed) => { schemaChange.resolve(confirmed); setSchemaChange(null); }} />}
 
       <Dialog

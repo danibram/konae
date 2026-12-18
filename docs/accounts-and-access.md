@@ -22,7 +22,7 @@ A public page can still show private data to a signed-in user. For example, anyo
 | Runtime Actor | Whoever calls a Deployment at runtime. It is an anonymous visitor, a signed-in app user, or a service holding an API key. |
 | App user | A person with an account in one app. The Kernel keeps the account in the app's `data/identity.sqlite` and keeps no role for it. |
 
-Server Actions decide what a Runtime Actor may do, and no Runtime Actor is ever an owner. Do not build a users table of your own that bypasses the Runtime Actor. Use the Signup Policy and invitations.
+Server Actions decide what a Runtime Actor may do, and no Runtime Actor is ever an owner. Do not build a users table of your own that bypasses the Runtime Actor. Use the Signup Policy and either invitations or [passkey enrollment](#passkeys-only).
 
 ## Who may read a row
 
@@ -66,7 +66,7 @@ The Signup Policy decides who may create an app account on one Deployment.
 | --- | --- |
 | `open` | Anyone. |
 | `invitation` | Nobody signs up. An invited person creates the account from the invitation link. |
-| `closed` | Nobody signs up. A person the owner invites can still accept the invitation. |
+| `closed` | Nobody signs up. Email accounts can still accept invitations. Passkey accounts require enrollment. |
 | `allowlist` | Only exact emails or `@domain` entries, up to 100. A domain entry matches that exact domain, not its subdomains. Entering an address sends no invitation. |
 
 Public Deployments start Open. A private Deployment starts Closed when its first release names no mode. The editor's deploy dialog preselects Invitation only for a private app, and `konae init` writes `invitation` into `konae.json`, so a first release from either door names it. After that, a republish never changes it, except that republishing a public app as private turns Open into Closed.
@@ -75,9 +75,29 @@ The owner changes it in the editor's Users view, or with `module_set` on `auth`,
 
 In local verification mode, Konae does not verify email addresses. Whoever signs up first with a listed address gets that account. Use Closed for apps that hold private data, or require verification.
 
+## Manage passkeys in App accounts
+
+Open **Access > Users > App accounts** on a published private app. Passkeys need the app's own HTTPS hostname. Turn off shared paths first. The editor preview cannot register a key.
+
+- Choose **Create user**, enter a display name and leave the email blank. Choose **Create user and register passkey**. Open the link yourself or send it privately to the intended user. Anyone with this first link can register a key for that account within ten minutes. The account stays pending until the person confirms on their device. **Replace enrollment link** cancels the previous link.
+- To create a user with email, enter the address and choose **Send invitation**. Once the person accepts, use **Manage** in their row to add a passkey. An app that only accepts passkeys asks you to enable email before sending an invitation.
+- For an existing account, choose **Manage > Add passkey**. The user signs in to the app in the same browser and opens the one-time link. A different account or an **Open as** session cannot register the key.
+
+The first passkey adds a sign-in button to the app. It keeps existing sign-in methods and signup rules. Two people can share a display name. Use the account ID for permissions, including the `actor.id` filter on private rows. The account keeps its ID and files whichever method the user chooses.
+
+### Passkeys only
+
+Choose **Passkeys only** on the first private deployment to keep email and Google off. For an empty private app, choose closed signup and only passkeys in **App settings > Modules > Auth**. The Kernel refuses a switch that would lock out an email account or invalidate a pending invitation. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
+
+### Keep a second way in
+
+Open `/_konae/passkeys` on the app host. **Add another passkey** first asks for an existing one, then asks where to store the new one. In **App accounts > Manage**, **Revoke** ends that account's sessions and cancels outstanding enrollment links. Revoking the last usable passkey locks an account without email.
+
+For a lost device or a [new hostname](./reference/export-and-import.md#moving-passkeys), email users can sign in with their other method and register a replacement. For an account without email, choose **Reset access**, enter the account ID and confirm your Konae password. With Clerk, sign in again first. This lets the owner take over the account. It revokes all old passkeys and issues a new enrollment link for the same ID, rows and files. A suspended account stays locked. Delegated credentials cannot request a link.
+
 ## Sign in with Google
 
-Every app account can sign in with email and password. The owner can add Google for one app, with that app's own Google OAuth client. The installation holds no Google client.
+Apps with email accounts keep password sign-in. The owner can add Google for one app, with that app's own Google OAuth client. The installation holds no Google client.
 
 1. Make a Web application client in your Google Cloud console.
 2. Set its two halves as the signing secrets `google_client_id` and `google_client_secret`. Use one of these:
@@ -106,7 +126,7 @@ An app account is in one of three states. Only an active account gets a session.
 
 | State | Meaning |
 | --- | --- |
-| `pending` | The account has not proved control of its email yet. |
+| `pending` | The account awaits email confirmation, an invitation or passkey enrollment. |
 | `active` | The account can sign in. |
 | `suspended` | The owner ended its sessions with `app_user_suspend`. Its ID and rows stay. |
 
@@ -118,7 +138,7 @@ An app account is in one of three states. Only an active account gets a session.
 
 ## Entering as a user
 
-An owner can see the app as one of its people. **Open as**, beside an active account in the editor's Access > Users view, calls `app_user_enter`. It opens a link on the app's own address that works once, for two minutes, and signs that tab in as the account.
+In an app with email accounts, the owner can see the app as one of its people. **Open as**, beside an active account in the editor's Access > Users view, calls `app_user_enter`. It opens a link on the app's own address that works once, for two minutes, and signs that tab in as the account.
 
 - The owner's audit log records who entered as whom.
 - The session is marked, so Usage and Signals do not count what it does as that person. Its writes are real rows of that account.

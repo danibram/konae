@@ -419,6 +419,61 @@ mod tests {
     }
 
     #[test]
+    fn failed_batches_leave_no_rows_or_parameters_for_the_next_batch() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        initialize(&db)?;
+        initialize_actions(&db)?;
+        db.execute_batch(
+            "CREATE UNIQUE INDEX one_timing ON function_latency(at);
+             CREATE UNIQUE INDEX one_action ON function_action_latency(at);",
+        )?;
+        let mut function = timing(10);
+        let mut action = FunctionActionTiming {
+            action: "inventory.read".into(),
+            version: "v1".into(),
+            origin: "function".into(),
+            duration: Duration::from_micros(120),
+            sqlite: Duration::from_micros(30),
+            rows_read: Some(2),
+            rows_written: Some(1),
+            reply_bytes: Some(64),
+            error_code: Some("failed".into()),
+        };
+        function.error_code = action.error_code.clone();
+        let tx = db.transaction()?;
+        assert!(write_timings(&tx, &[(1, timing(10)), (1, function)]).is_err());
+        tx.rollback()?;
+        let tx = db.transaction()?;
+        assert!(write_actions(&tx, &[(1, action.clone()), (1, action.clone())]).is_err());
+        tx.rollback()?;
+
+        action.rows_read = None;
+        action.rows_written = None;
+        action.reply_bytes = None;
+        action.error_code = None;
+        let tx = db.transaction()?;
+        write_timings(&tx, &[(2, timing(20))])?;
+        write_actions(&tx, &[(2, action)])?;
+        tx.commit()?;
+        for table in ["function_latency", "function_action_latency"] {
+            let counts: (i64, i64, i64) = db.query_row(
+                &format!("SELECT COUNT(*), MIN(at), COUNT(error_code) FROM {table}"),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(counts, (1, 2, 0));
+        }
+        let empty: bool = db.query_row(
+            "SELECT rows_read IS NULL AND rows_written IS NULL AND reply_bytes IS NULL
+             FROM function_action_latency",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(empty);
+        Ok(())
+    }
+
+    #[test]
     fn retention_counts_sparse_ids_before_expiring_out_of_order_samples() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute("CREATE TABLE metric_meta(key TEXT PRIMARY KEY, value INTEGER)", [])?;

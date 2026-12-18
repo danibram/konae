@@ -2,7 +2,7 @@ import { observeRequest } from "./access-requests";
 import { ExternalLink, KeyRound, Rocket, Send } from "lucide-react";
 import { Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { createAppInvitations, listAppInvitations, listAppUsers, listSecrets, readContactEmail, readMailStatus, readSignupPolicy, type ContactEmailState, type DeploymentReceipt, type MailStatus, type SignupMode } from "../deployments/client";
+import { createAppInvitations, listAppInvitations, listAppUsers, listSecrets, readContactEmail, readMailStatus, readSignInMethods, readSignupPolicy, type ContactEmailState, type DeploymentReceipt, type MailStatus, type SignupMode } from "../deployments/client";
 import { missingContactSentence } from "./AppContactEmail";
 import { readDomain } from "../deployments/domains";
 import type { DeploymentVisibility } from "../deployments/manifest";
@@ -26,7 +26,7 @@ type Props = {
   signInHref: string;
   onClose: () => void;
   current?: DeploymentReceipt | null;
-  onDeploy: (visibility: DeploymentVisibility, signupMode?: SignupMode) => void;
+  onDeploy: (visibility: DeploymentVisibility, signupMode?: SignupMode, passkeys?: boolean) => void;
   onEditAuth: () => void;
   onOpenUsers?: () => void;
   onOpenIntegrations?: () => void;
@@ -87,7 +87,9 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
   const [chosenVisibility, setVisibility] = useState<DeploymentVisibility>(project.manifest.visibility);
   const visibility = republish || managedBuild ? project.manifest.visibility : chosenVisibility;
   const [chosenMode, setChosenMode] = useState<SignupMode | null>(null);
-  const signupMode = chosenMode ?? defaultSignupMode(visibility);
+  const [passkeys, setPasskeys] = useState(false);
+  const keysOnly = passkeys && visibility === "private" && !republish && !managedBuild;
+  const signupMode = keysOnly ? "closed" : chosenMode ?? defaultSignupMode(visibility);
   const publishedPolicy = usePublishedPolicy(republish && !deployment ? current?.id : undefined);
   const signedOut = session.state === "signed-out";
   const facts = useReleaseFacts(project.id, current?.id, session.state === "signed-in");
@@ -120,7 +122,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
             disabled={refusal !== null || Boolean(managedBuild && !managedBuild.artifactDigest)}
             aria-disabled={publishing || undefined}
             aria-busy={publishing || undefined}
-            onClick={() => { if (!publishing && !refusal) onDeploy(visibility, republish || managedBuild ? undefined : signupMode); }}
+            onClick={() => { if (!publishing && !refusal) onDeploy(visibility, republish || managedBuild ? undefined : signupMode, keysOnly); }}
           >
             {publishing ? <><Loader2 className="spin" size={14} /> Deploying…</> : <><Rocket size={14} /> {deployLabel}</>}
           </Button>
@@ -174,10 +176,11 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
                           : signedOut ? "Sign in as the owner to read it." : `Could not read it: ${publishedPolicy.reason}`
                       : managedBuild ? "The reviewed build fixes the initial Signup Policy." : (
                         <>
-                          <Select id={signupPolicyId} aria-describedby={`${signupPolicyId}-help`} value={signupMode} onChange={(event) => setChosenMode(event.target.value as SignupMode)}>
+                          {visibility === "private" && <label><input type="checkbox" checked={keysOnly} onChange={event => setPasskeys(event.currentTarget.checked)} /> Passkeys only</label>}
+                          <Select disabled={keysOnly} id={signupPolicyId} aria-describedby={`${signupPolicyId}-help`} value={signupMode} onChange={(event) => setChosenMode(event.target.value as SignupMode)}>
                             {firstPublishModes.map((mode) => <option key={mode} value={mode}>{signupModeCopy[mode].label}</option>)}
                           </Select>
-                          <p id={`${signupPolicyId}-help`} className="publish-note">{signupModeCopy[signupMode].sentence}</p>
+                          <p id={`${signupPolicyId}-help`} className="publish-note">{keysOnly ? "Signup stays closed. Register your first passkey in Access > Users after deployment." : signupModeCopy[signupMode].sentence}</p>
                         </>
                       )}
                   </dd>
@@ -213,8 +216,8 @@ function useSelfInvite(deploymentId: string, isPrivate: boolean, ownerEmail: str
   const [state, setState] = useState<{ noAccounts: boolean; mail: MailStatus } | null>(null);
   useEffect(() => {
     if (!isPrivate || !ownerEmail) return;
-    return observeRequest(Promise.all([listAppUsers(deploymentId, { limit: 1, state: "active" }), readMailStatus()]), ([page, mail]) => {
-      setState({ noAccounts: page.users.length === 0, mail });
+    return observeRequest(Promise.all([listAppUsers(deploymentId, { limit: 1, state: "active" }), readMailStatus(), readSignInMethods(deploymentId)]), ([page, mail, methods]) => {
+      setState({ noAccounts: methods.methods.includes("password") && page.users.length === 0, mail });
     }, () => {});
   }, [deploymentId, isPrivate, ownerEmail]);
   return state;
@@ -272,6 +275,7 @@ function PublishedState({ deployment, ownerEmail, busy, onClose, onOpenUsers, on
     <div className="receipt-actions">
       {offerSelfInvite && <Button ref={inviteRef} variant="primary" disabled={!mail.ready} aria-busy={invite.status === "sending" || undefined} aria-describedby={mail.ready ? undefined : mailReasonId} onClick={() => void inviteSelf()}>{invite.status === "sending" ? <><Loader2 className="spin" size={14} aria-hidden="true" /> Inviting…</> : <><Send size={14} aria-hidden="true" /> Invite yourself</>}</Button>}
       <a ref={openRef} className={`ui-button ui-button-md ${offerSelfInvite ? "ui-button-secondary" : "ui-button-primary"} published-open`} href={deployment.url} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden="true" /> Open the app</a>
+      {policy.status === "ready" && policy.mode === "closed" && onOpenUsers && <Button onClick={onOpenUsers}>Manage accounts</Button>}
       {policy.status === "ready" && policy.mode === "invitation" && onOpenUsers && <Button onClick={onOpenUsers}>Invite people</Button>}
       <Button onClick={onClose} disabled={busy} aria-busy={busy || undefined}>Done</Button>
     </div>

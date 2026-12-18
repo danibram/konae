@@ -221,8 +221,12 @@ fn identity_path(root: &Path, installation: &Installation, entry: &Entry) -> Opt
 
 fn revocation_store(installation: &Installation, entry: &Entry) -> Option<RevocationStore> {
     match (entry.kind.as_str(), entry.state.as_str()) {
+        ("passkey", "revoked") => Some(RevocationStore { applied: crate::passkeys::revoked, apply: crate::passkeys::restore }),
         ("api-key", "revoked") => Some(RevocationStore::API_KEY),
-        ("app-user", "suspended") => Some(RevocationStore::PASSWORD),
+        ("app-user", "suspended") => Some(RevocationStore {
+            applied: crate::passkeys::app_suspended,
+            apply: crate::passkeys::restore_app_suspension,
+        }),
         (kind, "suspended") => installation.account_for_kind(kind).map(|account| account.revocation),
         _ => None,
     }
@@ -250,8 +254,8 @@ pub(crate) fn prove_revocation(
 pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) -> Result<usize> {
     let mut latest: HashMap<(String, Option<String>, String), &Entry> = HashMap::new();
     for entry in entries {
-        let app_entry = matches!(entry.kind.as_str(), "app-user" | "api-key");
-        let expected = if entry.kind == "api-key" { "revoked" } else { "suspended" };
+        let app_entry = matches!(entry.kind.as_str(), "app-user" | "api-key" | "passkey");
+        let expected = if matches!(entry.kind.as_str(),"api-key" | "passkey") { "revoked" } else { "suspended" };
         ensure!(entry.state == expected && !entry.subject.is_empty() && !entry.id.is_empty()
             && (app_entry || installation.account_for_kind(&entry.kind).is_some())
             && if app_entry { entry.deployment_id.as_deref().is_some_and(crate::runtime::valid_app_id) }

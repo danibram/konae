@@ -28,9 +28,11 @@
           "type": "sign-in-methods",
           "values": [
             "password",
-            "google"
+            "google",
+            "passkey"
           ],
           "valueLabels": {
+            "passkey": "Passkeys",
             "password": "Email and password",
             "google": "Continue with Google"
           },
@@ -38,7 +40,7 @@
             "password"
           ],
           "label": "Sign-in methods",
-          "help": "Password stays on. Google needs this app's Google client set as signing secrets."
+          "help": "Private apps can add passkeys alongside password and Google sign-in. Using only passkeys closes signup."
         }
       ],
       "permission": "manage_users",
