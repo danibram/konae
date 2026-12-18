@@ -1,0 +1,5 @@
+variant	threshold	functions	code_bytes	entered	calls
+cmpBase	0	12667	9226022	437	7441
+cmpTiny	8	12579	9232588	435	7420
+cmpMid	24	12382	9535155	431	7407
+cmpInline	64	11568	11745165	416	7170
