@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { HostedDatabaseClient, createAppInvitations, deployProject, listAppUsers, readSignupPolicy, resendAppInvitation, saveSignupPolicy } from "./client";
+import { HostedDatabaseClient, enableAccountMethod, saveSignInMethods, createAppInvitations, deployProject, listAppUsers, readSignupPolicy, resendAppInvitation, saveSignupPolicy } from "./client";
 import { checksum, decodeBase64, encodeBase64 } from "../mcp/client";
 import { starterProject } from "../lib/starter";
 
@@ -122,10 +122,28 @@ function fakeKernel(answer: (name: string, args: Record<string, unknown>) => unk
   return calls;
 }
 
+test("adding passkeys and changing Google keep the other methods and signup policy", async () => {
+  let state = { on: true, signInMethods: ["password", "google"], signupPolicy: { mode: "invitation" } };
+  const calls = fakeKernel((name, args) => {
+    if (name === "module_set") {
+      expect(args.expected).toEqual(state);
+      state = { ...state, ...args.options as object };
+    }
+    return { modules: { auth: { state } } };
+  });
+  await enableAccountMethod("app", "passkey");
+  expect(state.signInMethods).toEqual(["password", "google", "passkey"]);
+  await enableAccountMethod("app", "passkey");
+  expect(calls.filter(c => c.name === "module_set")).toHaveLength(1);
+  expect((await saveSignInMethods("app", false)).methods).toEqual(["password", "passkey"]);
+  expect((await saveSignInMethods("app", true)).methods).toEqual(["password", "google", "passkey"]);
+  expect(state.signupPolicy.mode).toBe("invitation");
+});
+
 describe("first publish signup policy", () => {
   const artifact = { version: 1 as const, entrypoint: "index.html", files: { "index.html": "<main>Test</main>" } };
 
-  async function uploaded(initialSignupPolicy?: { mode: "invitation"; allowlist: string[] }) {
+  async function uploaded(initialSignupPolicy?: { mode: "invitation" | "closed"; allowlist: string[] }, passkeys = false) {
     let payload: Record<string, unknown> = {};
     fakeKernel((name, args) => {
       if (name === "transfer_begin") return { transferId: "t", size: args.size, sha256: args.sha256, chunkBytes: 1 << 20 };
@@ -133,9 +151,15 @@ describe("first publish signup policy", () => {
       if (name === "release_plan") return { planId: "p", schema: noChange };
       return {};
     });
-    await deployProject(starterProject, "private", artifact, askNever, initialSignupPolicy);
+    await deployProject(starterProject, "private", artifact, askNever, initialSignupPolicy, undefined, undefined, undefined, passkeys);
     return payload;
   }
+
+  test("sends the passkey method on first publish", async () => {
+    expect(await uploaded({ mode: "closed", allowlist: [] }, true)).toMatchObject({
+      visibility: "private", initialSignupPolicy: { mode: "closed" }, initialSignInMethods: ["passkey"],
+    });
+  });
 
   test("sends the chosen policy next to the visibility", async () => {
     expect(await uploaded({ mode: "invitation", allowlist: [] })).toMatchObject({ visibility: "private", initialSignupPolicy: { mode: "invitation", allowlist: [] } });

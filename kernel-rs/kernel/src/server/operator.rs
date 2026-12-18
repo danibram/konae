@@ -10,10 +10,11 @@ use crate::{
     find_project_deployment, http, invitations, layout, recovery, runtime,
 };
 
-const COMMANDS: &[&str] = &["users", "invite", "suspend", "resume", "signup-policy", "module", "modules", "api-key", "secret", "sql", "events", "import", "maintenance", "enter", "test", "queues", "ftps", "rebuild"];
+const COMMANDS: &[&str] = &["passkey", "users", "invite", "suspend", "resume", "signup-policy", "module", "modules", "api-key", "secret", "sql", "events", "import", "maintenance", "enter", "test", "queues", "ftps", "rebuild"];
 
 pub fn usage() -> &'static str {
     "Commands on an app this Kernel serves. Add --app <id> when the data directory holds more than one app.
+  kernel passkey enroll <name> | add <user-id> | restart <user-id> | reset <user-id> | revoke <user-id> <credential-id>
   kernel users [--state pending|active|suspended] [--cursor <email>]
   kernel invite <email>...
   kernel suspend <user id>
@@ -361,6 +362,14 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
         state.app_recovery.allow_store_change(&deployment.id, "change app state")?;
     }
     match name {
+        "passkey" => {
+            let action = words.required("enroll, add, restart, reset or revoke")?;
+            let target = words.required("display name or user ID")?;
+            let key = if action == "revoke" { words.required("credential ID")? } else { String::new() };
+            ensure!(words.rest().is_empty(), "Use quotes around a display name with spaces.");
+            let who = std::env::var("USER").unwrap_or_else(|_| "operator".to_owned());
+            crate::passkeys::manage(state, &deployment, &format!("local:{who}"), &action, &target, &key).await
+        }
         "users" | "invite" | "suspend" | "resume" => {
             let (tool, arguments) = match name {
                 "users" => {

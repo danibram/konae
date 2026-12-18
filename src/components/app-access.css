@@ -80,3 +80,10 @@
   .rule-list .ui-select { width: 100%; min-width: 0; }
 }
 .rules-view .access-card .ui-field .ui-select { max-width: 420px; }
+
+.access-card-head { flex-wrap: wrap; }
+.account-keys, .account-keys form { display: grid; gap: var(--ds-space-3); min-width: 0; overflow-wrap: anywhere; }
+.account-keys p { margin: 0; line-height: 1.5; }
+.account-keys summary { cursor: pointer; }
+.account-keys details[open] summary, .account-keys details p { margin-bottom: var(--ds-space-3); }
+.account-keys a.ui-button { white-space: normal; text-align: center; }

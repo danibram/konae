@@ -107,6 +107,10 @@ impl Incoming {
         deployment: &Deployment,
     ) -> Result<Self> {
         let uploads = package.uploads(state, &deployment.project_id)?;
+        if uploads.iter().any(|(content,_)| content.name == "identity") {
+            ensure!(package.uses_passkeys() == crate::app_accounts::policy::passkeys(deployment),
+                "Imported accounts require the same sign-in method.");
+        }
         let find = |name| {
             uploads.iter().find(|(content, _)| content.name == name).map(|(_, path)| path.clone()) };
         Ok(Self {
@@ -350,13 +354,13 @@ pub async fn import_publication(
         let identity = identity.as_ref().expect("local import holds the identity lock");
         let target = package.map(|_| Target::release(&release.input, &deployment.modules)).transpose()?;
         let journal = preparation.record(state, deployment, &backup)?;
-        let result = crate::copies::Pending::during_local_import(journal.id(), async {
+        let result = crate::copies::Pending::during_local_import(journal.id(), Box::pin(async {
             let activation = async {
                 if let Some(target) = &target {
                     let confirmation = release.input.schema_confirmation.as_deref();
-                    replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity)).await?;
+                    Box::pin(replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity))).await?;
                 }
-                crate::deployments::deploy_import_in_switch(state, release, &switch, &journal).await }.await;
+                Box::pin(crate::deployments::deploy_import_in_switch(state, release, &switch, &journal)).await }.await;
             if let Err(failure) = activation {
                 if let Err(restore) = journal.rollback(state, &backup, identity).await {
                     state.app_recovery.mark_unavailable(&deployment.id);
@@ -365,7 +369,7 @@ pub async fn import_publication(
                 }
                 return Ok(Some(failure));
             }
-            Ok(None) }).await?;
+            Ok(None) })).await?;
         if let Err(error) = journal.retire(&state.data_root) {
             eprintln!("Could not retire the local import for {}. {error:#}", deployment.id);
         }
@@ -653,7 +657,11 @@ async fn restore_backup_held(
             publication.as_ref().map(|backup| {
                 let settings: Settings = serde_json::from_value(backup.release["settings"].clone())?;
                 let record: Installed = serde_json::from_value(backup.release["installed"].clone())?;
-                Ok::<_, anyhow::Error>(settings.deployment(record, &state.public_origin))
+                let mut app = settings.deployment(record, &state.public_origin);
+                app.sign_in_methods.clone_from(&deployment.sign_in_methods);
+                app.signup_policy.clone_from(&deployment.signup_policy);
+                crate::app_accounts::policy::validate_app(&app)?;
+                Ok::<_, anyhow::Error>(app)
             }).transpose()? } else { None };
         replace_held_with_access(state, restore_rules.as_ref().unwrap_or(deployment), incoming, None, purpose, local_identity).await?;
     }
@@ -696,6 +704,7 @@ async fn restore_source_release(
             snapshot.contact_email = current.contact_email.clone();
         }
         restored };
+    crate::app_accounts::policy::validate_app(&restored)?;
     let snapshot = match purpose {
         RestorePurpose::Rollback => installed.released.as_ref().or(settings.released.as_ref()),
         RestorePurpose::Requested => settings.released.as_ref(),
@@ -815,6 +824,7 @@ async fn replace_held_with_access(
             let path = live.join("identity.sqlite");
             crate::app_db::forget(&path);
             if requested {
+                crate::passkeys::validate_store(staged, &deployment.sign_in_methods)?;
                 carry_access(staged, &path)?;
             }
         }
@@ -871,10 +881,15 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     let live_fence = crate::app_recovery::open_read_only(live)?;
     let live_has_keys = crate::table_exists(&live_fence, "api_keys")?;
     connection.execute("ATTACH DATABASE ?1 AS live", [live.to_string_lossy().as_ref()])?;
+    crate::passkeys::carry_restrictions(&connection, &live_fence)?;
+    let skip_live_keys = if crate::table_exists(&live_fence, "passkeys")? {
+        " AND user_id NOT IN (SELECT user_id FROM live.passkeys)"
+    } else { "" };
     connection.execute(
-        "INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
+        &format!("INSERT INTO main.app_sessions (token_hash, user_id, expires_at, entered_by)
          SELECT token_hash, user_id, expires_at, entered_by FROM live.app_sessions
-         WHERE user_id IN (SELECT id FROM main.app_users WHERE state = 'active')",
+         WHERE user_id IN (SELECT id FROM main.app_users WHERE state = 'active' AND email IS NOT NULL)
+           AND user_id NOT IN (SELECT user_id FROM main.passkeys){skip_live_keys}"),
         [],
     )?;
     if live_has_keys {
@@ -898,7 +913,11 @@ async fn forget_unlisted(state: &AppState, deployment: &Deployment) -> Result<()
     let listed: std::collections::HashSet<String> =
         file_store::indexed_files(&state.data_root, &deployment.id)
 .await?.unwrap_or_default().into_iter().map(|(id, _)| id).collect();
-    for id in state.files.store.list(&deployment.id).await? {
+    // The S3 endpoint resolver can exhaust the worker stack inside a nested import.
+    let store = state.files.store.clone();
+    let app = deployment.id.clone();
+    let objects = tokio::spawn(async move { store.list(&app).await }).await??;
+    for id in objects {
         if !listed.contains(&id) {
             state.files.store.delete(&deployment.id, &id).await?;
         }
@@ -1188,6 +1207,124 @@ mod tests {
         assert!(lookup().await.unwrap().is_none(), "the old account was removed by the import");
         crate::app_db::forget(&layout::identity(&root, &deployment.id));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn passkey_restrictions_survive_restore_before_the_identity_upgrade() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-legacy-{}", Uuid::new_v4()));
+        let live = crate::layout::identity(&root, "app-1");
+        std::fs::create_dir_all(live.parent().unwrap())?;
+        let db = Connection::open(&live)?;
+        db.execute_batch(
+            "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL, created_at INTEGER NOT NULL,
+                state TEXT NOT NULL DEFAULT 'active', verified_at INTEGER);
+             CREATE TABLE app_sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                expires_at INTEGER NOT NULL, entered_by TEXT);",
+        )?;
+        let entries = [
+            crate::recovery::Entry::new("passkey", Some("app-1"), "lost", "revoked"),
+            crate::recovery::Entry::new("app-user", Some("app-1"), "blocked", "suspended"),
+        ];
+        let installation = crate::installation::Installation::for_test();
+        assert!(!crate::passkeys::app_suspended(&db, "blocked")?);
+        assert_eq!(crate::recovery::reconcile(&root, &installation, &entries)?, 2);
+        assert_eq!(crate::recovery::reconcile(&root, &installation, &entries)?, 0);
+        assert!(!crate::table_exists(&db, "passkeys")?);
+        assert!(crate::passkeys::app_suspended(&db, "blocked")?);
+        assert!(crate::passkeys::revoked(&db, "lost")?);
+        assert!(!crate::passkeys::revoked(&db, "other")?);
+        drop(db);
+
+        for migrate in [false, true] {
+            if migrate {
+                AuthService::open(&live)?;
+                assert!(crate::passkeys::revoked(&Connection::open(&live)?, "lost")?);
+            }
+            let incoming = root.join(format!("incoming-{migrate}.sqlite"));
+            AuthService::open(&incoming)?;
+            Connection::open(&incoming)?.execute_batch(
+                "INSERT INTO app_users(id,display_name,handle,password_hash,created_at)
+                 VALUES('blocked','Dani','one','unset',1),('other','Dani','two','unset',1);
+                 INSERT INTO passkeys(id,user_id,rp,credential,created)
+                 VALUES('lost','other','app.test','{}',1),('kept','other','app.test','{}',1);",
+            )?;
+            carry_access(&incoming, &live)?;
+            let db = Connection::open(&incoming)?;
+            assert!(crate::auth::is_suspended(&db, "blocked")?);
+            assert!(!crate::auth::is_suspended(&db, "other")?);
+            assert!(db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |r| r.get::<_, bool>(0))?);
+            assert!(!crate::passkeys::revoked(&db, "kept")?);
+        }
+        let email = root.join("email.sqlite");
+        AuthService::open(&email)?;
+        Connection::open(&email)?.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,created_at)
+             VALUES('blocked','existing@example.test','x',1);",
+        )?;
+        carry_access(&email, &live)?;
+        assert!(!crate::passkeys::app_suspended(&Connection::open(&email)?, "blocked")?);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn passkey_restore_and_import_keep_later_revocations_and_suspensions() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-import-{}", Uuid::new_v4()));
+        let live = crate::layout::folder(&root, "app-1").join("data/identity.sqlite");
+        std::fs::create_dir_all(live.parent().unwrap())?;
+        AuthService::open(&live)?;
+        let incoming = root.join("incoming.sqlite");
+        let restored = root.join("restored.sqlite");
+        {
+            let db = Connection::open(&live)?;
+            db.execute_batch(
+                "INSERT INTO app_users(id,display_name,handle,password_hash,created_at)
+                 VALUES('a','Dani','one','unset',1),('b','Dani','two','unset',1);
+                 INSERT INTO passkeys(id,user_id,rp,credential,created)
+                 VALUES('lost','a','app.test','{}',1),('kept','a','app.test','{}',1);
+                 INSERT INTO app_sessions(token_hash,user_id,expires_at)
+                 VALUES('one','a',4102444800),('two','b',4102444800);
+                 INSERT INTO passkey_challenges VALUES('h','https://app.test','register','{}','a',NULL,4102444800);",
+            )?;
+            db.execute("VACUUM INTO ?1", [incoming.to_string_lossy().as_ref()])?;
+            db.execute("VACUUM INTO ?1", [restored.to_string_lossy().as_ref()])?;
+        }
+        let entries = [
+            crate::recovery::Entry::new("passkey", Some("app-1"), "lost", "revoked"),
+            crate::recovery::Entry::new("app-user", Some("app-1"), "b", "suspended"),
+        ];
+        let installation = crate::installation::Installation::for_test();
+        assert!(crate::recovery::reconcile(&root, &installation, &entries)? >= 2);
+        assert_eq!(crate::recovery::reconcile(&root, &installation, &entries)?, 0);
+        let empty = root.join("before-enrollment.sqlite");
+        AuthService::open(&empty)?;
+        carry_access(&empty, &live)?;
+        let db = Connection::open(&empty)?;
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM app_users", [], |row| row.get::<_, i64>(0))?, 0);
+        assert!(crate::passkeys::revoked(&db, "lost")?);
+        drop(db);
+        carry_access(&incoming, &empty)?;
+        let earlier = root.join("earlier");
+        let missing = crate::layout::identity(&earlier, "app-1");
+        std::fs::create_dir_all(missing.parent().unwrap())?;
+        AuthService::open(&missing)?;
+        assert_eq!(crate::recovery::reconcile(&earlier, &installation, &entries)?, 2);
+        assert_eq!(crate::recovery::reconcile(&earlier, &installation, &entries)?, 0);
+        carry_access(&restored, &missing)?;
+        for path in [live, incoming, restored] {
+            let db = Connection::open(path)?;
+            assert!(db.query_row("SELECT revoked IS NOT NULL FROM passkeys WHERE id='lost'", [], |row| row.get::<_, bool>(0))?);
+            assert!(!crate::passkeys::revoked(&db, "kept")?);
+            let safe: bool = db.query_row(
+                "SELECT state='suspended' AND NOT EXISTS(SELECT 1 FROM app_sessions)
+                 AND NOT EXISTS(SELECT 1 FROM passkey_challenges) FROM app_users WHERE id='b'",
+                [], |row| row.get(0),
+            )?;
+            assert!(safe);
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

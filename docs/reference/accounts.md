@@ -39,7 +39,13 @@ When the owner's request leaves access open for an app with accounts, an agent p
 
 ## Sign-in methods
 
-The `auth` module's `signInMethods` option takes `["password"]` or `["password", "google"]`. It changes through `module_set` with `manage_users`, and `modules_read` reads it back with `read`. Password cannot be turned off, so every account keeps a way back in.
+The `auth` module's `signInMethods` option defaults to `["password"]`. An app can add Google after configuring its client. On a private app with Auth on and an isolated hostname, append `"passkey"` to either list to add passkeys. A private app with closed signup can choose `["passkey"]` alone. [Changing methods](../guides/manage-modules.md#choose-passkeys-for-a-private-app) needs `manage_users`.
+
+### Passkey accounts
+
+`modules_read` reports the selected address in `auth.current.passkeyOrigin`. The app uses that exact hostname as the WebAuthn relying party ID. Use HTTPS or a separate development host under `.localhost`. The Kernel checks the request origin, browser transaction, signed response and account state. A challenge lasts three minutes.
+
+Only the owner's editor session can issue a ten-minute [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps. Only accounts without email support an owner reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
 
 ### The app's Google client
 
@@ -95,8 +101,8 @@ These tools take a `projectId` and need `manage_users` and the project grant. Ea
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `app_users_list` | `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, state, verified, verifiedAt, createdAt }], nextCursor }`, ordered by email. |
-| `app_user_suspend`, `app_user_resume` | `userId` | `{ userId, email, state }`. Suspension ends sessions and open links and keeps the ID, password and rows. Resume returns `active` if the account ever verified, otherwise `pending`. |
+| `app_users_list` | `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, state, verified, verifiedAt, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Passkey accounts sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
+| `app_user_suspend`, `app_user_resume` | `userId` | `{ userId, email, state }`. Suspension ends sessions and open links and keeps the ID, password and rows. For email accounts, resume returns `active` if the account ever verified, otherwise `pending`. |
 | `app_user_enter` | `userId` | `{ userId, email, url, expiresAt }`. `url` is `/_konae/enter#entry=<token>` on the app's host and signs the browser that opens it in as that active account, once, within two minutes. Needs the owner's own browser session. The audit row names the account, and Usage and Signals do not count the session. |
 | `app_invitations_create` | `emails` (1 to 50), `idempotencyKey` (8 to 128 characters) | `{ policy, results: [...] }`, one per distinct address: `invited` with `invitationId`, `expiresAt`, `acceptable` and `delivery`; `already-invited` with the pending `invitationId`; `already-member`; `suspended`; or `invalid-email`. |
 | `app_invitations_list` | `limit`, `cursor` | `{ invitations: [{ invitationId, email, status, invitedBy, createdAt, expiresAt, acceptedAt, revokedAt, delivery, sends }], nextCursor }`, newest first. |

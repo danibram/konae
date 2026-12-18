@@ -4,7 +4,7 @@ import { byteSizeLabel } from "../lib/size";
 import type { DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
 import { quoteIdentifier } from "../runtime/preview-sqlite";
 import { gridQuery, type BrowseOptions } from "../runtime/database-grid";
-import { Badge, Button, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, TabBar } from "./ui";
+import { Badge, Button, Card, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, TabBar } from "./ui";
 import { DatabaseRows, ExportRows, cellKind, cellText } from "./DatabaseRows";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
@@ -319,14 +319,14 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
       <header>
         <div><h3>{deployed ? "Rows of the published app" : "Test rows in this browser"}</h3><span>Export, under More, takes the accounts, the rows and the rules.</span></div>
         {supportsRestore
-          ? <button onClick={() => void createBackup()} disabled={busy}><History size={12} /> Create backup</button>
-          : <button onClick={onExport}><Download size={12} /> Download rows</button>}
+          ? <Button variant="primary" onClick={() => void createBackup()} disabled={busy}><History size={14} /> Create backup</Button>
+          : <Button onClick={onExport}><Download size={14} /> Download rows</Button>}
       </header>
-      <div className="backup-card">
+      <Card className="backup-card">
         <span className="backup-icon"><Clock3 size={24} /></span>
         <div><small>{tables.length} table{tables.length === 1 ? "" : "s"} · {rowCount} row{rowCount === 1 ? "" : "s"}</small></div>
-        {rowCount > 0 && <button onClick={onExport}><Download size={13} /> Download rows</button>}
-      </div>
+        {rowCount > 0 && <Button onClick={onExport}><Download size={14} /> Download rows</Button>}
+      </Card>
       {message && <div className="backup-message" role="status">{message}</div>}
       {error && <div className="backup-error" role="alert">{error}</div>}
       {supportsRestore ? (
@@ -336,8 +336,8 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
               <li key={backup.id}>
                 <div><strong>{backup.label}</strong><small>{new Date(backup.createdAt).toLocaleString()} · {byteSizeLabel(backup.sizeBytes)}{backup.holds?.length ? ` · ${backupHolds(backup.holds)}` : ""}</small></div>
                 {restoreId === backup.id ? (
-                  <div className="backup-confirm"><span>{backup.holds?.length ? `Replace the app's ${backupHolds(backup.holds)}?` : "Replace the current database?"}</span><button onClick={() => void restoreBackup()} disabled={busy}>Confirm restore</button><button onClick={() => setRestoreId("")} disabled={busy}>Cancel</button></div>
-                ) : <button onClick={() => setRestoreId(backup.id)} disabled={busy}>Restore</button>}
+                  <div className="backup-confirm"><span>{backup.holds?.length ? `Replace the app's ${backupHolds(backup.holds)}?` : "Replace the current database?"}</span><Button variant="danger" onClick={() => void restoreBackup()} disabled={busy}>Confirm restore</Button><Button onClick={() => setRestoreId("")} disabled={busy}>Cancel</Button></div>
+                ) : <Button onClick={() => setRestoreId(backup.id)} disabled={busy}>Restore</Button>}
               </li>
             ))}
           </ul>

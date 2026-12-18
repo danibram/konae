@@ -50,6 +50,7 @@ export type ReleaseContents = {
   visibility: unknown;
   artifact: CarriedFiles & { serverArtifact?: ServerArtifact };
   serverArtifact?: ServerArtifact;
+  initialSignInMethods?: string[];
   initialSignupPolicy?: { mode: string; allowlist: string[] };
   initialModules?: Record<string, unknown>;
   contactEmail?: string;
@@ -221,7 +222,7 @@ async function withReleasePlan<T>(client: ReleaseClient, contents: ReleaseConten
   buildProjectEntries(source);
   checkArtifact(artifact);
   const identity = { id: project.id, name: project.name, slug: project.slug, manifest: project.manifest };
-  const payload = new TextEncoder().encode(JSON.stringify({ project: identity, visibility, artifact, ...(serverArtifact ? { serverArtifact } : {}), ...(initialSignupPolicy ? { initialSignupPolicy } : {}), ...(initialModules ? { initialModules } : {}), ...(contactEmail ? { contactEmail } : {}) }));
+  const payload = new TextEncoder().encode(JSON.stringify({ project: identity, visibility, artifact, ...(serverArtifact ? { serverArtifact } : {}), ...(contents.initialSignInMethods ? { initialSignInMethods: contents.initialSignInMethods } : {}), ...(initialSignupPolicy ? { initialSignupPolicy } : {}), ...(initialModules ? { initialModules } : {}), ...(contactEmail ? { contactEmail } : {}) }));
   checkRelease(payload);
   const sourceBytes = new TextEncoder().encode(JSON.stringify(sources));
   checkSourceUpload(sourceBytes.length);

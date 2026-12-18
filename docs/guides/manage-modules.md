@@ -28,6 +28,20 @@ After a successful change, read `modules_read` to confirm the new state. Then op
 
 Publishing a Capsule with a cron job enables Functions and the Actions its target needs. The module tab lists the published cron jobs. Read [Server functions](../functions.md#run-a-function-on-a-cron-schedule) for the cron setup.
 
+## Choose passkeys for a private app
+
+Use a private app with Auth on and a separate HTTPS hostname. Disable shared paths. In `konae.json`, keep `signInMethods` and `signupPolicy` at the top level.
+
+For a published app, read `modules_read` and pass the full `modules.auth.state` back as `expected` to `module_set` with `module: "auth"` and `on: true`. Choose the options that match the existing accounts.
+
+| Goal | Options |
+| --- | --- |
+| Keep email sign-in and add passkeys | `{"signInMethods":["password","passkey"]}` |
+| Keep email and Google sign-in and add passkeys | `{"signInMethods":["password","google","passkey"]}` |
+| Start with only passkeys, without accounts or pending invitations | `{"signInMethods":["passkey"],"signupPolicy":{"mode":"closed","allowlist":[]}}` |
+
+This change needs `manage_users`. Read `modules_read` again and check the methods, policy and `auth.current.passkeyOrigin`. The owner [manages enrollment in App accounts](../accounts-and-access.md#manage-passkeys-in-app-accounts). An agent cannot obtain enrollment links.
+
 ## Search app data
 
 Turn on `search` alongside `actions` to index selected columns for full-text search inside the app. Follow [Search app data](./search-app-data.md) to choose columns in the editor, write a query, and check its results.

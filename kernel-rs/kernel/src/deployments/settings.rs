@@ -71,6 +71,8 @@ pub struct Settings {
     #[serde(default)]
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) saved_source_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<ReleasedSettings>,
 }
 
@@ -169,6 +171,7 @@ impl Settings {
             directories: Vec::new(),
             source_encodings: Default::default(),
             updated_at: 0,
+            saved_source_digest: None,
             released: None,
         };
         settings.sync_auth_options();
@@ -191,6 +194,13 @@ impl Settings {
         let auth = self.modules.get_mut("auth").expect("auth is switchable");
         auth["signupPolicy"] = serde_json::to_value(&self.signup_policy).expect("Signup Policy serializes");
         auth["signInMethods"] = serde_json::to_value(&self.sign_in_methods).expect("sign-in methods serialize");
+    }
+
+    pub(crate) fn check_draft_access(&self) -> Result<()> {
+        crate::app_accounts::policy::check_methods(
+            &self.sign_in_methods, self.visibility == "private",
+            modules::is_on(&self.modules, "auth"), &self.signup_policy,
+        )
     }
 
     pub fn read(root: &Path, id: &str) -> Result<Self> {
@@ -217,6 +227,18 @@ impl Settings {
             None if nested_methods.is_array() => serde_json::from_value(nested_methods)?,
             None => default_sign_in_methods(),
         };
+        if let Some(released) = &settings.released {
+            crate::app_accounts::policy::check_methods(&released.sign_in_methods, released.visibility == "private", modules::is_on(&settings.modules,"auth"), &released.signup_policy)?;
+            // A public draft saved before the visibility check must leave the private release reachable.
+            if settings.visibility == "public"
+                && released.sign_in_methods.contains(&SignInMethod::Passkey)
+                && settings.sign_in_methods == released.sign_in_methods
+                && layout::record(root, id).is_file()
+            {
+                settings.visibility.clone_from(&released.visibility);
+            }
+        }
+        settings.check_draft_access()?;
         settings.sync_auth_options();
         if let Err(refusal) = modules::validate_state(&settings.modules) {
             eprintln!("konae: ignoring invalid module state in apps/{id}/konae.json: {}", refusal.message);
@@ -239,6 +261,7 @@ impl Settings {
     }
 
     pub(super) fn folder_bytes(&self) -> Result<Vec<u8>> {
+        self.check_draft_access()?;
         let mut settings = self.clone();
         settings.sync_auth_options();
         let mut value = serde_json::to_value(settings)?;

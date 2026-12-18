@@ -300,6 +300,7 @@ async fn set(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Val
         accept_shared_origin: a["acceptSharedOrigin"].as_bool().unwrap_or(previous.accept_shared_origin),
     };
     if record.enabled {
+        anyhow::ensure!(!crate::app_accounts::policy::passkeys(deployment), "Passkeys require an isolated app hostname.");
         if let Some(name) = &record.name {
             ensure_free(state, &deployment.id, name).await?;
         }
@@ -319,6 +320,7 @@ pub fn for_package(state: &AppState, id: &str) -> Option<Carried> {
 
 pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&Carried>) -> Result<Vec<String>> {
     let Some(carried) = carried else { return Ok(Vec::new()) };
+    anyhow::ensure!(!carried.enabled || !crate::app_accounts::policy::passkeys(deployment), "Passkeys require an isolated app hostname.");
     let _paths = database_lock(state, "paths").await;
     let mut notices = Vec::new();
     let name = match carried.name.as_deref() {

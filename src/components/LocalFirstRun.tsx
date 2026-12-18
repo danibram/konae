@@ -115,7 +115,7 @@ export function LocalFirstRun() {
     } catch (error) { setProposalError(error instanceof Error ? error.message : String(error)); }
   };
 
-  return <main className="local-first-run" data-flavor="refugio">
+  return <main className="local-first-run">
     <header><a href="/local" className="local-mark"><img className="konae-mark" src="/favicon.svg" alt="" width="26" height="25" />Konae</a><span>Local only · this tab</span><div><Button variant="secondary" onClick={() => setSettingsOpen(true)}>Model key</Button><Button variant="secondary" onClick={() => void prepareAttachment()}>Sign in to attach a copy</Button><Button variant="secondary" onClick={() => { if (confirm("Local app files stay here and will not be uploaded. Open owner sign-in to choose a project to publish?")) window.location.assign("/_konae/owner/login"); }}>Sign in to publish</Button></div></header>
     <section className="local-intro"><h1>Make a small app here first.</h1><p>This local run does not read owner history, projects, session data or MCP tools. Files and conversation stay temporary in this tab until you explicitly attach a copy after sign-in. A connected model key stays in this browser and is sent only to its provider.</p><div className="local-start">
       {!agent && <Segmented label="App design" value={design} onChange={changeDesign} options={[{ value: "neutral", label: "Neutral" }, { value: "refugio", label: "Refugio" }]} />}

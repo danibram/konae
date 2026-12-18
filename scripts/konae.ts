@@ -108,7 +108,7 @@ export const NO_INSTALLATION = "No installation to talk to. Pass --url <installa
 export const DOMAIN_NEEDS_DEPLOYMENT = "Name the Deployment with --deployment <id>, or with --dir <folder> whose konae.json carries its id. project_inspect shows the ID.";
 
 
-export const SERVER_COMMANDS = ["owner-code-create", "owner-code-list", "owner-code-revoke", "owner-account-suspend", "owner-account-resume", "restore", "reconcile", "files-migrate", "files-reconcile"];
+export const SERVER_COMMANDS = ["owner-code-create", "owner-code-list", "owner-code-revoke", "owner-account-suspend", "owner-account-resume", "owner-dashboard-grant", "owner-dashboard-revoke", "restore", "reconcile", "files-migrate", "files-reconcile"];
 
 
 export function serverCommandMessage(command: string) {
@@ -468,6 +468,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
   const installation = config.url;
   if (!installation) throw Error(NO_INSTALLATION);
   const initialModules = config.modules ?? defaultModuleStates();
+  const initialSignInMethods = config.settings?.signInMethods?.includes("passkey") ? config.settings.signInMethods : undefined;
   const client = new McpClient(endpoint(installation), { token });
   if (review) {
     return publishManagedLocal({ root, installation, projectId: config.project.id, client, review, warn, confirm, planOnly, productionRequirements });
@@ -484,7 +485,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
   checkArtifact(prepared.artifact);
   const identity = { id: project.id, name: project.name, slug: project.slug, manifest: project.manifest };
   const initialSignupPolicy = wanted ? { mode: wanted.mode, allowlist: wanted.allowlist } : undefined;
-  checkRelease(new TextEncoder().encode(JSON.stringify({ project: identity, visibility: manifest.visibility ?? "private", artifact: prepared.artifact, ...(prepared.serverArtifact ? { serverArtifact: prepared.serverArtifact } : {}), ...(initialSignupPolicy ? { initialSignupPolicy } : {}), ...(config.contactEmail ? { contactEmail: config.contactEmail } : {}), initialModules })));
+  checkRelease(new TextEncoder().encode(JSON.stringify({ project: identity, visibility: manifest.visibility ?? "private", artifact: prepared.artifact, ...(prepared.serverArtifact ? { serverArtifact: prepared.serverArtifact } : {}), ...(initialSignupPolicy ? { initialSignupPolicy } : {}), initialSignInMethods, ...(config.contactEmail ? { contactEmail: config.contactEmail } : {}), initialModules })));
   let first = false;
   const fingerprint = await fingerprintSourceTree(sourcePayload);
   const request = {
@@ -496,6 +497,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
         sources: sourcePayload, visibility: manifest.visibility ?? "private", artifact: prepared.artifact, serverArtifact: prepared.serverArtifact,
         initialSignupPolicy: first ? wanted : undefined, contactEmail: first ? config.contactEmail : undefined,
         initialModules: first ? initialModules : undefined,
+        initialSignInMethods: first ? initialSignInMethods : undefined,
         observedSourcesRevision: scopedMarker?.sourcesRevision ?? (first && remote.sourcesRevision === 0 ? 0 : undefined),
       };
     },
@@ -1428,7 +1430,7 @@ export async function main() {
   if (command === "push") {
     if (await pendingPull(root)) throw Error(`Exported data waits in ${path.join(root, PULL_DIRECTORY)}. Run dev --reset before push so the folder's data includes that import.`);
     const settings = await readSettings(root);
-    const pushed = await pushData(root, await ownerClient(), { id: settings.id, name: settings.name, visibility: settings.visibility },
+    const pushed = await pushData(root, await ownerClient(), { id: settings.id, name: settings.name, visibility: settings.visibility, signInMethods: settings.signInMethods, signupPolicy: settings.signupPolicy },
       { yes: args.includes("--yes"), confirmSchema: option("confirm-schema") });
     console.log(`Pushed. To undo it, restore backup ${pushed.backupId} with database_execute { projectId: "${pushed.deploymentId}", operation: "restore-backup", input: { backupId: "${pushed.backupId}" } }.`);
     return;
@@ -1598,8 +1600,14 @@ export async function main() {
       if (shuttingDown) return;
       if (feed) await writeFile(devSession, JSON.stringify({ events: feed.url }), { mode: 0o600 });
       if (shuttingDown) return;
-      const policy = settings.signupPolicy.mode;
-      if (policy !== "open") {
+      const policy = settings.signupPolicy?.mode ?? (settings.visibility === "private" ? "closed" : "open");
+      if (settings.signInMethods?.includes("passkey")) {
+        const envFile = path.join(folder, ".konae/kernel.env");
+        await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
+        console.log("Stop dev before registering a local passkey. Run this command, restart dev, then open the link within 10 minutes.");
+        console.log(`  env $(cat ${envFile}) ${kernel.binary} passkey enroll "Dani" --app ${settings.id}`);
+      }
+      if (policy !== "open" && (!settings.signInMethods || settings.signInMethods.includes("password"))) {
         const envFile = path.join(folder, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         const mailbox = kernel.mailbox;

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>App access</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.5 system-ui }
+  main { max-width: 24rem; margin: 15vh auto; padding: 1.5rem }
+  button { font: inherit; background: #2154be; color: white; border: 0; border-radius: .6rem; padding: .8rem 1.3rem; cursor: pointer }
+  button:disabled { opacity: .6 }
+</style>
+<main>
+  <small id="host"></small>
+  <h1>Private app</h1>
+  <p id="help"></p>
+  <button id="passkey" type="button">Sign in with a passkey</button>
+  <p id="passkey-error" role="alert"></p>
+</main>
+<script>{{script}}</script>
+</html>

@@ -47,15 +47,19 @@ export async function setModule(projectId: string, name: string, state: Record<s
 }
 
 
-export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp): Promise<PublishedRelease<DeploymentReceipt>> {
+export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp, passkeys = false): Promise<PublishedRelease<DeploymentReceipt>> {
   const moduleStates = initialModules ? defaultModuleStates(initialModules) : undefined;
   if (moduleStates?.auth) {
+    if (passkeys) moduleStates.auth.signInMethods = ["passkey"];
     moduleStates.auth.signupPolicy = initialSignupPolicy ?? { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
     if (visibility === "private" || initialSignupPolicy || sourcesUseAuth(Object.values(project.files ?? {}))) moduleStates.auth.on = true;
   }
+  const methods = moduleStates?.auth?.signInMethods;
+  const initialSignInMethods: SignInMethod[] | undefined = passkeys ? ["passkey"]
+    : Array.isArray(methods) && methods.includes("passkey") ? methods : undefined;
   return publishProject<DeploymentReceipt>(client, {
     project,
-    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialModules: moduleStates, observedSourcesRevision }),
+    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialSignInMethods, initialModules: moduleStates, observedSourcesRevision }),
     confirm: confirmSchema });
 }
 
@@ -83,11 +87,12 @@ export async function saveSignupPolicy(projectId: string, mode: SignupMode, allo
 }
 
 
-export type SignInMethod = "password" | "google";
+export type SignInMethod = "password" | "google" | "passkey";
 export type SignInMethods = {
   deploymentId: string;
   methods: SignInMethod[];
   offered: SignInMethod[];
+  passkeyOrigin?: string;
   googleClient: { clientIdSet: boolean; clientSecretSet: boolean };
   redirectUris: string[];
   notice?: string;
@@ -97,17 +102,32 @@ export function readSignInMethods(deploymentId: string) {
   return readModules(deploymentId).then((read) => {
     const current = read.modules.auth?.current as Omit<SignInMethods, "deploymentId" | "methods"> | undefined;
     const methods = read.modules.auth?.state.signInMethods as SignInMethod[] | undefined;
-    return { deploymentId, methods: methods ?? ["password"], offered: current?.offered ?? ["password"], googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
+    return { deploymentId, passkeyOrigin: current?.passkeyOrigin, methods: methods ?? ["password"], offered: current?.offered ?? ["password"], googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
   });
 }
 
 export async function saveSignInMethods(deploymentId: string, google: boolean) {
-  const methods: SignInMethod[] = google ? ["password", "google"] : ["password"];
   const current = await readModules(deploymentId);
+  const existing = current.modules.auth.state.signInMethods;
+  if (Array.isArray(existing) && !existing.includes("password")) throw Error("Enable email sign-in first.");
+  const methods: SignInMethod[] = google ? ["password", "google"] : ["password"];
+  if (Array.isArray(existing) && existing.includes("passkey")) methods.push("passkey");
   await setModule(deploymentId, "auth", current.modules.auth.state, undefined, { signInMethods: methods });
   return readSignInMethods(deploymentId);
 }
 
+
+export async function enableAccountMethod(projectId: string, method: "password" | "passkey") {
+  const { modules } = await readModules(projectId);
+  const state = modules.auth.state;
+  const methods = Array.isArray(state.signInMethods) ? state.signInMethods : ["password"];
+  if (methods.includes(method)) return;
+  const signInMethods = method === "password" ? ["password", ...methods] : [...methods, "passkey"];
+  const saved = await setModule(projectId, "auth", state, true, { signInMethods });
+  if (JSON.stringify(saved.modules.auth.state.signInMethods) !== JSON.stringify(signInMethods)) {
+    throw Error("Could not confirm the sign-in methods. Refresh the accounts list.");
+  }
+}
 
 export const GOOGLE_CLIENT_ID = "google_client_id";
 export const GOOGLE_CLIENT_SECRET = "google_client_secret";
@@ -120,7 +140,45 @@ export function setGoogleClientPart(projectId: string, name: typeof GOOGLE_CLIEN
 
 
 export type AppUserState = "pending" | "active" | "suspended";
-export type AppUser = { userId: string; email: string; state: AppUserState; verified: boolean; verifiedAt: number | null; createdAt: number };
+export type AppUser = {
+  userId: string;
+  email: string | null;
+  displayName?: string;
+  credentials?: { id: string; rp: string; created: number; used: number | null; revoked: number | null }[];
+  state: AppUserState;
+  verified: boolean;
+  verifiedAt: number | null;
+  createdAt: number;
+};
+export async function managePasskey(
+  projectId: string,
+  action: "enroll" | "add" | "restart" | "reset" | "revoke",
+  target: string,
+  options: { key?: string; confirm?: string; password?: string } = {},
+) {
+  const response = await fetch("/_konae/owner/passkeys", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId, action, target, ...options }),
+  });
+  const result: unknown = await response.json();
+  if (!result || typeof result !== "object") throw Error("Could not read the passkey response.");
+  if (!response.ok) throw Error("error" in result ? String(result.error) : "Could not manage this account.");
+  if (!("userId" in result) || typeof result.userId !== "string") throw Error("Missing account ID.");
+  let cursor: string | undefined;
+  do {
+    const page = await listAppUsers(projectId, { cursor, limit: 100 });
+    const user = page.users.find((user) => user.userId === result.userId);
+    if (user) {
+      if (action === "revoke" && user.credentials?.some((key) => key.id === options.key && key.revoked)) return "";
+      if (user.state === (action === "add" ? "active" : "pending") && "url" in result && typeof result.url === "string") return result.url;
+      break;
+    }
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  throw Error("Could not confirm the change. Refresh the accounts list.");
+}
+
 export type AppUserPage = { users: AppUser[]; nextCursor: string | null };
 
 export function listAppUsers(deploymentId: string, options: { limit?: number; cursor?: string; state?: AppUserState } = {}) {
@@ -154,8 +212,8 @@ export type InvitationResult =
   | { email: string; status: "already-invited"; invitationId: string; acceptable: boolean }
   | { email: string; status: "already-member" | "suspended" | "invalid-email" };
 
-export function createAppInvitations(deploymentId: string, emails: string[], idempotencyKey: string) {
-  return platformMcp.call<{ deploymentId: string; policy: SignupMode; results: InvitationResult[] }>("app_invitations_create", { projectId: deploymentId, emails, idempotencyKey });
+export function createAppInvitations(deploymentId: string, emails: string[], idempotencyKey: string, displayName?: string) {
+  return platformMcp.call<{ deploymentId: string; policy: SignupMode; results: InvitationResult[] }>("app_invitations_create", { projectId: deploymentId, emails, idempotencyKey, ...(displayName ? { displayName } : {}) });
 }
 
 export function listAppInvitations(deploymentId: string, options: { limit?: number; cursor?: string } = {}) {

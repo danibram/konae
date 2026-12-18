@@ -144,6 +144,8 @@ pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Re
     }
     if let Some(methods) = &manifest.sign_in_methods {
         sign_in_methods_from_input(methods).map_err(anyhow::Error::msg)?;
+        crate::app_accounts::policy::check_methods(methods, manifest.visibility == "private", crate::modules::is_on(&manifest.modules,"auth"), &manifest.signup_policy.clone().unwrap_or_else(||SignupPolicy::initial(&manifest.visibility)))?;
+        ensure!(!methods.contains(&SignInMethod::Passkey) || !manifest.path.as_ref().is_some_and(|p|p.enabled), "Passkeys require an isolated app hostname.");
     }
     Ok(())
 }
@@ -952,6 +954,10 @@ pub struct VerifiedPackage<'a> {
 }
 
 impl VerifiedPackage<'_> {
+    pub(super) fn uses_passkeys(&self) -> bool {
+        self.package.manifest.sign_in_methods.as_ref().is_some_and(|m| m.contains(&SignInMethod::Passkey))
+    }
+
     pub fn database_path(&self) -> Result<Option<PathBuf>> {
         Ok(self
             .uploads(self.state, self.project_id)?
@@ -1100,6 +1106,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
     let directory = crate::layout::data(&state.data_root, id);
     let file_limits = state.files.limits;
     let destination = id.to_owned();
+    let methods = package.manifest.sign_in_methods.clone().unwrap_or_else(crate::default_sign_in_methods);
     file_store::BlockingFiles::run(state.files.store.clone(), id, move |blobs| {
         let find = |name: &str| uploads.iter().find(|(c, _)| c.name == name);
         if let Some((content, source)) = find("database") {
@@ -1111,6 +1118,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
         if let Some((content, source)) = find("identity") {
             copy_verified(source, &identity, content)?;
             AuthService::open(&identity).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            crate::passkeys::validate_store(&identity, &methods)?;
             revoke_access(&identity)?;
         }
         if let Some((content, source)) = find("files") {

@@ -932,6 +932,18 @@ describe("konae CLI", () => {
     expect(calls.map((call) => call.name)).not.toContain("project_create");
   });
 
+  test("a first release keeps the folder's passkey method and closed signup", async () => {
+    await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
+    const config = configOf({
+      id: "app_test", name: "Test", slug: "test", manifest: {}, kernel: "test", visibility: "private",
+      modules: { auth: { on: true } }, signupPolicy: { mode: "closed", allowlist: [] }, signInMethods: ["passkey"],
+    }, origin());
+    await publishLocal(directory, config, "token");
+    expect(releaseUpload()).toMatchObject({
+      initialSignupPolicy: { mode: "closed" }, initialSignInMethods: ["passkey"], visibility: "private",
+    });
+  });
+
   test("a first release sends konae.json's signup policy and keeps it out of the project manifest", async () => {
     await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
     const manifest = { visibility: "private", signupPolicy: { mode: "allowlist", allowlist: ["@example.test"] } };

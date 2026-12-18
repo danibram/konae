@@ -3,6 +3,7 @@ import type { DeploymentRecord } from "./manifest";
 
 type Released = Pick<DeploymentRecord, "createdAt" | "releasedAt">;
 type Compared = Pick<DeploymentRecord, "manifest" | "actions" | "sourceDigest">;
+type Draft = Pick<MiniAppProject, "files" | "manifest" | "metadataOnly">;
 
 export function releasedAt(deployment: Released): number {
   return deployment.releasedAt ?? deployment.createdAt;
@@ -19,8 +20,12 @@ export function ownerStorage(ownerId: string, storage?: Storage) {
     removeItem: (name: string) => store().removeItem(key(name)) };
 }
 
-export function accessNotDeployed(project: Pick<MiniAppProject, "files" | "manifest">, deployment: Compared | null | undefined): boolean {
+export function accessNotDeployed(project: Draft, deployment: Compared | null | undefined): boolean {
   if (!deployment) return false;
+  if (project.metadataOnly) {
+    const { visibility } = project.metadataOnly;
+    return visibility !== undefined && visibility !== deployment.manifest.visibility;
+  }
   if (deployment.actions !== undefined) {
     const source = project.files["actions.json"];
     if (source === undefined) {
@@ -31,13 +36,14 @@ export function accessNotDeployed(project: Pick<MiniAppProject, "files" | "manif
   return false;
 }
 
-export function sameAsDeployed(project: Pick<MiniAppProject, "files" | "manifest">, deployment: Compared | null | undefined, digest: string | null): boolean | null {
+export function sameAsDeployed(project: Draft, deployment: Compared | null | undefined, digest: string | null): boolean | null {
   if (!deployment) return null;
   if (accessNotDeployed(project, deployment)) return false;
+  if (project.metadataOnly) digest = project.metadataOnly.sourceDigest ?? null;
   if (!deployment.sourceDigest || !digest) return null;
   return deployment.sourceDigest === digest;
 }
 
-export function changesNotDeployed(project: Pick<MiniAppProject, "files" | "manifest">, deployment: Compared | null | undefined, digest: string | null): boolean {
+export function changesNotDeployed(project: Draft, deployment: Compared | null | undefined, digest: string | null): boolean {
   return sameAsDeployed(project, deployment, digest) === false;
 }
