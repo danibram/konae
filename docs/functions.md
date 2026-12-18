@@ -334,7 +334,29 @@ export function handle(request, context) {
 }
 ```
 
-`TrieRouter` builds its routes as they are registered, so they are ready before the first request. Hono's default router waits for the first request and would rebuild on every request. The mount path remains in the Request URL. Match it in the handler or use Hono's `basePath` with the full mount. The Kernel does not strip the mount or trim a trailing slash. Hono's `app.fetch` receives the Request and Konae context as its environment argument. `c.env` exposes that context.
+`TrieRouter` builds routes as you register them. This avoids repeating that work in each fresh JavaScript instance.
+
+If your app already uses Hono's default router, you can prepare it without switching routers. Register **all routes and middleware first**, then call `app.router.match` once at module scope. For example, the same handler with the default router looks like this.
+
+```js
+import { Hono } from "hono";
+
+const app = new Hono();
+
+app.get("/api/hello", (c) => {
+  return c.json({ message: "Hello from Konae", userId: c.env.actor.userId });
+});
+
+app.router.match("GET", "/");
+
+export function handle(request, context) {
+  return app.fetch(request, context);
+}
+```
+
+The first match selects a router and builds its matchers without running a handler. Adding routes after this call throws. Keep `app.fetch` inside `handle` so it receives the current request and actor. Check path parameters, wildcards and trailing slashes before changing an existing router.
+
+The mount path remains in the Request URL. Match it in the handler or use Hono's `basePath` with the full mount. The Kernel does not strip the mount or trim a trailing slash. Hono's `app.fetch` receives the Request and Konae context as its environment argument. `c.env` exposes that context.
 
 ### Node compatibility at build time
 
@@ -492,7 +514,9 @@ The Kernel returns a refusal if Functions are off, a dependency module is off, t
 
 ## For people who change Konae
 
-From a Konae checkout, use its CLI script and Kernel binary as a pair. Build the Kernel from that checkout before running these commands. Follow the [Wasm runner job](../.github/workflows/functions-runner.yml) to install the pinned preparation tools and build the preparer. Build the runner with `cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml`.
+From a Konae checkout, use its CLI script and Kernel binary as a pair. Build the Kernel from that checkout before running these commands. Follow the [Wasm runner job](../.github/workflows/functions-runner.yml) to install the pinned preparation tools and build the preparer. The Wasm runner needs Rust 1.95. On Linux, run `kernel-rs/functions-runner-wasm/linux-cargo.sh build --release --locked` from the repository root to match the release image. The script needs GNU patch, tar and sha256sum. It verifies the pinned Wasmtime archive, applies the [open file patch](../kernel-rs/functions-runner-wasm/wasmtime-open-file.patch) in a temporary directory and enables copy-on-write from the Kernel's read-only file descriptor when Linux supports `PAGEMAP_SCAN`. The native compiler and worker must have the same access to page scanning. Otherwise Wasmtime rejects the incompatible native component.
+
+A plain `cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml` uses stock Wasmtime and copies initial memory per request. Both builds create a new Store and instance for every invocation. Switching builds changes the native cache key.
 
 ```sh
 KONAE_REPO=/path/to/konae

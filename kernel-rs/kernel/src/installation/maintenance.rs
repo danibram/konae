@@ -143,23 +143,26 @@ pub(crate) fn refusal(message: &str) -> Response {
     response
 }
 
-pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn guard(State(state): State<std::sync::Arc<AppState>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if path == "/_konae/health" {
         return next.run(request).await;
     }
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
+    let Some((id, project_name)) = crate::routing::map_deployment(
+        &state, request.headers(), None,
+        |deployment| (deployment.id.clone(), deployment.project_name.clone()),
+    ).await else {
         if let Some(message) = crate::recovery::hold(&state.data_root) { return refusal(&message); }
         return next.run(request).await;
     };
-    let Some(message) = pause(&state.data_root, &deployment.id) else {
+    let Some(message) = pause(&state.data_root, &id) else {
         return next.run(request).await;
     };
     let wants_page = request
         .headers()
 .get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
     if matches!(*request.method(), Method::GET | Method::HEAD) && (!path.starts_with("/_konae/") || wants_page) {
-        maintenance_page(&deployment.project_name, &message)
+        maintenance_page(&project_name, &message)
     } else {
         refusal(&message)
     }

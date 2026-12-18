@@ -1,0 +1,2 @@
+run	correct	threads	worker_cpu_us	worker_wait_us	worker_slices	kernel_reads	kernel_writes
+ipc90	818053	36	440.22	442.69	2.563	8.684	3.935

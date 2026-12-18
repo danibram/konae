@@ -1,0 +1,5 @@
+run	seconds	correct	median_server_rss_mib	final_workers_rss_mib
+prior1	90	620351	177.0	108.5
+konae180	180	1336982	190.1	108.64
+prior2	90	629949	178.1	109.01
+cached	25	182984	177.2	108.64

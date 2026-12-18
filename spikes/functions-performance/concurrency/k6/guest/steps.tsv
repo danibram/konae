@@ -1,0 +1,13 @@
+variant	dispatches	delta_pct
+cmpBase	6226	0.0
+cmpBound	6103	-1.98
+cmpFlow	6002	-3.6
+cmpFold	6002	-3.6
+cmpJSON	6226	0.0
+cmpOnce	6031	-3.13
+cmpQuick	6031	-3.13
+cmpReady	6030	-3.15
+cmpShape	6226	0.0
+cmpStock	6226	0.0
+cmpTimer	6153	-1.17
+cmpWarmup	6030	-3.15

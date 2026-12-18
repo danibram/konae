@@ -1,0 +1,4 @@
+run	correct	threads	worker_cpu_us	worker_wait_us	worker_slices	kernel_reads	kernel_writes
+slot45	208664	36	717.47	770.14	2.638	10.626	3.956
+base45	202280	36	813.8	861.64	2.678	10.802	3.993
+body45	219369	36	757.6	795.82	2.646	10.769	3.996

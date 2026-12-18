@@ -1,0 +1,11 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+fastA	kernel	212965	128.75	55.08	183.83	0.146
+fastA	worker	212965	422.18	28.74	450.92	0.0
+sixA	kernel	125446	129.86	76.69	206.54	0.177
+sixA	worker	125446	335.28	26.63	361.91	0.0
+plainA	kernel	214999	126.84	56.19	183.02	0.137
+plainA	worker	214999	416.98	28.98	445.96	0.0
+sixB	kernel	123963	130.28	77.2	207.48	0.189
+sixB	worker	123963	347.93	27.75	375.68	0.0
+fastB	kernel	203213	135.18	58.21	193.39	0.146
+fastB	worker	203213	433.39	31.89	465.28	0.0

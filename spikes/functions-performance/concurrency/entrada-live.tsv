@@ -1,0 +1,3 @@
+run	scope	n	drop_us	decode_to_recv_us	prep_us	drop_in_wait_us	other_cleanup_us	handoff_us	pending_pct	prior_send_pct
+live	public	3000	64.959	22.812	0.333	0.0	0.0	21.355	3.17	0.5
+live	member	3000	65.167	23.438	0.375	0.0	0.0	21.666	4.13	0.73

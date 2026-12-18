@@ -1,0 +1,240 @@
+--- a/kernel-rs/functions-executor/src/protocol.rs
++++ b/kernel-rs/functions-executor/src/protocol.rs
+@@ -309,6 +309,22 @@
+     }
+ }
+
++pub const ROW_REPLY: &str = "KONAE_INTERNAL_ROW_REPLY_V1";
++
++// Only the supervisor's own OperationResult frame can supply the body.
++pub(crate) fn sent_rows(mut frame: Vec<u8>) -> Option<String> {
++    let prefix = br#","result":{"Ok":"#;
++    let start = 4 + frame.get(4..)?.windows(prefix.len()).position(|v| v == prefix)? + prefix.len();
++    let rows = frame.get(start..)?.strip_suffix(b"}}")?;
++    if !rows.starts_with(b"[") || !rows.ends_with(b"]") {
++        return None;
++    }
++    let len = rows.len();
++    frame.copy_within(start..start + len, 0);
++    frame.truncate(len);
++    String::from_utf8(frame).ok()
++}
++
+ pub enum WorkerInterrupt {
+     Cancel,
+     OperationInterrupted,
+@@ -380,6 +396,12 @@
+         request: ResourceRequest,
+         #[serde(skip)]
+         bytes: Vec<u8>,
++    },
++    RowReply {
++        capability: Capability,
++        sequence: u64,
++        status: u16,
++        headers: Vec<(String, String)>,
+     },
+     Reply {
+         capability: Capability,
+--- a/kernel-rs/functions-executor/src/supervisor.rs
++++ b/kernel-rs/functions-executor/src/supervisor.rs
+@@ -355,6 +355,7 @@
+                 set_nonblocking(writer.as_raw_fd())?;
+                 child_command.env(protocol::REPLY_FD, fd.to_string());
+                 child_command.env(protocol::COMMAND_PIPE, "1");
++                child_command.env(protocol::ROW_REPLY, "1");
+                 inherited.push(fd);
+                 reply_reader = Some(reader);
+                 replies = Some(writer);
+@@ -598,7 +599,7 @@
+         }
+         Ok(())
+     }
+-    fn send(&mut self, message: &ParentMessage, budget: &impl ExecutionBudget) -> Result<()> {
++    fn send(&mut self, message: &ParentMessage, budget: &impl ExecutionBudget) -> Result<Vec<u8>> {
+         let frame = protocol::encode_parent(message).map_err(|_| fail("frame_too_large"))?;
+         let direct = message.reply_capability().is_some()
+             || (self.direct_commands
+@@ -629,7 +630,7 @@
+                 Err(_) => return Err(self.crash_error("worker_failed")),
+             }
+         }
+-        Ok(())
++        Ok(frame)
+     }
+     fn receive(&mut self, budget: &impl ExecutionBudget) -> Result<ChildMessage> {
+         loop {
+@@ -787,8 +788,26 @@
+             let mut sequence = 0u64;
+             let mut body_sequence = 0u64;
+             let mut native_error: Option<String> = None;
++            let mut rows = None;
+             loop {
+-                let response = match self.receive(budget)? {
++                let mut keep_rows = false;
++                let incoming = match self.receive(budget)? {
++                    ChildMessage::RowReply { capability: received, sequence: seq, status, headers } => {
++                        if received != capability {
++                            return Err(fail("capability_expired"));
++                        }
++                        let body = rows.take()
++                            .filter(|_| seq == sequence)
++                            .and_then(protocol::sent_rows)
++                            .ok_or_else(|| fail("worker_protocol_error"))?;
++                        ChildMessage::Reply {
++                            capability: received,
++                            output: Output { status, headers, body },
++                        }
++                    }
++                    message => message,
++                };
++                let response = match incoming {
+                     ChildMessage::Operation {
+                         capability: received,
+                         sequence: seq,
+@@ -847,6 +866,9 @@
+                         if let Err(code) = &reply {
+                             native_error.get_or_insert_with(|| code.clone());
+                         }
++                        rows = None;
++                        keep_rows = operation == "action" && matches!(&reply,
++                            Ok(crate::OperationOutput::Rows(_) | crate::OperationOutput::Json(Value::Array(_))));
+                         let response = ParentMessage::OperationResult {
+                             capability: capability.clone(),
+                             sequence,
+@@ -935,7 +957,10 @@
+                     }
+                     _ => return Err(fail("worker_protocol_error")),
+                 };
+-                self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
++                let frame = self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
++                if keep_rows && frame.len() <= self.limits.response_bytes.saturating_add(1024) {
++                    rows = Some(frame);
++                }
+             }
+         })();
+         drop(streams);
+@@ -959,11 +984,11 @@
+         message: &ParentMessage,
+         budget: &impl ExecutionBudget,
+         can_resynchronize: &mut bool,
+-    ) -> Result<()> {
++    ) -> Result<Vec<u8>> {
+         *can_resynchronize = false;
+-        self.send(message, budget)?;
++        let frame = self.send(message, budget)?;
+         *can_resynchronize = true;
+-        Ok(())
++        Ok(frame)
+     }
+     fn cancel_and_resynchronize(&mut self, capability: Capability) -> bool {
+         let grace = Until(Instant::now() + CANCEL_GRACE);
+--- a/kernel-rs/functions-runner-wasm/src/main.rs
++++ b/kernel-rs/functions-runner-wasm/src/main.rs
+@@ -255,6 +255,7 @@
+     let replies = Arc::new(replies::Replies::open(replies_rx, &components)?);
+     let direct_replies = replies.is_direct();
+     let compiler = Compiler::new()?;
++    let row_reply = direct_replies && std::env::var_os(protocol::ROW_REPLY).is_some();
+     let direct_commands = direct_replies && std::env::var_os(protocol::COMMAND_PIPE).is_some();
+     let control = Arc::new(Mutex::new(Control::default()));
+     let waiting = control.clone();
+@@ -325,13 +326,14 @@
+             Command::Invoke(request, function, input) => (request, Some((function, input))),
+             Command::Spin(request) => (request, None),
+         };
+-        let bridge = Bridge::new(
++        let mut bridge = Bridge::new(
+             store_limits(limits.heap_bytes),
+             Some(request.clone()),
+             replies.clone(),
+             limits.operation_limit,
+             limits.response_bytes,
+         );
++        bridge.row_reply = row_reply;
+         *watchdog.lock().unwrap() = bridge.watchdog_deadline;
+         let mut instance = None;
+         let result = (|| {
+@@ -344,6 +346,16 @@
+                 bail!("unexpected_spin_result") } })();
+         let capability = request.capability.clone();
+         let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
++        let response = match response {
++            ChildMessage::Reply { capability, output }
++                if let Some(sequence) = instance.as_ref().and_then(|guest| guest.row_sequence(&output.body)) =>
++            {
++                ChildMessage::RowReply {
++                    capability, sequence, status: output.status, headers: output.headers,
++                }
++            }
++            other => other,
++        };
+         send(&response)?;
+         drop(instance);
+     }
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -386,6 +386,10 @@
+         Ok(response)
+     }
+
++    pub fn row_sequence(&self, body: &str) -> Option<u64> {
++        self.store.data().row_sequence(body)
++    }
++
+     pub fn spin(&mut self) -> Result<()> {
+         self.call("spin")
+     }
+--- a/kernel-rs/functions-runner-wasm/src/bridge.rs
++++ b/kernel-rs/functions-runner-wasm/src/bridge.rs
+@@ -55,6 +55,8 @@
+     resource_sequence: u64,
+     response_limit: usize,
+     response_bytes: Vec<u8>,
++    pub(crate) row_reply: bool,
++    rows: Option<(u64, Vec<u8>)>,
+     pub failure: Option<String>,
+     pub failure_detail: Option<String>,
+ }
+@@ -84,6 +86,8 @@
+             resource_sequence: 0,
+             response_limit,
+             response_bytes: Vec::new(),
++            row_reply: false,
++            rows: None,
+             failure: None,
+             failure_detail: None,
+         }
+@@ -197,6 +201,7 @@
+
+     pub(crate) fn call(&mut self, operation: &str, args: Value) -> Result<String> {
+         let capability = self.capability()?;
++        self.rows = None;
+         self.operations += 1;
+         let sequence = self.operations;
+         if sequence > self.max_operations as u64 {
+@@ -217,6 +222,12 @@
+             if received != capability || seq != sequence {
+                 bail!("worker_protocol_error");
+             }
++            if self.row_reply && operation == "action"
++                && let Some(rows) = json.strip_prefix(r#"{"Ok":"#).and_then(|s| s.strip_suffix('}'))
++                && rows.len() <= self.response_limit
++            {
++                self.rows = Some((sequence, rows.as_bytes().to_vec()));
++            }
+             return Ok(json);
+         }
+         let result = reply.operation_result(&capability, sequence)
+@@ -284,6 +295,11 @@
+             .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))
+     }
+
++    pub(crate) fn row_sequence(&self, body: &str) -> Option<u64> {
++        let (seq, bytes) = self.rows.as_ref()?;
++        (body.as_bytes() == bytes).then_some(*seq)
++    }
++
+     pub(crate) fn take_response(&mut self) -> Vec<u8> {
+         std::mem::take(&mut self.response_bytes)
+     }

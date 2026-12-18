@@ -1,0 +1,11 @@
+rows	variant	control	rounds	readings	median_cpu_us	control_cpu_us	median_delta_pct	faster
+20	control	cmpBase	48	151	242.39	199.87	21.47	0
+20	cmpRef	control	48	151	247.84	242.39	2.79	11
+20	cmpRef	cmpRefOff	48	151	247.84	243.74	2.8	10
+20	cmpFast	cmpFastOff	48	151	240.48	240.18	-0.15	25
+20	cmpFast	control	48	151	240.48	242.39	-0.94	29
+200	control	cmpBase	48	71	387.42	346.4	12.09	0
+200	cmpRef	control	48	71	383.03	387.42	-1.14	36
+200	cmpRef	cmpRefOff	48	71	383.03	384.22	0.43	22
+200	cmpFast	cmpFastOff	48	71	377.37	387.78	-2.22	38
+200	cmpFast	control	48	71	377.37	387.42	-2.46	41

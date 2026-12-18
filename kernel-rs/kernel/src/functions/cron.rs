@@ -221,7 +221,7 @@ pub(crate) async fn run(
     let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
     request.extensions_mut().insert(operation.clone());
     let response = invoke(
-        state,
+        &Arc::new(state.clone()),
         deployment,
         cron.function.clone(),
         request,

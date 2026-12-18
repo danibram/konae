@@ -228,7 +228,7 @@ async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&V
 }
 
 
-pub async fn redirect(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn redirect(State(state): State<std::sync::Arc<AppState>>, request: Request, next: Next) -> Response {
     let Some(host) = super::address::request_dns_host(request.headers()) else { return next.run(request).await };
     if state.deployments.read().await.contains_key(&host) {
         return next.run(request).await;
@@ -429,7 +429,7 @@ mod tests {
         let moved_deployment = deployment_by_id(&state, &legacy.id).await.unwrap();
         let restored = AppState {
             data_root: restored_root.clone(),
-            deployments: Arc::new(RwLock::new(HashMap::from([(
+            deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(
                 moved_deployment.hostname.clone(),
                 moved_deployment,
             )]))),

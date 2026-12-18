@@ -351,7 +351,7 @@ pub fn worker_main() -> Result<()> {
     let reader_bridge = bridge.clone();
     thread::spawn(move || {
         protocol::dispatch_worker_messages(
-            &mut input,
+            || protocol::read_parent(&mut input),
             &reply_tx,
             |message| command_tx.try_send(message).is_ok(),
             |capability, reason| match reason {
@@ -368,6 +368,8 @@ pub fn worker_main() -> Result<()> {
         abi: protocol::ABI.into(),
         generation: generation.clone(),
         engine: Some(protocol::EngineKind::Deno),
+        direct_replies: false,
+        direct_commands: false,
     })?;
     let executor = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
 

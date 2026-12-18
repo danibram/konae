@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+baseB	kernel	172887	240.45	106.77	347.22	0.426
+baseB	worker	172887	557.01	38.99	596.0	0.004
+pureB	kernel	239373	166.23	70.02	236.24	0.209
+pureB	worker	239373	439.11	28.66	467.76	0.0

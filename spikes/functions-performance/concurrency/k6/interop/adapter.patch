@@ -1,0 +1,101 @@
+--- a/kernel-rs/functions-runner-wasm/guest/dispatch.js
++++ b/kernel-rs/functions-runner-wasm/guest/dispatch.js
+@@ -42,9 +42,8 @@
+
+   async function invoke(handler, encodedInput, responseLimit) {
+     const input = parse(encodedInput);
+-    const request = input.method === 'POST'
+-      ? requestFromHost(input.url, input.method, input.headers, { read })
+-      : new Request(input.url, { method: input.method, headers: input.headers });
++    const request = requestFromHost(input.url, input.method, input.headers,
++      input.method === 'POST' ? { read } : undefined);
+     const context = actionContext(input.actor, {
+       async call(name, args = {}) {
+         const result = parse(call(stringify({ name, input: args })));
+@@ -52,7 +51,7 @@
+         return result.Ok;
+       },
+     }, freeze);
+-    if (resources) {
++    if (resources && input.operations?.length) {
+       attachModuleClients(context, input.operations, ReadableStream,
+         (operation, args) => {
+           const result = parse(resources.call(operation, stringify(args)));
+--- a/kernel-rs/functions-runner-wasm/guest/web.js
++++ b/kernel-rs/functions-runner-wasm/guest/web.js
+@@ -74,10 +74,17 @@
+   return value;
+ }
+
++const hostHeaders = Symbol();
++
+ export class Headers {
+   #values = new Map();
+
+-  constructor(init = []) {
++  constructor(init, source) {
++    if (init === undefined) return;
++    if (source === hostHeaders) {
++      for (let i = 0; i < init.length; i++) this.append(init[i][0], init[i][1]);
++      return;
++    }
+     if (init !== null && typeof init === 'object' && #values in init
+       && Object.getPrototypeOf(init) === Headers.prototype
+       && !Object.hasOwn(init, Symbol.iterator) && !Object.hasOwn(init, 'entries')
+@@ -343,7 +350,7 @@
+
+ export class Request extends Body {
+   #signal;
+-  constructor(input, init = {}) {
++  constructor(input, init = {}, source) {
+     const other = input instanceof Request ? input : null;
+     const method = String(init.method ?? other?.method ?? 'GET');
+     const upper = method.toUpperCase();
+@@ -351,7 +358,7 @@
+     if ((upper === 'GET' || upper === 'HEAD') && body != null) throw new TypeError('Method forbids a body');
+     const forwarded = { headers: init.headers ?? other?.headers };
+     if (HOST_BODY in init) forwarded[HOST_BODY] = init[HOST_BODY];
+-    super(body, forwarded);
++    super(body, forwarded, source === hostHeaders);
+     this.url = other?.url ?? new URL(input).href;
+     this.method = NORMALIZED_METHODS.has(upper) ? upper : method;
+     const given = init.signal ?? (other ? other.signal : null);
+@@ -365,7 +372,8 @@
+ }
+
+ export function requestFromHost(url, method, headers, source) {
+-  return new Request(url, { method, headers, [HOST_BODY]: source });
++  const fields = new Headers(headers, hostHeaders);
++  return new Request(url, { method, headers: fields, [HOST_BODY]: source }, hostHeaders);
+ }
+
+ export class Response extends Body {
+--- a/kernel-rs/functions-runner-wasm/guest/starling-runtime.js
++++ b/kernel-rs/functions-runner-wasm/guest/starling-runtime.js
+@@ -137,7 +137,7 @@
+   const [bytes, done] = opWorkerBodyRead();
+   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+   return { bytes: view, done };
+-}, bytes => opWorkerResponseChunk(bytes), opWorkerFailure, {
++}, opWorkerResponseChunk, opWorkerFailure, {
+   call: opWorkerOperation,
+   read(handle) {
+     const [bytes, done] = opWorkerResourceRead(handle);
+@@ -145,7 +145,7 @@
+   },
+   close: opWorkerResourceClose,
+   write: opWorkerResourceWrite,
+-}, response => bufferedResponse?.(response), (...args) => requestFromHost(...args));
++}, response => bufferedResponse?.(response), (url, method, headers, source) => requestFromHost(url, method, headers, source));
+
+ export function hostRuntime(app, readBufferedResponse, fromHost) {
+   bufferedResponse = readBufferedResponse;
+@@ -164,7 +164,7 @@
+         return await runtime.invoke(app.handle, input, limit);
+       } finally {
+         handlingRequest = false;
+-        clearAllTimers();
++        if (timerRecords.size) clearAllTimers();
+         running = false;
+       }
+     },

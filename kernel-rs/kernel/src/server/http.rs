@@ -125,6 +125,7 @@ pub async fn shutdown_signal() {
 }
 
 pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneSyncService<Request, axum::response::Response, std::convert::Infallible> {
+    let shared = Arc::new(state.clone());
     let routes = Router::new()
         .route("/_konae/health", get(health))
         .route("/_konae/auth/signup", post(signup))
@@ -144,13 +145,15 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
         .route("/_konae/{*path}", axum::routing::any(|| async { error(StatusCode::GONE, "Use authenticated MCP for platform operations.") }))
         .route("/{*path}", get(http::get_route).post(http::post_route))
         .route("/", get(serve_root))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), logical_route))
-.layer(axum::middleware::from_fn_with_state(state.clone(), maintenance::guard)).with_state(state.clone());
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), logical_route))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), maintenance::guard))
+        .with_state(state);
     let service = ServiceBuilder::new()
-        .layer(axum::middleware::from_fn_with_state(state.clone(), logical_request))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), security::headers))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), hostname::redirect))
-.layer(axum::middleware::from_fn_with_state(state, path::route)).service(routes);
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), logical_request))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), security::headers))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), hostname::redirect))
+        .layer(axum::middleware::from_fn_with_state(shared, path::route))
+        .service(routes);
     tower::util::BoxCloneSyncService::new(service)
 }
 
@@ -191,7 +194,7 @@ impl DrillReply {
     }
 }
 
-async fn logical_request(State(state): State<AppState>, mut request: Request, next: axum::middleware::Next) -> Response {
+async fn logical_request(State(state): State<Arc<AppState>>, mut request: Request, next: axum::middleware::Next) -> Response {
     static DRILL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         std::env::var("KONAE_TEST_TIMING").as_deref() == Ok("1")
             && std::env::var("KONAE_BIND").as_deref() == Ok("127.0.0.1")
@@ -226,8 +229,8 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
     }
 }
 
-async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
-    let deployment = crate::deployment_for(&state, request.headers()).await;
+async fn logical_route(State(state): State<Arc<AppState>>, request: Request, next: axum::middleware::Next) -> Response {
+    let deployment = crate::routing::shared_deployment_for(&state, request.headers(), None).await;
     let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
     if let Some(app) = &deployment
         && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|p| matches!(p.as_str(), "/" | "/{*path}"))
@@ -251,7 +254,7 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
     // A cold open can replace the cached deployment with the authenticated cut.
     // Never dispatch Functions with a route or permissions from the old copy.
     let refreshed = if let Some(id) = app_id {
-        match crate::deployment_for(&state, request.headers()).await {
+        match crate::routing::shared_deployment_for(&state, request.headers(), None).await {
             Some(current) if current.id == id => Some(current),
             _ => return error(StatusCode::SERVICE_UNAVAILABLE, "The app route changed while opening. Retry the request."),
         }
@@ -369,13 +372,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_middleware_reads_the_current_deployment_for_each_request() {
+        let root = std::env::temp_dir().join(format!("konae-live-route-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let service = stack(state.clone(), Router::new());
+        let host = "notes.localhost";
+        for id in ["first-app", "second-app"] {
+            maintenance::pause_for_test(&root, id, true);
+            state.deployments.write().await.insert(host.into(), deployment(id, host));
+            let request = Request::builder()
+                .uri("/probe")
+                .header(header::HOST, host)
+                .header(path::RESOLVED_HEADER, "first-app")
+                .body(axum::body::Body::empty()).unwrap();
+            let response = service.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert!(html.contains(&format!("<title>{id} is in maintenance</title>")));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn updating_one_app_preserves_outstanding_readers_and_other_apps() {
+        let mut live = crate::deployments::LiveDeployments::default();
+        for host in ["alpha", "other"] {
+            live.insert(host.into(), deployment(host, host));
+        }
+        let alpha = live.shared_by_host("alpha").unwrap();
+        let other = live.shared_by_host("other").unwrap();
+        live.by_id_mut("alpha").unwrap().manifest["visibility"] = serde_json::json!("private");
+        let updated = live.shared_by_id("alpha").unwrap();
+        assert_eq!(alpha.manifest["visibility"], "public");
+        assert_eq!(updated.manifest["visibility"], "private");
+        assert!(Arc::ptr_eq(&other, &live.shared_by_id("other").unwrap()));
+        live.remove("alpha");
+        assert!(live.shared_by_id("alpha").is_none());
+        assert_eq!(updated.manifest["visibility"], "private");
+    }
+
+    #[tokio::test]
     async fn a_dormant_app_open_failure_returns_503_without_blocking_another_app() {
         let root = std::env::temp_dir().join(format!("konae-app-open-503-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let state = AppState::for_test(&root);
         let broken = deployment("fixture-broken", "broken.localhost");
         let healthy = deployment("fixture-healthy", "healthy.localhost");
-        *state.deployments.write().await = std::collections::HashMap::from([
+        *state.deployments.write().await = crate::deployments::LiveDeployments::from([
             (broken.hostname.clone(), broken),
             (healthy.hostname.clone(), healthy),
         ]);

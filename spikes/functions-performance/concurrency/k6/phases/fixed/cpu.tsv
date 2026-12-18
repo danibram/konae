@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+direct12k	kernel	230981	186.12	80.22	266.34	0.228
+direct12k	worker	230981	423.02	31.04	454.06	0.0
+hono12k	kernel	194477	207.38	91.32	298.7	0.34
+hono12k	worker	194477	515.64	34.66	550.3	0.0

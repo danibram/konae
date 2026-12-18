@@ -178,7 +178,7 @@ async fn request_body_pump_keeps_a_small_queue_and_enforces_real_byte_eof() {
     let budget = Budget::new(Duration::from_secs(60));
     let (body, pump) = start_body_pump(Body::from_stream(synthetic_body(20 * 1024 * 1024)), budget);
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(body.receiver.lock().unwrap().len() <= 2);
+    assert!(body.receiver.as_ref().unwrap().lock().unwrap().len() <= 2);
     assert!(body.state.lock().unwrap().length <= 3 * konae_functions_executor::protocol::BODY_CHUNK_BYTES);
     let drained = body.clone();
     tokio::task::spawn_blocking(move || drained.drain()).await.unwrap().unwrap();
@@ -217,7 +217,7 @@ async fn request_body_pump_keeps_a_small_queue_and_enforces_real_byte_eof() {
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
     for body in &slow_bodies {
-        assert!(body.receiver.lock().unwrap().len() <= 2);
+        assert!(body.receiver.as_ref().unwrap().lock().unwrap().len() <= 2);
         assert!(body.state.lock().unwrap().length <= 3 * 64 * 1024);
     }
     let (small, small_pump) = start_body_pump(Body::from("small"), Budget::new(Duration::from_secs(2)));
@@ -567,6 +567,36 @@ async fn a_join_failure_reports_unknown_if_a_mutation_may_have_committed() {
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["code"], if committed { "mutation_outcome_unknown" } else { "function.executor-failed" });
     }
+}
+
+#[tokio::test]
+async fn dispatch_checks_current_permissions_after_an_anonymous_route_match() {
+    let root = std::env::temp_dir().join(format!("konae-fn-permissions-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let state = AppState::for_test(&root);
+    let mut current = publish(&state, &release("orders", "export function handle() {}")).await;
+    let request = Request::builder()
+        .uri("/api/orders")
+        .header("host", &current.hostname)
+        .body(Body::empty())
+        .unwrap();
+
+    let observed = crate::routing::shared_deployment_for(&state, request.headers(), None).await.unwrap();
+    let by_id = state.deployments.read().await.shared_by_id(&current.id).unwrap();
+    assert!(Arc::ptr_eq(&observed, &by_id));
+    let manifest = &mut current.server.as_mut().unwrap().manifest;
+    let orders = Arc::make_mut(&mut manifest.functions).get_mut("orders").unwrap();
+    orders.access = "authenticated".into();
+    crate::deployments::register_deployment(&state, &current).await;
+
+    let refreshed = crate::routing::shared_deployment_for(&state, request.headers(), None).await.unwrap();
+    assert!(!Arc::ptr_eq(&observed, &refreshed));
+    assert_eq!(declaration(&refreshed, "/api/orders").unwrap().1.access, "authenticated");
+    assert_eq!(declaration(&observed, "/api/orders").unwrap().1.access, "anonymous");
+    let response = dispatch(&Arc::new(state), &observed, request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    crate::usage::flush();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -1374,5 +1404,35 @@ fn copy_tree(source: &std::path::Path, destination: &std::path::Path) {
         } else {
             std::fs::copy(entry.path(), target).unwrap();
         }
+    }
+}
+
+#[test]
+fn empty_ingress_has_a_complete_body_without_a_pump() {
+    let body = IngressBody::new(None);
+    assert!(body.receiver.is_none());
+    assert!(body.complete());
+    assert!(body.read_chunk(1024).unwrap().done);
+    body.drain().unwrap();
+    let digest: [u8; 32] = Sha256::digest([]).into();
+    for method in ["GET", "POST"] {
+        assert_eq!(body.request_fingerprint_input(method, None), Some((0, digest)));
+    }
+}
+
+#[test]
+fn headers_have_the_same_limits_with_and_without_a_receipt() {
+    for headers in [
+        vec![("accept".into(), "x".repeat(function_data::MAX_RESPONSE_HEADER_BYTES))],
+        vec![("bad name".into(), "value".into())],
+        vec![("accept".into(), "bad\r\nvalue".into())],
+        vec![("accept".into(), "ok".into()); 129],
+    ] {
+        let read = function_data::validate_request_headers(&headers).unwrap_err();
+        let write = function_data::request_fingerprint_v3("POST", "/", 0, &[0; 32], &headers)
+            .unwrap_err();
+        assert_eq!(read.code, "invalid_input");
+        assert_eq!(read.code, write.code);
+        assert_eq!(read.message, write.message);
     }
 }

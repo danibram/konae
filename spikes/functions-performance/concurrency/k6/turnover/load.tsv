@@ -1,0 +1,3 @@
+run	seconds	ok	http503	http504	dropped	usage	retained	stopped	after_probe_ms_by_app
+normal	45	283431	247010	0	9564	530441	0	0	4.346,3.993,3.745,4.214,4.133,4.406
+tight	20	112648	121972	41	5344	234661	19	0	1.986,2.343,2.202,2.618,2.562,2.754

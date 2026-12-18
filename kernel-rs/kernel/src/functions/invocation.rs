@@ -1,7 +1,7 @@
 use super::Function;
 use super::trace::{TraceBuffer, TraceRecord};
 use crate::{ActionProgram, refusal::Refusal};
-use konae_functions_executor::{Budget, BudgetError, MutationOutcomeState, Output};
+use konae_functions_executor::{Budget, BudgetError, MutationOutcomeState, OperationOutput, Output};
 use rusqlite::{ErrorCode, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -254,7 +254,11 @@ fn admit_inner(
     let key = if config.method == "POST" && has_data {
         Some(required_receipt_key(config.idempotency_key)?) } else { None };
     let fingerprint = config.fingerprint;
-    let actor_scope = serde_json::to_string(&config.actor).map_err(|_| Failure::storage())?;
+    let actor_scope = if key.is_some() {
+        serde_json::to_string(&config.actor).map_err(|_| Failure::storage())?
+    } else {
+        String::new()
+    };
     let mut invocation = Invocation {
         context: crate::execution::Context::new(
             config.app_id,
@@ -264,7 +268,7 @@ fn admit_inner(
                     id: config.function_name.clone(),
                     authority: crate::execution::JobAuthority::ScheduledFunction,
                 }
-            } else if let Some(actor) = config.actor.clone() {
+            } else if let Some(actor) = config.actor {
                 crate::execution::Actor::Human(actor)
             } else {
                 crate::execution::Actor::Anonymous
@@ -314,7 +318,7 @@ fn admit_inner(
 
 impl Invocation {
     pub fn action(&mut self, name: &str, input: &Value) -> Result<Value> {
-        self.action_inner_recorded(name, input, None, 0)
+        self.action_inner_recorded(name, input, None, 0).map(OperationOutput::into_value)
     }
     pub(super) fn action_traced(
         &mut self,
@@ -322,7 +326,7 @@ impl Invocation {
         input: &Value,
         trace: &TraceBuffer,
         sequence: u16,
-    ) -> Result<Value> {
+    ) -> Result<OperationOutput> {
         self.trace = Some(trace.clone());
         self.action_inner_recorded(name, input, Some(trace), sequence)
     }
@@ -332,7 +336,7 @@ impl Invocation {
         input: &Value,
         trace: Option<&TraceBuffer>,
         sequence: u16,
-    ) -> Result<Value> {
+    ) -> Result<OperationOutput> {
         if !self.active {
             return Err(Failure::new("function.invocation-closed", 403, "The function invocation is closed."));
         }
@@ -348,12 +352,14 @@ impl Invocation {
         let span_index = trace.and_then(|trace| trace.push(span));
         let result = self.action_inner(name, input, trace, sequence, span_index);
         if let Some(trace) = trace {
-            let (rows_read, rows_written) =
-                result.as_ref().ok().map_or((None, None), |answer| {
-                    let read = answer.as_array().map(|rows| rows.len().min(u32::MAX as usize) as u32);
-                    let written = answer
-.get("changes").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
-                    (read, written) });
+            let (rows_read, rows_written) = match &result {
+                Ok(OperationOutput::Rows(rows)) => (Some(rows.row_count() as u32), None),
+                Ok(OperationOutput::Json(answer)) => (
+                    answer.as_array().map(|rows| rows.len().min(u32::MAX as usize) as u32),
+                    answer.get("changes").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32),
+                ),
+                Err(_) => (None, None),
+            };
             let code = result.as_ref().err().map(|error| match error.code {
                 "function.invocation-closed" => "function.invocation-closed",
                 "function.action-not-allowed" => "function.action-not-allowed",
@@ -389,7 +395,7 @@ impl Invocation {
         trace: Option<&TraceBuffer>,
         sequence: u16,
         action_span: Option<u8>,
-    ) -> Result<Value> {
+    ) -> Result<OperationOutput> {
         self.budget.check()?;
         let operation = self.context.operation(name).ok_or_else(|| {
             Failure::new(
@@ -408,7 +414,8 @@ impl Invocation {
         bounded_json(input, konae_functions_executor::protocol::MAX_OPERATION_BYTES)
         .map_err(|_| {
             Failure::new("function.input-too-large", 413, "The Server Action input is too large.") })?;
-        let action = self.program.actions.get(operation.name()).ok_or_else(Failure::storage)?.clone();
+        let program = Arc::clone(&self.program);
+        let action = program.actions.get(operation.name()).ok_or_else(Failure::storage)?;
         if self.method == "GET" && action.kind != "query" {
             return Err(Failure::new("function.get-mutation", 405, "GET functions cannot invoke mutations."));
         }
@@ -424,15 +431,15 @@ impl Invocation {
                     "The function actor cannot invoke this Server Action.",
                 ),
             })?;
-        let params = crate::resolve_bindings(&action, input, authorized.binding_id())
+        let params = crate::resolve_bindings(action, input, authorized.binding_id())
             .map_err(|message| Failure::new("function.input-invalid", 400, message))?;
         self.open_connection(trace)?;
         let conn = self.connection.as_ref().unwrap();
         let sqlite_started = std::time::Instant::now();
         let result = if action.kind == "query" {
-            crate::run_query_on_connection(conn.db(), &action, params).map(Value::from)
+            crate::actions::function_query(conn.db(), action, params)
         } else {
-            crate::run_mutation_on_connection(conn.db(), &action, params).map(|ran| ran.answer) };
+            crate::run_mutation_on_connection(conn.db(), action, params).map(|ran| OperationOutput::Json(ran.answer)) };
         let sqlite_us = sqlite_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         if let Some(trace) = trace {
             let _ = trace.push(TraceRecord {
@@ -447,8 +454,8 @@ impl Invocation {
         }
         self.budget.check()?;
         let answer = result.map_err(|error| Failure::new("function.action-failed", 400, error.to_string()))?;
-        if let crate::guard::Outcome::Refused(message) =
-            crate::guard::outcome(name, &action, &answer)
+        if let OperationOutput::Json(value) = &answer
+            && let crate::guard::Outcome::Refused(message) = crate::guard::outcome(name, action, value)
         {
             return Err(Failure::new("function.action-refused", 403, message));
         }
@@ -766,14 +773,7 @@ impl Drop for RequestConnection {
 fn normalize_sql(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-pub fn request_fingerprint_v3(
-    method: &str,
-    path: &str,
-    body_len: usize,
-    body_digest: &[u8; 32],
-    headers: &[(String, String)],
-) -> Result<String> {
-    let mut canonical: BTreeMap<String, Vec<String>> = BTreeMap::new();
+pub(super) fn validate_request_headers(headers: &[(String, String)]) -> Result<()> {
     let mut bytes = 0usize;
     if headers.len() > MAX_HEADERS {
         return Err(Failure::new("invalid_input", 400, "The function request has too many headers."));
@@ -786,6 +786,20 @@ pub fn request_fingerprint_v3(
         {
             return Err(Failure::new("invalid_input", 400, "The function request has invalid headers."));
         }
+    }
+    Ok(())
+}
+
+pub fn request_fingerprint_v3(
+    method: &str,
+    path: &str,
+    body_len: usize,
+    body_digest: &[u8; 32],
+    headers: &[(String, String)],
+) -> Result<String> {
+    let mut canonical: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    validate_request_headers(headers)?;
+    for (name, value) in headers {
         let name = name.to_ascii_lowercase();
         if [
             "cookie",
@@ -815,7 +829,7 @@ pub fn request_fingerprint_v3(
     Ok(format!("v3:{}", hex::encode(digest.finalize())))
 }
 
-fn validate_output(output: &Output) -> Result<String> {
+fn validate_output(output: &Output) -> Result<()> {
     if !(200..=599).contains(&output.status)
         || (matches!(output.status, 204 | 304) && !output.body.is_empty())
     {
@@ -861,6 +875,13 @@ fn validate_output(output: &Output) -> Result<String> {
             ));
         }
     }
+    // A JSON escape takes at most six bytes per input byte. Reserve the
+    // envelope with a three-digit status and eight bytes per header pair.
+    const ENVELOPE: usize = br#"{"status":200,"headers":[],"body":""}"#.len();
+    let overhead = ENVELOPE + 8 * output.headers.len();
+    if 6 * (header_bytes + output.body.len()) + overhead <= MAX_RESPONSE_BYTES {
+        return Ok(());
+    }
     bounded_json(output, MAX_RESPONSE_BYTES).map_err(|_| output_too_large())
 }
 fn output_too_large() -> Failure {
@@ -870,23 +891,20 @@ fn output_too_large() -> Failure {
         "The function response exceeds its size limit.",
     )
 }
-fn bounded_json(value: &impl serde::Serialize, maximum: usize) -> std::result::Result<String, ()> {
-    struct Bounded {
-        bytes: Vec<u8>,
-        maximum: usize,
-    }
-    impl Write for Bounded {
+fn bounded_json(value: &impl serde::Serialize, maximum: usize) -> std::result::Result<(), ()> {
+    struct BudgetWriter(usize);
+    impl Write for BudgetWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if self.bytes.len().saturating_add(bytes.len()) > self.maximum {
-                return Err(std::io::Error::other("response too large"));
-            }
-            self.bytes.extend_from_slice(bytes);
+            self.0 = self.0.checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("response too large"))?;
             Ok(bytes.len())
         }
+
         fn flush(&mut self) -> std::io::Result<()> {
-            Ok(()) } } let mut output = Bounded { bytes: Vec::new(), maximum, };
-    serde_json::to_writer(&mut output, value).map_err(|_| ())?;
-    String::from_utf8(output.bytes).map_err(|_| ())
+            Ok(())
+        }
+    }
+    serde_json::to_writer(BudgetWriter(maximum), value).map_err(|_| ())
 }
 
 #[cfg(test)]

@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+base90	kernel	666901	155.84	69.16	225.0	0.194
+base90	worker	666901	487.31	32.82	520.14	0.008
+typed90	kernel	598374	160.65	72.58	233.23	0.242
+typed90	worker	598374	548.45	34.23	582.68	0.018

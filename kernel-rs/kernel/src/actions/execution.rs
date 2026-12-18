@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::{
     ActionDefinition, ActionLock,
     actions::{
-        QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge, bounded_row, bounded_rows,
+        QUERY_RESULT_TOO_LARGE, ResultBudget, bounded_row,
     },
     app_db, notify,
 };
@@ -155,11 +155,53 @@ pub fn run_query_on_connection(
     action: &ActionDefinition,
     params: Vec<SqlValue>,
 ) -> Result<Vec<Value>> {
+    with_query(connection, action, params, query_rows)
+}
+
+fn with_query<T>(
+    connection: &Connection,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+    run: impl FnOnce(&Connection, &ActionDefinition, Vec<SqlValue>) -> Result<T>,
+) -> Result<T> {
     if let Some((search, binding)) = super::search::read(action, "<query>")? {
         return super::search::query(connection, search, binding, params, |connection, params| {
-            query_rows(connection, action, params) });
+            run(connection, action, params)
+        });
     }
-    query_rows(connection, action, params)
+    run(connection, action, params)
+}
+
+pub(crate) fn function_query(
+    connection: &Connection,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+) -> Result<konae_functions_executor::OperationOutput> {
+    use konae_functions_executor::{OperationOutput, QueryRows};
+    with_query(connection, action, params, |connection, action, params| {
+        let mut statement = connection.prepare_cached(&action.statement)?;
+        let names = statement.column_names().into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let mut rows = statement.query(params_from_iter(params))?;
+        // A JSON map sorts keys and keeps the last value for duplicate column names.
+        if !QueryRows::supports(&names) {
+            return collect_rows(rows, &names).map(|rows| OperationOutput::Json(Value::Array(rows)));
+        }
+        let mut budget = ResultBudget::default();
+        let row_bytes = super::results::object_overhead(&names);
+        let mut cells = Vec::new();
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            anyhow::ensure!(count < 1000, "{QUERY_RESULT_TOO_LARGE}");
+            anyhow::ensure!(budget.begin_row(row_bytes), "{QUERY_RESULT_TOO_LARGE}");
+            for index in 0..names.len() {
+                let value = row.get_ref(index)?;
+                anyhow::ensure!(budget.spend_value(value), "{QUERY_RESULT_TOO_LARGE}");
+                cells.push(super::results::sql_json(value));
+            }
+            count += 1;
+        }
+        Ok(OperationOutput::Rows(QueryRows::new(names, cells).expect("one value per column")))
+    })
 }
 
 fn query_rows(
@@ -169,11 +211,21 @@ fn query_rows(
 ) -> Result<Vec<Value>> {
     let mut statement = connection.prepare_cached(&action.statement)?;
     let names = statement.column_names().into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let rows = statement.query(params_from_iter(params))?;
+    collect_rows(rows, &names)
+}
+
+fn collect_rows(mut rows: rusqlite::Rows<'_>, names: &[String]) -> Result<Vec<Value>> {
     let mut budget = ResultBudget::default();
-    bounded_rows(statement.query_map(params_from_iter(params), |row| {
-        bounded_row(row, &names, &mut budget)?
-            .ok_or_else(|| rusqlite::Error::ToSqlConversionFailure(Box::new(ResultTooLarge)))
-    })?)
+    let mut values = Vec::new();
+    while let Some(row) = rows.next()? {
+        anyhow::ensure!(values.len() < 1000, "{QUERY_RESULT_TOO_LARGE}");
+        // bounded_row charges the JSON bytes, including separators, before converting each column.
+        let value = bounded_row(row, names, &mut budget)?
+            .ok_or_else(|| anyhow::anyhow!("{QUERY_RESULT_TOO_LARGE}"))?;
+        values.push(value);
+    }
+    Ok(values)
 }
 
 pub fn run_mutation(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, notify_context: Option<notify::MutationContext>) -> Result<Ran> {
@@ -291,6 +343,51 @@ mod tests {
     use super::*;
     use std::{future::{Future, poll_fn}, task::Poll, time::Duration};
     use tokio::sync::oneshot;
+
+    fn query(statement: &str) -> ActionDefinition {
+        serde_json::from_value(json!({
+            "kind": "query", "access": "anonymous", "statement": statement, "bindings": []
+        })).unwrap()
+    }
+
+    #[test]
+    fn function_query_preserves_sql_values_and_column_order() {
+        let db = Connection::open_in_memory().unwrap();
+        for sql in [
+            "SELECT -42 AS a, 3.5 AS b, NULL AS c, x'00af' AS d, 'café 🦊' AS e LIMIT 1",
+            "SELECT CAST(x'ff00' AS TEXT) AS a, char(10,9,92,34) AS b LIMIT 1",
+            "SELECT 2 AS z, 1 AS a LIMIT 1",
+            "SELECT 1 AS a, 2 AS a LIMIT 1",
+            "SELECT 1 AS id, 'x' AS value WHERE 0 LIMIT 1",
+            "SELECT 1 AS id, 'first' AS value UNION ALL SELECT 2, 'second' LIMIT 2",
+        ] {
+            let action = query(sql);
+            let expected = run_query_on_connection(&db, &action, vec![]).unwrap();
+            let reply = function_query(&db, &action, vec![]).unwrap();
+            assert_eq!(serde_json::to_vec(&reply).unwrap(), serde_json::to_vec(&expected).unwrap(), "{sql}");
+            assert_eq!(reply.into_value(), Value::Array(expected), "{sql}");
+        }
+    }
+
+    #[test]
+    fn function_query_enforces_the_row_and_encoded_byte_limits() {
+        let db = Connection::open_in_memory().unwrap();
+        for (sql, amount, allowed) in [
+            ("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?1) SELECT n FROM seq LIMIT 1001", 1000, true),
+            ("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?1) SELECT n FROM seq LIMIT 1001", 1001, false),
+            ("SELECT zeroblob(?1) AS a LIMIT 1", 1048571, true),
+            ("SELECT zeroblob(?1) AS a LIMIT 1", 1048572, false),
+            ("SELECT zeroblob(?1) AS a, 0 AS a LIMIT 1", 1048572, false),
+        ] {
+            let action = query(sql);
+            let result = function_query(&db, &action, vec![SqlValue::Integer(amount)]);
+            if allowed {
+                assert!(result.is_ok(), "{sql}");
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), QUERY_RESULT_TOO_LARGE);
+            }
+        }
+    }
 
     #[test]
     fn cancelled_request_keeps_the_database_locked_until_sql_finishes() {

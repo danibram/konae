@@ -1,0 +1,318 @@
+run	trial	variant	slots	traces	case	ok	refused	cold	p50_ms	p95_ms	p99_ms	ops_s	burst_p95_ms	worker_wait_p95_us	blocking_wait_p95_us	write_slot_wait_p95_us	action_lock_wait_p95_us	statement_wait_p95_us	handler_p95_us	init_p95_us
+single	1	base	2	False	first	8	0		19.323	26.616	26.616	292.0		NA	NA	NA	NA	NA	NA	NA
+single	1	base	2	False	warmup	32	0		5.704	8.231	8.403	1237.6		NA	NA	NA	NA	NA	NA	NA
+single	1	base	2	False	read	320	0		5.211	6.523	7.009	1478.3		NA	NA	NA	NA	NA	NA	NA
+single	1	base	2	False	mixed	320	0		3.434	14.888	16.13	1388.7		NA	NA	NA	NA	NA	NA	NA
+single	1	base	2	False	write	320	0		10.614	18.924	20.999	652.6		NA	NA	NA	NA	NA	NA	NA
+single	1	base	2	False	serial	320	0		1.75	5.028	7.775	421.1		NA	NA	NA	NA	NA	NA	NA
+single	2	base	4	False	first	8	0		21.73	28.395	28.395	271.4		NA	NA	NA	NA	NA	NA	NA
+single	2	base	4	False	warmup	32	0		4.475	7.544	8.053	1470.0		NA	NA	NA	NA	NA	NA	NA
+single	2	base	4	False	read	320	0		4.897	9.964	12.571	1488.9		NA	NA	NA	NA	NA	NA	NA
+single	2	base	4	False	mixed	320	0		4.741	8.023	9.242	1538.9		NA	NA	NA	NA	NA	NA	NA
+single	2	base	4	False	write	320	0		6.793	10.205	12.239	1115.1		NA	NA	NA	NA	NA	NA	NA
+single	2	base	4	False	serial	320	0		1.779	7.11	10.293	353.7		NA	NA	NA	NA	NA	NA	NA
+single	3	base	8	False	first	8	0		49.358	56.414	56.414	125.2		NA	NA	NA	NA	NA	NA	NA
+single	3	base	8	False	warmup	32	0		8.104	14.311	15.964	888.2		NA	NA	NA	NA	NA	NA	NA
+single	3	base	8	False	read	320	0		3.487	5.971	8.188	2124.1		NA	NA	NA	NA	NA	NA	NA
+single	3	base	8	False	mixed	320	0		3.97	6.887	9.551	1852.7		NA	NA	NA	NA	NA	NA	NA
+single	3	base	8	False	write	320	0		8.262	18.197	24.743	822.3		NA	NA	NA	NA	NA	NA	NA
+single	3	base	8	False	serial	320	0		1.941	5.461	7.543	382.6		NA	NA	NA	NA	NA	NA	NA
+single	4	base	4	False	first	8	0		33.395	43.695	43.695	175.1		NA	NA	NA	NA	NA	NA	NA
+single	4	base	4	False	warmup	32	0		9.409	13.175	13.743	831.4		NA	NA	NA	NA	NA	NA	NA
+single	4	base	4	False	read	320	0		5.393	10.039	12.294	1332.8		NA	NA	NA	NA	NA	NA	NA
+single	4	base	4	False	mixed	320	0		5.585	8.383	10.637	1351.7		NA	NA	NA	NA	NA	NA	NA
+single	4	base	4	False	write	320	0		14.935	29.008	37.355	503.4		NA	NA	NA	NA	NA	NA	NA
+single	4	base	4	False	serial	320	0		1.96	3.778	4.589	451.9		NA	NA	NA	NA	NA	NA	NA
+single	5	base	8	False	first	8	0		42.868	59.474	59.474	114.4		NA	NA	NA	NA	NA	NA	NA
+single	5	base	8	False	warmup	32	0		4.669	6.713	7.305	1544.3		NA	NA	NA	NA	NA	NA	NA
+single	5	base	8	False	read	320	0		4.618	6.834	8.435	1670.1		NA	NA	NA	NA	NA	NA	NA
+single	5	base	8	False	mixed	320	0		6.05	11.058	14.895	1198.0		NA	NA	NA	NA	NA	NA	NA
+single	5	base	8	False	write	320	0		7.965	10.502	13.091	956.5		NA	NA	NA	NA	NA	NA	NA
+single	5	base	8	False	serial	320	0		4.106	10.235	35.3	186.0		NA	NA	NA	NA	NA	NA	NA
+single	6	base	2	False	first	8	0		36.631	48.913	48.913	151.7		NA	NA	NA	NA	NA	NA	NA
+single	6	base	2	False	warmup	32	0		9.853	13.246	15.655	726.9		NA	NA	NA	NA	NA	NA	NA
+single	6	base	2	False	read	320	0		7.774	10.644	11.696	1012.1		NA	NA	NA	NA	NA	NA	NA
+single	6	base	2	False	mixed	320	0		4.965	18.848	26.556	998.6		NA	NA	NA	NA	NA	NA	NA
+single	6	base	2	False	write	320	0		15.238	24.437	37.901	481.8		NA	NA	NA	NA	NA	NA	NA
+single	6	base	2	False	serial	320	0		1.758	3.492	5.878	473.4		NA	NA	NA	NA	NA	NA	NA
+single	7	base	8	False	first	8	0		32.142	40.555	40.555	188.4		NA	NA	NA	NA	NA	NA	NA
+single	7	base	8	False	warmup	32	0		8.692	13.272	14.581	819.6		NA	NA	NA	NA	NA	NA	NA
+single	7	base	8	False	read	320	0		6.336	10.608	12.234	1177.0		NA	NA	NA	NA	NA	NA	NA
+single	7	base	8	False	mixed	320	0		5.338	8.219	13.34	1394.5		NA	NA	NA	NA	NA	NA	NA
+single	7	base	8	False	write	320	0		8.95	16.235	20.057	801.9		NA	NA	NA	NA	NA	NA	NA
+single	7	base	8	False	serial	320	0		1.989	4.723	6.705	411.0		NA	NA	NA	NA	NA	NA	NA
+single	8	base	2	False	first	8	0		16.029	29.716	29.716	252.1		NA	NA	NA	NA	NA	NA	NA
+single	8	base	2	False	warmup	32	0		8.851	11.797	11.843	777.2		NA	NA	NA	NA	NA	NA	NA
+single	8	base	2	False	read	320	0		12.004	22.993	34.319	582.7		NA	NA	NA	NA	NA	NA	NA
+single	8	base	2	False	mixed	320	0		8.492	41.845	54.153	546.8		NA	NA	NA	NA	NA	NA	NA
+single	8	base	2	False	write	320	0		20.902	56.71	65.549	321.1		NA	NA	NA	NA	NA	NA	NA
+single	8	base	2	False	serial	320	0		1.393	3.767	5.196	561.7		NA	NA	NA	NA	NA	NA	NA
+single	9	base	4	False	first	8	0		23.076	26.16	26.16	253.7		NA	NA	NA	NA	NA	NA	NA
+single	9	base	4	False	warmup	32	0		4.638	7.625	7.968	1455.4		NA	NA	NA	NA	NA	NA	NA
+single	9	base	4	False	read	320	0		4.855	8.05	9.524	1514.5		NA	NA	NA	NA	NA	NA	NA
+single	9	base	4	False	mixed	320	0		7.228	27.54	42.203	733.0		NA	NA	NA	NA	NA	NA	NA
+single	9	base	4	False	write	320	0		7.508	12.502	18.582	979.5		NA	NA	NA	NA	NA	NA	NA
+single	9	base	4	False	serial	320	0		1.792	3.888	6.531	459.6		NA	NA	NA	NA	NA	NA	NA
+single	10	base	2	True	first	8	0	2	16.393	24.018	24.018	317.1		10192	102	NA	6	5	4004	2185
+single	10	base	2	True	warmup	32	0	0	6.379	7.367	7.387	1167.7		4738	128	NA	4	3	2304	NA
+single	10	base	2	True	read	80	0	0	6.582	9.451	9.898	1086.7		6964	116	NA	6	3	2601	NA
+single	10	base	2	True	mixed	80	0	0	5.393	15.837	17.477	1035.0		4325	76	12265	12	3	2594	NA
+single	10	base	2	True	write	80	0	0	10.176	15.899	19.594	716.6		11	70	12001	5	2	2035	NA
+single	10	base	2	True	serial	80	0	0	1.404	2.59	5.36	597.1		8	43	NA	4	2	2057	NA
+single	11	base	4	True	first	8	0	4	15.441	21.505	21.505	339.4		8823	53	NA	7	7	5052	3479
+single	11	base	4	True	warmup	32	0	0	3.549	4.784	5.028	1941.3		1751	522	NA	8	3	2150	NA
+single	11	base	4	True	read	80	0	0	3.332	4.554	5.041	2236.6		1511	114	NA	23	3	2145	NA
+single	11	base	4	True	mixed	80	0	0	4.06	5.496	6.286	1848.5		1822	240	533	29	3	2624	NA
+single	11	base	4	True	write	80	0	0	5.818	22.602	23.863	1030.7		14	50	19543	283	2	1879	NA
+single	11	base	4	True	serial	80	0	0	2.056	3.105	3.376	440.7		11	44	NA	6	3	2148	NA
+single	12	base	8	True	first	8	0	8	35.153	40.163	40.163	159.9		13	2208	NA	22	8	8396	27223
+single	12	base	8	True	warmup	32	0	0	5.111	9.47	9.675	1262.6		34	619	NA	21	1275	6737	NA
+single	12	base	8	True	read	80	0	0	5.92	8.148	8.887	1281.5		60	759	NA	10	533	5540	NA
+single	12	base	8	True	mixed	80	0	0	5.531	11.585	16.679	1241.6		19	2365	4	1144	863	7282	NA
+single	12	base	8	True	write	80	0	0	6.441	9.392	10.245	1182.2		21	104	3630	2080	3	4517	NA
+single	12	base	8	True	serial	80	0	0	2.186	3.89	5.077	411.3		11	70	NA	8	3	2628	NA
+pair	1	base	2	True	prime	8	0	2	33.856	44.015	44.015	177.2		26120	71	NA	12	13	15247	5883
+pair	1	base	2	True	primeB	1	0	1	10.802	10.802	10.802	92.6		11	27	NA	8	5	4952	3627
+pair	1	base	2	True	burst	160	0	0	5.646	17.631	27.158	739.4	20.198	10172	442	NA	12	3	5122	NA
+pair	1	base	2	True	after	20	0	0	2.217	4.939	8.929	359.0		17	51	NA	8	3	3400	NA
+pair	1	base	2	True	repeat	20	0	0	1.848	8.813	9.795	316.8		16	68	NA	10	5	7144	NA
+pair	2	base	4	True	prime	8	0	4	27.833	38.282	38.282	204.5		19167	397	NA	22	24	13989	11119
+pair	2	base	4	True	primeB	1	0	1	8.027	8.027	8.027	124.6		15	21	NA	7	6	3150	3063
+pair	2	base	4	True	burst	160	0	0	5.227	27.868	121.593	558.7	29.833	4945	673	NA	13	5	7280	NA
+pair	2	base	4	True	after	20	0	0	2.449	4.044	20.687	291.7		53	78	NA	8	3	2854	NA
+pair	2	base	4	True	repeat	20	0	0	2.115	5.587	7.408	352.7		13	88	NA	10	6	3868	NA
+pair	3	base	8	True	prime	8	0	8	32.721	37.201	37.201	175.3		62	483	NA	24	19	14532	23908
+pair	3	base	8	True	primeB	1	0	1	10.981	10.981	10.981	91.1		656	25	NA	9	8	5349	2826
+pair	3	base	8	True	burst	160	0	5	4.953	10.643	15.541	888.7	15.933	2627	704	NA	11	1217	6527	5935
+pair	3	base	8	True	after	20	0	20	7.012	13.492	15.49	124.9		1040	72	NA	41	9	5779	5047
+pair	3	base	8	True	repeat	20	0	0	2.248	3.681	3.742	429.9		74	65	NA	11	4	2064	NA
+grace	1	base	2	True	prime	8	0	2	30.804	36.278	36.278	206.9		23055	95	NA	21	15	6517	14257
+grace	1	base	2	True	primeB	7	0	7	7.018	9.3	9.3	134.0		617	34	NA	10	8	4157	3381
+grace	1	base	2	True	burst	160	0	20	6.671	11.847	19.663	816.0	13.568	8005	105	NA	8	4	3731	2988
+grace	1	base	2	True	after	140	0	140	5.947	17.048	36.247	127.8		1181	36	NA	29	11	5953	5962
+grace	1	base	2	True	repeat	140	0	0	1.547	4.309	8.227	510.4		18	48	NA	11	3	2701	NA
+grace	1	base	2	True	sustained	320	0	1	3.836	5.68	8.724	1920.2		3655	78	NA	4	1	1370	2972
+grace	1	base	2	True	afterSustained	7	0	7	4.822	5.36	5.36	201.7		741	32	NA	8	5	2117	2043
+grace	2	grace	2	True	prime	8	0	2	21.743	29.164	29.164	256.7		15980	140	NA	12	5	3272	9838
+grace	2	grace	2	True	primeB	7	0	7	5.709	6.401	6.401	176.6		881	30	NA	6	6	3005	2323
+grace	2	grace	2	True	burst	160	0	1	4.52	7.76	11.936	1055.3	8.721	6004	25	NA	4	1	1079	3100
+grace	2	grace	2	True	after	140	0	7	1.125	4.434	5.622	704.9		21	27	NA	4	2	1805	2329
+grace	2	grace	2	True	repeat	140	0	0	1.026	1.492	3.389	885.0		7	28	NA	4	1	960	NA
+grace	2	grace	2	True	sustained	320	0	0	6.095	7.0	7.274	1278.8		5817	25	NA	2	1	824	NA
+grace	2	grace	2	True	afterSustained	7	0	0	1.129	1.214	1.214	876.9		3	19	NA	2	1	946	NA
+grace	3	grace	2	True	prime	8	0	2	19.987	25.581	25.581	284.1		16767	193	NA	81	6	2726	8877
+grace	3	grace	2	True	primeB	7	0	7	5.993	7.309	7.309	160.1		708	57	NA	9	11	3883	2365
+grace	3	grace	2	True	burst	160	0	0	4.554	7.828	9.042	1045.1	8.95	6264	37	NA	3	1	1039	NA
+grace	3	grace	2	True	after	140	0	0	1.13	1.675	2.216	820.0		5	23	NA	2	1	1114	NA
+grace	3	grace	2	True	repeat	140	0	0	1.033	1.433	1.925	912.9		5	24	NA	2	1	970	NA
+grace	3	grace	2	True	sustained	320	0	0	6.087	6.602	6.842	1295.7		5541	25	NA	2	1	804	NA
+grace	3	grace	2	True	afterSustained	7	0	0	1.152	1.277	1.277	856.0		7	20	NA	3	1	913	NA
+grace	4	base	2	True	prime	8	0	2	23.366	32.551	32.551	236.6		8200	72	NA	9	15	3032	9975
+grace	4	base	2	True	primeB	7	0	7	6.15	6.462	6.462	167.7		621	31	NA	8	8	2853	2082
+grace	4	base	2	True	burst	160	0	20	6.119	15.942	21.492	838.7	20.149	10551	102	NA	12	4	2746	2953
+grace	4	base	2	True	after	140	0	140	5.142	8.435	14.783	177.1		855	44	NA	11	7	3294	2560
+grace	4	base	2	True	repeat	140	0	0	1.429	2.263	3.57	640.3		12	39	NA	8	3	1374	NA
+grace	4	base	2	True	sustained	320	0	1	3.531	4.484	5.285	2169.1		2902	56	NA	3	1	1005	1869
+grace	4	base	2	True	afterSustained	7	0	7	5.093	6.296	6.296	188.4		567	25	NA	21	5	2381	2326
+recent	1	base	2	True	prime	8	0	2	25.527	34.716	34.716	219.0		16074	708	NA	6	7	5751	4026
+recent	1	base	2	True	primeB	7	0	7	8.108	10.314	10.314	119.0		1369	40	NA	10	67	5032	2971
+recent	1	base	2	True	burst	160	0	20	6.713	10.617	11.733	878.4	11.926	7745	94	NA	6	3	2724	4262
+recent	1	base	2	True	after	140	0	140	5.635	7.464	8.693	170.6		814	30	NA	13	8	3473	2439
+recent	1	base	2	True	repeat	140	0	0	1.537	2.031	3.41	623.9		13	38	NA	7	2	1239	NA
+recent	1	base	2	True	sustained	320	0	1	4.535	6.573	7.039	1676.1		4337	83	NA	6	2	1564	2141
+recent	1	base	2	True	afterSustained	7	0	7	5.389	7.193	7.193	175.5		1030	19	NA	10	6	3134	2159
+recent	2	recent	2	True	prime	8	0	2	19.016	24.675	24.675	291.5		14865	735	NA	9	7	2710	9669
+recent	2	recent	2	True	primeB	7	0	7	5.356	6.104	6.104	185.6		693	33	NA	9	6	2544	1898
+recent	2	recent	2	True	burst	160	0	2	4.955	8.712	13.69	916.1	14.049	6708	69	NA	5	2	1697	2615
+recent	2	recent	2	True	after	140	0	14	1.289	5.54	7.552	532.8		548	39	NA	8	4	2180	2490
+recent	2	recent	2	True	repeat	140	0	0	1.213	2.47	5.622	706.4		9	40	NA	6	2	1512	NA
+recent	2	recent	2	True	sustained	320	0	1	4.629	6.277	8.384	1632.3		4331	73	NA	7	3	1488	2387
+recent	2	recent	2	True	afterSustained	7	0	7	6.225	7.048	7.048	162.7		842	45	NA	14	6	2905	2704
+recent	3	recent	2	True	prime	8	0	2	16.99	22.949	22.949	335.5		13077	56	NA	6	10	2582	7618
+recent	3	recent	2	True	primeB	7	0	7	5.543	8.412	8.412	160.2		487	63	NA	11	13	4170	3725
+recent	3	recent	2	True	burst	160	0	0	4.867	8.339	11.104	975.5	10.135	6780	39	NA	4	2	1192	NA
+recent	3	recent	2	True	after	140	0	0	1.257	1.688	2.822	758.2		6	28	NA	3	2	1183	NA
+recent	3	recent	2	True	repeat	140	0	0	1.132	1.586	2.539	826.7		6	33	NA	3	1	1031	NA
+recent	3	recent	2	True	sustained	320	0	1	4.842	12.207	69.102	1117.7		7171	81	NA	7	2	1673	2196
+recent	3	recent	2	True	afterSustained	7	0	7	5.779	6.929	6.929	167.3		760	45	NA	7	7	3036	2611
+recent	4	base	2	True	prime	8	0	2	14.473	19.569	19.569	358.5		11009	100	NA	6	3	2459	5608
+recent	4	base	2	True	primeB	7	0	7	5.737	6.431	6.431	173.3		643	29	NA	12	7	2895	1864
+recent	4	base	2	True	burst	160	0	20	5.756	8.365	12.183	1006.3	9.211	6330	151	NA	6	2	2150	2566
+recent	4	base	2	True	after	140	0	140	5.018	5.949	6.6	196.8		751	35	NA	12	6	2556	2036
+recent	4	base	2	True	repeat	140	0	0	1.427	1.853	2.84	671.4		10	34	NA	6	2	1151	NA
+recent	4	base	2	True	sustained	320	0	1	3.998	8.302	13.739	1627.7		6096	75	NA	7	2	2006	1863
+recent	4	base	2	True	afterSustained	7	0	7	7.907	14.02	14.02	119.0		925	34	NA	36	13	4719	8670
+busy	1	base	2	True	prime	8	0	2	28.574	35.418	35.418	217.7		21285	139	NA	15	10	5984	11578
+busy	1	base	2	True	primeB	7	0	7	7.305	8.34	8.34	135.0		801	25	NA	14	11	4223	2866
+busy	1	base	2	True	burst	160	0	20	7.713	12.34	15.199	737.3	13.227	8922	108	NA	12	4	3638	3492
+busy	1	base	2	True	after	140	0	140	6.752	9.522	11.423	142.6		971	46	NA	16	10	4571	3307
+busy	1	base	2	True	repeat	140	0	0	1.839	2.906	3.971	504.4		22	75	NA	13	3	1955	NA
+busy	1	base	2	True	sustained	320	0	1	4.358	5.746	6.486	1751.8		3853	79	NA	5	2	1452	2238
+busy	1	base	2	True	afterSustained	7	0	7	6.089	7.866	7.866	155.0		798	35	NA	10	7	3920	2687
+busy	2	busy	2	True	prime	8	0	2	18.756	24.938	24.938	305.6		13732	83	NA	12	23	3452	7708
+busy	2	busy	2	True	primeB	7	0	7	6.69	7.137	7.137	149.4		548	67	NA	9	13	3507	2320
+busy	2	busy	2	True	burst	160	0	4	5.784	24.044	30.905	626.4	30.66	13879	86	NA	11	4	4269	8263
+busy	2	busy	2	True	after	140	0	28	1.328	13.557	19.272	310.8		1341	48	NA	13	9	4751	6489
+busy	2	busy	2	True	repeat	140	0	0	1.22	4.408	7.635	572.0		14	73	NA	10	4	2908	NA
+busy	2	busy	2	True	sustained	320	0	1	4.308	7.284	8.123	1669.0		5245	75	NA	7	2	1547	2055
+busy	2	busy	2	True	afterSustained	7	0	7	5.728	6.602	6.602	173.0		632	35	NA	35	7	3057	2490
+busy	3	busy	2	True	prime	8	0	2	17.48	22.777	22.777	324.4		13593	95	NA	4	5	2808	8563
+busy	3	busy	2	True	primeB	7	0	7	4.775	5.1	5.1	210.9		448	27	NA	7	8	2297	1644
+busy	3	busy	2	True	burst	160	0	0	4.516	7.523	11.786	1047.8	7.959	6030	35	NA	2	1	1171	NA
+busy	3	busy	2	True	after	140	0	0	1.109	1.437	2.475	850.4		5	26	NA	2	2	1013	NA
+busy	3	busy	2	True	repeat	140	0	0	1.007	1.395	2.326	933.4		4	33	NA	2	1	885	NA
+busy	3	busy	2	True	sustained	320	0	1	3.711	6.27	7.053	1981.0		4862	62	NA	3	1	1094	2040
+busy	3	busy	2	True	afterSustained	7	0	7	5.746	6.893	6.893	165.7		599	17	NA	7	6	3459	2244
+busy	4	base	2	True	prime	8	0	2	23.825	29.843	29.843	258.7		19853	141	NA	13	9	3119	14270
+busy	4	base	2	True	primeB	7	0	7	5.216	5.906	5.906	188.7		449	31	NA	8	7	2895	1824
+busy	4	base	2	True	burst	160	0	20	5.681	9.225	17.459	981.1	9.417	6078	87	NA	9	3	2394	2808
+busy	4	base	2	True	after	140	0	140	4.972	6.212	7.686	195.2		665	26	NA	10	7	2917	2172
+busy	4	base	2	True	repeat	140	0	0	1.362	1.953	2.925	686.3		14	32	NA	6	2	1176	NA
+busy	4	base	2	True	sustained	320	0	1	6.064	9.458	11.227	1217.5		6392	111	NA	7	3	2261	2313
+busy	4	base	2	True	afterSustained	7	0	7	5.882	11.14	11.14	141.6		1056	256	NA	19	12	4394	4164
+pressure8	1	base	2	False	warmup	32	0		4.536	18.054	19.698	858.5		NA	NA	NA	NA	NA	NA	NA
+pressure8	1	base	2	False	wave24	162	318		4.233	9.854	17.658	1168.6		NA	NA	NA	NA	NA	NA	NA
+pressure8	1	base	2	False	primeB	1	0		11.343	11.343	11.343	88.2		NA	NA	NA	NA	NA	NA	NA
+pressure8	1	base	2	False	busy	412	0		5.222	7.991	11.692	1437.1		NA	NA	NA	NA	NA	NA	NA
+pressure8	1	base	2	False	quiet	160	0		1.625	2.714	4.155	566.9		NA	NA	NA	NA	NA	NA	NA
+pressure8	2	base	4	False	warmup	32	0		3.429	14.393	19.808	1012.7		NA	NA	NA	NA	NA	NA	NA
+pressure8	2	base	4	False	wave24	162	318		3.299	8.358	10.428	1781.7		NA	NA	NA	NA	NA	NA	NA
+pressure8	2	base	4	False	primeB	1	0		5.638	5.638	5.638	177.4		NA	NA	NA	NA	NA	NA	NA
+pressure8	2	base	4	False	busy	833	0		3.497	5.29	7.44	2147.5		NA	NA	NA	NA	NA	NA	NA
+pressure8	2	base	4	False	quiet	160	0		2.266	3.387	5.057	414.9		NA	NA	NA	NA	NA	NA	NA
+pressure8	3	base	8	False	warmup	32	0		3.453	21.232	22.701	879.4		NA	NA	NA	NA	NA	NA	NA
+pressure8	3	base	8	False	wave24	170	310		3.61	5.734	7.016	1897.6		NA	NA	NA	NA	NA	NA	NA
+pressure8	3	base	8	False	primeB	1	0		6.873	6.873	6.873	145.5		NA	NA	NA	NA	NA	NA	NA
+pressure8	3	base	8	False	busy	1509	0		3.655	7.148	10.009	1968.2		NA	NA	NA	NA	NA	NA	NA
+pressure8	3	base	8	False	quiet	160	0		3.575	10.962	14.54	209.5		NA	NA	NA	NA	NA	NA	NA
+pressure8	4	base	4	False	warmup	32	0		3.541	13.958	17.366	1055.8		NA	NA	NA	NA	NA	NA	NA
+pressure8	4	base	4	False	wave24	161	319		3.627	11.9	12.923	1599.8		NA	NA	NA	NA	NA	NA	NA
+pressure8	4	base	4	False	primeB	1	0		5.828	5.828	5.828	171.6		NA	NA	NA	NA	NA	NA	NA
+pressure8	4	base	4	False	busy	886	0		3.331	4.628	5.34	2314.3		NA	NA	NA	NA	NA	NA	NA
+pressure8	4	base	4	False	quiet	160	0		2.19	3.387	4.304	420.6		NA	NA	NA	NA	NA	NA	NA
+pressure8	5	base	8	False	warmup	32	0		3.304	26.99	29.878	786.3		NA	NA	NA	NA	NA	NA	NA
+pressure8	5	base	8	False	wave24	168	312		3.678	6.22	6.88	1817.5		NA	NA	NA	NA	NA	NA	NA
+pressure8	5	base	8	False	primeB	1	0		6.058	6.058	6.058	165.1		NA	NA	NA	NA	NA	NA	NA
+pressure8	5	base	8	False	busy	1626	0		3.896	9.3	13.95	1738.6		NA	NA	NA	NA	NA	NA	NA
+pressure8	5	base	8	False	quiet	160	0		3.699	15.102	23.056	171.4		NA	NA	NA	NA	NA	NA	NA
+pressure8	6	base	2	False	warmup	32	0		6.436	13.69	15.984	821.1		NA	NA	NA	NA	NA	NA	NA
+pressure8	6	base	2	False	wave24	162	318		4.969	10.363	14.182	1060.1		NA	NA	NA	NA	NA	NA	NA
+pressure8	6	base	2	False	primeB	1	0		10.4	10.4	10.4	96.2		NA	NA	NA	NA	NA	NA	NA
+pressure8	6	base	2	False	busy	417	0		5.291	8.239	9.186	1388.6		NA	NA	NA	NA	NA	NA	NA
+pressure8	6	base	2	False	quiet	160	0		1.683	2.869	3.296	540.1		NA	NA	NA	NA	NA	NA	NA
+pressure8	7	base	8	False	warmup	32	0		3.131	24.17	28.503	831.1		NA	NA	NA	NA	NA	NA	NA
+pressure8	7	base	8	False	wave24	169	311		3.916	6.719	7.265	1724.7		NA	NA	NA	NA	NA	NA	NA
+pressure8	7	base	8	False	primeB	1	0		6.394	6.394	6.394	156.4		NA	NA	NA	NA	NA	NA	NA
+pressure8	7	base	8	False	busy	1555	0		3.406	6.459	10.666	2129.4		NA	NA	NA	NA	NA	NA	NA
+pressure8	7	base	8	False	quiet	160	0		3.356	10.786	14.797	219.8		NA	NA	NA	NA	NA	NA	NA
+pressure8	8	base	2	False	warmup	32	0		4.265	13.358	17.756	998.7		NA	NA	NA	NA	NA	NA	NA
+pressure8	8	base	2	False	wave24	161	319		3.394	5.401	6.309	1580.3		NA	NA	NA	NA	NA	NA	NA
+pressure8	8	base	2	False	primeB	1	0		8.967	8.967	8.967	111.5		NA	NA	NA	NA	NA	NA	NA
+pressure8	8	base	2	False	busy	389	0		4.115	4.987	5.56	1887.6		NA	NA	NA	NA	NA	NA	NA
+pressure8	8	base	2	False	quiet	160	0		1.197	1.653	2.083	788.2		NA	NA	NA	NA	NA	NA	NA
+pressure8	9	base	4	False	warmup	32	0		3.592	14.828	19.259	1036.7		NA	NA	NA	NA	NA	NA	NA
+pressure8	9	base	4	False	wave24	162	318		3.574	9.07	12.342	1673.2		NA	NA	NA	NA	NA	NA	NA
+pressure8	9	base	4	False	primeB	1	0		5.304	5.304	5.304	188.5		NA	NA	NA	NA	NA	NA	NA
+pressure8	9	base	4	False	busy	845	0		3.014	5.157	6.149	2429.7		NA	NA	NA	NA	NA	NA	NA
+pressure8	9	base	4	False	quiet	160	0		1.981	3.471	4.661	463.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	1	base	2	False	warmup	32	0		3.78	17.99	19.758	940.5		NA	NA	NA	NA	NA	NA	NA
+pressure24	1	base	2	False	wave24	480	0		13.563	30.336	40.287	901.3		NA	NA	NA	NA	NA	NA	NA
+pressure24	1	base	2	False	primeB	1	0		19.913	19.913	19.913	50.2		NA	NA	NA	NA	NA	NA	NA
+pressure24	1	base	2	False	busy	447	0		8.035	15.099	31.389	881.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	1	base	2	False	quiet	160	0		2.737	4.942	10.484	319.0		NA	NA	NA	NA	NA	NA	NA
+pressure24	2	base	4	False	warmup	32	0		7.316	77.372	82.388	285.1		NA	NA	NA	NA	NA	NA	NA
+pressure24	2	base	4	False	wave24	480	0		13.971	31.475	41.89	913.3		NA	NA	NA	NA	NA	NA	NA
+pressure24	2	base	4	False	primeB	1	0		23.256	23.256	23.256	43.0		NA	NA	NA	NA	NA	NA	NA
+pressure24	2	base	4	False	busy	854	0		7.948	18.738	67.926	772.0		NA	NA	NA	NA	NA	NA	NA
+pressure24	2	base	4	False	quiet	160	0		4.978	12.432	45.186	145.1		NA	NA	NA	NA	NA	NA	NA
+pressure24	3	base	8	False	warmup	32	0		10.551	47.098	47.544	405.9		NA	NA	NA	NA	NA	NA	NA
+pressure24	3	base	8	False	wave24	480	0		10.019	19.275	22.082	1513.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	3	base	8	False	primeB	1	0		17.595	17.595	17.595	56.8		NA	NA	NA	NA	NA	NA	NA
+pressure24	3	base	8	False	busy	1595	0		5.271	17.994	27.041	1103.3		NA	NA	NA	NA	NA	NA	NA
+pressure24	3	base	8	False	quiet	160	0		5.25	27.059	44.716	111.0		NA	NA	NA	NA	NA	NA	NA
+pressure24	4	base	4	False	warmup	32	0		4.318	31.813	36.891	602.1		NA	NA	NA	NA	NA	NA	NA
+pressure24	4	base	4	False	wave24	480	0		9.911	20.398	27.901	1403.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	4	base	4	False	primeB	1	0		7.895	7.895	7.895	126.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	4	base	4	False	busy	842	0		4.694	10.778	32.514	1345.5		NA	NA	NA	NA	NA	NA	NA
+pressure24	4	base	4	False	quiet	160	0		3.172	6.105	24.341	256.6		NA	NA	NA	NA	NA	NA	NA
+pressure24	5	base	8	False	warmup	32	0		13.197	66.032	77.894	329.8		NA	NA	NA	NA	NA	NA	NA
+pressure24	5	base	8	False	wave24	480	0		9.153	16.008	27.681	1720.8		NA	NA	NA	NA	NA	NA	NA
+pressure24	5	base	8	False	primeB	1	0		16.486	16.486	16.486	60.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	5	base	8	False	busy	1565	0		5.877	16.466	39.881	1042.4		NA	NA	NA	NA	NA	NA	NA
+pressure24	5	base	8	False	quiet	160	0		5.995	25.835	47.411	106.8		NA	NA	NA	NA	NA	NA	NA
+pressure24	6	base	2	False	warmup	32	0		6.065	25.445	28.605	649.2		NA	NA	NA	NA	NA	NA	NA
+pressure24	6	base	2	False	wave24	480	0		11.162	23.555	37.823	1132.9		NA	NA	NA	NA	NA	NA	NA
+pressure24	6	base	2	False	primeB	1	0		7.777	7.777	7.777	128.6		NA	NA	NA	NA	NA	NA	NA
+pressure24	6	base	2	False	busy	447	0		8.591	21.272	58.689	725.6		NA	NA	NA	NA	NA	NA	NA
+pressure24	6	base	2	False	quiet	160	0		2.869	7.031	22.741	262.5		NA	NA	NA	NA	NA	NA	NA
+pressure24	7	base	8	False	warmup	32	0		6.447	36.454	37.702	558.9		NA	NA	NA	NA	NA	NA	NA
+pressure24	7	base	8	False	wave24	480	0		9.578	16.073	18.983	1708.8		NA	NA	NA	NA	NA	NA	NA
+pressure24	7	base	8	False	primeB	1	0		13.824	13.824	13.824	72.3		NA	NA	NA	NA	NA	NA	NA
+pressure24	7	base	8	False	busy	1566	0		5.113	12.202	20.252	1323.9		NA	NA	NA	NA	NA	NA	NA
+pressure24	7	base	8	False	quiet	160	0		5.095	19.882	25.818	135.6		NA	NA	NA	NA	NA	NA	NA
+pressure24	8	base	2	False	warmup	32	0		8.856	22.179	22.907	604.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	8	base	2	False	wave24	480	0		10.453	19.373	22.695	1277.8		NA	NA	NA	NA	NA	NA	NA
+pressure24	8	base	2	False	primeB	1	0		9.815	9.815	9.815	101.9		NA	NA	NA	NA	NA	NA	NA
+pressure24	8	base	2	False	busy	434	0		6.831	11.093	19.703	1064.7		NA	NA	NA	NA	NA	NA	NA
+pressure24	8	base	2	False	quiet	160	0		2.2	4.19	7.599	396.5		NA	NA	NA	NA	NA	NA	NA
+pressure24	9	base	4	False	warmup	32	0		4.582	33.738	48.978	499.3		NA	NA	NA	NA	NA	NA	NA
+pressure24	9	base	4	False	wave24	480	0		9.774	24.932	35.226	1379.8		NA	NA	NA	NA	NA	NA	NA
+pressure24	9	base	4	False	primeB	1	0		6.499	6.499	6.499	153.9		NA	NA	NA	NA	NA	NA	NA
+pressure24	9	base	4	False	busy	862	0		4.288	7.787	9.374	1724.1		NA	NA	NA	NA	NA	NA	NA
+pressure24	9	base	4	False	quiet	160	0		2.935	5.01	6.022	321.5		NA	NA	NA	NA	NA	NA	NA
+busy2	1	base	2	True	prime	8	0	2	46.661	71.698	71.698	101.2		29433	682	NA	13	19	13461	12249
+busy2	1	base	2	True	primeB	7	0	7	13.325	17.181	17.181	72.4		1107	60	NA	13	12	9637	6007
+busy2	1	base	2	True	burst	160	0	20	9.554	23.904	38.494	515.4	24.237	16692	291	NA	13	5	5728	6082
+busy2	1	base	2	True	after	140	0	140	7.905	20.621	29.831	104.5		2373	75	NA	21	12	7704	7542
+busy2	1	base	2	True	repeat	140	0	0	2.368	7.202	10.114	336.8		24	102	NA	15	5	4541	NA
+busy2	1	base	2	True	sustained	320	0	1	5.848	9.426	12.002	1265.8		6157	137	NA	8	4	2308	2579
+busy2	1	base	2	True	afterSustained	7	0	7	6.606	9.813	9.813	141.4		789	43	NA	16	9	4932	2970
+busy2	2	busy	2	True	prime	8	0	2	24.313	32.798	32.798	220.1		19924	73	NA	17	22	3915	11104
+busy2	2	busy	2	True	primeB	7	0	7	7.891	10.258	10.258	127.2		751	34	NA	11	12	6675	2562
+busy2	2	busy	2	True	burst	160	0	1	6.13	12.859	17.551	713.8	17.893	10060	74	NA	7	4	2087	2951
+busy2	2	busy	2	True	after	140	0	8	1.417	7.181	9.842	473.8		54	47	NA	9	5	3049	5095
+busy2	2	busy	2	True	repeat	140	0	0	1.235	2.9	3.648	651.1		12	60	NA	5	3	1705	NA
+busy2	2	busy	2	True	sustained	320	0	1	4.373	7.764	9.216	1600.1		5410	78	NA	6	2	1707	2999
+busy2	2	busy	2	True	afterSustained	7	0	7	6.597	8.293	8.293	143.8		771	38	NA	9	6	3399	3958
+busy2	3	busy	2	True	prime	8	0	2	18.195	23.447	23.447	313.3		13242	150	NA	15	6	2903	7556
+busy2	3	busy	2	True	primeB	7	0	7	5.427	8.75	8.75	163.2		539	85	NA	6	6	2852	4490
+busy2	3	busy	2	True	burst	160	0	0	4.813	8.4	9.835	972.9	10.057	6616	47	NA	3	2	1221	NA
+busy2	3	busy	2	True	after	140	0	0	1.202	1.724	2.405	774.9		7	22	NA	3	2	1190	NA
+busy2	3	busy	2	True	repeat	140	0	0	1.105	1.542	1.855	855.3		5	24	NA	2	1	1038	NA
+busy2	3	busy	2	True	sustained	320	0	1	3.719	6.612	8.794	1971.3		5163	61	NA	3	1	1093	3310
+busy2	3	busy	2	True	afterSustained	7	0	7	5.88	7.441	7.441	174.7		694	31	NA	35	5	3552	2499
+busy2	4	base	2	True	prime	8	0	2	17.24	24.463	24.463	313.7		11010	118	NA	7	9	3329	5690
+busy2	4	base	2	True	primeB	7	0	7	5.693	6.209	6.209	174.4		575	34	NA	8	9	3025	1978
+busy2	4	base	2	True	burst	160	0	20	6.36	11.618	13.667	883.7	13.749	8433	122	NA	8	3	2798	3559
+busy2	4	base	2	True	after	140	0	140	5.624	10.02	36.527	140.0		938	43	NA	16	9	4585	3503
+busy2	4	base	2	True	repeat	140	0	0	1.444	3.981	34.695	399.6		15	65	NA	12	3	2239	NA
+busy2	4	base	2	True	sustained	320	0	1	4.743	10.896	20.297	1304.7		7334	106	NA	7	3	2658	5946
+busy2	4	base	2	True	afterSustained	7	0	7	5.957	6.921	6.921	167.2		681	22	NA	7	5	2554	3022
+busy3	1	base	2	True	prime	8	0	2	28.543	34.829	34.829	221.8		22234	59	NA	5	8	5085	3171
+busy3	1	base	2	True	primeB	7	0	7	6.625	7.401	7.401	155.2		911	50	NA	8	15	3426	2938
+busy3	1	base	2	True	burst	160	0	20	6.155	10.054	16.814	876.5	10.427	7109	104	NA	12	3	2749	2471
+busy3	1	base	2	True	after	140	0	140	5.478	10.724	18.043	161.0		1296	48	NA	15	10	4040	3866
+busy3	1	base	2	True	repeat	140	0	0	1.547	3.489	6.517	534.7		17	59	NA	10	3	2424	NA
+busy3	1	base	2	True	sustained	320	0	1	4.911	7.331	8.251	1523.7		4817	84	NA	7	3	1800	2770
+busy3	1	base	2	True	afterSustained	7	0	7	5.975	7.158	7.158	165.9		551	21	NA	13	6	3856	2279
+busy3	2	busy	2	True	prime	8	0	2	19.33	25.633	25.633	283.2		16729	136	NA	6	20	3467	9961
+busy3	2	busy	2	True	primeB	7	0	7	7.066	11.277	11.277	131.2		712	48	NA	13	28	6204	2511
+busy3	2	busy	2	True	burst	160	0	0	5.601	11.081	16.809	780.0	15.601	8889	73	NA	6	2	1872	NA
+busy3	2	busy	2	True	after	140	0	1	1.368	2.132	3.424	647.9		7	40	NA	4	3	1480	5236
+busy3	2	busy	2	True	repeat	140	0	0	1.25	2.047	2.372	745.2		7	37	NA	5	2	1303	NA
+busy3	2	busy	2	True	sustained	320	0	1	4.024	6.929	10.4	1776.5		5479	91	NA	6	2	1426	2733
+busy3	2	busy	2	True	afterSustained	7	0	7	6.396	7.39	7.39	155.0		673	20	NA	8	5	3501	2424
+busy3	3	busy	2	True	prime	8	0	2	17.234	24.209	24.209	316.8		13104	71	NA	7	7	3104	7172
+busy3	3	busy	2	True	primeB	7	0	7	5.884	6.235	6.235	175.1		514	36	NA	11	7	2812	2160
+busy3	3	busy	2	True	burst	160	0	1	5.685	12.279	23.392	743.4	15.29	9457	52	NA	6	4	1982	5048
+busy3	3	busy	2	True	after	140	0	7	1.424	6.504	9.054	483.9		24	57	NA	6	4	2550	4757
+busy3	3	busy	2	True	repeat	140	0	0	1.317	3.535	11.269	521.8		12	54	NA	7	3	2092	NA
+busy3	3	busy	2	True	sustained	320	0	1	4.354	7.276	9.347	1648.4		5423	82	NA	6	3	1622	2258
+busy3	3	busy	2	True	afterSustained	7	0	7	6.444	7.671	7.671	152.9		914	29	NA	8	7	3039	3090
+busy3	4	base	2	True	prime	8	0	2	22.568	30.224	30.224	255.9		17015	52	NA	19	11	3998	10131
+busy3	4	base	2	True	primeB	7	0	7	6.604	7.622	7.622	150.8		773	30	NA	8	7	3721	2310
+busy3	4	base	2	True	burst	160	0	20	6.801	12.419	15.522	805.5	15.698	8511	154	NA	11	4	2833	3564
+busy3	4	base	2	True	after	140	0	140	5.744	8.032	9.775	167.3		985	46	NA	13	7	3491	2647
+busy3	4	base	2	True	repeat	140	0	0	1.607	2.689	5.321	542.8		17	56	NA	9	3	1769	NA
+busy3	4	base	2	True	sustained	320	0	1	4.234	8.61	12.66	1632.1		5676	92	NA	7	3	2116	1926
+busy3	4	base	2	True	afterSustained	7	0	7	5.74	6.927	6.927	172.3		734	44	NA	8	5	2892	2377

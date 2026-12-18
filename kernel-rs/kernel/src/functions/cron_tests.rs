@@ -108,7 +108,7 @@ async fn cron_release_keeps_published_rules_when_reopening_with_an_edited_draft(
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let request = Request::builder()
 .method("POST").uri("/?cron=digest").header("host", &deployment.hostname).body(Body::empty()).unwrap();
-    assert!(super::super::http::dispatch(&state, &deployment, request).await.is_err());
+    assert!(super::super::http::dispatch(&Arc::new(state), &deployment, request).await.is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
 

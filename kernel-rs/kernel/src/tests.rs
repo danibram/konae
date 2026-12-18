@@ -85,7 +85,7 @@ async fn a_stored_deployment_on_the_editor_host_does_not_capture_the_owner_door(
     let state = AppState {
         public_origin: "http://app.apps.example.com".into(),
         host_suffix: "apps.example.com".into(),
-        deployments: Arc::new(RwLock::new(HashMap::from([(deployment.hostname.clone(), deployment)]))),..state };
+        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(deployment.hostname.clone(), deployment)]))),..state };
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("app.apps.example.com"));
     assert!(deployment_for_host(&state, &headers).await.is_none());
@@ -122,7 +122,7 @@ pub async fn login_test_state(root: &Path, visibility: &str) -> (AppState, Heade
             modules }, released_schema: String::new(), server: None, };
     tokio::fs::create_dir_all(crate::layout::data(&root, &deployment.id)).await.unwrap();
     let state = AppState {
-        deployments: Arc::new(RwLock::new(HashMap::from([(deployment.hostname.clone(), deployment)]))),..AppState::for_test(&root) };
+        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(deployment.hostname.clone(), deployment)]))),..AppState::for_test(&root) };
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("login-test.localhost"));
     (state, headers)
@@ -2344,6 +2344,29 @@ fn converted_after<T>(work: impl FnOnce() -> T) -> (T, usize) {
 }
 
 const THREE_BLOBS: &str = "SELECT zeroblob(700000) a, zeroblob(700000) b, zeroblob(700000) c";
+
+#[test]
+fn action_query_budget_includes_the_array_and_stops_before_row_1001() {
+    let db = Connection::open_in_memory().unwrap();
+    let query = query_definition("SELECT ?1 AS v LIMIT 1");
+    let payload = "x".repeat(2 * 1024 * 1024 - r#"[{"v":""}]"#.len());
+    let read = |s: String| run_query_on_connection(&db, &query, vec![rusqlite::types::Value::Text(s)]);
+    let result = read(payload.clone()).unwrap();
+    assert_eq!(serde_json::to_vec(&result).unwrap().len(), 2 * 1024 * 1024);
+    assert_eq!(read(payload + "x").unwrap_err().to_string(), QUERY_RESULT_TOO_LARGE);
+
+    let count = |n: usize| {
+        let query = query_definition(&format!(
+            "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n < 1001)
+             SELECT n FROM numbers LIMIT {n}"
+        ));
+        run_query_on_connection(&db, &query, Vec::new())
+    };
+    assert_eq!(count(1000).unwrap().len(), 1000);
+    let (result, converted) = converted_after(|| count(1001));
+    assert_eq!(result.unwrap_err().to_string(), QUERY_RESULT_TOO_LARGE);
+    assert_eq!(converted, 1000);
+}
 
 #[test]
 fn an_action_result_stops_being_read_once_it_passes_2_mib() {

@@ -1,0 +1,2 @@
+run	seconds	rate	correct	errors	http503	dropped	correct_rps	med_ms	p95_ms	p99_ms	ok_p95_ms	server_cpus	client_cpus	rss_mib	sampled_workers	kernel_cpu_us	worker_cpu_us	sched_cpu_us	sched_wait_us	slices	queue_us	execution_us	cold
+original12k	30	12000	136263	205880	205880	17867	4539.7	7.294	43.056	68.476	49.622	5.3	2.35	310.9	12	444.14	734.1	734.12	874.2	2.62	7.8	0.0	0

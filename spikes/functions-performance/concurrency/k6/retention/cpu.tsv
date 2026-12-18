@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+konae180	kernel	1663584	134.05	65.06	199.11	1.507
+konae180	worker	1663584	326.37	21.17	347.54	0.0
+twelve180	kernel	1747856	127.56	53.56	181.12	0.382
+twelve180	worker	1747856	382.93	23.65	406.58	0.0

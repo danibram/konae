@@ -1,0 +1,3 @@
+run	seconds	target_rps	correct	errors	wrong_data	http429	http503	dropped	correct_rps	p50_ms	p95_ms	p99_ms	success_p95_ms	success_p99_ms	server_cpus	client_cpus	rss_mib	sampled_workers
+next12000	30	12000	356847	0	0	0	0	3159	11891.0	1.262	27.293	55.636	27.293	55.636	4.72	2.15	2037.2	0
+mimalloc12000	30	12000	251479	108118	0	0	108118	403	8380.3	4.787	18.169	29.555	18.558	30.27	5.63	2.22	314.6	12

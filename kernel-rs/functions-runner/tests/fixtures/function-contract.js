@@ -23,6 +23,13 @@ export async function handle(request) {
       const throws = (run) => {
         try { run(); return false; } catch (error) { return error instanceof TypeError; }
       };
+      const headers = new Headers([['X-A', 'a'], ['x-a', 'b']]);
+      const entries = new Headers({ 'X-Z': ' last ', 'X-A': 'first', 'x-a': 'second' });
+      const cookies = new Headers([['Set-Cookie', 'a=1'], ['set-cookie', 'b=2']]);
+      const rejected = throws(() => headers.set('x-a', 'bad\nvalue'));
+      const preserved = rejected && headers.get('X-A') === 'a, b';
+      let conversions = 0;
+      headers.set({ toString() { conversions++; return 'X-A'; } }, ' c\t');
       let getBody = false;
       try { new Request(url, { method: 'GET', body: 'x' }); }
       catch (error) { getBody = error instanceof TypeError; }
@@ -32,6 +39,11 @@ export async function handle(request) {
         post: new Request(url, { method: 'Post' }).method === 'POST',
         getBody,
         header: new Headers([['X-A', ' v \t']]).get('x-a') === 'v',
+        single: [...source],
+        ordered: [...entries],
+        cookies: [...cookies],
+        preserved,
+        replaced: headers.get('x-a') === 'c' && conversions === 1,
         emptyName: throws(() => new Headers({ '': 'x' })),
         spaceName: throws(() => new Headers({ 'a b': 'x' })),
         nonAscii: throws(() => new Headers({ é: 'x' })),

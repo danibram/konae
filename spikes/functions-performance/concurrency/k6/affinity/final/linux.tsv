@@ -1,0 +1,3 @@
+run	correct	threads	worker_cpu_us	worker_wait_us	worker_slices	kernel_reads	kernel_writes
+final90	747496	36	479.19	494.49	2.56	8.685	3.932
+final12k	197280	36	548.46	604.68	2.556	10.829	5.098

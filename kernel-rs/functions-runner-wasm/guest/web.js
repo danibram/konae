@@ -2,6 +2,7 @@ import { AbortController, AbortSignal, DOMException } from './abort.js';
 import { ReadableStream, ReadableStreamDefaultReader } from 'web-streams-polyfill';
 
 const encoder = new TextEncoder();
+const encodeString = encoder.encode.bind(encoder);
 const decoder = new TextDecoder();
 const bytesOf = (value) => ArrayBuffer.isView(value)
   ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
@@ -51,6 +52,7 @@ const NORMALIZED_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 
 
 function headerName(value) {
   const name = String(value).toLowerCase();
+  if (name === 'content-type' || name === 'accept') return name;
   if (name.length === 0) throw new TypeError('Invalid header name');
   for (let i = 0; i < name.length; i++) {
     const code = name.charCodeAt(i);
@@ -76,8 +78,25 @@ export class Headers {
   #values = new Map();
 
   constructor(init = []) {
-    const entries = init[Symbol.iterator] ? init : Object.entries(init);
-    for (const [name, value] of entries) this.append(name, value);
+    if (init !== null && typeof init === 'object' && #values in init
+      && Object.getPrototypeOf(init) === Headers.prototype
+      && !Object.hasOwn(init, Symbol.iterator) && !Object.hasOwn(init, 'entries')
+      && Object.getOwnPropertyDescriptor(Headers.prototype, Symbol.iterator)?.value === iterateHeaders
+      && Object.getOwnPropertyDescriptor(Headers.prototype, 'entries')?.value === headerEntries
+      && Object.getOwnPropertyDescriptor(Headers.prototype, 'append')?.value === appendHeader
+      && new.target === Headers) {
+      init.#values.forEach((values, name) => {
+        if (name === 'set-cookie') this.#values.set(name, values.slice());
+        else this.#values.set(name, [values.length === 1 ? values[0] : headerValue(values.join(', '))]);
+      });
+      return;
+    }
+    if (init[Symbol.iterator]) {
+      for (const [name, value] of init) this.append(name, value);
+    } else {
+      const pairs = Object.entries(init);
+      for (let i = 0; i < pairs.length; i++) this.append(pairs[i][0], pairs[i][1]);
+    }
   }
 
   append(name, value) {
@@ -88,12 +107,22 @@ export class Headers {
     else this.#values.set(name, [value]);
   }
 
-  set(name, value) { this.delete(name); this.append(name, value); }
+  set(name, value) {
+    this.#values.set(headerName(name), [headerValue(value)]);
+  }
   delete(name) { this.#values.delete(headerName(name)); }
   has(name) { return this.#values.has(headerName(name)); }
   get(name) { return this.#values.get(headerName(name))?.join(', ') ?? null; }
   getSetCookie() { return [...(this.#values.get('set-cookie') ?? [])]; }
   *entries() {
+    if (this.#values.size === 1) {
+      const pair = this.#values.entries().next().value;
+      const values = pair[1];
+      if (values.length === 1) {
+        yield [pair[0], values[0]];
+        return;
+      }
+    }
     for (const name of [...this.#values.keys()].sort()) {
       const values = this.#values.get(name);
       if (name === 'set-cookie') {
@@ -163,6 +192,9 @@ const appendHeader = Headers.prototype.append;
 const headerEntries = Headers.prototype.entries;
 const iterateHeaders = Headers.prototype[Symbol.iterator];
 
+// Exercise header iteration once while preparing the snapshot, before app code runs.
+[...new Headers({ accept: '*/*' })];
+
 class Body {
   #stream;
   #buffer;
@@ -198,7 +230,7 @@ class Body {
       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
       if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
-      const bytes = bytesOf(value).slice();
+      const bytes = typeof value === 'string' ? encodeString(value) : bytesOf(value).slice();
       if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
       else this.#stream = byteStream(bytes);
     }
@@ -372,3 +404,7 @@ function pristineStreamMethods() {
 }
 
 export { AbortController, AbortSignal, DOMException, ReadableStream, bufferedResponse };
+
+// Initialize the web constructors before the app evaluates its module.
+new Request('https://example.invalid/', { headers: [['accept', '*/*']] });
+[...Response.json({}).headers];

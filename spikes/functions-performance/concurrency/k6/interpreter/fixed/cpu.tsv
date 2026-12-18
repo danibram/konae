@@ -1,0 +1,3 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+current12k	kernel	145514	289.32	131.4	420.72	0.529
+current12k	worker	145514	660.21	49.48	709.69	0.0

@@ -1,0 +1,13 @@
+series	variant	rounds	reads_per_round	metric	median_us	median_delta_pct	faster_rounds
+cached	base	100	181	median_us	283.667	0.0	0
+cached	base	100	181	worker_cpu_us	273.542	0.0	0
+cached	firstCache	100	181	median_us	270.417	-4.35	87
+cached	firstCache	100	181	worker_cpu_us	260.807	-4.39	78
+cached	lastCache	100	181	median_us	272.188	-3.86	75
+cached	lastCache	100	181	worker_cpu_us	262.928	-2.45	68
+cached	secondCache	100	181	median_us	275.0	-2.11	68
+cached	secondCache	100	181	worker_cpu_us	267.223	-1.7	59
+records	r-base	64	101	median_us	648.875	0.0	0
+records	r-base	64	101	worker_cpu_us	685.836	0.0	0
+records	r-final	64	101	median_us	648.083	1.47	25
+records	r-final	64	101	worker_cpu_us	675.178	2.39	22

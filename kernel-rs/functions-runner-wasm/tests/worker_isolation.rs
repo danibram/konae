@@ -305,6 +305,499 @@ fn globals_and_context_capabilities_do_not_cross_requests() {
 }
 
 #[test]
+fn metadata_preserves_leading_unicode_and_rejects_status_truncation() {
+    let bundle = Bundle::new(
+        r#"
+        export function handle(request, ctx) {
+          const headers = new Headers();
+          headers.append('set-cookie', 'a=1');
+          headers.append('set-cookie', 'b=2');
+          const response = Response.json([ctx.actor.userId, request.headers.get('x-name')], { headers });
+          if (request.url.endsWith('/overflow')) response.status = 65536 + 200;
+          return response;
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    let mut request = input("/", "\u{feff}alice");
+    request.headers.push(("x-name".into(), "\u{feff}mañana🦊".into()));
+    let response = invoke(&mut worker, request, timeout).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&response.body).unwrap(),
+        json!(["\u{feff}alice", "\u{feff}mañana🦊"])
+    );
+    let cookies: Vec<_> = response.headers.iter()
+        .filter(|(name, _)| name == "set-cookie")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(cookies, ["a=1", "b=2"]);
+    let anonymous = invoke(&mut worker, input("/", ""), timeout).unwrap();
+    assert_eq!(anonymous.body, "[null,null]");
+    assert_eq!(worker.pid(), Some(pid));
+    let error = invoke(&mut worker, input("/overflow", ""), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "invalid_response");
+}
+
+#[test]
+fn prepared_action_objects_start_clean_for_each_actor_even_after_an_error() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const { actions, actor } = ctx;
+          const previous = actions.call.previous;
+          actions.call.previous = actor.userId ?? "anonymous";
+          ctx.extra = true;
+          if (request.url.endsWith("/fail")) throw new Error("after mutation");
+          return Response.json([
+            previous ?? null, actor.userId, Object.isFrozen(actor),
+            Object.isFrozen(actions), ctx.extra, typeof ctx.ocr?.scan,
+            await actions.call("echo", { actor: actor.userId })
+          ]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    let error = invoke(&mut worker, input("/fail", "alice"), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "handler_error");
+    for (actor, ocr) in [("", true), ("bob", false), ("", false), ("carol", true)] {
+        let expected = if actor.is_empty() { Value::Null } else { json!(actor) };
+        let mut request = input("/", actor);
+        if ocr {
+            request.operations.push("ocr.scan".into());
+        }
+        let reply = worker
+            .invoke_with("orders", request, &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                assert_eq!(args, json!({"name": "echo", "input": {"actor": expected}}));
+                Ok(expected.clone())
+            })
+            .unwrap();
+        let method = if ocr { "function" } else { "undefined" };
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.body).unwrap(),
+            json!([null, expected, true, true, true, method, expected])
+        );
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn get_request_mutations_do_not_survive_an_error_or_actor_change() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const clone = request.clone();
+          const seen = [request.method, request.url, request.headers.get('x-user'),
+            request.body === null, request.bodyUsed, request.signal.marker ?? null,
+            request.marker ?? null, ctx.actor.userId];
+          request.signal.marker = 'used';
+          request.marker = 'used';
+          request.headers.set('x-user', 'changed');
+          request.url = 'https://other.invalid';
+          request.method = 'POST';
+          if (ctx.actor.userId === 'bob') throw new Error('after mutation');
+          return Response.json([...seen, clone.headers.get('x-user'), clone.url]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for actor in ["alice", "bob", "", "carol"] {
+        let mut req = input(&format!("/{actor}?q=1"), actor);
+        let url = req.url.clone();
+        let user = (!actor.is_empty()).then_some(actor);
+        if let Some(value) = user {
+            req.headers.push(("X-User".into(), value.into()));
+        }
+        let reply = invoke(&mut worker, req, timeout);
+        if actor == "bob" {
+            let error = reply.unwrap_err();
+            assert_eq!(konae_functions_executor::error_code(&error), "handler_error");
+        } else {
+            let result: Value = serde_json::from_str(&reply.unwrap().body).unwrap();
+            assert_eq!(
+                result,
+                json!(["GET", url, user, true, false, null, null, user, user, url])
+            );
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn host_headers_and_module_clients_follow_the_current_actor() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const user = ctx.actor.userId;
+          const values = request.headers.get('x-user');
+          request.headers.append('x-user', 'local');
+          const result = await ctx.actions.call('echo', { user, values });
+          return Response.json({
+            result, ocr: typeof ctx.ocr?.scan === 'function',
+            actionsFrozen: Object.isFrozen(ctx.actions),
+            header: request.headers.get('x-user'),
+          });
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for (actor, ocr) in [("alice", true), ("bob", false), ("carol", true)] {
+        let mut request = input("/", actor);
+        request.headers = vec![
+            ("X-User".into(), format!(" {actor}\t")),
+            ("x-user".into(), "mañana".into()),
+        ];
+        if ocr {
+            request.operations.push("ocr.scan".into());
+        }
+        let values = format!("{actor}, mañana");
+        let reply = worker
+            .invoke_with("orders", request, &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                assert_eq!(args["name"], "echo");
+                assert_eq!(args["input"], json!({ "user": actor, "values": values }));
+                Ok(json!([actor, "🦊"]))
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.body).unwrap(),
+            json!({
+                "result": [actor, "🦊"], "ocr": ocr, "actionsFrozen": true,
+                "header": format!("{values}, local"),
+            })
+        );
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
+    let bundle = Bundle::new(
+        r#"
+        const bytes = new Uint8Array(12 * 1024 * 1024);
+        const stride = 4096;
+        for (let i = 0; i < bytes.length; i += stride * 17) bytes[i] = 37;
+        export function handle(request, context) {
+          for (let i = 0; i < bytes.length; i += stride) {
+            const expected = i % (stride * 17) === 0 ? 37 : 0;
+            if (bytes[i] !== expected || bytes[i + stride / 2] !== 0 || bytes[i + stride - 1] !== 0) {
+              throw new Error('stale page');
+            }
+          }
+          if (context.actor.userId === 'sparse') {
+            for (let i = 0; i < bytes.length; i += stride * 5) bytes[i + stride / 2] = 81;
+            throw new Error('after sparse writes');
+          }
+          if (context.actor.userId === 'dense') {
+            bytes.fill(99);
+            throw new Error('after fill');
+          }
+          for (let i = 0; i < bytes.length; i += stride * 3) bytes[i + stride - 1] = 91;
+          return new Response(context.actor.userId);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    fs::remove_file(bundle.path().join("orders.cwasm")).unwrap();
+    let pid = worker.pid().unwrap();
+    for actor in ["alice", "sparse", "bob", "dense", "sparse", "carol"] {
+        let reply = invoke(&mut worker, input("/", actor), timeout);
+        if matches!(actor, "dense" | "sparse") {
+            let expected = if actor == "dense" { "after fill" } else { "after sparse writes" };
+            let error = reply.unwrap_err();
+            assert_eq!(
+                konae_functions_executor::error_code(&error),
+                "handler_error"
+            );
+            assert!(
+                konae_functions_executor::error_detail(&error)
+                    .unwrap()
+                    .contains(expected)
+            );
+        } else {
+            assert_eq!(reply.unwrap().body, actor);
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn prepared_decoder_reads_fresh_inputs_and_action_replies_after_memory_growth() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const actor = ctx.actor.userId;
+          const buffer = new Uint8Array(8 * 1024 * 1024);
+          buffer[buffer.length - 1] = 23;
+          const value = actor + '\0' + 'ñ東🦊'.repeat(8192);
+          const reply = await ctx.actions.call("echo", { actor, value });
+          return Response.json([actor, reply, buffer[buffer.length - 1]]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for actor in ["é", "東京", "a", "𐐷", "é"] {
+        let value = format!("{actor}\0{}", "ñ東🦊".repeat(8192));
+        let reply = worker.invoke_with(
+            "orders",
+            input("/", actor),
+            &Budget::new(timeout),
+            &mut |op, args| {
+                assert_eq!(op, "action");
+                assert_eq!(args, json!({"name": "echo", "input": {"actor": actor, "value": value}}));
+                Ok(json!(value))
+            },
+        ).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&reply.body).unwrap(), json!([actor, value, 23]));
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn action_rows_preserve_mutations_json_hooks_and_actor_boundaries() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const path = new URL(request.url).pathname;
+          const rows = await ctx.actions.call('read', { user: ctx.actor.userId });
+          if (path === '/edit') {
+            if (!Array.isArray(rows) || rows.length !== 2) throw new Error('expected two rows');
+            const row = Object.getOwnPropertyDescriptor(rows, '0').value;
+            row.owner = 'edited';
+            delete row.value;
+            rows.splice(1, 1, { extra: 'new' });
+          }
+          if (path === '/older') await ctx.actions.call('other');
+          if (path === '/replace') {
+            return new Response(JSON.stringify(rows, ['owner'], 2));
+          }
+          if (path === '/hook') {
+            Array.prototype.toJSON = function () { return this[1].owner; };
+            try { return new Response(JSON.stringify(rows)); }
+            finally { delete Array.prototype.toJSON; }
+          }
+          if (path === '/clone') {
+            const response = Response.json(rows);
+            const copy = response.clone();
+            rows[0].owner = 'too late';
+            if (await copy.text() !== await response.text()) throw new Error('clone mismatch');
+            return new Response('cloned');
+          }
+          return Response.json(rows, { status: 201, headers: { 'x-user': ctx.actor.userId } });
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    let padding = "ñ東🦊".repeat(512);
+    for (path, actor) in [
+        ("/", "alice"), ("/edit", "bob"), ("/older", "carol"), ("/replace", "dave"),
+        ("/hook", "erin"), ("/clone", "frank"), ("/numbers", "grace"), ("/", "helen"),
+    ] {
+        let rows = if path == "/numbers" {
+            json!([{"10": "ten", "2": "two", "id": 9007199254740993_u64, "value": padding}])
+        } else {
+            json!([{"owner": actor, "value": padding}, {"owner": "second"}])
+        };
+        let mut calls = 0;
+        let reply = worker.invoke_with(
+            "orders", input(path, actor), &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                calls += 1;
+                if calls == 1 {
+                    assert_eq!(args, json!({"name": "read", "input": {"user": actor}}));
+                    Ok(rows.clone())
+                } else {
+                    assert_eq!(args["name"], "other");
+                    Ok(json!([{"owner": "other", "value": padding}]))
+                }
+            },
+        ).unwrap();
+        assert_eq!(calls, if path == "/older" { 2 } else { 1 });
+        match path {
+            "/replace" => assert_eq!(reply.body, serde_json::to_string_pretty(
+                &json!([{"owner": actor}, {"owner": "second"}])
+            ).unwrap()),
+            "/hook" => assert_eq!(reply.body, r#""second""#),
+            "/clone" => assert_eq!(reply.body, "cloned"),
+            "/edit" => assert_eq!(reply.body, r#"[{"owner":"edited"},{"extra":"new"}]"#),
+            "/numbers" => assert_eq!(reply.body, format!(
+                r#"[{{"2":"two","10":"ten","id":9007199254740992,"value":"{padding}"}}]"#
+            )),
+            _ => {
+                assert_eq!(reply.body, rows.to_string());
+                assert_eq!(reply.status, 201);
+                assert!(reply.headers.iter().any(|(k, v)| k == "x-user" && v == actor));
+            }
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn action_rows_support_structured_clone_with_shared_references() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const rows = await ctx.actions.call('read');
+          let copy;
+          try {
+            copy = structuredClone({ first: rows, second: rows });
+          } catch (error) {
+            return new Response(String(error));
+          }
+          copy.first[0].owner = 'edited';
+          return Response.json([
+            copy.first === copy.second, copy.first !== rows,
+            copy.second[0].owner, rows[0].owner, copy.second[0].value.length
+          ]);
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let reply = worker.invoke_with(
+        "orders", input("/", "alice"), &Budget::new(timeout), &mut |op, args| {
+            assert_eq!(op, "action");
+            assert_eq!(args["name"], "read");
+            Ok(json!([{"owner": "alice", "value": "x".repeat(4096)}]))
+        },
+    ).unwrap();
+    assert_eq!(reply.body, r#"[true,true,"edited","alice",4096]"#);
+}
+
+#[test]
+fn action_rows_follow_the_selected_response_across_actions_and_requests() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request, ctx) {
+          const path = new URL(request.url).pathname;
+          const first = await ctx.actions.call('first');
+          const body = JSON.stringify(first);
+          const second = await ctx.actions.call('second');
+          const latest = JSON.stringify(second);
+          const text = path === '/first' ? body
+            : path === '/suffix' ? latest + ' '
+            : path === '/empty' ? '' : latest;
+          return new Response(text, { status: 202, headers: { 'x-user': ctx.actor.userId } });
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for (path, actor) in [
+        ("/latest", "alice"), ("/first", "bob"), ("/suffix", "carol"),
+        ("/empty", "dan"), ("/latest", "eve"),
+    ] {
+        let first = json!([{"id": actor, "value": "a".repeat(8192)}]);
+        let second = json!([{"id": actor, "value": "b".repeat(8192)}]);
+        let mut calls = Vec::new();
+        let reply = worker.invoke_with(
+            "orders", input(path, actor), &Budget::new(timeout), &mut |op, args| {
+                assert_eq!(op, "action");
+                let name = args["name"].as_str().unwrap();
+                calls.push(name.to_owned());
+                Ok(if name == "first" { first.clone() } else { second.clone() })
+            },
+        ).unwrap();
+        assert_eq!(calls, ["first", "second"]);
+        assert_eq!(reply.status, 202);
+        assert!(reply.headers.iter().any(|(key, value)| key == "x-user" && value == actor));
+        assert_eq!(reply.body, match path {
+            "/first" => first.to_string(),
+            "/suffix" => format!("{second} "),
+            "/empty" => String::new(),
+            _ => second.to_string(),
+        });
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn action_rows_respect_the_response_byte_limit() {
+    let bundle = Bundle::new(
+        r#"export async function handle(request, ctx) {
+          return Response.json(await ctx.actions.call('read'));
+        }"#,
+    );
+    let timeout = Duration::from_secs(5);
+    let limits = WorkerLimits { response_bytes: 4096, ..WorkerLimits::default() };
+    let mut worker = worker_with_limits(&bundle, timeout, limits);
+    let mut run = |size| {
+        let overhead = r#"[{"value":""}]"#.len();
+        let value = "x".repeat(size - overhead);
+        worker.invoke_with("orders", input("/", ""), &Budget::new(timeout), &mut |_, _| {
+            Ok(json!([{"value": value}]))
+        })
+    };
+    assert_eq!(run(4096).unwrap().body.len(), 4096);
+    let error = run(4097).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "response_too_large");
+}
+
+#[test]
+fn response_lowering_stays_private_across_thenables_and_rejections() {
+    let bundle = Bundle::new(
+        r#"
+        let previous;
+        export function handle(request, ctx) {
+          if (arguments.length !== 2 || previous) throw new Error("unexpected handler state");
+          previous = ctx.actor.userId;
+          const response = new Response(previous, {
+            status: 201,
+            headers: { "x-actor": previous }
+          });
+          return {
+            then(resolve, reject) {
+              queueMicrotask(() => {
+                if (previous === "bob") reject(new Error("rejected"));
+                else resolve(response);
+              });
+            }
+          };
+        }
+        "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    let pid = worker.pid().unwrap();
+    for actor in ["alice", "bob", "carol"] {
+        let reply = invoke(&mut worker, input("/", actor), timeout);
+        if actor == "bob" {
+            let error = reply.unwrap_err();
+            assert_eq!(
+                konae_functions_executor::error_code(&error),
+                "handler_error"
+            );
+        } else {
+            let response = reply.unwrap();
+            assert_eq!(response.status, 201);
+            assert_eq!(response.body, actor);
+            assert!(
+                response
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "x-actor" && v == actor)
+            );
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
 fn async_actions_preserve_replies_and_discard_failed_request_state() {
     let bundle = Bundle::new(
         r#"
@@ -333,11 +826,15 @@ fn async_actions_preserve_replies_and_discard_failed_request_state() {
                 assert_eq!(op, "action");
                 calls += 1;
                 let value = json!([actor, "é", 42]);
+                let rows = json!([{
+                    "active":actor != "bob", "id":actor, "rank":-7,
+                    "score":null, "text":"é".repeat(4096)
+                }]);
                 if calls == 1 {
                     assert_eq!(args, json!({"name":"first", "input":{"actor":actor}}));
-                    return Ok(value);
+                    return Ok(rows);
                 }
-                assert_eq!(args, json!({"name":"second", "input":{"first":value}}));
+                assert_eq!(args, json!({"name":"second", "input":{"first":rows}}));
                 if actor == "dave" {
                     Err("forbidden".into())
                 } else {
@@ -481,6 +978,44 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
         r#"
         export async function handle(request) {
           const path = new URL(request.url).pathname;
+          if (path === '/text') {
+            const response = new Response('á🌎', { headers: { 'Content-Type': 'application/custom' } });
+            if (response.headers.get('content-type') !== 'application/custom') throw new Error('Content type changed');
+            return response;
+          }
+          if (path === '/headers') {
+            const headers = new Headers([['Accept', 'a'], ['ACCEPT', 'b']]);
+            let refused = 0;
+            for (const name of ['accept ', 'content-type:', 'accepT\n', 'ç']) {
+              try { headers.append(name, 'invalid'); } catch (error) {
+                if (error instanceof TypeError) refused++;
+              }
+            }
+            return new Response(headers.get('accept') + ':' + refused);
+          }
+          if (path === '/header-copy') {
+            const source = new Headers([['X-A', 'a'], ['X-A', 'b'], ['Set-Cookie', 's=1'], ['Set-Cookie', 't=2']]);
+            const copy = new Headers(source);
+            source.append('X-A', 'c');
+            copy.append('X-A', 'd');
+            source.delete('set-cookie');
+            return new Response([source.get('x-a'), copy.get('x-a'), ...copy.getSetCookie()].join(':'));
+          }
+          if (path === '/header-empty') {
+            const source = new Headers([['X-A', 'a'], ['X-A', '']]);
+            return new Response(JSON.stringify([source.get('x-a'), new Headers(source).get('x-a')]));
+          }
+          if (path === '/header-iterator') {
+            const source = new Headers({ a: 'original' });
+            source.entries = function* () { yield ['a', 'entries']; };
+            const first = new Headers(source);
+            source[Symbol.iterator] = function* () { yield ['a', 'iterator']; };
+            const second = new Headers(source);
+            class Derived extends Headers {
+              append(name, value) { super.append(name, value + '!'); }
+            }
+            return new Response([first.get('a'), second.get('a'), new Derived(first).get('a')].join(':'));
+          }
           if (path === '/overridden') {
             const response = new Response('original');
             const alternate = new Response('overridden');
@@ -504,6 +1039,11 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
     let timeout = Duration::from_secs(5);
     let mut worker = worker(&bundle, timeout);
     for (path, expected) in [
+        ("/text", "á🌎"),
+        ("/headers", "a, b:4"),
+        ("/header-copy", "a, b, c:a, b, d:s=1:t=2"),
+        ("/header-empty", r#"["a, ","a,"]"#),
+        ("/header-iterator", "entries:iterator:entries!"),
         ("/overridden", "overridden"),
         ("/exposed", "observed"),
         ("/buffered", "á🌎"),
@@ -532,6 +1072,18 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
               verified, random: [...random], uuid: crypto.randomUUID(),
               key: key instanceof CryptoKey,
             });
+          }
+          if (path === '/first-timer') {
+            clearTimeout(0);
+            clearInterval(0);
+            const original = globalThis.Map;
+            try {
+              globalThis.Map = class { constructor() { throw new Error('app Map'); } };
+              await new Promise(resolve => setTimeout(resolve, 1));
+            } finally {
+              globalThis.Map = original;
+            }
+            return new Response('fired');
           }
           if (path === '/timer') {
             const before = performance.now();
@@ -579,6 +1131,7 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let crypto_next: Value = serde_json::from_str(&invoke(&mut worker, input("/crypto", "alice"), timeout).unwrap().body).unwrap();
     assert_ne!(crypto["random"], crypto_next["random"]);
 
+    assert_eq!(invoke(&mut worker, input("/first-timer", "alice"), timeout).unwrap().body, "fired");
     let timer: Value = serde_json::from_str(&invoke(&mut worker, input("/timer", "alice"), timeout).unwrap().body).unwrap();
     assert!(timer["elapsed"].as_f64().unwrap() >= 20.0);
     assert!(timer["wallElapsed"].as_f64().unwrap() >= 20.0);
@@ -662,7 +1215,16 @@ fn caught_top_level_timer_and_crypto_effects_refuse_preparation() {
 #[test]
 fn wasmtime_epoch_reuses_a_synchronized_worker_after_a_loop() {
     let bundle = Bundle::new(
-        "export function handle(request) { if (new URL(request.url).pathname === '/spin') { while (true) {} } return Response.json({ alive: true }); }",
+        r#"
+        let owner;
+        export function handle(request, context) {
+          owner ??= context.actor.userId;
+          if (new URL(request.url).pathname === "/spin") {
+            while (true) {}
+          }
+          return Response.json({ owner });
+        }
+        "#,
     );
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
@@ -670,8 +1232,57 @@ fn wasmtime_epoch_reuses_a_synchronized_worker_after_a_loop() {
     assert_eq!(konae_functions_executor::error_code(&error), "deadline_exceeded");
     assert_eq!(worker.pid(), Some(pid));
     let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"alive": true}));
+    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"owner": "bob"}));
     assert_eq!(worker.pid(), Some(pid));
+}
+
+#[test]
+fn cancel_with_an_unread_action_never_runs_it_or_leaks_its_actor() {
+    use std::{cell::Cell, time::Instant};
+
+    // The small Invoke fits in one write. Pause the supervisor at the next
+    // budget check so the guest can issue its action before we read the pipe.
+    struct CancelBeforeRead {
+        deadline: Instant,
+        sent: Cell<bool>,
+    }
+    impl konae_functions_executor::ExecutionBudget for CancelBeforeRead {
+        fn deadline(&self) -> Instant {
+            self.deadline
+        }
+        fn is_cancelled(&self) -> bool {
+            if !self.sent.replace(true) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            true
+        }
+    }
+
+    let bundle = Bundle::new(r#"
+        let owner;
+        export async function handle(request, context) {
+          owner ??= context.actor.userId;
+          if (new URL(request.url).pathname === "/action") {
+            await context.actions.call("wait", {});
+          }
+          return Response.json({owner});
+        }
+    "#);
+    let mut worker = worker(&bundle, Duration::from_secs(2));
+    let pid = worker.pid().unwrap();
+    invoke(&mut worker, input("/ok", "warm"), Duration::from_secs(2)).unwrap();
+    let budget = CancelBeforeRead {
+        deadline: Instant::now() + Duration::from_secs(2),
+        sent: Cell::new(false),
+    };
+    let error = worker.invoke_with("orders", input("/action", "alice"), &budget, &mut |_, _| {
+        panic!("cancelled action reached the host")
+    }).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "cancelled");
+    assert_eq!(worker.pid(), Some(pid));
+    let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"owner": "bob"}));
 }
 
 #[test]
@@ -736,7 +1347,7 @@ fn no_host_apis_or_raw_ipc_imports_are_visible_to_javascript() {
         export function handle() {
             const names = ['Deno', 'process', 'require', 'WebAssembly',
                 '__konae', 'op_worker_call', 'op_worker_body_read',
-                'op_worker_failure'];
+                'op_worker_failure', '$bindings', '$memory', '$realloc', 'decodeUtf8', 'encodeUtf8'];
             return Response.json(names.filter(name => globalThis[name] !== undefined));
         }
     "#,
@@ -787,6 +1398,65 @@ fn response_limit_refuses_an_oversized_body() {
     let result = invoke(&mut worker, input(&format!("/?size={limit}"), "alice"), timeout).unwrap();
     assert_eq!(result.body.len(), limit);
     let error = invoke(&mut worker, input(&format!("/?size={}", limit + 1), "alice"), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "response_too_large");
+}
+
+#[test]
+fn response_headers_and_buffered_chunks_preserve_boundaries() {
+    let bundle = Bundle::new(
+        r#"
+        export function handle(request) {
+          const path = new URL(request.url).pathname;
+          if (path === '/cookies') {
+            const headers = new Headers();
+            headers.append('Set-Cookie', 's=1');
+            headers.append('Set-Cookie', 's=2');
+            return new Response(null, { headers });
+          }
+          if (path === '/record') {
+            const events = [];
+            const headers = {
+              get Z() { events.push('Z'); return 'first'; },
+              get z() { events.push('z'); return 'second'; },
+              get A() { events.push('A'); return 'last'; },
+            };
+            const response = new Response(null, { headers });
+            if (events.join('') !== 'ZzA') throw new Error('Incorrect property access');
+            return response;
+          }
+          if (path === '/iterator') {
+            const response = new Response(null, { headers: { x: 'old' } });
+            response.headers.entries = function* () { yield ['x', 'new']; };
+            return response;
+          }
+          if (path === '/limit' || path === '/over') {
+            const value = '€'.repeat(5461) + (path === '/over' ? 'x' : '');
+            return new Response(null, { headers: { x: value } });
+          }
+          const length = Number(path.slice(1));
+          return new Response(length ? 'a'.repeat(length - 4) + '🦊' : '');
+        }
+    "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    for size in [0, 65535, 65536, 65537, 65539] {
+        let reply = invoke(&mut worker, input(&format!("/{size}"), ""), timeout).unwrap();
+        let expected = if size == 0 { String::new() } else { "a".repeat(size - 4) + "🦊" };
+        assert_eq!(reply.body, expected, "{size}");
+    }
+    for (path, expected) in [
+        ("/record", vec![("a", "last"), ("z", "first, second")]),
+        ("/cookies", vec![("set-cookie", "s=1"), ("set-cookie", "s=2")]),
+        ("/iterator", vec![("x", "new")]),
+    ] {
+        let reply = invoke(&mut worker, input(path, ""), timeout).unwrap();
+        let pairs: Vec<_> = reply.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, expected, "{path}");
+    }
+    let reply = invoke(&mut worker, input("/limit", ""), timeout).unwrap();
+    assert_eq!(reply.headers, vec![("x".into(), "€".repeat(5461))]);
+    let error = invoke(&mut worker, input("/over", ""), timeout).unwrap_err();
     assert_eq!(konae_functions_executor::error_code(&error), "response_too_large");
 }
 
@@ -1053,6 +1723,10 @@ fn both_runners_follow_the_portable_web_contract() {
         serde_json::from_str::<Value>(&headers_output.body).unwrap(),
         json!({
             "get": true, "patch": true, "post": true, "getBody": true, "header": true,
+            "single": [["x-b", "2"]],
+            "ordered": [["x-a", "first, second"], ["x-z", "last"]],
+            "cookies": [["set-cookie", "a=1"], ["set-cookie", "b=2"]],
+            "preserved": true, "replaced": true,
             "emptyName": true, "spaceName": true, "nonAscii": true, "cr": true, "lf": true,
             "nul": true, "signal": true, "cloneAborted": true, "contentType": true, "copied": true }));
     for (path, code) in [

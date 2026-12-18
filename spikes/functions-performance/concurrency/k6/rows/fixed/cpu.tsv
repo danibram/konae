@@ -1,0 +1,5 @@
+run	role	correct	user_us	system_us	cpu_us	minor_faults
+slot12k	kernel	190075	221.28	95.7	316.98	0.325
+slot12k	worker	190075	516.27	35.93	552.2	0.0
+base12k	kernel	175342	233.14	103.85	337.0	0.377
+base12k	worker	175342	563.58	38.04	601.62	0.0

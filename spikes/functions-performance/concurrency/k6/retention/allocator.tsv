@@ -1,0 +1,6 @@
+run	allocator	sampled_workers	seconds	correct	rps	p95_ms	p99_ms	server_cpus	rss_mib	kernel_cpu_us	worker_cpu_us
+mallocA	mimalloc	12	25	248406	9935.1	4.455	6.097	5.72	293.8	168.35	409.29
+libcA	glibc	12	25	244110	9763.1	4.542	6.3	5.73	278.1	181.27	407.81
+libcB	glibc	12	25	248280	9930.0	4.457	6.105	5.73	283.7	179.56	399.03
+mallocB	mimalloc	12	25	252367	10093.6	4.356	5.948	5.73	291.7	165.43	403.78
+mimalloc180	mimalloc	12	180	1734746	9637.2	4.572	6.253	5.68	297.4	173.07	417.06

@@ -1,0 +1,7 @@
+series	run	seconds	target_rps	correct	errors	wrong_data	http429	http503	dropped	correct_rps	p50_ms	p95_ms	p99_ms	success_p95_ms	success_p99_ms	server_cpus	client_cpus	rss_mib	sampled_workers	http504	transport	ok_avg_ms	busy_avg_ms	kernel_http_us	kernel_ok_us	worker_ok_us	drain_cpu_us_per_ok	usage
+sustained	base	30	0	265169	0	0	0	0	0	8837.8	2.333	5.007	6.831	5.007	6.831	5.61	1.68	298.4	12	0	0	2.598	NA	187.39	187.39	449.07	0.0	265169
+sustained	tuned	30	0	262284	0	0	0	0	0	8741.5	2.355	5.059	6.859	5.059	6.859	5.63	1.7	296.9	12	0	0	2.627	NA	186.67	186.67	459.08	0.0	262284
+sustained	next	30	0	368261	0	0	0	0	0	12272.4	1.121	5.539	9.24	5.539	9.24	5.49	2.07	1909.1	0	0	0	1.842	NA	NA	NA	NA	NA	NA
+fixed12	next12	30	12000	339871	0	0	0	0	20132	11328.0	4.385	62.274	107.076	62.274	107.076	5.07	2.2	2059.3	0	0	0	14.642	NA	NA	NA	NA	NA	NA
+fixed12	tuned12	30	12000	236292	120812	0	0	120812	2905	7874.7	5.106	25.738	40.784	26.038	40.909	5.56	2.2	314.6	12	0	0	8.414	5.416	154.1	232.89	476.7	0.0	357104
+fixed12	base12	30	12000	211432	142097	0	0	142097	6444	7043.1	5.481	28.895	52.688	30.297	53.197	5.55	2.28	313.4	12	0	0	9.845	6.011	160.78	268.83	522.67	0.0	353529

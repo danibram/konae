@@ -11,6 +11,7 @@ let running = false;
 let requestGeneration = 0;
 let initializationEffect = false;
 const timerRecords = new Map();
+const timerCount = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.bind(timerRecords);
 const nativeTimers = {
   setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout,
@@ -59,6 +60,7 @@ function scheduleTimer(name, callback, delay, ...args) {
 }
 
 function clearAllTimers() {
+  if (!timerCount()) return;
   for (const [handle, record] of timerRecords) nativeTimers[record.clear](handle);
   timerRecords.clear();
 }
@@ -151,7 +153,7 @@ export function hostRuntime(app, readBufferedResponse, fromHost) {
   bufferedResponse = readBufferedResponse;
   requestFromHost = fromHost;
   return {
-    async handle(input, limit) {
+    handle(input, limit, lower, address) {
       running = true;
       requestGeneration++;
       randomState = 0;
@@ -160,13 +162,11 @@ export function hostRuntime(app, readBufferedResponse, fromHost) {
         throw new Error('The bundle must export handle');
       }
       handlingRequest = true;
-      try {
-        return await runtime.invoke(app.handle, input, limit);
-      } finally {
+      return runtime.invoke(app.handle, input, limit, lower, address, () => {
         handlingRequest = false;
         clearAllTimers();
         running = false;
-      }
+      });
     },
     spin() { while (true) {} },
   };

@@ -1,0 +1,32 @@
+--- a/kernel-rs/functions-prepare/vendor/spidermonkey-embedding-splicer/src/bindgen.rs
++++ b/kernel-rs/functions-prepare/vendor/spidermonkey-embedding-splicer/src/bindgen.rs
+@@ -402,8 +402,8 @@
+     // Wizer snapshots the bindings before the app runs. Exercise the memory
+     // getter and decoder with synthetic data so each fresh instance skips
+     // their first-use costs. Read the current buffer again after memory grows.
++    output.push_str("\nnew Uint8Array($memory.buffer, 0, 0);\n");
+     if bindgen.all_intrinsics.iter().any(|i| i.name() == "TEXT_DECODER_UTF8") {
+-        output.push_str("\nnew Uint8Array($memory.buffer, 0, 0);\n");
+         output.push_str("\nTEXT_DECODER_UTF8.decode(new Uint8Array([97]));\n");
+     }
+     output.push_str(&bindgen.src);
+@@ -1135,12 +1135,18 @@
+             return f.emit(resolve, inst, operands, results);
+         }
+         match inst {
++            StringLift => {
++                let i = f.tmp;
++                f.tmp += 1;
++                uwriteln!(f.src, "const text{i} = $memory.decodeUtf8({}, {});", operands[0], operands[1]);
++                results.push(format!("text{i}"));
++            }
+             // The synchronous UTF-8 ABI needs the byte length only. The generic
+             // encoder also spreads the string into an array to count code points.
+             StringLower { .. } => {
+                 let i = f.tmp;
+                 f.tmp += 1;
+-                uwriteln!(f.src, "const str{i} = $lowerString({});", operands[0]);
++                uwriteln!(f.src, "const str{i} = $memory.encodeUtf8({});", operands[0]);
+                 results.push(format!("str{i}.ptr"));
+                 results.push(format!("str{i}.len"));
+             }

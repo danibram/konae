@@ -1,0 +1,4 @@
+rows	pairs	calls_per_variant	json_us	binary_us	paired_time_pct	faster_blocks	json_p95_us	binary_p95_us	min_json_written	max_binary_written	time_pct_by_worker
+20	24	2880	944.34	909.06	-2.45	19	2412.875	2526.459	3566	3397	-3.9,-2.34,-2.1,-1.8
+1000	24	2880	2900.37	2664.42	-6.94	22	5979.125	5473.5	70570	62558	-8.77,-7.2,-6.53,-3.99
+200	24	2880	3644.23	3364.09	-5.59	23	6661.5	6432.5	216170	214559	-3.85,-4.31,-6.48,-6.96
