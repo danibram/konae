@@ -7,6 +7,7 @@ from counts import SITES
 
 CODE_SHA = "9ba6eab0fb8f37a5a860fece1749f4a64a4d1bdbdef78acbdf786937a54d70b0"
 FIRST = 5
+IMPORTS = 34
 BUFFER = FIRST + len(SITES)
 
 
@@ -75,27 +76,36 @@ def emit():
     return code + get(BUFFER) + const(size) + call(24) + b"\x1a\x0b"
 
 
-def instrument_code(core, start, end):
-    if sha256(core[start:end]).hexdigest() != CODE_SHA:
-        raise ValueError("Unexpected engine code")
-    patches = {
+def site_counters(functions):
+    def entry(index):
+        if index in SITES:
+            g = FIRST + list(SITES).index(index)
+            return get(g) + const(1) + b"\x6a" + put(g)
+
+    return entry, {
         9255650: (call(18), snapshot(0) + call(18)),
         9255928: (call(24), snapshot(1) + call(24)),
         9256607: (b"\x0b", emit()),
     }
+
+
+def instrument_code(core, start, end, counters=site_counters):
+    if sha256(core[start:end]).hexdigest() != CODE_SHA:
+        raise ValueError("Unexpected engine code")
     count, pos = read(core, start)
+    entry, patches = counters(IMPORTS + count)
     result = [leb(count)]
-    for index in range(34, 34 + count):
+    for index in range(IMPORTS, IMPORTS + count):
         size, begin = read(core, pos)
         pos = begin + size
         body = core[begin:pos]
-        if index in SITES:
+        if increment := entry(index):
             groups, at = read(core, begin)
             for _ in range(groups):
                 _, at = read(core, at)
                 at += 1
-            g = FIRST + list(SITES).index(index)
-            patches[at] = b"", get(g) + const(1) + b"\x6a" + put(g)
+            if at not in patches:
+                patches[at] = b"", increment
         for offset in sorted([p for p in patches if begin <= p < pos], reverse=True):
             old, new = patches.pop(offset)
             p = offset - begin
@@ -108,7 +118,7 @@ def instrument_code(core, start, end):
     return b"".join(result)
 
 
-def instrument(component):
+def instrument(component, *, counters=site_counters, extra_globals=4 * len(SITES) + 1):
     pos, start, end = [(p, a, b) for kind, p, a, b in sections(component)
                        if kind == 1 and b - a > 1_000_000][0]
     core = component[start:end]
@@ -119,11 +129,10 @@ def instrument(component):
             count, offset = read(core, a)
             if count != FIRST:
                 raise ValueError("Unexpected global count")
-            extra = 4 * len(SITES) + 1
-            globals_ = leb(count + extra) + core[offset:b] + b"\x7f\x01\x41\x00\x0b" * extra
+            globals_ = leb(count + extra_globals) + core[offset:b] + b"\x7f\x01\x41\x00\x0b" * extra_globals
             out.append(b"\x06" + block(globals_))
         elif kind == 10:
-            out.append(b"\x0a" + block(instrument_code(core, a, b)))
+            out.append(b"\x0a" + block(instrument_code(core, a, b, counters)))
         else:
             out.append(core[p:b])
             continue

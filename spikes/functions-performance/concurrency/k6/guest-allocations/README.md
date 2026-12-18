@@ -115,3 +115,16 @@ python3 -B counts.py traces/*.txt | cmp - counts.tsv
 ```
 
 Para generar otra traza, usa `python3 -B instrument.py base.wasm count.wasm` sobre el componente portátil de prueba antes de compilarlo con el runner. La sonda comprueba el SHA-256 de la sección de código y las instrucciones de los tres puntos de medida. Está limitada al motor y a la disposición de este ensayo. Úsala solo en un supervisor de laboratorio con una acción como máximo y un único bloque de respuesta. Añade 300 caracteres al cuerpo, cuatro por contador y punto de medida. Cada carácter representa cinco bits a partir de ASCII 65. Guarda el sufijo en una línea `trace nombre sufijo` y pasa el archivo a `counts.py`. El contador se trunca a 20 bits. El ensayo toma una lectura tras dos de calentamiento en el mismo proceso, cada una en un Store nuevo.
+
+## Contar entradas en todas las funciones locales
+
+La sonda de `entries.py` mide cuántas veces se ejecuta cada función local del módulo Wasm de StarlingMonkey. Activa los contadores al entrar en el adaptador y los apaga antes de enviar el sufijo. Excluye las 34 importaciones y la propia llamada de entrada. Una invocación recursiva cuenta como otra entrada. Los recuentos no miden tiempo de CPU.
+
+Para verificar la lectura guardada y comparar sus totales con la sonda de tres fases, ejecuta desde esta carpeta lo siguiente.
+
+```sh
+python3 -B -m unittest test_entries
+python3 -B entries.py decode traces/entries.trace
+```
+
+Para medir otro componente del mismo motor, ejecuta `python3 -B entries.py instrument base.wasm entries.wasm` y compila el resultado con el runner de laboratorio. Usa la misma lectura sintética que en la prueba anterior. El supervisor comprueba el prefijo de la respuesta y guarda los últimos 50.804 caracteres en la línea `trace nombre sufijo`. El sufijo reserva cuatro caracteres por índice y conserva los 20 bits bajos del contador. La sonda reserva memoria y cambia el cuerpo de la respuesta. Exclúyela de las mediciones de rendimiento.
