@@ -877,6 +877,8 @@ mod tests {
     fn a_steady_stream_is_written_in_few_transactions() {
         let root = scratch("few-transactions");
         let path = root.join(USAGE_DATABASE);
+        // Count the writer batches after schema creation and WAL setup.
+        drop(open(&path).unwrap());
         let sampling = Arc::new(AtomicU64::new(1));
         let sampling_flag = Arc::clone(&sampling);
         let changes = Arc::new(AtomicU64::new(0));
@@ -886,8 +888,8 @@ mod tests {
         let watched = path.clone();
         let sampler = std::thread::spawn(move || {
             let watch = Connection::open(&watched).unwrap();
-            ready_flag.store(1, Ordering::SeqCst);
             let mut last: i64 = watch.query_row("PRAGMA data_version", [], |row| row.get(0)).unwrap();
+            ready_flag.store(1, Ordering::SeqCst);
             while sampling_flag.load(Ordering::SeqCst) == 1 {
                 let current: i64 = watch.query_row("PRAGMA data_version", [], |row| row.get(0)).unwrap();
                 if current != last {
