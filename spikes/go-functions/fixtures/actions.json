@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "actions": {
+    "orders.create": {
+      "kind": "mutation",
+      "access": "authenticated",
+      "statement": "INSERT INTO orders(id, owner_id, quantity) VALUES(?1, ?2, ?3)",
+      "bindings": [
+        {"source": "input", "key": "id", "type": "number"},
+        {"source": "actor", "field": "id"},
+        {"source": "input", "key": "quantity", "type": "number"}
+      ]
+    },
+    "orders.read": {
+      "kind": "query",
+      "access": "authenticated",
+      "statement": "SELECT id, quantity FROM orders WHERE owner_id=?1 ORDER BY id LIMIT 10",
+      "bindings": [{"source": "actor", "field": "id"}]
+    },
+    "orders.update": {
+      "kind": "mutation",
+      "access": "authenticated",
+      "statement": "UPDATE orders SET quantity=?1 WHERE id=?2 AND owner_id=?3",
+      "guard": "Only the order owner can change it.",
+      "bindings": [
+        {"source": "input", "key": "quantity", "type": "number"},
+        {"source": "input", "key": "id", "type": "number"},
+        {"source": "actor", "field": "id"}
+      ]
+    }
+  }
+}
