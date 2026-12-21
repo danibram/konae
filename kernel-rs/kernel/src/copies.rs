@@ -403,7 +403,7 @@ async fn prune_s3(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now:
 }
 
 fn restore_usage() -> String {
-    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID> [--verify-only | --live]] [--require-revocation <entry SHA-256>]", crate::program())
+    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID>] [--verify-only | --live] [--require-revocation <entry SHA-256>]", crate::program())
 }
 
 fn ensure_app_restore_storage(app: Option<&str>, storage_configured: bool) -> Result<()> {
@@ -461,10 +461,21 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             && config.s3.bucket == "konae-restore-drill",
             "Use an empty konae-restore-drill bucket on 127.0.0.1 for verification.");
         ensure!(witness.is_none(), "App verification checks the signed revocation record.");
-        let app = app.context("Verification requires --app.")?;
+
         let selected = copy.context("Verification requires --copy.")?;
         let key = CopyKey::from_env()?.context("Verification needs the copy signing secret.")?;
         let start = std::time::Instant::now();
+        let Some(app) = app else {
+            ensure!(parse_copy_id(&selected).is_some(), "Specify a valid installation copy ID.");
+            let staging = Staging(std::env::temp_dir().join(format!("konae-verify-{}", uuid::Uuid::new_v4())));
+            let summary = restore_with_witness(
+                &source, Some(&selected), &staging.0, Some(&key), installation, None, Some(&config),
+            ).await?;
+            ensure!(summary.reconciled.is_ok(), "Cannot verify the revocation record.");
+            println!("{}", serde_json::json!({"installationPoint":summary.copy_id, "verified":true,
+                "deployments":summary.deployments, "files":summary.files, "elapsedMs":start.elapsed().as_millis()}));
+            return Ok(true);
+        };
         let point = verify_app_point(&source, &key, &selected, &app, installation, &config).await?;
         println!("{}", serde_json::json!({"app":app, "installationPoint":selected, "appPoint":point,
             "verified":true, "elapsedMs":start.elapsed().as_millis()}));
