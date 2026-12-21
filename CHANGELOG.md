@@ -9,10 +9,17 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Changed
 
 - StarlingMonkey Functions spend less time creating and clearing the instance for each request on Linux. The worker maps the prepared memory from a read-only file and copies only the pages a request writes. Each request still gets a new instance. Kernels without `PAGEMAP_SCAN` keep copying the whole initial memory.
+- Usage reuses its SQLite statements within a batch and deletes old Function timings by range, which takes less Kernel CPU per request.
+
+### Fixed
+
+- A slow S3 answer could make Konae drop its own writer lease and refuse writes until a restart. Konae now repeats the same renewal and keeps the lease when S3 already accepted it.
+- An app database whose S3 check failed while it closed stayed unavailable. The next access now checks it again.
 
 ### Upgrade notes
 
-- The StarlingMonkey runner now uses Wasmtime 48.0.11. Upgrade the Kernel and the runner together. The first start prepares published Functions again, one app at a time, and the Kernel does not listen until it finishes. Allow several seconds for each distinct Function before a health check restarts the container.
+- The StarlingMonkey runner now uses Wasmtime 48.0.11. Upgrade the Kernel and the runner together.
+- The first start prepares published Functions again, one app at a time, and the Kernel does not listen until it finishes. One Function took 25 seconds on a server with two shared CPUs, and it missed the preparation deadline when limited to one CPU. A Function that misses the deadline stays unavailable. On a small server, start the new image on a copy of the app folder first, then copy the files of its Functions cache into the installation's cache before you switch.
 
 ## [0.24.1] - 2026-12-17
 
