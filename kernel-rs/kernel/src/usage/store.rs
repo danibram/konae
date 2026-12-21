@@ -328,15 +328,11 @@ pub(super) fn write(folder: &Path, batch: &Batch, now: u64) -> Result<BatchWrite
     }
     if !batch.function_timings.is_empty() {
         function_latency::initialize(&transaction)?;
-        for (at, timing) in &batch.function_timings {
-            function_latency::write(&transaction, *at, timing)?;
-        }
+        function_latency::write_timings(&transaction, &batch.function_timings)?;
     }
     if !batch.function_action_timings.is_empty() {
         function_latency::initialize_actions(&transaction)?;
-        for (at, timing) in &batch.function_action_timings {
-            function_latency::write_action(&transaction, *at, timing)?;
-        }
+        function_latency::write_actions(&transaction, &batch.function_action_timings)?;
     }
     for ((day, account, kind), (count, at)) in &batch.accounts {
         transaction.execute(
