@@ -177,6 +177,7 @@ The project and Deployment share the same `<id>`. The standalone Kernel creates 
 | `konae.sqlite` | The installation | No | Yes |
 | `calls.sqlite` | Legacy installation Calls awaiting migration | No | Yes |
 | `.s3-sqlite-cache-v1/` | The Kernel on this volume, for closed S3-backed SQLite images | No | No |
+| `.disk-async.json`, `.disk-status.json` | The Kernel on this volume, for its [replica enrollment and progress](./disk-async.md) | No | No |
 
 Both binaries open `konae.sqlite`. The standalone Kernel creates no owner accounts. Each app retains its own databases and export boundary. Startup consolidates the legacy internal databases under the installation lock and retains the originals. See [Upgrade the internal database](./operate.md#upgrade-the-internal-database).
 
@@ -186,12 +187,15 @@ Both binaries open `konae.sqlite`. The standalone Kernel creates no owner accoun
 | --- | --- | --- |
 | [File store only](./operate.md#file-bytes-in-a-bucket) with `KONAE_S3_BUCKET` | Uploaded bytes under `<app id>/<file id>` by default | Authoritative SQLite databases, the file index, sources and builds |
 | [Installation storage](./operate.md#installation-storage-in-s3) with `KONAE_STORAGE_*` | Confirmed SQLite histories, configuration, separate draft and published sources, uploads and optional [published builds](./operate.md#keep-exact-published-artifacts-in-installation-storage) | Active SQLite databases and WAL, closed images and receipts, working folders, file indexes, builds, staging and quarantine |
+| [Disk with an S3 replica](./disk-async.md) with `KONAE_STORAGE_MODE=disk-async`, experimental | Encrypted points captured in the background. The scope selects databases, assets or both. | All authoritative databases, files, sources and builds. A separate authority directory holds the writer grant and revocations. |
 
-A scheduled copy has its own recovery points and retention policy in either mode. With installation storage, the Kernel verifies each source object before recording its reference in `konae.sqlite`. Each database confirms writes independently. A transaction cannot span apps.
+A scheduled copy has its own recovery points and retention policy in each mode. With installation storage, the Kernel verifies each source object before recording its reference in `konae.sqlite`. Each database confirms writes independently. A transaction cannot span apps.
 
 The [file index](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md) controls access. An installed app can reopen and verify its index while uploads stay in S3. The Kernel checks each requested file on download.
 
 ### How an app opens and closes with installation storage
+
+This table covers synchronous S3 storage. In [disk-async mode](./adr/0025-serve-from-disk-and-replicate-to-s3.md) apps stay on disk, and a write returns after the local commit.
 
 | Event | Work on the Kernel | What remains durable |
 | --- | --- | --- |

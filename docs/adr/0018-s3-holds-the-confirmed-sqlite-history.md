@@ -1,6 +1,6 @@
 # S3 confirms SQLite writes and lets idle apps close
 
-Status: accepted for single-node storage.
+Status: accepted for single-node storage. The experimental [disk-async mode](0025-serve-from-disk-and-replicate-to-s3.md) confirms writes on disk instead.
 
 A scheduled copy can predate an acknowledged write. With `KONAE_STORAGE_*` the Kernel keeps each database's confirmed history in S3 and runs SQLite locally. An installed app can stay closed until a request or job needs it. Keeping four writers alive per app would make idle traffic grow with the catalog.
 

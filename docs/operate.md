@@ -379,6 +379,8 @@ A copy failure leaves the Kernel serving. Read `copies.targets` on `/_konae/heal
 | `cutAgeMs`, `stale`, `alert` | Health measures age at request time. It alerts when there is no recorded complete point or its cut is older than the copy interval plus five minutes. An hourly copy goes stale after 65 minutes, including upload time. |
 | `lastVerifiedRestoreAt`, `lastVerifiedRestoreCopyId` | Completion time and point of the last restore that checked the files and SQLite databases, installed the copy and applied the revocation record. Both fields are null until a receipt is available. |
 
+In [disk-async mode](./disk-async.md#observe-and-restore), read `diskReplica` instead of `copies.targets`. It reports `state`, `scope`, `lastCutAgeSeconds`, `failures`, `freeBytes` and `retentionPending`. In other modes it is null.
+
 The top-level `copies.alert` includes each target's alert. With no targets, `copies.targets` is empty. Keep the status directory across restarts. A directory path, or an S3 endpoint, bucket and prefix, identifies each target. On upgrade, the first attempt starts the record for that target.
 
 A restore writes its receipt under `KONAE_COPY_HEALTH_DIR`, which defaults to `.copy-health/` in the restored data directory. A drill may read its copy with read-only credentials.
@@ -842,6 +844,8 @@ The Wasm worker uses Docker's default seccomp and AppArmor profiles.
 
 - The Kernel keeps `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL`. The worker clears supplementary groups and capabilities, sets `no_new_privs`, and receives finite rlimits.
 - The 40 GiB address-space limit covers eight 4 GiB Wasmtime pool reservations, one for each Function a worker keeps loaded, their 32 MiB guard regions and process headroom. It does not reserve physical memory.
+- A worker keeps up to eight Functions loaded. On Linux it unloads the least recently used one when its resident memory leaves no room for the next. On macOS it uses the size of the component files.
+- On Linux with `PAGEMAP_SCAN`, each loaded Function keeps its own memory slot. Wasmtime resets the pages a request wrote before the next request uses the slot.
 - Wasmtime enforces linear memory and epoch interruption.
 - The Kernel polls worker RSS, and refuses the worker if it cannot read a live worker's RSS.
 - Deadline handling kills and reaps the process group before it reuses its slot.
@@ -909,7 +913,7 @@ While it serves, the Kernel reads an app's `konae.json` again when the file chan
 
 Stop the serving Kernel before running these commands. They take the same exclusive lock on the data directory as the server. `import` replaces the app's data with the `data/` of an exported folder, after a backup.
 
-Both binaries also run the installation commands `restore`, `reconcile`, `files-migrate` and `files-reconcile`.
+Both binaries also run the installation commands `restore`, `reconcile`, `files-migrate`, `files-reconcile` and [`storage-migrate`](./disk-async.md). [`prepare-functions`](#prepare-functions-before-an-upgrade) can run while the Kernel is serving.
 
 ### Images
 
@@ -1048,6 +1052,11 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_LIVE_RESTORE_DIR` | unset | Private directory for the optional [single-app restore socket](#restore-one-running-app) on Unix. The service and command must use the same path. |
 | `KONAE_STORAGE_LEASE_SECONDS` | `15` | [Writer lease duration](#writer-leases-in-s3) in seconds, from 15 to 300. The serving Kernel renews installation and app leases on demand under `KONAE_STORAGE_*`. Legacy `KONAE_DURABILITY_*` writers renew periodically. |
 | `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long the Kernel can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
+| `KONAE_STORAGE_MODE` | unset | Set to `disk-async` for the experimental [disk mode](./disk-async.md). Unset keeps synchronous S3 storage when the other storage variables are present. The Kernel refuses any other value. |
+| `KONAE_STORAGE_S3_SCOPE` | `all` | What `disk-async` replicates: `all`, `databases` or `assets`. Only `all` supports a full restore. |
+| `KONAE_STORAGE_SYNC_SECONDS` | `60` | Seconds between the end of one `disk-async` replication and the start of the next, from 1 to 86400. |
+| `KONAE_STORAGE_AUTHORITY_DIR` | required for `disk-async` | Persistent directory outside the data volume that records the current writer and revocations. |
+| `KONAE_STORAGE_VOLUME_ID` | unset | Volume ID from the provider. Set it before enrollment. `disk-async` refuses to start if it changes later. |
 | `KONAE_STORAGE_BOOTSTRAP` | `0` | Set to `1` for first adoption, then remove it. Recovery uses the existing confirmed state. |
 | `KONAE_DURABILITY_APP_ID` | unset | Published app whose confirmed state the Kernel records in S3. See [Recover a published app](app-recovery.md). |
 | `KONAE_DURABILITY_BOOTSTRAP` | unset | Set to `1` on the first start that enrolls an existing app. Remove it for later starts and recovery. |
