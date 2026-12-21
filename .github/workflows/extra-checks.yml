@@ -1,0 +1,34 @@
+name: Extra checks for Wasmtime 48
+on:
+  push:
+    branches: ["check/**"]
+permissions:
+  contents: read
+jobs:
+  kernel-functions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.91.0 --profile minimal
+      - run: cargo +1.91.0 test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib functions::
+  copying-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          set -e
+          rustup toolchain install 1.91.0 1.95.0 --profile minimal
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --save-exact \
+            @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
+            @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0
+          KONAE_STARLING_TOOLS="$RUNNER_TEMP/tools" cargo +1.91.0 build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml
+          export KONAE_FUNCTIONS_PREPARER="$PWD/kernel-rs/functions-prepare/target/release/konae-functions-prepare"
+          cargo +1.95.0 test --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml -- --test-threads=1
