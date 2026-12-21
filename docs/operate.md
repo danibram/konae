@@ -797,6 +797,21 @@ The Kernel and runner speak `konae-functions-ipc/7`. The Kernel and preparer use
 
 The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.konae/wasm-cache`. The entrypoint creates the cache before it drops to the Kernel UID. The cache holds validated native components outside the portable app files.
 
+#### Prepare Functions before an upgrade
+
+A release that changes the Wasmtime version, the engine or the preparer cannot use the native components already in the cache. Its first start prepares every published Function before the Kernel listens. To avoid that wait, run `prepare-functions` from the new image while the current Kernel keeps serving:
+
+```sh
+docker run --rm --network=none --security-opt=no-new-privileges:true \
+  -v /path/to/data:/data <new-image> prepare-functions
+```
+
+For the standalone Kernel image, mount the data at `/kernel`. If the service sets `KONAE_FUNCTIONS_RUNNER_KIND`, `KONAE_FUNCTIONS_WASM_CACHE` or `KONAE_FUNCTIONS_WASM_CACHE_BYTES`, pass the same values and mount the same cache. The command reads the published Functions on disk and writes only to the cache. It keeps the components of the current version, within the cache limit.
+
+If the new version refuses a Function, the command names the app and exits with an error. That app's Functions would return 503 after the upgrade. A dormant app whose files are only in S3 is prepared when it opens.
+
+#### Set up Functions by hand
+
 On a manual installation:
 
 - Set `KONAE_FUNCTIONS_PREPARER` to the matching binary.

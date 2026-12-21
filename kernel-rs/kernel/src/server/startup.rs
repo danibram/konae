@@ -124,16 +124,38 @@ pub async fn start_locked(
         state, _lock: lock, copy_config, _idle_closer: idle_closer, _ftps: ftps, _smtp: smtp })
 }
 
+async fn prepare_published(runtime: &functions::runtime::Runtime, root: &Path, id: &str) -> Result<Option<functions::PreparedPin>> {
+    let Some(artifact) = functions::read_artifact(&crate::layout::server(root, id))? else { return Ok(None) };
+    functions::prepare_artifact_for(runtime, Some(&artifact)).await.map(Some)
+}
+
+/// Takes no data directory lock, so an operator can fill the cache for a new
+/// version while the current Kernel serves the same directory.
+pub(super) async fn prepare_published_functions(root: &Path) -> Result<()> {
+    ensure!(functions::runtime::wasm_selected(), "prepare-functions needs the StarlingMonkey runner.");
+    let runtime = functions::runtime::Runtime::from_env()?;
+    let mut refused = Vec::new();
+    for id in published_folders(root)? {
+        match prepare_published(&runtime, root, &id).await {
+            Ok(Some(_)) => println!("Prepared functions for apps/{id}."),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Could not prepare functions for apps/{id}: {error:#}");
+                refused.push(id);
+            }
+        }
+    }
+    ensure!(refused.is_empty(), "This version cannot serve functions for: {}.", refused.join(", "));
+    Ok(())
+}
+
 async fn prepare_functions(state: &AppState, deployment: &crate::Deployment) -> Result<()> {
     if !deployment.server.as_ref().is_some_and(|server| !server.manifest.functions.is_empty()) {
         return Ok(());
     }
     let id = &deployment.id;
-    let prepared = async {
-        let artifact = functions::read_artifact(&crate::layout::server(&state.data_root, id))?
-            .context("Published Server Artifact is missing")?;
-        functions::prepare_artifact_for(&state.functions, Some(&artifact)).await
-    }.await;
+    let prepared = prepare_published(&state.functions, &state.data_root, id).await
+        .and_then(|pin| pin.context("Published Server Artifact is missing"));
     match prepared {
         Ok(pin) => state.functions.retain_prepared(id, pin),
         Err(error) if error.is::<functions::ConfigurationError>()
@@ -959,6 +981,16 @@ mod function_tests {
 .env("KONAE_FUNCTIONS_TIMEOUT_MS", "5000").stdout(Stdio::null()).stderr(fs::File::create(&log).unwrap());
         if !wasm {
             command.env("KONAE_FUNCTIONS_RUNNER_KIND", "deno");
+        }
+        if wasm {
+            let _serving = file_store::hold_kernel_lock(&root).unwrap();
+            let warmed = Command::new(&konae).arg("prepare-functions").env_clear()
+                .envs(command.get_envs().filter_map(|(name, value)| Some((name, value?)))).output().unwrap();
+            let refusal = String::from_utf8_lossy(&warmed.stderr);
+            assert!(!warmed.status.success());
+            assert!(refusal.contains("cannot serve functions for: bad"), "{refusal}");
+            assert_eq!(String::from_utf8_lossy(&warmed.stdout), "Prepared functions for apps/good.\n");
+            assert!(fs::read_dir(&cache).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".alias-")));
         }
         let mut server = Server(command.spawn().unwrap());
         let client = reqwest::Client::builder().timeout(Duration::from_secs(8)).no_proxy().build().unwrap();
