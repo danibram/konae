@@ -13,7 +13,7 @@ use super::database;
 use crate::app_recovery::StorageConfig;
 use crate::temporary::TemporaryDirectory;
 
-const FILES: &[&str] = &["ftp.json", "mcp-app-clients.json", "mail-key"];
+pub(crate) const FILES: &[&str] = &["ftp.json", "mcp-app-clients.json", "mail-key"];
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]

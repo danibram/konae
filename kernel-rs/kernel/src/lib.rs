@@ -147,7 +147,14 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_file_name(format!(".{name}.tmp-{}", Uuid::new_v4()));
     let result = async {
         tokio::fs::write(&temp, bytes).await?;
-        tokio::fs::rename(&temp, path).await }.await;
+        if copies::disk::selected() {
+            tokio::fs::File::open(&temp).await?.sync_all().await?;
+        }
+        tokio::fs::rename(&temp, path).await?;
+        if copies::disk::selected() && let Some(parent) = path.parent() {
+            tokio::fs::File::open(parent).await?.sync_all().await?;
+        }
+        Ok(()) }.await;
     if result.is_err() {
         let _ = tokio::fs::remove_file(&temp).await;
     }

@@ -128,6 +128,7 @@ fn write_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 pub async fn record(state: &AppState, entry: Entry) -> Result<()> {
+    copies::disk::queue_revocation(&state.data_root, &entry)?;
     let targets = state.copies.ledger_targets();
     if targets.is_empty() {
         return Ok(());
@@ -140,6 +141,7 @@ pub async fn record(state: &AppState, entry: Entry) -> Result<()> {
 }
 
 pub fn record_offline(data_root: &Path, entry: Entry) -> Result<()> {
+    copies::disk::queue_revocation(data_root, &entry)?;
     let read = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
     if ["KONAE_COPY_DIR", "KONAE_COPY_S3", "KONAE_COPY_V3_DIR", "KONAE_COPY_V3_S3", "KONAE_STORAGE_S3_BUCKET"].iter().all(|name| read(name).is_none()) {
         return Ok(());

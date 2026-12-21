@@ -1,0 +1,65 @@
+# Run Konae on persistent disk with an asynchronous S3 replica
+
+This mode is experimental. Use a disposable installation for the drill. Keep one Kernel on an exclusively attached persistent volume. A successful request commits locally. A background task captures a consistent set of databases and files on startup and after each interval. It releases the write barrier before uploading encrypted blocks and publishing the manifest. A failed transfer leaves the last confirmed point in place. The next attempt captures the current state without replaying requests.
+
+A process restart can use the same disk during an S3 outage. If the disk is destroyed too, recovery stops at the last usable remote cut. That gap can grow throughout an outage. A clone carries the same on-disk ID. Fence the old machine at the provider before moving the volume or starting a replacement. A local file lock only excludes writers on the same volume.
+
+## Create an installation
+
+Mount one persistent directory at `/data`. Supply the existing `KONAE_STORAGE_S3_ENDPOINT`, region, bucket, access key, secret key and path style settings as appropriate. Supply `KONAE_STORAGE_SECRET` from outside the volume. Keep a second copy of this secret outside the machine and the bucket. A lost secret makes the points unreadable.
+
+```sh
+export KONAE_DATA_DIR=/data
+export KONAE_STORAGE_MODE=disk-async
+export KONAE_STORAGE_S3_SCOPE=all
+export KONAE_STORAGE_SYNC_SECONDS=60
+konae storage-migrate init
+konae
+```
+
+Run `init` once on an empty volume. Save the repository ID with the installation's recovery instructions. Never run `init` automatically on start. Missing mounts must fail startup. Without any storage variables Konae keeps its local behavior. Existing `KONAE_STORAGE_*` installations continue to use synchronous S3 until explicitly migrated.
+
+| Scope | Encrypted content | Recovery |
+| --- | --- | --- |
+| `all` by default | Installation and app databases, configuration, drafts, published code, file indexes, private files and revocations | Full restore with an access review |
+| `databases` | Installation SQLite stores and each app's database, identity, usage and secrets stores, plus revocations | Offline extraction. Supply matching code and attachments separately. |
+| `assets` | Published static and server artifacts, file indexes and blobs. Indexes can include filenames and owner IDs. | Offline extraction. Authorization still needs the app databases. |
+
+Keep all apps resident. Provision free space for staging, database snapshots and a second copy during verification. The worker scans the installation on every attempt. Normal runs retain one staging cut and reuse remote blocks. The interval starts after the previous run. Set it between 1 and 86400 seconds. The worker retries failures with jitter and a delay capped at 60 seconds. This repository has no automatic pruning. Monitor bucket growth. Never delete shared blocks by age.
+
+Do not set `KONAE_STORAGE_BOOTSTRAP`, legacy durability, a direct S3 file store or remote `KONAE_COPY_*` targets in this mode. Keep the scope, endpoint, bucket, volume identity and secret stable. Independent directory copies follow their own policy.
+
+## Observe and restore
+
+Run `konae storage-migrate status` on the volume. The public health response includes `diskReplica`. Alert on repeated failures, low free space and `lastCutAgeSeconds` beyond your loss budget. A missing age means there is no recorded success. The Kernel can keep serving during a replication failure. A confirmed manifest is evidence of publication. A separate restore checks every downloaded block.
+
+With the Kernel stopped, `konae storage-migrate sync` creates a point immediately. For recovery set the same destination, scope and secret on an empty, isolated volume. Use `points REPOSITORY` to list candidates and `inspect REPOSITORY POINT` to authenticate a manifest. Treat the inventory as private. `extract REPOSITORY POINT NEW_DIRECTORY` reconstructs files for inspection and blocks that directory from serving.
+
+```sh
+konae storage-migrate points "$repository"
+konae storage-migrate inspect "$repository" "$point"
+konae storage-migrate restore "$repository" "$point"
+```
+
+Full restore checks database integrity, foreign keys, the project catalog, published artifacts and file references. It invalidates sessions, retires interrupted work, applies recorded suspensions and revocations from the cut onwards and enters maintenance. It assigns a fresh repository ID. Save that ID. A lost volume may have held unsent revocations. Review accounts, memberships, passkeys, tokens and permissions against independent records before using the existing reconciliation command. Only use `konae reconcile --without-record` after that review. It clears the hold even if a revocation was missing.
+
+## Migrate in both directions
+
+1. Stop traffic, workers, timers, external writers and every Kernel using the installation. Keep an independent verified backup. Record the original volume, binary, bucket, settings and credential references. Run the new binary with the original synchronous storage settings, bootstrap unset. Use a separate empty volume outside the source tree. The command performs normal recovery on the source, which can renew leases and reconcile pending work. Treat it as an offline operation.
+2. Run `konae storage-migrate to-disk /new-volume all`. This opens dormant apps and materializes their databases, stored builds, files and drafts. It checks the source heads again after staging. An unavailable source or missing artifact blocks the migration. Keep the original stopped. A pending destination cannot serve.
+3. Switch `KONAE_DATA_DIR` to the new volume, set mode and scope as above and keep the original S3 settings. Run `konae storage-migrate activate`. It publishes the first point in a new prefix, restores it independently and checks the files before removing the pending marker. Retry an interrupted activation against the same staged bytes. If staging itself failed, start again in another empty directory. Keep both volumes until acceptance.
+4. Start only the new Kernel. Test owner and app sign-in, permissions, a write and a private download. Record any new writes. From this point the original bucket is stale.
+5. To return, stop the disk Kernel and all writers. Keep disk mode active for `konae storage-migrate stage-s3 /return-volume`. This copies the current disk state. Switch the data directory to that staging volume. Unset the mode, scope and sync interval. Configure a **new empty bucket** for synchronous storage, set `KONAE_STORAGE_BOOTSTRAP=1` and `KONAE_STORAGE_PUBLISHED_BUILDS='*'`. Run `konae storage-migrate to-s3`. It uploads and checks files and enrolls all databases and builds without serving traffic. If interrupted after uploading, repeat staging from the stopped source with a new empty bucket.
+6. Unset bootstrap. Keep the disk Kernel stopped. Wait for the previous writer leases to expire before starting the previous binary on a clean volume with the new bucket. Check the same accounts, rows, drafts, published pages, permissions and files. Only then change traffic. The operator must prevent an independent restart of the stale installation.
+
+## Exercise it locally
+
+Install MinIO and mc on PATH. The harness strips storage credentials and uses disposable loopback endpoints. Use `--previous` to supply a compatible older binary. The optional clinic test reads local declarations, compiled artifacts and function sources. It uses synthetic accounts and rows.
+
+```sh
+python3 tests/smoke/with-minio.py python3 tests/smoke/disk-scopes.py "$binary"
+python3 tests/smoke/with-minio.py python3 tests/smoke/disk-async.py "$binary" --previous "$old_binary" --outage 120 --clinic-source "$clinic/app"
+python3 tests/smoke/with-minio.py python3 tests/smoke/disk-clinic.py "$binary" "$clinic" "$deno_runner"
+```
+
+The last test needs Playwright, Chromium and a matching development runner. These drills cover process death. Test physical power loss, exclusive volume attachment and loss of the machine with the selected provider before any live rollout.

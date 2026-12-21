@@ -967,6 +967,9 @@ fn open_database_with_fence(
         Some(idle) if idle.generation == generation && flags == OpenFlags::SQLITE_OPEN_READ_ONLY => idle.connection,
         _ => Connection::open_with_flags(path, flags)?,
     };
+    if crate::copies::disk::selected() && flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
+        connection.pragma_update(None, "synchronous", "FULL")?;
+    }
     if let Some(guard) = guard.as_mut() {
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         guard.install_wal_hook(&connection, "main", guard.app.clone());

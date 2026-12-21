@@ -1,6 +1,7 @@
 
 pub(crate) mod blocks;
 mod cut;
+pub(crate) mod disk;
 #[cfg(unix)]
 pub(crate) mod live;
 mod conversion;
@@ -92,7 +93,7 @@ impl CopyConfig {
         let key = CopyKey::from_env()?;
         let get = crate::file_store::env_var;
         let blocks = blocks::targets(data_root, s3_configured, key.is_some())?;
-        let copy_s3 = get("KONAE_COPY_S3").or_else(|| get("KONAE_STORAGE_S3_BUCKET").map(|_| "1".into()));
+        let copy_s3 = get("KONAE_COPY_S3").or_else(|| get("KONAE_STORAGE_S3_BUCKET").filter(|_| !disk::selected()).map(|_| "1".into()));
         Self::parse(
             blocks,
             get("KONAE_COPY_DIR").as_deref(),
@@ -170,7 +171,7 @@ pub fn spawn_schedule(state: AppState, config: CopyConfig) {
             state.copies.initialize_schedule(&config.targets, now_ms()).await;
         }
         let interval_ms = config.interval.as_millis().min(u64::MAX as u128) as u64;
-        let durable = crate::file_store::env_var("KONAE_STORAGE_S3_BUCKET").is_some();
+        let durable = !disk::selected() && crate::file_store::env_var("KONAE_STORAGE_S3_BUCKET").is_some();
         let mut initial_local_tick = !durable;
         loop {
             let now = now_ms();
@@ -336,6 +337,10 @@ async fn stage_copy(state: &AppState, staging: &Path, cache: &mut ManifestCache,
         .map(|file| (file.path.as_str(), file.sha256.as_str())).collect();
     crate::private_dir_builder().recursive(true).create(crate::layout::apps(staging))?;
     let (created_at, indexed_files) = cut::stage(state, staging, &previous_files, source_cache).await?;
+    finish_staging(staging, created_at, indexed_files).await
+}
+
+async fn finish_staging(staging: &Path, created_at: u64, indexed_files: Vec<cut::CheckedFile>) -> Result<StagedCopy> {
     let root = staging.to_owned();
     tokio::task::spawn_blocking(move || {
         let manifest = Manifest::capture(&root, created_at)?;
@@ -1042,7 +1047,7 @@ fn sync_path(path: &Path) -> Result<()> {
     std::fs::File::open(path)?.sync_all().with_context(|| format!("Could not sync {}", path.display()))
 }
 
-fn sync_tree(path: &Path) -> Result<()> {
+pub(crate) fn sync_tree(path: &Path) -> Result<()> {
     if path.is_dir() {
         for entry in std::fs::read_dir(path)? {
             sync_tree(&entry?.path())?;

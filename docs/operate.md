@@ -1,5 +1,7 @@
 # Operate an installation
 
+To keep serving from persistent disk during an S3 outage, see [asynchronous replication and migration](disk-async.md). This experimental mode requires explicit enrollment.
+
 An installation is one running Kernel and its data directory. This page lists what an operator sets up, in order, and every setting the Kernel reads.
 
 An installation runs as one of two binaries, both built from `kernel-rs`:

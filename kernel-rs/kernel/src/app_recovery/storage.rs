@@ -33,6 +33,13 @@ pub fn valid_app_identity(id: &str) -> bool {
 
 impl StorageConfig {
     pub fn from_env() -> Result<Option<Self>> {
+        if crate::copies::disk::enabled()? {
+            return Ok(None);
+        }
+        Self::connection()
+    }
+
+    pub(crate) fn connection() -> Result<Option<Self>> {
         Self::parse(&|name| std::env::var(name).ok())
     }
 
@@ -116,6 +123,7 @@ pub(super) fn open_repository(
 }
 
 pub fn validate_admission(root: &Path, config: Option<&StorageConfig>) -> Result<()> {
+    crate::copies::disk::admit(root)?;
     if let Some(config) = config {
         ensure!(
             super::config::enrolled_app(root)?.is_none() || conversion_completed(root, config)? ,

@@ -697,6 +697,10 @@ mod tests {
 }
 
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
+    if std::env::args().nth(1).as_deref() == Some("storage-migrate") {
+        copies::disk::command(installation).await?;
+        return Ok(true);
+    }
     if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
         ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
         let config = crate::app_recovery::StorageConfig::from_env()?.context("Set the installation storage configuration.")?;

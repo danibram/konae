@@ -397,6 +397,7 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let reads = konae_backup::database_log::lease_read_counts();
     Json(json!({"ok": true, "kernel": "konae-rust", "version": 1,
         "copies": state.copies.health(),
+        "diskReplica": crate::copies::disk::health(&state.data_root),
         "files": {"store": state.files.store.kind(), "quotaBytes": state.files.limits.quota_bytes,
             "maxFileBytes": state.files.limits.max_file_bytes},
         "mail": state.accounts.queue.as_ref().map(|queue| queue.health()),

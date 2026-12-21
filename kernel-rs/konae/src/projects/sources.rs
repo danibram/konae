@@ -291,6 +291,7 @@ pub(crate) async fn save(
     anyhow::ensure!(current == 0 || previous.is_some(), "Saved project sources are unavailable.");
     validate_sources(&source, id)?;
     let revision = current.checked_add(1).ok_or_else(|| anyhow::anyhow!("Source revision exhausted."))?;
+    source_objects::preserve_before_edit(&state.data_root, id).await?;
     crate::sources::write_with_confirmation(&state.data_root, id, &source, async {
         let reference = source_objects::capture(&state.data_root, id).await?;
         let candidate = if crate::builds::managed() {
