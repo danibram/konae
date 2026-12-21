@@ -65,7 +65,7 @@ class S3Gate:
                          "body": body}
                 with gate.lock:
                     gate.events.append(event)
-                    should_gate = (gate.path_matches(self.path) and self.command == gate.method
+                    should_gate = (gate.path_matches(self.path) and gate.method in (None, self.command)
                                    and gate.stage is not None
                                    and not gate.waiting_puts
                                    and gate.awaiting_readback is None
