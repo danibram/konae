@@ -157,7 +157,7 @@ const MAX_INHERITED_COMPONENTS: usize = 32;
 
 pub struct PreparedComponents {
     descriptors: BTreeMap<String, ComponentDescriptor>,
-    mapped_component_budget: u64,
+    component_budget: u64,
     loaded_lru: VecDeque<LoadedComponent>,
 }
 
@@ -220,11 +220,17 @@ impl PreparedComponents {
             .collect::<Result<_>>()?;
         Ok(Self {
             descriptors,
-            mapped_component_budget: (limits.rss_bytes as u64)
+            component_budget: (limits.rss_bytes as u64)
                 .saturating_sub(limits.heap_bytes as u64)
                 .saturating_sub(WORKER_OVERHEAD_RESERVE_BYTES),
             loaded_lru: VecDeque::new(),
         })
+    }
+
+    // Most of a mapped component never becomes resident. The Kernel limits RSS,
+    // so file sizes only stand in for it where the worker cannot read its own.
+    fn used_bytes(&self) -> u64 {
+        resident_bytes().unwrap_or_else(|| self.loaded_lru.iter().map(|loaded| loaded.size).sum())
     }
 
     pub fn load(
@@ -241,16 +247,11 @@ impl PreparedComponents {
             let loaded = self.loaded_lru.remove(index).unwrap();
             self.loaded_lru.push_back(loaded);
         } else {
-            let budget = self.mapped_component_budget.max(descriptor.size);
-            let mut mapped = self
-                .loaded_lru
-                .iter()
-                .map(|loaded| loaded.size)
-                .sum::<u64>();
-            while mapped + descriptor.size > budget
-                || self.loaded_lru.len() >= crate::engine_config::MAX_LOADED_COMPONENTS as usize
+            while !self.loaded_lru.is_empty()
+                && (self.loaded_lru.len() >= crate::engine_config::MAX_LOADED_COMPONENTS as usize
+                    || self.used_bytes() + descriptor.size > self.component_budget)
             {
-                mapped -= self.loaded_lru.pop_front().unwrap().size;
+                self.loaded_lru.pop_front();
             }
             ensure!(descriptor.file.metadata()?.len() == descriptor.size, "prepared component size changed");
             // SAFETY: The Kernel verifies each native artifact and only passes
@@ -284,6 +285,19 @@ impl PreparedComponents {
         }
         Ok(&self.loaded_lru.back().unwrap().component)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn resident_bytes() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages = statm.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    Some(pages * page_size)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resident_bytes() -> Option<u64> {
+    None
 }
 
 pub struct Invocation {

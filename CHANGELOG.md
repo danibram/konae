@@ -9,6 +9,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Changed
 
 - StarlingMonkey Functions spend less time creating and clearing the instance for each request on Linux. The worker maps the prepared memory from a read-only file and copies only the pages a request writes. Each request still gets a new instance. Kernels without `PAGEMAP_SCAN` keep copying the whole initial memory.
+- On Linux, a worker decides which Functions to keep loaded from the memory it uses. It counted whole file sizes before, so an app that alternated six Functions on amd64 could load one again on most requests.
 - Usage reuses its SQLite statements within a batch and deletes old Function timings by range, which takes less Kernel CPU per request.
 
 ### Fixed
