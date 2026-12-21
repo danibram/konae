@@ -1,3 +1,5 @@
+mod authority;
+pub(crate) use authority::promote;
 mod operator;
 mod revocations;
 
@@ -5,8 +7,8 @@ use super::*;
 use crate::{app_recovery::StorageConfig, file_store};
 use konae_backup::blocks::{DEFAULT_PAGES, Repository, valid_repository};
 pub(crate) use operator::command;
+use revocations::flush_revocations;
 pub(crate) use revocations::queue_revocation;
-use revocations::{flush_revocations, replay_revocations};
 use serde_json::json;
 use std::fs;
 
@@ -79,7 +81,9 @@ impl Config {
         uuid::Uuid::parse_str(&volume)?;
         ensure!(valid_repository(id), "Invalid disk repository.");
         Ok(
-            json!({"version":1,"mode":"disk-async","volume":volume,"repository":id,
+            json!({"version":2,"mode":"disk-async","volume":volume,"repository":id,
+            "providerVolume":std::env::var("KONAE_STORAGE_VOLUME_ID").ok(),
+            "root":authority::identity(root)?, "authority":authority::identity(&authority::directory(root)?)?,
             "scope":self.scope,"endpoint":self.remote.s3.endpoint,"bucket":self.remote.s3.bucket,
             "key":self.remote.key.fingerprint()}),
         )
@@ -98,14 +102,13 @@ impl Config {
         Ok(id.into())
     }
 
-    async fn enroll(&self, root: &Path, stage: &Path) -> Result<String> {
-        let id = uuid::Uuid::new_v4().simple().to_string();
+    async fn enroll(&self, root: &Path, stage: &Path, id: &str) -> Result<()> {
         crate::write_atomic(
             &stage.join(MARKER),
-            &serde_json::to_vec(&self.binding(root, &id)?)?,
+            &serde_json::to_vec(&self.binding(root, id)?)?,
         )
         .await?;
-        Ok(id)
+        Ok(())
     }
 
     fn source(&self, id: &str) -> Result<Source> {
@@ -118,9 +121,36 @@ impl Config {
     }
 }
 
+pub(crate) fn enrolled_writer_lock(root: &Path) -> Result<Option<fs::File>> {
+    if root.join(MARKER).try_exists()? {
+        writer_lock(root)
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) fn writer_lock(root: &Path) -> Result<Option<fs::File>> {
+    if !selected() {
+        ensure!(
+            !root.join(MARKER).try_exists()?,
+            "This volume requires disk-async."
+        );
+        return Ok(None);
+    }
+    let guard = authority::lock(root)?;
+    if root.join(MARKER).try_exists()? {
+        admit(root)?;
+    }
+    Ok(Some(guard))
+}
+
 pub(crate) fn admit(root: &Path) -> Result<()> {
     if enabled()? {
-        Config::read()?.check(root)?;
+        let c = Config::read()?;
+        let id = c.check(root)?;
+        if recovery::hold(root).is_none() {
+            authority::check(root, &c, &id)?;
+        }
     } else {
         ensure!(
             !root.join(MARKER).try_exists()?,
@@ -135,7 +165,9 @@ impl PathScope for Scope<'_> {
     fn allows(&self, path: &str) -> bool {
         match self.1 {
             "all" => {
-                self.0.allows(path) || crate::installation::configuration::FILES.contains(&path)
+                self.0.allows(path)
+                    || path == authority::POSITION
+                    || crate::installation::configuration::FILES.contains(&path)
             }
             "databases" => self.sqlite_image(path),
             "assets" => matches!(
@@ -154,6 +186,10 @@ async fn publish(state: &AppState, c: &Config, id: &str) -> Result<Value> {
     let source = c.source(id)?;
     let repo = Repository::new(&source, id, &c.remote.key)?;
     let scope = Scope(&state.installation, &c.scope);
+    repo.points()
+        .await
+        .context("Replica unreachable before capture")?;
+    let position = authority::position(&authority::check(&state.data_root, c, id)?);
     ensure!(
         crate::package::free_bytes(&state.data_root)? > 64 * 1024 * 1024,
         "Less than 64 MiB free on the primary volume."
@@ -178,10 +214,13 @@ async fn publish(state: &AppState, c: &Config, id: &str) -> Result<Value> {
     )
     .await?;
     drop(worker);
+    if c.scope == "all" {
+        authority::capture(&stage.0, &position)?;
+    }
     let mut cut = finish_staging(&stage.0, at, files).await?;
     cut.manifest.files.retain(|file| scope.allows(&file.path));
     cut.legacy_blobs.retain(|path, _| scope.allows(path));
-    flush_revocations(&state.data_root, c, id, &source).await?;
+    authority::check(&state.data_root, c, id)?;
     let stats = repo
         .publish(
             &stage.0,
@@ -193,8 +232,12 @@ async fn publish(state: &AppState, c: &Config, id: &str) -> Result<Value> {
         .await?;
     let point = repo.open(&cut.manifest.copy_id, &scope).await?;
     point.close().await?;
+    let retention = repo.prune(&scope, now_ms(), &cut.manifest.copy_id).await;
+    if let Err(error) = &retention {
+        eprintln!("Disk retention pending: {error:#}");
+    }
     Ok(
-        json!({"id":cut.manifest.copy_id,"cutAt":cut.manifest.created_at,"files":cut.manifest.files.len(),"stats":stats}),
+        json!({"retentionPending":retention.is_err(),"id":cut.manifest.copy_id,"cutAt":cut.manifest.created_at,"files":cut.manifest.files.len(),"stats":stats}),
     )
 }
 
@@ -231,6 +274,7 @@ pub(crate) fn spawn(state: AppState) {
         if recovery::hold(&state.data_root).is_some() {
             return;
         }
+        revocations::spawn(state.data_root.clone());
         let mut retry = 1u64;
         loop {
             let state = state.clone();
@@ -294,6 +338,6 @@ pub(crate) fn health(root: &Path) -> Value {
     let age = report["point"]["cutAt"]
         .as_u64()
         .map(|cut| now_ms().saturating_sub(cut) / 1000);
-    json!({"state":report["state"].as_str().unwrap_or("pending"),"scope":crate::env("KONAE_STORAGE_S3_SCOPE","all"),
+    json!({"retentionPending":report["point"]["retentionPending"],"state":report["state"].as_str().unwrap_or("pending"),"scope":crate::env("KONAE_STORAGE_S3_SCOPE","all"),
         "lastCutAgeSeconds":age,"failures":report["failures"],"freeBytes":crate::package::free_bytes(root).ok()})
 }

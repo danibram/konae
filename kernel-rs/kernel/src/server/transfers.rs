@@ -111,6 +111,29 @@ pub(super) async fn confirm_direct(state: &AppState, principal: &str, id: &str, 
     }).await
 }
 
+pub(crate) fn start_cleanup(state: &AppState) -> tokio_util::sync::DropGuard {
+    let stop = tokio_util::sync::CancellationToken::new();
+    let guard = stop.clone().drop_guard();
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = ticks.tick() => {
+                    if crate::recovery::hold(&state.data_root).is_none() {
+                        if let Err(error) = cleanup_transfers(&state).await {
+                            eprintln!("Expired transfer cleanup failed: {error:#}");
+                        }
+                    }
+                }
+            }
+        }
+    });
+    guard
+}
+
 async fn cleanup_transfers(state: &AppState) -> Result<()> {
     if !database::path(&state.data_root).exists() {
         return Ok(());
@@ -587,6 +610,35 @@ mod tests {
         }
         assert!(begin("runtime:d1:user-extra".into()).await.is_err());
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn restart_reclaims_abandoned_transfers_without_another_request() {
+        let root = std::env::temp_dir().join(format!("konae-expiry-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        let state = AppState::for_test(&root);
+        let user = "runtime:app-a:user";
+        let upload = json!({"direction":"upload","size":100,"complete":false});
+        let first = new_transfer(&state, user, upload.clone()).await.unwrap();
+        let id = first["transferId"].as_str().unwrap();
+        let path = transfer_path(&state, id).unwrap();
+        let live = new_transfer(&state, user, upload.clone()).await.unwrap();
+        assert!(new_transfer(&state, user, upload.clone()).await.is_err());
+        store(&state).unwrap().execute("UPDATE transfers SET expires=0 WHERE id=?1", [id]).unwrap();
+        drop(state);
+        let state = AppState::for_test(&root);
+        let guard = start_cleanup(&state);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while path.exists() || store(&state).unwrap().query_row(
+                "SELECT COUNT(*) FROM transfers WHERE id=?1", [id], |r| r.get::<_,usize>(0)
+            ).unwrap() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        drop(guard);
+        assert!(transfer_path(&state, live["transferId"].as_str().unwrap()).unwrap().exists());
+        new_transfer(&state, user, upload).await.unwrap();
+        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
     #[tokio::test]

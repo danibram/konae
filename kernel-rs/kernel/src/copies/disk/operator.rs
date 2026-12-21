@@ -29,7 +29,11 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
         ["restore", id, point] => restore(root, installation, id, point).await?,
         ["init"] => {
             ensure_empty(root)?;
-            println!("{}", Config::read()?.enroll(root, root).await?);
+            let c = Config::read()?;
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            authority::initialize(root, &c, &id)?;
+            c.enroll(root, root, &id).await?;
+            println!("{id}");
         }
         ["inspect", id, point] => inspect(installation, id, point).await?,
         ["extract", id, point, folder] => {
@@ -60,6 +64,7 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
             )
             .await?
             .0;
+            flush_revocations(root, &c, &id).await?;
             sync(&state, &c, &id).await?;
         }
         _ => bail!(
@@ -230,20 +235,37 @@ async fn migrate(
         clear_remote_bindings(&stage.0)?;
     }
     validate(&stage.0, installation)?;
-    let manifest = Manifest::capture(&stage.0, now_ms())?;
     for (repo, head) in heads {
         ensure!(
             head.same_generation_and_contents(&repo.capture_confirmed_head().await?),
             "An S3 writer or its data changed during migration. Keep the source offline and stage again."
         );
     }
-    let repository = if let Some(c) = target {
-        crate::write_atomic(&stage.0.join(PENDING), &serde_json::to_vec(&manifest)?).await?;
-        Some(c.enroll(&dest, &stage.0).await?)
+    let _grant = if target.is_some() {
+        Some(authority::lock(&dest)?)
     } else {
-        crate::write_atomic(&stage.0.join(RETURN), &serde_json::to_vec(&manifest)?).await?;
         None
     };
+    let repository = if let Some(c) = &target {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        authority::initialize(&dest, c, &id)?;
+        if c.scope == "all" {
+            authority::capture(
+                &stage.0,
+                &authority::position(&authority::check(&dest, c, &id)?),
+            )?;
+        }
+        Some(id)
+    } else {
+        None
+    };
+    let manifest = Manifest::capture(&stage.0, now_ms())?;
+    if let (Some(c), Some(id)) = (&target, &repository) {
+        crate::write_atomic(&stage.0.join(PENDING), &serde_json::to_vec(&manifest)?).await?;
+        c.enroll(&dest, &stage.0, id).await?;
+    } else {
+        crate::write_atomic(&stage.0.join(RETURN), &serde_json::to_vec(&manifest)?).await?;
+    }
     install_stage(stage, &dest)?;
     validation::check_materialized(&dest, &manifest.files)?;
     println!(
@@ -272,12 +294,9 @@ async fn restore(root: &Path, installation: &Installation, id: &str, point: &str
     validation::check_materialized(&stage.0, &manifest.files)?;
     validate(&stage.0, installation)?;
     invalidate_sessions(&stage.0, installation)?;
-    replay_revocations(&stage.0, installation, &c, id, &source, manifest.created_at).await?;
-    recovery::set_hold(
-        &stage.0,
-        "Review revocations since the disk replica point before reopening.",
-    )?;
-    let generation = c.enroll(root, &stage.0).await?;
+    let generation = uuid::Uuid::new_v4().simple().to_string();
+    c.enroll(root, &stage.0, &generation).await?;
+    authority::hold(root, &stage.0, &c, &generation, installation)?;
     install_stage(stage, root)?;
     println!("Recovered into maintenance. New repository {generation}.");
     Ok(())
@@ -427,6 +446,9 @@ async fn activate_disk(root: &Path, installation: &Installation) -> Result<()> {
         "point":{"id":manifest.copy_id,"cutAt":manifest.created_at,"files":manifest.files.len(),"stats":stats}});
     crate::write_atomic(&root.join(STATUS), &serde_json::to_vec(&report)?).await?;
     fs::remove_file(pending)?;
+    if c.scope == "all" {
+        fs::remove_file(root.join(authority::POSITION))?;
+    }
     sync_path(root)?;
     println!("{report}");
     Ok(())

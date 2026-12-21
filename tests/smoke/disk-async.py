@@ -38,6 +38,7 @@ def run(binary, previous, clinic, duration):
     email = app.ACCOUNTS[1]
     expected = {}
     blocked = "suspended@recovery.test"
+    late = "during-review@recovery.test"
 
     def deny_login(port, recipient, codes):
         try:
@@ -97,6 +98,9 @@ def run(binary, previous, clinic, duration):
     with tempfile.TemporaryDirectory() as work, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         root = Path(work)
         origin = fixtures.storage(root / "old", gate.endpoint)
+        authority = root / "authority"
+        authority.mkdir()
+        origin["KONAE_STORAGE_AUTHORITY_DIR"] = str(authority)
         disk = root / "disk"
         env = dict(origin, KONAE_DATA_DIR=str(disk), KONAE_STORAGE_MODE="disk-async",
                    KONAE_STORAGE_S3_SCOPE="all", KONAE_STORAGE_SYNC_SECONDS="2")
@@ -104,6 +108,7 @@ def run(binary, previous, clinic, duration):
             owner = fixtures.create_owner(port)
             fixtures.seed_two_apps(port, owner, private_beta=True)
             suspended, _ = app.app_account(port, fixtures.HOST, blocked)
+            next_user, _ = app.app_account(port, fixtures.HOST, late)
             other, _ = app.app_account(port, fixtures.HOST, app.ACCOUNTS[0])
             uid, session = app.app_account(port, host, email)
             write(port, session, "before")
@@ -179,21 +184,28 @@ def run(binary, previous, clinic, duration):
         command(binary, older, "storage-migrate", "restore", first["repository"], first["point"]["id"])
         with installation.server(binary, older) as (port, _):
             deny_login(port, app.ACCOUNTS[0], (503,))
-        command(binary, older, "reconcile", "--without-record")
+        with installation.server(binary, env) as (port, _):
+            app.call(port, fixtures.APP_HOST, "app_user_suspend", {
+                "projectId": fixtures.APPS[0], "userId": next_user}, owner, owner=True)
+            deny_login(port, late, (401, 403))
+        command(binary, older, "reconcile", "--without-record", refused=True)
+        command(binary, older, "reconcile", "--from", authority, "--reviewed-access")
         with installation.server(binary, older) as (port, _):
             deny_login(port, blocked, (401, 403))
+            deny_login(port, late, (401, 403))
             assert app.app_login(port, fixtures.HOST, app.ACCOUNTS[0])[0] == other
-        print("pre-suspension point held, newer revocation replayed")
+        print("pre-suspension point held, replayed both suspensions including one during review")
         restored = dict(env, KONAE_DATA_DIR=str(root / "restored"))
         command(binary, restored, "storage-migrate", "restore", report["repository"], report["point"]["id"])
         assert (root / "restored/recovery-hold.json").exists()
         assert (root / "restored/apps" / project / "app/draft-only.txt").read_text() == "unpublished change"
-        command(binary, restored, "reconcile", "--without-record")
+        command(binary, restored, "reconcile", "--from", authority, "--reviewed-access")
         with installation.server(binary, restored) as (port, _):
             verify(port)
         print("remote restore verified")
         reverse = root / "reverse"
-        command(binary, env, "storage-migrate", "stage-s3", reverse)
+        command(binary, env, "storage-migrate", "stage-s3", reverse, refused=True)
+        command(binary, restored, "storage-migrate", "stage-s3", reverse)
         subprocess.run(["mc", "mb", "lab/konae-return"], check=True, capture_output=True)
         back = dict(origin, KONAE_STORAGE_S3_BUCKET="konae-return", KONAE_DATA_DIR=str(reverse))
         boot = dict(back, KONAE_STORAGE_BOOTSTRAP="1", KONAE_STORAGE_PUBLISHED_BUILDS="*")
@@ -203,6 +215,7 @@ def run(binary, previous, clinic, duration):
         with installation.server(previous, dict(back, KONAE_DATA_DIR=str(root / "cold"))) as (port, _):
             verify(port)
             deny_login(port, blocked, (401, 403))
+            deny_login(port, late, (401, 403))
         assert (root / "cold/apps" / project / "app/draft-only.txt").read_text() == "unpublished change"
         print("reverse migration verified on original binary", len(expected), "rows and private files")
         target = f"lab/konae-test/disk-v1/all/{report['repository']}/points/{report['point']['id']}"

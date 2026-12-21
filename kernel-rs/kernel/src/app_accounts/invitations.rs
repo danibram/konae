@@ -259,11 +259,24 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             let (value, pending) = off(move || set_suspended(&auth, &user_id, suspend, &root, &app)).await?;
             if let Some(pending) = pending {
                 let entry = crate::recovery::Entry::new("app-user", Some(&deployment.id), &text("userId"), "suspended");
-                crate::recovery::record(state, entry).await?;
+                crate::recovery::record_targets(state, entry).await?;
                 pending.finish()?;
             }
-            Ok(value) } "app_invitation_revoke" => { let invitation = text("invitationId");
-            off(move || write(&auth, |tx| revoke(tx, &invitation))).await
+            Ok(value)
+        }
+        "app_invitation_revoke" => {
+            let invitation = text("invitationId");
+            let entry = crate::recovery::Entry::new("invitation", Some(&deployment.id), &invitation, "revoked");
+            let root = state.data_root.clone();
+            let intent = entry.clone();
+            let result = off(move || write(&auth, |tx| {
+                let value = revoke(tx, &invitation)?;
+                crate::copies::disk::queue_revocation(&root, &intent)
+                    .map_err(|_| Refusal::Said("Could not record invitation revocation."))?;
+                Ok(value)
+            })).await?;
+            crate::recovery::record_targets(state, entry).await?;
+            Ok(result)
         }
         "app_invitations_create" | "app_invitation_resend" => {
             accounts::mail_ready(state)?;
@@ -486,7 +499,19 @@ fn resend(
     Ok(Prepared { response, issued: vec![(invitation.to_owned(), challenge)], request })
 }
 
-fn revoke(tx: &rusqlite::Transaction<'_>, invitation: &str) -> Result<Value, Refusal> {
+pub(crate) fn revoked(db: &Connection, invitation: &str) -> Result<bool> {
+    Ok(!crate::table_exists(db,"app_invitations")? || !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_invitations WHERE id=?1 AND state='pending')",
+        [invitation], |row| row.get::<_,bool>(0))?)
+}
+
+pub(crate) fn restore_revocation(db: &Connection, invitation: &str) -> Result<usize> {
+    if revoked(db, invitation)? { return Ok(0); }
+    revoke(db, invitation).map_err(|_| anyhow::anyhow!("Could not restore invitation revocation."))?;
+    Ok(1)
+}
+
+fn revoke(tx: &Connection, invitation: &str) -> Result<Value, Refusal> {
     let row: Option<(String, String, Option<String>, Option<String>, bool)> = tx
         .query_row(
             "SELECT email, state, token_hash, user_id, created_user FROM app_invitations WHERE id = ?1",
@@ -545,6 +570,7 @@ fn set_suspended(
             &format!("{app}/{user_id}"),
             "suspending the app account and recording its revocation",
         )?);
+        crate::copies::disk::queue_revocation(root, &crate::recovery::Entry::new("app-user", Some(app), user_id, "suspended"))?;
         crate::server::app_oauth::revoke_user_tokens_at(root, app, user_id)?;
         if let Some(address) = &email {
             auth.suspend_with(address, |db, id| super::passkeys::invalidate(db, id))?;

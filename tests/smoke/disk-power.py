@@ -1,5 +1,6 @@
-"""Stop a disposable Linux VM immediately after a successful response."""
+"""Stop an isolated Linux VM at the requested write boundary."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 import http.client
@@ -53,7 +54,12 @@ def machine(args, disk, step, mode=None, mirror=None, controller=None):
 
         try:
             installation.wait(ready, "VM startup failed")
-            yield port
+            if mode in ("before", "after"):
+                def paused():
+                    return f"KONAE_POWER_CUT {mode} commit".encode() in os.pread(log.fileno(), 1024 * 1024, 0)
+                yield port, paused
+            else:
+                yield port
             acknowledged = time.monotonic()
             stop()
             assert proc.returncode == 0
@@ -138,6 +144,71 @@ def handoff(args, work):
         print("replacement read both prior writes and added its own on the approved volume")
 
 
+def load_cut(args, disk):
+    with disk.open("xb") as file:
+        file.truncate(512 * 1024 * 1024)
+    with machine(args, disk, 0) as port:
+        owner = fixtures.create_owner(port)
+        fixtures.seed_two_apps(port, owner, private_beta=True)
+        uid, cookie = app.app_account(port, HOST, EMAIL)
+        blob = upload(port, cookie, "shared")
+    expected = {}
+    files = {"shared": blob}
+    timings = []
+    for step, phase in enumerate(("before", "after")):
+        target = f"power-cut-{phase}"
+        batch = [f"{phase}-{i:02}" for i in range(16)]
+        with ThreadPoolExecutor(max_workers=8) as clients:
+            with machine(args, disk, 1 + step*2, phase) as (port, paused):
+                cookie = verify(port, uid, expected, files)
+                files[target] = upload(port, cookie, target)
+                proposed = {**dict.fromkeys(batch, blob), target: files[target]}
+
+                def send(name):
+                    start = time.monotonic()
+                    add(port, cookie, name, proposed[name])
+                    return (time.monotonic() - start) * 1000
+
+                completed = list(clients.map(send, batch[:10]))
+                timings.extend(completed)
+                expected.update(dict.fromkeys(batch[:10], blob))
+                pending = {target: clients.submit(send, target)}
+                installation.wait(paused, "no commit boundary reached, build with kernel/testing", 15)
+                for name in batch[10:]:
+                    pending[name] = clients.submit(send, name)
+                installation.wait(lambda: all(f.running() for f in pending.values()),
+                                  "clients did not overlap the interrupted transaction", 4)
+                time.sleep(.025)
+                assert not pending[target].done()
+        for name, result in pending.items():
+            try:
+                timings.append(result.result())
+                expected[name] = proposed[name]
+            except (OSError, http.client.HTTPException):
+                pass
+        with machine(args, disk, 2 + step*2) as port:
+            actual, cookie = app.app_login(port, HOST, EMAIL)
+            assert actual == uid
+            rows = app.runtime_call(port, HOST, cookie, "entries.mine", {})
+            seen = {row["idempotency_key"]: row["file_id"] for row in rows}
+            assert len(seen) == len(rows) and expected.items() <= seen.items()
+            assert seen.keys() <= expected.keys() | pending.keys()
+            accepted = {**expected, **proposed}
+            assert all(row["body"] == row["idempotency_key"] and row["file_id"] == accepted[row["idempotency_key"]]
+                       for row in rows)
+            assert (target in seen) == (phase == "after")
+            print(phase, "commit: acknowledged", len(expected), "found", len(rows),
+                  "interrupted row present", target in seen, flush=True)
+            verify(port, uid, seen, files)
+            for name in pending:
+                add(port, cookie, name, proposed[name])
+                expected[name] = proposed[name]
+            verify(port, uid, expected, files)
+            print("verified private attachment before and after retry", phase)
+    print("verified", len(expected), "distinct keys after retries. Completed external requests",
+          len(timings), "max ms", round(max(timings), 1))
+
+
 def drill(args, disk):
     with disk.open("xb") as file:
         file.truncate(512 * 1024 * 1024)
@@ -218,12 +289,15 @@ if __name__ == "__main__":
     experiment = parser.add_mutually_exclusive_group()
     experiment.add_argument("--mirror", action="store_true")
     experiment.add_argument("--handoff", action="store_true")
+    experiment.add_argument("--under-load", action="store_true")
     parser.add_argument("--clinic-source", type=Path)
     args = parser.parse_args()
     if args.clinic_source and not args.mirror:
         parser.error("--clinic-source requires --mirror")
     with tempfile.TemporaryDirectory() as work:
-        if args.handoff:
+        if args.under_load:
+            load_cut(args, Path(work) / "volume.raw")
+        elif args.handoff:
             handoff(args, Path(work))
         elif args.mirror:
             loss(args, Path(work))

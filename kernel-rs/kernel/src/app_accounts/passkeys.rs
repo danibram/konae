@@ -297,6 +297,8 @@ pub async fn manage(
                         )?);
                     }
                     for id in &keys {
+                        crate::copies::disk::queue_revocation(&state.data_root,
+                            &crate::recovery::Entry::new("passkey", Some(&app.id), id, "revoked"))?;
                         restore(db, id)?;
                     }
                     invalidate(db, target)?;
@@ -333,7 +335,7 @@ pub async fn manage(
         crate::server::app_oauth::revoke_user_tokens_at(&state.data_root, &app.id, target)?;
     }
     for id in keys {
-        crate::recovery::record(
+        crate::recovery::record_targets(
             state,
             crate::recovery::Entry::new("passkey", Some(&app.id), &id, "revoked"),
         )

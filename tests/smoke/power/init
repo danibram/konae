@@ -8,7 +8,7 @@ mount -t devtmpfs dev /dev
 exec </dev/console >/dev/console 2>&1
 . /load
 ip link set lo up
-export KONAE_DATA_DIR=/data KONAE_KERNEL_PORT=8081 KONAE_BIND=127.0.0.1
+export KONAE_DATA_DIR=/data/primary KONAE_STORAGE_AUTHORITY_DIR=/data/control KONAE_KERNEL_PORT=8081 KONAE_BIND=127.0.0.1
 export KONAE_DOMAIN=localhost KONAE_HOST_SUFFIX=localhost KONAE_PUBLIC_ORIGIN=http://app.localhost
 export KONAE_SETUP_KEY=synthetic-recovery-setup-key KONAE_MAIL_TRANSPORT=development
 export KONAE_STORAGE_MODE=disk-async KONAE_STORAGE_S3_SCOPE=all KONAE_STORAGE_SYNC_SECONDS=2
@@ -24,6 +24,7 @@ case "$konae_step" in
     survivor)
         mdadm --assemble --run /dev/md0 /dev/vda
         device=/dev/md0 ;;
+    before|after) export KONAE_TEST_POWER_CUT="$konae_step" ;;
     new|resume) ;;
     *) exit 1 ;;
 esac
@@ -36,7 +37,7 @@ esac
 mount -t ext4 -o noatime "$device" /data
 dmesg | grep -i ext4
 case "$konae_step" in
-    new|mirror) /konae storage-migrate init ;;
+    new|mirror) mkdir /data/control; /konae storage-migrate init ;;
 esac
 /vsock &
 exec /konae
