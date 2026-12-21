@@ -205,7 +205,9 @@ impl Batch {
                 }
             }
             Err(error) => {
-                state.app_recovery.mark_unavailable(app);
+                if state.app_recovery.database(app).is_some_and(|db| db.is_stopped()) {
+                    state.app_recovery.mark_unavailable(app);
+                }
                 eprintln!("Could not confirm grouped SQLite actions for app {app}: {error:#}");
                 for job in self.jobs {
                     let _ = job.reply.send(Err(unavailable(
@@ -220,7 +222,7 @@ impl Batch {
 fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<Outcome>> {
     let jobs = &mut batch.jobs;
     let runtime = Handle::current();
-    state.app_recovery.ensure_available(app)?;
+    state.app_recovery.ensure_data_and_identity(app)?;
     let database = state.app_recovery.database(app).context("The app has no S3 writer.")?;
     let mut connection = None;
     let mut frames = Vec::with_capacity(jobs.len());
@@ -242,7 +244,7 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
             outcomes.push(Outcome::Cancelled);
             continue;
         }
-        state.app_recovery.ensure_available(app)?;
+        state.app_recovery.ensure_data_and_identity(app)?;
         if connection.is_none() {
             let external = runtime.block_on(database.begin_external_commit())?;
             let sqlite = BatchConnection::open(&crate::layout::database(&state.data_root, app))?;
@@ -261,10 +263,16 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
         let confirmation = if frames.is_empty() {
             Ok(()) } else { runtime.block_on(external.confirm_commits(frames)).map(|_| ()) };
         drop(connection);
-        confirmation?;
-        runtime.block_on(database.verify_reader())?;
-        state.app_recovery.ensure_available(app)?;
+        if let Err(failure) = confirmation {
+            if database.needs_restore() {
+                external.finish();
+            }
+            return Err(failure);
+        }
+        let verified = runtime.block_on(database.verify_reader())
+            .and_then(|_| state.app_recovery.ensure_data_and_identity(app));
         external.finish();
+        verified?;
     }
     Ok(outcomes)
 }

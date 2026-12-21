@@ -186,6 +186,7 @@ impl Cut {
                     for name in [
                         "deployment.json",
                         "sources.json",
+                        crate::installation::source_objects::DISK_RELEASE,
                         crate::maintenance::MARKER_FILE,
                         crate::domain::RECORD_FILE,
                         crate::path::RECORD_FILE,
@@ -843,8 +844,7 @@ fn merge_tree(source: &Path, target: &Path) -> Result<()> {
         if kind.is_dir() {
             merge_tree(&from, &to)?;
         } else if kind.is_file() {
-            fs::create_dir_all(to.parent().context("App cut file has no parent.")?)?;
-            fs::copy(from, to)?;
+            fs::rename(from, to)?;
         } else {
             anyhow::bail!("Confirmed app cut contains a non-regular file.");
         }
@@ -969,6 +969,7 @@ async fn pin(
     history_root: &Path,
     durable: Vec<crate::import::DurableBackup>,
     durable_cut: Option<&DurableCut>,
+    include_configuration: bool,
     pause: Duration,
 ) -> Result<Option<Views>> {
     let mut prepared = prepared;
@@ -1026,6 +1027,14 @@ async fn pin(
         cut.budget.reserve(file.size)?;
     }
     tokio::time::timeout_at(until, async {
+        if include_configuration {
+            for name in crate::installation::configuration::FILES {
+                let from = state.data_root.join(name);
+                if regular(&from)? {
+                    cut.budget.file(&from, &staging.join(name))?;
+                }
+            }
+        }
         for db in &state.installation.databases {
             let source = state.data_root.join(db.file);
             if regular(&source)? {
@@ -1147,15 +1156,16 @@ pub(super) async fn stage(
     cache: &mut SourceCache,
 ) -> Result<(u64, Vec<CheckedFile>)> {
     let storage = crate::app_recovery::StorageConfig::from_env()?;
-    stage_with_storage(state, staging, prior, cache, storage).await
+    stage_with_storage(state, staging, prior, cache, storage, false).await
 }
 
-async fn stage_with_storage(
+pub(super) async fn stage_with_storage(
     state: &AppState,
     staging: &Path,
     prior: &HashMap<&str, &str>,
     cache: &mut SourceCache,
     storage: Option<crate::app_recovery::StorageConfig>,
+    include_configuration: bool,
 ) -> Result<(u64, Vec<CheckedFile>)> {
     fs::create_dir_all(layout::apps(staging))?;
     cache.evict_if_space_is_low(crate::package::free_bytes(staging)?);
@@ -1240,6 +1250,7 @@ async fn stage_with_storage(
             &history_scratch.0,
             durable,
             durable_cut.as_ref(),
+            include_configuration,
             pause,
 ).await?;
         if pinned.is_some() {

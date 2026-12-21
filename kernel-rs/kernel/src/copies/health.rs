@@ -17,6 +17,10 @@ pub(super) struct TargetReport {
     pub(super) last_copy_id: Option<String>,
     pub(super) last_error: Option<String>,
     #[serde(default)]
+    pub(super) failures: u32,
+    #[serde(default)]
+    pub(super) failed_at: Option<u64>,
+    #[serde(default)]
     pub(super) failed_apps: Vec<String>,
     pub(super) running: bool,
     #[serde(skip)]
@@ -89,6 +93,8 @@ impl CopyStatus {
             };
             if report.running {
                 report.running = false;
+                report.failed_at = report.last_attempt_at;
+                report.failures = report.failures.saturating_add(1);
                 report.last_error = Some("The Kernel stopped before recording a result for this attempt.".into());
             }
             status.reports.get_mut().unwrap().insert(target.kind(), report);
@@ -136,11 +142,33 @@ impl CopyStatus {
         }
         let reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
         targets.iter().map(|target| {
+            if let Some(report) = reports.get(target.kind()).filter(|r| r.last_error.is_some()) {
+                let delay = match report.failures {
+                    0 | 1 => 60_000,
+                    2 => 300_000,
+                    _ => 900_000,
+                };
+                if let Some(failed) = report.failed_at.or(report.last_attempt_at) {
+                    return failed.saturating_add(interval_ms.min(delay));
+                }
+            }
             let baseline = reports.get(target.kind()).and_then(|report| {
                 report.last_cut_at.max(report.last_attempt_at).max(report.schedule_started_at)
             }).unwrap_or(now);
             baseline.saturating_add(interval_ms)
         }).collect()
+    }
+
+    pub(super) async fn finish_attempt(&self, kind: &'static str, error: Option<String>, at: u64, failed_apps: Option<Vec<String>>) {
+        self.update(kind, |report| {
+            report.running = false;
+            report.failed_at = error.as_ref().map(|_| at);
+            report.failures = if error.is_some() { report.failures.saturating_add(1) } else { 0 };
+            report.last_error = error;
+            if let Some(failed_apps) = failed_apps {
+                report.failed_apps = failed_apps;
+            }
+        }).await;
     }
 
     pub(super) async fn update(&self, kind: &'static str, change: impl FnOnce(&mut TargetReport)) {
@@ -266,6 +294,29 @@ mod tests {
         let status = open();
         status.initialize_schedule(&config.targets, 200_000).await;
         assert_eq!(status.deadlines(&config.targets, 60_000, 251_000, false), [221_000, 220_000]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_failed_destinations_retry_from_completion_and_reset_on_success() {
+        let root = std::env::temp_dir().join(format!("copy-retry-{}", uuid::Uuid::new_v4()));
+        let config = CopyConfig {
+            targets: vec![Target::Directory(root.join("copies")), Target::S3 { prefix: "backup".into() }],
+            interval: std::time::Duration::from_secs(3600),
+        };
+        let open = || CopyStatus::open(Some(&config), &root, "https://s3.test", "backup");
+        open().initialize_schedule(&config.targets, 100_000).await;
+        for (i, delay) in [60_000, 300_000, 900_000, 900_000].into_iter().enumerate() {
+            let at = 300_000 + i as u64 * 1_000_000;
+            open().finish_attempt("s3", Some("timeout".into()), at, None).await;
+            assert_eq!(open().deadlines(&config.targets, 3_600_000, at, false), [3_700_000, at + delay]);
+            assert_eq!(open().deadlines(&config.targets, 10_000, at, false)[1], at + 10_000);
+        }
+        open().update("s3", |r| r.last_cut_at = Some(5_000_000)).await;
+        open().finish_attempt("s3", None, 5_000_001, Some(vec![])).await;
+        assert_eq!(open().deadlines(&config.targets, 3_600_000, 5_000_002, false)[1], 8_600_000);
+        open().finish_attempt("s3", Some("timeout".into()), 9_000_000, None).await;
+        assert_eq!(open().deadlines(&config.targets, 3_600_000, 9_000_000, false)[1], 9_060_000);
         std::fs::remove_dir_all(root).unwrap();
     }
 

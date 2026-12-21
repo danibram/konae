@@ -258,7 +258,7 @@ mod tests {
 }
 
 pub struct OfflineStore {
-    _lock: std::fs::File,
+    _lock: crate::file_store::KernelLock,
     _recovery: crate::app_recovery::AppRecovery,
 }
 
