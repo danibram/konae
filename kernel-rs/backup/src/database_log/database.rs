@@ -198,6 +198,14 @@ impl Database {
         !self.requests.is_closed() && self.external.ready()
     }
 
+    pub fn needs_app_revalidation(&self) -> bool {
+        self.is_ready_for_read() && matches!(
+            self.external.availability(),
+            super::writer::Availability::Cached { verified_until, .. }
+                if tokio::time::Instant::now() >= verified_until
+        )
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.requests.is_closed() || self.external.is_stopped()
     }
