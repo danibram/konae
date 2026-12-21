@@ -269,13 +269,7 @@ async fn run_copy_locked(
                 }
             }
         };
-        state.copies.update(kind, |report| {
-            report.running = false;
-            report.last_error = error;
-            if let Some(failed_apps) = failed_apps {
-                report.failed_apps = failed_apps;
-            }
-        }).await;
+        state.copies.finish_attempt(kind, error, now_ms(), failed_apps).await;
     }
     if published && let Ok(staged) = staged {
         if let Err(error) = source_cache.keep(&staging, staged.checked_files) {
