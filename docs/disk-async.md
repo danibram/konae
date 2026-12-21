@@ -63,3 +63,11 @@ python3 tests/smoke/with-minio.py python3 tests/smoke/disk-clinic.py "$binary" "
 ```
 
 The last test needs Playwright, Chromium and a matching development runner. These drills cover process death. Test physical power loss, exclusive volume attachment and loss of the machine with the selected provider before any live rollout.
+
+## Check the failure boundary
+
+Run the [volume loss, power and handoff drills](../tests/smoke/power/README.md) before a pilot. Keep the approved storage identity outside the volume. A cloned disk can pass every local check and accept conflicting writes. If the original writer is unreachable, keep the replacement offline until the provider confirms the old machine cannot write. Only then attach the approved volume and verify recent writes before admitting traffic.
+
+To survive loss of a primary disk while S3 is down, require an independent synchronous copy at the storage layer and verify what happens when redundancy degrades. If a single remaining copy is unacceptable, stop acknowledging writes until redundancy returns. An asynchronous point alone cannot recover unsent changes.
+
+For post-cut suspensions, a separate signed revocation record on an independent volume can help. The loss drill uses `KONAE_COPY_V3_DIR` with its own keys and tests `reconcile --from` against that directory. This also schedules separate local copies. Check the identity, completeness and freshness of the record before reconciliation. A valid signature on existing entries cannot prove that all entries arrived. Keep traffic off during the review. Bypassing the hold can give a suspended account access again.

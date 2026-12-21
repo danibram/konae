@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+. /load
+ip link set lo up
+export KONAE_DATA_DIR=/data KONAE_KERNEL_PORT=8081 KONAE_BIND=127.0.0.1
+export KONAE_DOMAIN=localhost KONAE_HOST_SUFFIX=localhost KONAE_PUBLIC_ORIGIN=http://app.localhost
+export KONAE_SETUP_KEY=synthetic-recovery-setup-key KONAE_MAIL_TRANSPORT=development
+export KONAE_STORAGE_MODE=disk-async KONAE_STORAGE_S3_SCOPE=all KONAE_STORAGE_SYNC_SECONDS=2
+export KONAE_STORAGE_SECRET=synthetic-disposable-power-lab-secret-key
+export KONAE_STORAGE_S3_ENDPOINT=http://127.0.0.1:9100 KONAE_STORAGE_S3_BUCKET=konae-test
+export KONAE_STORAGE_S3_ACCESS_KEY=synthetic KONAE_STORAGE_S3_SECRET_KEY=synthetic
+export RUST_MIN_STACK=16777216 RUST_BACKTRACE=1
+device=/dev/vda
+case "$konae_step" in
+    mirror)
+        mdadm --create /dev/md0 --run --level=1 --raid-devices=2 --metadata=1.2 --assume-clean /dev/vda /dev/vdb
+        device=/dev/md0 ;;
+    survivor)
+        mdadm --assemble --run /dev/md0 /dev/vda
+        device=/dev/md0 ;;
+    new|resume) ;;
+    *) exit 1 ;;
+esac
+if [ "$device" = /dev/md0 ]; then
+    cat /proc/mdstat
+fi
+case "$konae_step" in
+    new|mirror) /sbin/mke2fs -q -t ext4 -F "$device" ;;
+esac
+mount -t ext4 -o noatime "$device" /data
+dmesg | grep -i ext4
+case "$konae_step" in
+    new|mirror) /konae storage-migrate init ;;
+esac
+/vsock &
+exec /konae
