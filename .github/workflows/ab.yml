@@ -1,0 +1,58 @@
+name: Measure Wasmtime 48
+on:
+  push:
+    branches: ["measure/**"]
+permissions:
+  contents: read
+env:
+  BASE: de363fbc
+jobs:
+  images:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+        side: [base, cow]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: docker/setup-buildx-action@v3
+      - run: |
+          set -e
+          if [ "${{ matrix.side }}" = base ]; then git checkout -q "$BASE"; fi
+          case "$(uname -m)" in x86_64) arch=amd64;; *) arch=arm64;; esac
+          scripts/build-functions-runner.sh $arch "$RUNNER_TEMP/bundle"
+          docker buildx prune --all --force >/dev/null
+          b="$RUNNER_TEMP/bundle"; sha() { sha256sum "$b/$1" | cut -d' ' -f1; }
+          docker buildx build --load --build-context "functions-runner=$b" \
+            --build-arg "FUNCTIONS_RUNNER_SHA256=$(sha konae-functions-runner-wasm)" \
+            --build-arg "FUNCTIONS_DENO_RUNNER_SHA256=$(sha konae-functions-runner-deno)" \
+            --build-arg "FUNCTIONS_PREPARER_SHA256=$(sha konae-functions-prepare)" \
+            -f Dockerfile.kernel -t "measure-${{ matrix.side }}" .
+          docker save "measure-${{ matrix.side }}" | gzip -1 > "$RUNNER_TEMP/image.tgz"
+      - uses: actions/upload-artifact@v4
+        with: { name: "image-${{ matrix.host }}-${{ matrix.side }}", path: "${{ runner.temp }}/image.tgz", retention-days: 3 }
+
+  http:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with: { pattern: "image-${{ matrix.host }}-*", path: "${{ runner.temp }}/images" }
+      - run: |
+          set -e
+          for f in "$RUNNER_TEMP"/images/*/image.tgz; do docker load -i "$f"; done
+          python3 spikes/functions-performance/ab.py "$RUNNER_TEMP/http.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "http-${{ matrix.host }}", path: "${{ runner.temp }}/http.json" }
