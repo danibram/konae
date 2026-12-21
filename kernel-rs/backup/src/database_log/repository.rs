@@ -1,4 +1,6 @@
 mod cache;
+mod head_trace;
+use head_trace::HeadTrace;
 pub use cache::ClosedImage;
 use crate::hex_lower;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
@@ -2285,8 +2287,10 @@ impl Repository {
     }
 
     async fn read_head(&self) -> Result<Option<VersionedHead>> {
-        let Some((etag, bytes)) =
-            tokio::time::timeout(self.head_call_timeout(), self.get("head", HEAD_BYTES))
+        let trace = HeadTrace::new();
+        let read = self.fetch_envelope("head", HEAD_BYTES, Some(trace.clone()));
+        let Some((etag, bytes, _)) =
+            trace.observe("GET", self.head_call_timeout(), read)
                 .await
                 .map_err(|_| HeadTimeout("Timed out reading durable database head."))??
         else {
@@ -2309,7 +2313,9 @@ impl Repository {
 
     async fn put_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
         let request = self.prepare_conditional_put("head", serde_json::to_vec(proposed)?, etag)?;
-        let response = tokio::time::timeout(self.head_call_timeout(), request.send())
+        let trace = HeadTrace::new();
+        let write = request.customize().interceptor(trace.clone()).send();
+        let response = trace.observe("PUT", self.head_call_timeout(), write)
             .await
             .map_err(|_| HeadTimeout("Timed out updating durable database head."))?
             .context("Could not update durable database head.")?;
@@ -2381,8 +2387,20 @@ impl Repository {
         key: &str,
         limit: usize,
     ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
-        let response = self
-.client.get_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().await;
+        self.fetch_envelope(key, limit, None).await
+    }
+
+    async fn fetch_envelope(
+        &self,
+        key: &str,
+        limit: usize,
+        trace: Option<HeadTrace>,
+    ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+        let request = self.client.get_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope));
+        let response = match trace {
+            Some(trace) => request.customize().interceptor(trace).send().await,
+            None => request.send().await,
+        };
         let response = match response {
             Ok(response) => response,
             Err(failure) if crate::s3_status(&failure) == Some(404) => {
