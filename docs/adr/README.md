@@ -44,6 +44,8 @@ Update the existing record when a decision changes. Git keeps the previous text.
 
 ## Proposals
 
+[0025](0025-serve-from-disk-and-replicate-to-s3.md) covers the experimental mode that serves from disk and replicates to S3 in the background.
+
 [0022](0022-control-plane-and-sharded-kernel-nodes.md) proposes moving a Deployment between Kernel nodes. [Independent copy scheduling](0021-historical-copies-run-per-app-in-object-storage.md#proposed-scaling-work) also remains open. The [scaling plan](../plans/escalar-apps-durables.md) lists the evidence each change needs.
 
 ## Earlier references

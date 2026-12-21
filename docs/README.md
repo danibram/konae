@@ -90,3 +90,4 @@ You can start in the editor, change the files in a terminal and take the app to 
 - [Carry data through schema changes](./guides/schema-transformations.md)
 - [Example apps](./examples.md)
 - [Operate an installation](./operate.md), for whoever runs a Kernel
+- [Run Konae on persistent disk with an S3 replica](./disk-async.md), an experimental storage mode

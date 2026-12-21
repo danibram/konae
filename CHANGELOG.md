@@ -23,6 +23,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- When an app or its storage is unavailable, a visitor now sees a page in English or Spanish with an incident reference. The Kernel log has the cause under the same reference. After an unconfirmed write, the message says to check whether the change was saved before repeating it.
 - After S3 interrupts a single-database write, the Kernel can recover the last confirmed SQLite history without a restart. Check the result before resubmitting the write. Ambiguous writes across attached databases still require operator recovery.
 - On an open app, password sign-in, session checks and plain SQL actions can continue when the usage or secrets database is unavailable.
 - A slow S3 answer could make Konae drop its own writer lease and refuse writes until a restart. Konae now repeats the same renewal and keeps the lease when S3 already accepted it.

@@ -60,6 +60,7 @@
     ] },
     { "section": "Run an installation", "pages": [
       "operate.md",
+      { "page": "disk-async.md", "label": "Persistent disk with an S3 replica" },
       "ftps.md",
       "reference/store-inventory.md",
       "reference/block-copies.md",
