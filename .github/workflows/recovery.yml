@@ -226,6 +226,11 @@ jobs:
           python3 tests/smoke/with-minio.py cargo test --release --locked
           --manifest-path kernel-rs/Cargo.toml -p kernel --lib
           installation_database_routes_by_path_and_waits_for_the_writer -- --ignored
+      - name: Recheck app identity after an interrupted S3 read
+        run: >-
+          python3 tests/smoke/with-minio.py cargo test --release --locked
+          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
+          identity_rechecks_after_interrupted_close_verification -- --ignored
       - name: Exercise writes, timeouts and interrupted activation
         working-directory: kernel-rs
         run: |

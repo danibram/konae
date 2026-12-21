@@ -464,8 +464,7 @@ impl std::error::Error for HeadTimeout {}
 
 #[derive(Clone)]
 struct PendingHead {
-    epoch: u64,
-    revision: String,
+    proposed: Arc<Head>,
     deadline: tokio::time::Instant,
 }
 
@@ -565,6 +564,15 @@ impl Lease {
             LeaseState::Held { pending, .. } | LeaseState::Expired { pending } => *pending = next,
             LeaseState::ReadOnly | LeaseState::HistoricalReadOnly | LeaseState::Fenced | LeaseState::Faulted => {}
         }
+    }
+
+    fn confirm_renewal(&mut self, version: VersionedHead, deadline: tokio::time::Instant) -> Result<()> {
+        self.hold(version, deadline);
+        if tokio::time::Instant::now() >= deadline {
+            self.expire();
+            bail!("Durable database lease expired during publication.");
+        }
+        Ok(())
     }
 
     fn hold(&mut self, version: VersionedHead, deadline: tokio::time::Instant) {
@@ -1171,113 +1179,46 @@ impl Repository {
         if self.reconcile_pending_renewal(lease).await? {
             return Ok(());
         }
-        let mut proposed = lease.version.head.clone();
-        let start = tokio::time::Instant::now();
-        self.update_revision(&mut proposed)?;
-        let deadline = start + self.duration;
-        lease.set_pending(Some(PendingHead {
-            epoch: proposed.epoch,
-            revision: proposed.revision.clone(),
-            deadline,
-        }));
-        match self.put_head(&proposed, Some(&lease.version.etag)).await {
-            Ok(version) => {
-                if tokio::time::Instant::now() >= deadline {
-                    lease.version = version;
-                    lease.set_pending(None);
-                    lease.expire();
-                    bail!("Durable database lease expired during publication.");
-                }
-                lease.hold(version, deadline);
-                Ok(())
-            }
-            Err(put_err) => {
-                if put_err.is::<HeadTimeout>() {
-                    return Err(put_err);
-                }
-                if self.reconcile_pending_renewal(lease).await? {
-                    return Ok(());
-                }
-                Err(put_err)
-            }
-        }
+        self.publish_lease(lease, lease.version.head.clone()).await
     }
 
     pub async fn reclaim_if_unchanged(&self, lease: &mut Lease) -> Result<u64> {
         ensure!(lease.scope == self.scope && lease.is_reclaimable(), LeaseReplaced);
-        let Some(observed) = self.read_head().await? else {
-            lease.fence();
-            bail!("Durable database head is missing.");
-        };
-        let owner = lease.version.head.owner.clone();
-        let current_epoch = lease.version.head.epoch;
-        let current_revision = lease.version.head.revision.clone();
-        let matches_current = observed.head.owner == owner
-            && observed.head.epoch == current_epoch
-            && observed.head.revision == current_revision;
-        let pending = lease.pending();
-        let matches_pending = pending.as_ref().is_some_and(|pending| {
-            observed.head.owner == owner
-                && observed.head.epoch == pending.epoch
-                && observed.head.revision == pending.revision
-        });
-        if !matches_current && !matches_pending {
-            lease.fence();
-            return Err(LeaseReplaced.into());
-        }
-        if matches_pending {
-            if let Some(pending) = pending {
-                if tokio::time::Instant::now() < pending.deadline {
-                    lease.hold(observed, pending.deadline);
-                    return Ok(lease.epoch());
-                }
+        let observed = self.read_lease_head(lease).await?;
+        if let Some(pending) = lease.pending() {
+            let version = self.resolve_pending(lease, observed, &pending).await?;
+            if tokio::time::Instant::now() < pending.deadline {
+                lease.hold(version, pending.deadline);
+                return Ok(lease.epoch());
             }
+            lease.version = version;
+            lease.set_pending(None);
+            lease.expire();
         }
-        let mut proposed = observed.head.clone();
-        proposed.epoch = proposed
-            .epoch
-            .checked_add(1)
+        let mut proposed = lease.version.head.clone();
+        proposed.epoch = proposed.epoch.checked_add(1)
             .context("Durable database epoch exhausted.")?;
-        let start = tokio::time::Instant::now();
+        self.publish_lease(lease, proposed).await?;
+        Ok(lease.epoch())
+    }
+
+    async fn publish_lease(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + self.duration;
         self.update_revision(&mut proposed)?;
-        let deadline = start + self.duration;
-        lease.set_pending(Some(PendingHead {
-            epoch: proposed.epoch,
-            revision: proposed.revision.clone(),
-            deadline,
-        }));
-        match self.put_head(&proposed, Some(&observed.etag)).await {
-            Ok(version) => {
-                ensure!(
-                    tokio::time::Instant::now() < deadline,
-                    "Durable database lease expired during reclamation."
-                );
-                lease.hold(version, deadline);
-                Ok(lease.epoch())
-            }
-            Err(put_err) => {
-                if !put_err.is::<HeadTimeout>()
-                    && let Ok(Some(after)) = self.read_head().await
-                {
-                    if after.head.owner == proposed.owner
-                        && after.head.epoch == proposed.epoch
-                        && after.head.revision == proposed.revision
-                    {
-                        ensure!(
-                            tokio::time::Instant::now() < deadline,
-                            "Durable database lease expired during reclamation."
-                        );
-                        lease.hold(after, deadline);
-                        return Ok(lease.epoch());
-                    }
-                    if after.head.owner != owner || after.head.epoch != observed.head.epoch {
-                        lease.fence();
-                        return Err(LeaseReplaced.into());
-                    }
+        let pending = PendingHead { proposed: Arc::new(proposed), deadline };
+        lease.set_pending(Some(pending.clone()));
+        let version = match self.put_head(&pending.proposed, Some(&lease.version.etag)).await {
+            Ok(version) => version,
+            Err(error) if error.is::<HeadTimeout>() => return Err(error),
+            Err(error) => {
+                let observed = self.read_lease_head(lease).await?;
+                if observed.head != *pending.proposed {
+                    return Err(error);
                 }
-                Err(put_err)
+                observed
             }
-        }
+        };
+        lease.confirm_renewal(version, deadline)
     }
 
     pub async fn verify_lease(&self, lease: &mut Lease) -> Result<()> {
@@ -1287,21 +1228,8 @@ impl Repository {
             return Ok(());
         }
         self.require_writer(lease)?;
-        if self.reconcile_pending_renewal(lease).await? {
-            return self.require_writer(lease);
-        }
-        let Some(observed) = self.read_head().await? else {
-            lease.fence();
-            anyhow::bail!("Durable database head is missing.");
-        };
-        let current = &lease.version;
-        if observed.etag != current.etag
-            || observed.head.owner != current.head.owner
-            || observed.head.epoch != current.head.epoch
-            || observed.head.revision != current.head.revision
-        {
-            lease.fence();
-            return Err(LeaseReplaced.into());
+        if !self.reconcile_pending_renewal(lease).await? {
+            self.read_lease_head(lease).await?;
         }
         self.require_writer(lease)
     }
@@ -2277,36 +2205,39 @@ impl Repository {
         })
     }
 
-    async fn reconcile_pending_renewal(&self, lease: &mut Lease) -> Result<bool> {
-        let Some(pending) = lease.pending() else {
-            return Ok(false);
-        };
+    async fn read_lease_head(&self, lease: &mut Lease) -> Result<VersionedHead> {
         let Some(observed) = self.read_head().await? else {
             lease.fence();
             bail!("Durable database head is missing.");
         };
-        let current = &lease.version.head;
-        if observed.head.owner != current.owner {
-            lease.fence();
-            return Err(LeaseReplaced.into());
-        }
-        if observed.head.epoch == pending.epoch && observed.head.revision == pending.revision {
-            if tokio::time::Instant::now() >= pending.deadline {
-                lease.version = observed;
-                lease.set_pending(None);
-                lease.expire();
-                bail!("Durable database lease expired during publication.");
-            }
-            lease.hold(observed, pending.deadline);
-            return Ok(true);
-        }
-        if observed.head.epoch == current.epoch && observed.head.revision == current.revision {
-            lease.version = observed;
-            lease.set_pending(None);
-            return Ok(false);
+        if (observed.etag == lease.version.etag && observed.head == lease.version.head)
+            || lease.pending().is_some_and(|p| observed.head == *p.proposed)
+        {
+            return Ok(observed);
         }
         lease.fence();
         Err(LeaseReplaced.into())
+    }
+
+    async fn resolve_pending(
+        &self, lease: &Lease, observed: VersionedHead, pending: &PendingHead,
+    ) -> Result<VersionedHead> {
+        if observed.head == *pending.proposed {
+            return Ok(observed);
+        }
+        // A timed-out PUT can still win after a GET returns the old head.
+        // Retry the same revision and deadline against the original ETag.
+        self.put_head(&pending.proposed, Some(&lease.version.etag)).await
+    }
+
+    async fn reconcile_pending_renewal(&self, lease: &mut Lease) -> Result<bool> {
+        let Some(pending) = lease.pending() else {
+            return Ok(false);
+        };
+        let observed = self.read_lease_head(lease).await?;
+        let version = self.resolve_pending(lease, observed, &pending).await?;
+        lease.confirm_renewal(version, pending.deadline)?;
+        Ok(true)
     }
 
     async fn advance(&self, lease: &mut Lease, mut proposed: Head) -> Result<()> {
