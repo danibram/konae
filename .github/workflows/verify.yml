@@ -1,0 +1,27 @@
+name: Idle reads (throwaway)
+on:
+  push:
+    branches: [check/read-window]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: { RUSTUP_TOOLCHAIN: 1.91.0, RUST_MIN_STACK: 16777216, PYTHONDONTWRITEBYTECODE: 1 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/bin"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          build() { cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae; cp "$CARGO_TARGET_DIR/release/konae" "$RUNNER_TEMP/konae-$1"; }
+          build merged
+          cp candidate.rs kernel-rs/backup/src/database_log/writer.rs; build candidate
+          git checkout -q 9afe883c -- kernel-rs; build production
+      - run: |
+          for ms in 0.03 0.1; do for side in production merged candidate; do
+            python3 tests/smoke/with-minio.py python3 tests/smoke/idle_reads.py "$side@$ms" "$RUNNER_TEMP/konae-$side" $ms > "$side-$ms.log" 2>&1 & done; wait; done
+          cat *.log | tail -c 12000
+          test "$(cat *.log | grep -c RESULT)" = 12
