@@ -134,7 +134,9 @@ impl ConnectionGuard {
             attached.finish();
         }
         let verified = self.app.verify_connection();
-        if verified.is_ok() && self.app.is_ready() {
+        // The WAL hook confirms each commit. A failed freshness check on close
+        // leaves the cached image expired, so the next access must check S3.
+        if self.app.is_ready() && (verified.is_ok() || self.app.database.needs_app_revalidation()) {
             self.external.finish();
         } else {
             self.app.unavailable.store(true, Ordering::Release);
