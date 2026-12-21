@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.91.0 --profile minimal
-      - run: cargo +1.91.0 test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib functions::
+      - run: "cargo +1.91.0 test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib functions::"
   copying-build:
     strategy:
       fail-fast: false
