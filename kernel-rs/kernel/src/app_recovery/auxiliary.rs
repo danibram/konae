@@ -365,10 +365,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires isolated loopback S3"]
-    async fn auxiliary_heads_override_old_cut_images_and_confirm_recovery_invalidations()
-    -> Result<()> {
+    fn loopback_config() -> Result<StorageConfig> {
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
@@ -387,6 +384,80 @@ mod tests {
                 "auxiliary fixture encryption secret",
             )),
         };
+        Ok(config)
+    }
+
+    #[derive(Debug)]
+    struct BlockReads(Arc<std::sync::atomic::AtomicBool>);
+
+    impl aws_sdk_s3::config::Intercept for BlockReads {
+        fn name(&self) -> &'static str { "interrupt identity verification" }
+
+        fn read_before_transmit(
+            &self,
+            ctx: &aws_sdk_s3::config::interceptors::BeforeTransmitInterceptorContextRef<'_>,
+            _: &aws_sdk_s3::config::RuntimeComponents,
+            _: &mut aws_sdk_s3::config::ConfigBag,
+        ) -> std::result::Result<(), aws_sdk_s3::error::BoxError> {
+            if ctx.request().method() == "GET" && self.0.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("interrupted S3 read".into());
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated loopback S3"]
+    async fn identity_rechecks_after_interrupted_close_verification() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let config = loopback_config()?;
+        let root = std::env::temp_dir().join(format!("konae-identity-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let _cleanup = TemporaryDirectory(root.clone());
+        let app = format!("app_{}", uuid::Uuid::new_v4().simple());
+        let id = identity(&app, Kind::Identity)?;
+        let destination = path(&root, &app, Kind::Identity)?;
+        fs::create_dir_all(destination.parent().unwrap())?;
+        let seed = root.join("seed.sqlite");
+        Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")?;
+        let block = Arc::new(AtomicBool::new(false));
+        let client = crate::file_store::s3_client(&config.s3);
+        let client = aws_sdk_s3::Client::from_conf(
+            client.config().to_builder()
+                .interceptor(BlockReads(block.clone())).build(),
+        );
+        let repository = konae_backup::database_log::Repository::new(
+            client, config.s3.bucket.clone(), &id, config.key.clone(), Duration::from_secs(30),
+        )?.for_app_volume(None, Duration::from_secs(1))?;
+        let db = Database::create(repository.clone(), seed, destination.clone()).await?;
+        let stores = AppRecovery::default();
+        let main_path = crate::layout::database(&root, &app);
+        let main_repo = config.app_repository(&root, &app)?;
+        let main = Database::create(main_repo.clone(), root.join("seed.sqlite"), main_path.clone()).await?;
+        stores.install_database(app.clone(), main_path, main_repo, main)?;
+        stores.install_database(id.clone(), destination, repository, db)?;
+        stores.registry().auxiliaries.insert(app.clone(), vec![id]);
+        let writer = acquire_write(&root, &app, Kind::Identity)?;
+        writer.execute("INSERT INTO fixture VALUES (1)", [])?;
+        block.store(true, Ordering::Release);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(writer.verify_read().is_err());
+        drop(writer);
+        let read = || open_auxiliary(&root, &app, Kind::Identity, OpenFlags::SQLITE_OPEN_READ_ONLY);
+        assert!(read().is_err());
+        block.store(false, Ordering::Release);
+        stores.ensure_available(&app)?;
+        let reader = read()?;
+        let row: i64 = reader.query_row("SELECT id FROM fixture LIMIT 1", [], |row| row.get(0))?;
+        assert_eq!(reader.verified_read(row)?, 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated loopback S3"]
+    async fn auxiliary_heads_override_old_cut_images_and_confirm_recovery_invalidations()
+    -> Result<()> {
+        let config = loopback_config()?;
         let root = std::env::temp_dir().join(format!("konae-aux-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
         let _cleanup = TemporaryDirectory(root.clone());
