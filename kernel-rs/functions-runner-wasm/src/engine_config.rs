@@ -1,3 +1,7 @@
+/// Each component defines one linear memory. The worker's address space limit
+/// must hold a 4 GiB reservation for each of them.
+pub const MAX_LOADED_COMPONENTS: u32 = 8;
+
 struct MprotectCodeMemory;
 
 impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
@@ -39,16 +43,19 @@ pub fn starling() -> wasmtime::Config {
 }
 
 fn starling_with_scan(scan: bool) -> wasmtime::Config {
+    // Resetting a whole file-backed image costs more than copying it.
+    let copy_on_write = scan && cfg!(wasmtime_open_file);
     let mut pool = wasmtime::PoolingAllocationConfig::new();
     pool.total_component_instances(1)
         .total_core_instances(8)
-        .total_memories(4)
+        .total_memories(MAX_LOADED_COMPONENTS)
         .total_tables(8)
         .max_memory_size(256 << 20);
-    // Wasmtime still zeroes the pages between requests. Keep the current
-    // Starling snapshot's working set mapped and reuse slots across entries.
+    // Wasmtime still resets the pages between requests. A slot keeps its image
+    // mapped, so copy-on-write gives each loaded component its own slot. The
+    // copying path has no image to keep and reuses one warm slot for all.
     #[cfg(target_os = "linux")]
-    pool.max_unused_warm_slots(0)
+    pool.max_unused_warm_slots(if copy_on_write { MAX_LOADED_COMPONENTS } else { 0 })
         .pagemap_scan(if scan { wasmtime::Enabled::Auto } else { wasmtime::Enabled::No })
         .linear_memory_keep_resident(10 << 20)
         .table_keep_resident(256 << 10);
@@ -58,8 +65,7 @@ fn starling_with_scan(scan: bool) -> wasmtime::Config {
         // JS errors carry their own frames. Omit the native-to-Wasm PC map
         // so more distinct entries fit in the worker's mapped byte budget.
         .generate_address_map(false)
-        // Resetting a whole file-backed image costs more than copying it.
-        .memory_init_cow(scan && cfg!(wasmtime_open_file))
+        .memory_init_cow(copy_on_write)
         .with_custom_code_memory(Some(std::sync::Arc::new(MprotectCodeMemory)))
         .allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
     #[cfg(target_os = "macos")]

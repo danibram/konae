@@ -27,8 +27,9 @@ use std::{
 };
 
 const CANCEL_GRACE: Duration = Duration::from_millis(100);
+// Reservations for eight linear memories. RSS and the cgroup bound physical memory.
 #[cfg(target_os = "linux")]
-const WASM_ADDRESS_SPACE_LIMIT: i64 = 24 * 1024 * 1024 * 1024;
+const WASM_ADDRESS_SPACE_LIMIT: i64 = 40 * 1024 * 1024 * 1024;
 
 enum WorkerInit {
     Sources(BTreeMap<String, String>),
