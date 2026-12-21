@@ -52,6 +52,8 @@ RAYON_NUM_THREADS=4 cargo test --release --locked \
   --test worker_isolation warm_worker_latency -- --ignored --nocapture
 ```
 
+On Linux, replace `cargo` and its `--manifest-path` option with `kernel-rs/functions-runner-wasm/linux-cargo.sh` to measure the build in the release image. Plain Cargo measures the build that copies the initial memory.
+
 ## Shared Hono component on macOS arm64
 
 A follow-up combined random forwarding, streaming allocation changes and data compaction in one decode and encode pass. The one-time initialization check also skips the native address map. With the shared entry from `functions-reference/v1`, median preparation time fell from 3.284 to 3.127 seconds and median peak preparer RSS from 987.4 to 937.8 MiB. These are five alternating pairs with four compiler threads and cached engine, adapter and Wizer assets. They exclude native compilation and worker startup. The baseline already included snapshot compaction and parallel compilation.

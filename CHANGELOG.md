@@ -6,6 +6,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- StarlingMonkey Functions spend less time creating and clearing the instance for each request on Linux. The worker maps the prepared memory from a read-only file and copies only the pages a request writes. Each request still gets a new instance. Kernels without `PAGEMAP_SCAN` keep copying the whole initial memory.
+
+### Upgrade notes
+
+- The StarlingMonkey runner now uses Wasmtime 48.0.11. Upgrade the Kernel and the runner together. The first start prepares published Functions again, one app at a time, and the Kernel does not listen until it finishes. Allow several seconds for each distinct Function before a health check restarts the container.
+
 ## [0.24.1] - 2026-12-17
 
 ### Fixed

@@ -1,4 +1,3 @@
-use anyhow::{Result, bail};
 use konae_functions_executor::protocol::ResourceRequest;
 use konae_functions_executor::protocol::{
     self, BODY_CHUNK_BYTES, Capability, ChildMessage, ParentMessage,
@@ -14,7 +13,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use wasmtime::StoreLimits;
+use wasmtime::{Result, StoreLimits, bail};
 
 pub(crate) const RUNNER_WATCHDOG: Duration = Duration::from_secs(300);
 
@@ -107,7 +106,7 @@ impl Bridge {
     pub(crate) fn wall_time(&self) -> Result<SystemTime> {
         self.wall_origin
             .checked_add(self.clock_origin.elapsed())
-            .ok_or_else(|| anyhow::anyhow!("wall clock overflow"))
+            .ok_or_else(|| wasmtime::format_err!("wall clock overflow"))
     }
 
     pub(crate) fn wall_ms(&self) -> Result<f64> {
@@ -117,7 +116,9 @@ impl Bridge {
     pub(crate) fn add_pollable(&mut self, deadline: Instant) -> Result<u32> {
         let id = self.next_pollable;
         self.next_pollable = self
-.next_pollable.checked_add(1).ok_or_else(|| anyhow::anyhow!("pollable id overflow"))?;
+            .next_pollable
+            .checked_add(1)
+            .ok_or_else(|| wasmtime::format_err!("pollable id overflow"))?;
         self.pollables.insert(id, deadline);
         Ok(id)
     }
@@ -126,7 +127,7 @@ impl Bridge {
         self.pollables
             .get(&id)
             .copied()
-            .ok_or_else(|| anyhow::anyhow!("expired pollable"))
+            .ok_or_else(|| wasmtime::format_err!("expired pollable"))
     }
 
     pub(crate) fn remove_pollable(&mut self, id: u32) {
@@ -199,7 +200,7 @@ impl Bridge {
             args,
         };
         let result = self.exchange(message, &capability)?.operation_result(&capability, sequence)
-            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))?;
+            .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))?;
         if let Err(code) = &result {
             self.failure(code.clone());
         }
@@ -221,7 +222,7 @@ impl Bridge {
         self.exchange(message, &capability)?.body_reply(&capability, sequence, maximum)
             .filter(|(_, chunk)| chunk.done || !chunk.bytes.is_empty())
             .map(|(_, chunk)| chunk)
-            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))
+            .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))
     }
 
     pub(crate) fn response_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
@@ -260,7 +261,7 @@ impl Bridge {
             bytes,
         };
         self.exchange(message, &capability)?.resource_reply(&capability, sequence, handle, request)
-            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))
+            .ok_or_else(|| wasmtime::format_err!("worker_protocol_error"))
     }
 
     pub(crate) fn take_response(&mut self) -> Vec<u8> {
