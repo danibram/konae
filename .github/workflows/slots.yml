@@ -1,0 +1,72 @@
+name: Measure memory slots
+on:
+  push:
+    branches: ["slots/**"]
+permissions:
+  contents: read
+env:
+  BASE: de363fbc
+jobs:
+  slots:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build
+        run: |
+          set -e
+          rustup toolchain install 1.91.0 1.95.0 --profile minimal
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --save-exact \
+            @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
+            @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0
+          # Print the worker's memory after each benchmark case, on both sides.
+          git worktree add -q "$RUNNER_TEMP/base" "$BASE"
+          for root in . "$RUNNER_TEMP/base"; do
+            python3 - "$root/kernel-rs/functions-runner-wasm/tests/worker_isolation.rs" <<'P'
+          import sys
+          p=sys.argv[1]; s=open(p).read(); a='    worker.shutdown().unwrap();\n    eprintln!(\n        "Component loads'
+          assert s.count(a)==1
+          s=s.replace(a,'    let pid = worker.pid().unwrap();\n    let memory = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();\n    for line in memory.lines().filter(|l| ["Rss:", "Pss:", "Private_Dirty:"].iter().any(|k| l.starts_with(k))) { eprintln!("memory {} entries {line}", names.len()); }\n'+a)
+          open(p,'w').write(s)
+          P
+          done
+          KONAE_STARLING_TOOLS="$RUNNER_TEMP/tools" cargo +1.91.0 build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml &
+          (cd "$RUNNER_TEMP/base/kernel-rs/functions-runner-wasm" && CARGO_TARGET_DIR="$RUNNER_TEMP/t-base" cargo +1.91.0 test --release --locked --no-run --test worker_isolation)
+          wait
+          f=kernel-rs/functions-runner-wasm/src/engine_config.rs; cp $f "$RUNNER_TEMP/engine.rs"
+          export RUSTUP_TOOLCHAIN=1.95.0
+          build() { CARGO_TARGET_DIR="$RUNNER_TEMP/t-work" kernel-rs/functions-runner-wasm/linux-cargo.sh test --release --locked --no-run --test worker_isolation
+            mkdir -p "$RUNNER_TEMP/t-$1/release"; cp "$RUNNER_TEMP/t-work/release/konae-functions-runner-wasm" "$RUNNER_TEMP/t-$1/runner"
+            cp "$(ls -t "$RUNNER_TEMP"/t-work/release/deps/worker_isolation-* | grep -v '\.d$' | head -1)" "$RUNNER_TEMP/t-$1/test"; }
+          build cow
+          sed -i 's/total_memories(4)/total_memories(32)/; s/max_unused_warm_slots(0)/max_unused_warm_slots(32)/' $f; build affine10
+          sed -i 's/linear_memory_keep_resident(10 << 20)/linear_memory_keep_resident(2 << 20)/' $f; build affine2
+          mkdir -p "$RUNNER_TEMP/t-base"; cp "$RUNNER_TEMP/t-base/release/konae-functions-runner-wasm" "$RUNNER_TEMP/t-base/runner"
+          cp "$(ls -t "$RUNNER_TEMP"/t-base/release/deps/worker_isolation-* | grep -v '\.d$' | head -1)" "$RUNNER_TEMP/t-base/test"
+      - name: Alternate
+        env:
+          KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
+        run: |
+          set -e
+          cd kernel-rs/functions-runner-wasm
+          order="base cow affine10 affine2"
+          for round in 1 2 3 4 5 6 7; do
+            for side in $order; do
+              # The test binary runs the runner at the path it was compiled with.
+              if [ $side = base ]; then :; else cp "$RUNNER_TEMP/t-$side/runner" "$RUNNER_TEMP/t-work/release/konae-functions-runner-wasm"; fi
+              "$RUNNER_TEMP/t-$side/test" warm_worker_latency --exact --ignored --nocapture 2>&1 |
+                grep -E 'entries|Component loads|test result|panicked' | sed "s/^/round=$round side=$side /"
+            done
+            order="${order#* } ${order%% *}"
+          done | tee "$RUNNER_TEMP/worker.txt"
+          test "$(grep -c 'test result: ok. 1 passed' "$RUNNER_TEMP/worker.txt")" = 28
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "slots-${{ matrix.host }}", path: "${{ runner.temp }}/worker.txt" }
