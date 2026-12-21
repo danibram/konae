@@ -13,7 +13,7 @@ type ActionResult = Result<Value, ActionFailure>;
 
 pub(crate) struct ActionReply {
     pub result: ActionResult,
-    pub database_read: bool,
+    pub data_and_identity_only: bool,
 }
 
 pub(super) struct Invocation<'a> {
@@ -32,11 +32,11 @@ impl Invocation<'_> {
         input: Value,
         session: impl Future<Output = Result<Option<crate::auth::AuthUser>, ActionFailure>>,
     ) -> ActionReply {
-        let mut database_read = false;
-        let result = invoke(self, name, input, session, &mut database_read).await;
+        let mut data_and_identity_only = false;
+        let result = invoke(self, name, input, session, &mut data_and_identity_only).await;
         ActionReply {
             result,
-            database_read,
+            data_and_identity_only,
         }
     }
 }
@@ -52,7 +52,7 @@ async fn invoke(
     name: String,
     input: Value,
     session: impl Future<Output = Result<Option<crate::auth::AuthUser>, ActionFailure>>,
-    database_read: &mut bool,
+    data_and_identity_only: &mut bool,
 ) -> ActionResult {
     let state = invocation.state;
     let deployment = invocation.deployment;
@@ -73,11 +73,13 @@ async fn invoke(
     };
     let deferred = invocation.deferred;
     let verify_read_response = deferred && action.kind == "query";
-    if deferred
-        && !verify_read_response
-        && let Err(failure) = state.app_recovery.verify_available(&deployment.id).await
-    {
-        return Err(ActionFailure::Unavailable(failure.to_string()));
+    let plain = deferred && super::group_commit::supports_batch(state, deployment, action);
+    if deferred && !verify_read_response {
+        use crate::app_recovery::RequiredStores;
+        let scope = if plain { RequiredStores::DataAndIdentity } else { RequiredStores::All };
+        if let Err(failure) = state.app_recovery.verify_request(&deployment.id, scope).await {
+            return Err(ActionFailure::Unavailable(failure.to_string()));
+        }
     }
     if invocation.app_mcp
         && (!modules::is_on(&deployment.modules, "mcp") || !pinned_mcp_query(action))
@@ -231,7 +233,7 @@ async fn invoke(
                     usage::execution(&state.data_root, &deployment.id, &name, "runtime", "failed");
                 }
                 Err(ActionFailure::Invalid(error_value.to_string())) } } }).await;
-    *database_read = verify_read_response;
+    *data_and_identity_only = verify_read_response || plain;
     result.unwrap_or_else(|failure| Err(ActionFailure::Internal(failure.to_string())))
 }
 #[cfg(test)]

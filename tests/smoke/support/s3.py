@@ -65,7 +65,7 @@ class S3Gate:
                          "body": body}
                 with gate.lock:
                     gate.events.append(event)
-                    should_gate = (gate.path_matches(self.path) and self.command == gate.method
+                    should_gate = (gate.path_matches(self.path) and gate.method in (None, self.command)
                                    and gate.stage is not None
                                    and not gate.waiting_puts
                                    and gate.awaiting_readback is None
@@ -123,6 +123,8 @@ class S3Gate:
                             self.close_connection = True
                             return
                     self.send_response(response.status, response.reason)
+                    if stage == "before":
+                        self.send_header("Connection", "close")
                     for name, value in response.getheaders():
                         if name.lower() not in {"connection", "transfer-encoding", "keep-alive"} and not (
                             name.lower() == "content-length" and self.command != "HEAD"

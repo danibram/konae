@@ -213,6 +213,7 @@ async fn common_cut_keeps_wal_rollback_journal_and_reused_file_id() {
         &stage,
         vec![],
         None,
+        false,
         PAUSE,
 ).await.unwrap().unwrap();
     assert!(f.state.copies.operations.try_read().is_ok());
@@ -256,6 +257,7 @@ async fn common_cut_releases_partial_inventory_on_space_and_reader_limits() {
             &f.stage(),
             vec![],
             None,
+            false,
             PAUSE,
 ).await.err().unwrap();
         assert!(error.to_string().contains(diagnostic), "{error}");
@@ -454,6 +456,7 @@ async fn common_cut_timeout_and_abort_reopen_admission_in_drain() {
                     &stage,
                     vec![],
                     None,
+                    false,
                     PAUSE,
 ).await } });
         while f.state.copies.operations.try_read().is_ok() {
@@ -509,6 +512,7 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
             &stage,
             vec![],
             None,
+            false,
             PAUSE,
 ).await.unwrap().unwrap();
         store.delete("app", &f.file).await.unwrap();
@@ -809,6 +813,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
         &HashMap::new(),
         &mut SourceCache::default(),
         Some(storage.clone()),
+        false,
     )
     .await?;
     assert_eq!(checked_files.len(), 1);
@@ -903,9 +908,9 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
         assert!(auxiliary::path(&complete, app, kind)?.is_file());
     }
     let signed_restore = root.join("signed-point-restore");
-    fs::create_dir(&signed_restore)?;
+    let app_source = crate::copies::blocks::child_source(&source, &format!("apps/{app}"));
     let signed_inventory = crate::copies::blocks::restore_app_point(
-        &source,
+        &app_source,
         repository_id,
         copy_key.as_ref(),
         app,
@@ -1007,6 +1012,7 @@ fn common_cut_releases_readers_after_os_descriptor_exhaustion() {
             &f.stage(),
             vec![],
             None,
+            false,
             PAUSE,
 ).await.err().unwrap();
         assert_eq!(error.downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error()), Some(libc::EMFILE), "{error:?}");

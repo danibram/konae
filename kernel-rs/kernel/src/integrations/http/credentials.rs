@@ -446,9 +446,11 @@ pub async fn api_keys_call(
                     &format!("{}/{id}", deployment.id),
                     "revoking the app key and recording its revocation",
                 )?;
+                crate::copies::disk::queue_revocation(&state.data_root,
+                    &crate::recovery::Entry::new("api-key", Some(&deployment.id), id, "revoked"))?;
                 tx.commit()?;
                 pending };
-            crate::recovery::record(
+            crate::recovery::record_targets(
                 state,
                 crate::recovery::Entry::new("api-key", Some(&deployment.id), id, "revoked"),
 ).await?;

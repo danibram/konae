@@ -1,4 +1,6 @@
 mod cache;
+mod head_trace;
+use head_trace::HeadTrace;
 pub use cache::ClosedImage;
 use crate::hex_lower;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
@@ -103,6 +105,15 @@ pub struct AppCutRef {
 pub struct ConfirmedHead {
     scope: String,
     head: Head,
+}
+
+impl ConfirmedHead {
+    pub fn same_generation_and_contents(&self, other: &Self) -> bool {
+        let (a, b) = (&self.head, &other.head);
+        self.scope == other.scope && a.epoch == b.epoch && a.owner == b.owner
+            && a.sequence == b.sequence && a.snapshot == b.snapshot
+            && a.tail == b.tail && a.app_cut == b.app_cut
+    }
 }
 
 /// An immutable encrypted object selected by one authenticated durable head.
@@ -479,6 +490,10 @@ enum LeaseState {
         pending: Option<PendingHead>,
     },
     Fenced,
+    Publishing {
+        proposed: Arc<Head>,
+        seal: Option<PendingHead>,
+    },
     Faulted,
 }
 
@@ -508,6 +523,10 @@ impl Lease {
 
     pub(super) fn is_reclaimable(&self) -> bool {
         matches!(self.state, LeaseState::Held { .. } | LeaseState::Expired { .. })
+    }
+
+    pub(super) fn can_restore(&self) -> bool {
+        self.is_reclaimable() || matches!(self.state, LeaseState::Publishing { .. })
     }
 
     pub(super) fn remaining(&self) -> Duration {
@@ -555,14 +574,14 @@ impl Lease {
     fn pending(&self) -> Option<PendingHead> {
         match &self.state {
             LeaseState::Held { pending, .. } | LeaseState::Expired { pending } => pending.clone(),
-            LeaseState::ReadOnly | LeaseState::HistoricalReadOnly | LeaseState::Fenced | LeaseState::Faulted => None,
+            LeaseState::ReadOnly | LeaseState::HistoricalReadOnly | LeaseState::Fenced | LeaseState::Publishing { .. } | LeaseState::Faulted => None,
         }
     }
 
     fn set_pending(&mut self, next: Option<PendingHead>) {
         match &mut self.state {
             LeaseState::Held { pending, .. } | LeaseState::Expired { pending } => *pending = next,
-            LeaseState::ReadOnly | LeaseState::HistoricalReadOnly | LeaseState::Fenced | LeaseState::Faulted => {}
+            LeaseState::ReadOnly | LeaseState::HistoricalReadOnly | LeaseState::Fenced | LeaseState::Publishing { .. } | LeaseState::Faulted => {}
         }
     }
 
@@ -767,6 +786,7 @@ pub struct Repository {
     duration: Duration,
     node: Option<String>,
     app_read_window: Option<Duration>,
+    installation_read_window: Option<Duration>,
 }
 
 impl Repository {
@@ -794,6 +814,7 @@ impl Repository {
             duration,
             node: None,
             app_read_window: None,
+            installation_read_window: None,
         })
     }
 
@@ -808,8 +829,16 @@ impl Repository {
         Ok(self)
     }
 
-    pub(super) fn app_read_window(&self) -> Option<Duration> {
-        self.app_read_window
+    pub fn for_installation(mut self, window: Duration) -> Result<Self> {
+        ensure!(self.installation_store(), "Expected the installation database.");
+        let limit = self.duration.saturating_sub(super::writer::READ_MARGIN);
+        ensure!(!window.is_zero() && !limit.is_zero(), "Invalid installation read window.");
+        self.installation_read_window = Some(window.min(limit));
+        Ok(self)
+    }
+
+    pub(super) fn read_window(&self) -> Option<Duration> {
+        self.app_read_window.or(self.installation_read_window)
     }
 
     pub(super) fn lease_duration(&self) -> Duration {
@@ -1235,7 +1264,11 @@ impl Repository {
     }
 
     pub(super) async fn revalidate_image(&self, lease: &mut Lease) -> Result<()> {
-        self.verify_image(lease).await?;
+        if self.installation_store() {
+            self.read_lease_head(lease).await?;
+        } else {
+            self.verify_image(lease).await?;
+        }
         Ok(())
     }
 
@@ -2246,9 +2279,43 @@ impl Repository {
         let start = tokio::time::Instant::now();
         self.update_revision(&mut proposed)?;
         let etag = lease.version.etag.clone();
-        lease.fault();
+        lease.state = LeaseState::Publishing { proposed: Arc::new(proposed.clone()), seal: None };
         let (version, deadline) = self.confirm_lease_head(&proposed, Some(&etag), start, "publication").await?;
         lease.hold(version, deadline);
+        Ok(())
+    }
+
+    pub(super) async fn resolve_publication(&self, lease: &mut Lease) -> Result<()> {
+        ensure!(lease.scope == self.scope && lease.can_restore(), LeaseReplaced);
+        if let LeaseState::Publishing { proposed, seal } = &mut lease.state {
+            let Some(observed) = self.read_head().await? else {
+                lease.fence();
+                bail!("Durable database head is missing.");
+            };
+            if observed.head == **proposed || seal.as_ref().is_some_and(|s| observed.head == *s.proposed) {
+                lease.hold(observed, tokio::time::Instant::now());
+            } else if observed.etag == lease.version.etag && observed.head == lease.version.head {
+                // Both the original PUT and this conditional replacement can lose their
+                // replies. Keep both revisions until one wins against the old ETag.
+                if seal.is_none() {
+                    let mut head = observed.head;
+                    let deadline = tokio::time::Instant::now() + self.duration;
+                    self.update_revision(&mut head)?;
+                    *seal = Some(PendingHead { proposed: Arc::new(head), deadline });
+                }
+                let pending = seal.as_ref().expect("prepared replacement");
+                let version = self.put_head(&pending.proposed, Some(&observed.etag)).await?;
+                let deadline = pending.deadline;
+                lease.hold(version, deadline);
+                if lease.is_live() {
+                    return Ok(());
+                }
+            } else {
+                lease.fence();
+                return Err(LeaseReplaced.into());
+            }
+        }
+        self.reclaim_if_unchanged(lease).await?;
         Ok(())
     }
 
@@ -2285,8 +2352,10 @@ impl Repository {
     }
 
     async fn read_head(&self) -> Result<Option<VersionedHead>> {
-        let Some((etag, bytes)) =
-            tokio::time::timeout(self.head_call_timeout(), self.get("head", HEAD_BYTES))
+        let trace = HeadTrace::new();
+        let read = self.fetch_envelope("head", HEAD_BYTES, Some(trace.clone()));
+        let Some((etag, bytes, _)) =
+            trace.observe("GET", self.head_call_timeout(), read)
                 .await
                 .map_err(|_| HeadTimeout("Timed out reading durable database head."))??
         else {
@@ -2309,7 +2378,9 @@ impl Repository {
 
     async fn put_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
         let request = self.prepare_conditional_put("head", serde_json::to_vec(proposed)?, etag)?;
-        let response = tokio::time::timeout(self.head_call_timeout(), request.send())
+        let trace = HeadTrace::new();
+        let write = request.customize().interceptor(trace.clone()).send();
+        let response = trace.observe("PUT", self.head_call_timeout(), write)
             .await
             .map_err(|_| HeadTimeout("Timed out updating durable database head."))?
             .context("Could not update durable database head.")?;
@@ -2381,8 +2452,20 @@ impl Repository {
         key: &str,
         limit: usize,
     ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
-        let response = self
-.client.get_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope)).send().await;
+        self.fetch_envelope(key, limit, None).await
+    }
+
+    async fn fetch_envelope(
+        &self,
+        key: &str,
+        limit: usize,
+        trace: Option<HeadTrace>,
+    ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+        let request = self.client.get_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope));
+        let response = match trace {
+            Some(trace) => request.customize().interceptor(trace).send().await,
+            None => request.send().await,
+        };
         let response = match response {
             Ok(response) => response,
             Err(failure) if crate::s3_status(&failure) == Some(404) => {
