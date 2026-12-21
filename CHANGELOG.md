@@ -6,10 +6,15 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- `prepare-functions` fills the Functions cache for a new version while the current Kernel keeps serving. It names any app whose Functions the new version refuses.
+
 ### Changed
 
 - StarlingMonkey Functions spend less time creating and clearing the instance for each request on Linux. The worker maps the prepared memory from a read-only file and copies only the pages a request writes. Each request still gets a new instance. Kernels without `PAGEMAP_SCAN` keep copying the whole initial memory.
 - On Linux, a worker decides which Functions to keep loaded from the memory it uses. It counted whole file sizes before, so an app that alternated six Functions on amd64 could load one again on most requests.
+- Preparing a Function can take up to 30 seconds instead of 10, so a small or busy server can finish it.
 - Usage reuses its SQLite statements within a batch and deletes old Function timings by range, which takes less Kernel CPU per request.
 
 ### Fixed
@@ -20,7 +25,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Upgrade notes
 
 - The StarlingMonkey runner now uses Wasmtime 48.0.11. Upgrade the Kernel and the runner together.
-- The first start prepares published Functions again, one app at a time, and the Kernel does not listen until it finishes. One Function took 25 seconds on a server with two shared CPUs, and it missed the preparation deadline when limited to one CPU. A Function that misses the deadline stays unavailable. On a small server, start the new image on a copy of the app folder first, then copy the files of its Functions cache into the installation's cache before you switch.
+- The first start prepares published Functions again, one app at a time, and the Kernel does not listen until it finishes. One Function took 25 seconds on a server with two shared CPUs. Run `prepare-functions` from the new image before you switch, while the current version keeps serving. See [Prepare Functions before an upgrade](docs/operate.md#prepare-functions-before-an-upgrade).
 
 ## [0.24.1] - 2026-12-17
 

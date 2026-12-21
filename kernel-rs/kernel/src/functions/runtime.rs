@@ -647,7 +647,7 @@ async fn wait<T>(budget: &Budget, future: impl Future<Output = T>) -> Result<T, 
     }
 }
 
-pub(super) fn wasm_selected() -> bool {
+pub(crate) fn wasm_selected() -> bool {
     std::env::var("KONAE_FUNCTIONS_RUNNER_KIND").as_deref() != Ok("deno")
 }
 
