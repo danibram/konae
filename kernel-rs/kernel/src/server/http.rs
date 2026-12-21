@@ -168,6 +168,9 @@ pub(crate) struct RuntimeAppCheck(pub(crate) String);
 pub(crate) struct DatabaseReadResponse;
 
 #[derive(Clone, Copy)]
+pub(crate) struct DataAndIdentityResponse;
+
+#[derive(Clone, Copy)]
 pub(super) struct DrillTiming {
     pub started: std::time::Instant,
     pub admitted: std::time::Instant,
@@ -261,7 +264,7 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
     let failed = FailedRequest::from_request(&request);
     let host = request.headers().get(header::HOST).cloned();
     let available = async {
-        state.app_recovery.verify_available(installation).await?;
+        state.app_recovery.verify_request(installation, crate::app_recovery::RequiredStores::All).await?;
         let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
         request.extensions_mut().insert(operation);
         if let Some(started) = started {
@@ -305,8 +308,14 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
             Err(failure) => return failed.respond(&failure),
         }
     } else { None };
+    let matched = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
+    let runtime = matched == Some("/_konae/mcp") && request.method() == Method::POST;
+    use crate::app_recovery::RequiredStores;
+    let basic_route = matches!(matched, Some("/" | "/_konae/login")) && request.method() == Method::GET
+        || matched == Some("/_konae/auth/login") && request.method() == Method::POST;
+    let scope = if runtime || basic_route { RequiredStores::DataAndIdentity } else { RequiredStores::All };
     if let Some(app_id) = app_id
-        && let Err(failure) = state.app_recovery.ensure_available(app_id)
+        && let Err(failure) = state.app_recovery.admit_request(app_id, scope).await
     {
         return failed.respond(&failure);
     }
@@ -319,8 +328,6 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
         }
     } else { None };
     let deployment = refreshed.as_ref().or(deployment.as_ref());
-    let matched = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
-    let runtime = matched == Some("/_konae/mcp") && request.method() == Method::POST;
     let mut request = if matched == Some("/{*path}") && let Some(deployment) = deployment {
         match functions::http::dispatch(&state, deployment, request).await {
             Ok(response) => return verify_response(&state, app_id, response, failed).await,
@@ -331,6 +338,11 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
     if let Some(app_id) = app_id {
         if runtime {
             request.extensions_mut().insert(RuntimeAppCheck(app_id.to_owned()));
+        } else if basic_route {
+            if let Err(failure) = state.app_recovery.verify_runtime_response(app_id).await {
+                return failed.respond(&failure);
+            }
+            request.extensions_mut().insert(DataAndIdentityResponse);
         } else if let Err(failure) = state.app_recovery.verify_available(app_id).await {
             return failed.respond(&failure);
         }
@@ -346,6 +358,7 @@ async fn serve_non_function(
     app_handle: Option<crate::app_lifecycle::AppHandle>,
 ) -> Response {
     let failed = FailedRequest::from_request(&request);
+    let basic_route = request.extensions().get::<DataAndIdentityResponse>().is_some();
     let operation = request.extensions().get::<Operation>().cloned();
     let cancellation = app_id.map(|_| CancellationToken::new());
     let _cancel_on_drop = cancellation.clone().map(CancellationToken::drop_guard);
@@ -360,13 +373,18 @@ async fn serve_non_function(
             (operation, _) => {
                 let _operation = operation;
                 next.run(request).await } } });
-    let response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    let mut response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    if basic_route {
+        response.extensions_mut().insert(DataAndIdentityResponse);
+    }
     verify_response(state, app_id, response, failed).await
 }
 
 async fn verify_response(state: &AppState, app_id: Option<&str>, response: Response, failed: FailedRequest) -> Response {
     if let Some(app_id) = app_id {
-        let verified = if response.extensions().get::<DatabaseReadResponse>().is_some() {
+        let verified = if response.extensions().get::<DataAndIdentityResponse>().is_some() {
+            state.app_recovery.verify_runtime_response(app_id).await
+        } else if response.extensions().get::<DatabaseReadResponse>().is_some() {
             state.app_recovery.verify_read_response(app_id).await
         } else {
             state.app_recovery.verify_available(app_id).await };

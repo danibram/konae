@@ -1830,3 +1830,80 @@ fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
 
 #[path = "durable_sqlite/cache.rs"]
 mod cache;
+
+#[tokio::test]
+#[ignore = "requires an empty bucket from tests/smoke/with-minio.py"]
+async fn installation_reads_cannot_extend_a_lease_or_follow_a_new_owner() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let (client, bucket) = store()?;
+    let repo = Repository::new(
+        client.clone(), bucket.clone(), "installation",
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(3),
+    )?.for_installation(Duration::from_secs(1))?;
+    let db = Database::create(repo.clone(), seed_path, root.0.join("first.sqlite")).await?;
+    let etag = || async {
+        let response = client.head_object().bucket(&bucket).key("sqlite-wal/v1/installation/head").send().await?;
+        response.e_tag().map(str::to_owned).context("Missing head ETag.")
+    };
+    let initial = etag().await?;
+    tokio::time::sleep(Duration::from_millis(3300)).await;
+    db.read(|_| Ok(())).await?;
+    assert_eq!(initial, etag().await?);
+    db.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES(1)", [])?;
+        Ok(())
+    }).await?;
+    assert_ne!(initial, etag().await?);
+    let replacement = repo.claim_at_startup().await?;
+    assert_eq!(replacement.sequence(), 1);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(db.verify_reader().await.is_err());
+    assert!(db.is_stopped());
+    assert!(db.write(|_| Ok(())).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_failed_publication_cannot_restore_over_a_successor() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let fail_put = Arc::new(AtomicBool::new(false));
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(config.interceptor(FailHeadCalls {
+        fail_put: fail_put.clone(),
+        fail_get: Arc::new(AtomicBool::new(false)),
+        failed_puts: Arc::new(AtomicU64::new(0)),
+        failed_gets: Arc::new(AtomicU64::new(0)),
+    }).build());
+    let repo = Repository::new(
+        client, bucket, &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(15),
+    )?.for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(1))?;
+    let db = Database::create(repo.clone(), seed_path, root.0.join("first.sqlite")).await?;
+    fail_put.store(true, Ordering::Release);
+    assert!(db.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES(1)", [])?;
+        Ok(())
+    }).await.is_err());
+    assert!(db.needs_restore());
+    assert!(db.read(|_| Ok(())).await.is_err());
+    assert!(db.restore_confirmed().await.is_err());
+    fail_put.store(false, Ordering::Release);
+    let mut successor = repo.claim_at_startup().await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !db.is_stopped() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await?;
+    assert!(db.restore_confirmed().await.is_err());
+    assert!(db.is_stopped());
+    repo.verify_lease(&mut successor).await?;
+    assert_eq!(successor.sequence(), 0);
+    Ok(())
+}

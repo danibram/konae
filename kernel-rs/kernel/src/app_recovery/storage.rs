@@ -242,7 +242,10 @@ async fn start_configured_installation(
     claim: HeadClaim,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
-    let repository = config.repository(INSTALLATION_ID)?;
+    let mut repository = config.repository(INSTALLATION_ID)?;
+    if claim == HeadClaim::Startup {
+        repository = repository.for_installation(app_read_window(&|name| std::env::var(name).ok())?)?;
+    }
     let temporary = TemporaryDirectory::create(root, ".s3-installation-")?;
     let staging = &temporary.0;
     let destination = root.join("konae.sqlite");

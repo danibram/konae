@@ -32,7 +32,7 @@ pub struct AppRecovery {
 struct RecoveryRegistry {
     protected: HashMap<String, Arc<ProtectedApp>>,
     offline: HashMap<String, Offline>,
-    auxiliaries: HashMap<String, Vec<String>>,
+    auxiliaries: HashMap<String, Vec<(auxiliary::Kind, String)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,10 +94,18 @@ unsafe extern "C" fn confirm_wal_commit(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         blocking_runtime(runtime, async move {
             database.confirm_external_commit(frame_count, None).await }) }));
+    if !matches!(result, Ok(Ok(_))) && (context.databases.len() > 1 || name != "main") {
+        // A single head cannot prove the outcome of an attached transaction.
+        for member in context.databases.values() {
+            member.unavailable.store(true, Ordering::Release);
+        }
+    }
     match result {
         Ok(Ok(_)) => ffi::SQLITE_OK,
         Ok(Err(error)) => {
-            app.unavailable.store(true, Ordering::Release);
+            if !app.database.needs_restore() {
+                app.unavailable.store(true, Ordering::Release);
+            }
             eprintln!("Could not confirm SQLite commit for app {}: {error:#}", app.id);
             ffi::SQLITE_ERROR } Err(_) => { app.unavailable.store(true, Ordering::Release);
             eprintln!("SQLite commit confirmation panicked for app {}.", app.id);
@@ -133,10 +141,12 @@ impl ConnectionGuard {
         for attached in self.attached.drain(..) {
             attached.finish();
         }
-        let verified = self.app.verify_connection();
+        let _ = self.app.verify_connection();
         // The WAL hook confirms each commit. A failed freshness check on close
         // leaves the cached image expired, so the next access must check S3.
-        if self.app.is_ready() && (verified.is_ok() || self.app.database.needs_app_revalidation()) {
+        if !self.app.unavailable.load(Ordering::Acquire)
+            && (self.app.database.is_ready_for_read() || self.app.database.needs_restore())
+        {
             self.external.finish();
         } else {
             self.app.unavailable.store(true, Ordering::Release);
@@ -307,6 +317,12 @@ impl Drop for ProtectedConnection {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum RequiredStores {
+    All,
+    DataAndIdentity,
+}
+
+#[derive(Clone, Copy)]
 enum ReadVerification {
     Connection,
     Response,
@@ -373,6 +389,7 @@ impl ProtectedApp {
 
     async fn verify_after_write_error<T>(&self, result: Result<T>) -> Result<T> {
         if result.is_err()
+            && !self.database.needs_restore()
             && self.database.verify_reader().await.is_err()
             && !self.database.is_ready_for_read()
         {
@@ -388,6 +405,19 @@ impl RecoveryRegistry {
     }
 
     fn ensure_available(&self, app_id: &str) -> Result<()> {
+        self.ensure_required(app_id, RequiredStores::All)
+    }
+
+    fn required<'a>(&'a self, app_id: &str, scope: RequiredStores) -> impl Iterator<Item = &'a String> {
+        self.auxiliaries.get(app_id).into_iter().flatten().filter_map(move |(kind, id)| {
+            match (scope, kind) {
+                (RequiredStores::All, _) | (_, auxiliary::Kind::Identity) => Some(id),
+                (RequiredStores::DataAndIdentity, auxiliary::Kind::Usage | auxiliary::Kind::Secrets) => None,
+            }
+        })
+    }
+
+    fn ensure_required(&self, app_id: &str, scope: RequiredStores) -> Result<()> {
         ensure!(
             !self.offline.contains_key(app_id),
             "App {app_id} has no confirmed available S3 database. Complete or recover its enrollment before serving it."
@@ -398,7 +428,7 @@ impl RecoveryRegistry {
         } else {
             ensure!(auxiliaries.is_empty(), "App {app_id} has no registered main database.");
         }
-        for identity in auxiliaries {
+        for identity in self.required(app_id, scope) {
             ensure!(
                 self.protected
                     .get(identity)
@@ -436,7 +466,7 @@ impl AppRecovery {
         let registry = self.registry();
         registry.ensure_available(app_id)?;
         let auxiliary = registry.auxiliaries.get(app_id).context("Auxiliary group is missing.")?;
-        let members = std::iter::once(app_id).chain(auxiliary.iter().map(String::as_str))
+        let members = std::iter::once(app_id).chain(auxiliary.iter().map(|(_, id)| id.as_str()))
             .map(|id| registry.protected.get(id).cloned().context("Auxiliary group is incomplete."))
             .collect::<Result<Vec<_>>>()?;
         let weak = members.iter().map(Arc::downgrade).collect::<Vec<_>>();
@@ -535,19 +565,46 @@ impl AppRecovery {
         app.verify_after_write_error(result).await
     }
 
+    pub(crate) fn ensure_data_and_identity(&self, app_id: &str) -> Result<()> {
+        self.registry().ensure_required(app_id, RequiredStores::DataAndIdentity)
+    }
+
+    pub(crate) async fn admit_request(&self, app_id: &str, scope: RequiredStores) -> Result<()> {
+        let pending = {
+            let registry = self.registry();
+            std::iter::once(app_id).chain(registry.required(app_id, scope).map(String::as_str))
+                .filter_map(|id| registry.protected.get(id))
+                .filter(|app| app.database.needs_restore() && !app.unavailable.load(Ordering::Acquire))
+                .map(|app| app.database.clone()).collect::<Vec<_>>()
+        };
+        for database in pending {
+            database.restore_confirmed().await?;
+        }
+        self.registry().ensure_required(app_id, scope)
+    }
+
     pub async fn verify_available(&self, app_id: &str) -> Result<()> {
-        self.verify(app_id, ReadVerification::Connection).await
+        self.verify(app_id, RequiredStores::All, ReadVerification::Connection).await
+    }
+
+    pub(crate) async fn verify_request(&self, app_id: &str, scope: RequiredStores) -> Result<()> {
+        self.admit_request(app_id, scope).await?;
+        self.verify(app_id, scope, ReadVerification::Connection).await
     }
 
     pub(crate) async fn verify_read_response(&self, app_id: &str) -> Result<()> {
-        self.verify(app_id, ReadVerification::Response).await
+        self.verify(app_id, RequiredStores::All, ReadVerification::Response).await
     }
 
-    async fn verify(&self, app_id: &str, verification: ReadVerification) -> Result<()> {
+    pub(crate) async fn verify_runtime_response(&self, app_id: &str) -> Result<()> {
+        self.verify(app_id, RequiredStores::DataAndIdentity, ReadVerification::Response).await
+    }
+
+    async fn verify(&self, app_id: &str, scope: RequiredStores, verification: ReadVerification) -> Result<()> {
         let identities = {
             let registry = self.registry();
-            registry.ensure_available(app_id)?;
-            let auxiliary = registry.auxiliaries.get(app_id).into_iter().flatten().map(String::as_str);
+            registry.ensure_required(app_id, scope)?;
+            let auxiliary = registry.required(app_id, scope).map(String::as_str);
             std::iter::once(app_id).chain(auxiliary).map(str::to_owned).collect::<Vec<_>>() };
         // Each database has its own freshness window. Wait for every check, even
         // on failure, so each stopped writer is fenced before returning.
@@ -565,7 +622,7 @@ impl AppRecovery {
         for result in results {
             result?;
         }
-        self.ensure_available(app_id)
+        self.registry().ensure_required(app_id, scope)
     }
 
     pub fn ensure_copy_safe(&self, app_id: &str) -> Result<()> {
@@ -700,7 +757,7 @@ impl AppRecovery {
                 ensure!(registry.protected.contains_key(app_id), "App {app_id} has no open database to evict.");
             }
             let mut identities = vec![app_id.to_owned()];
-            identities.extend(registry.auxiliaries.remove(app_id).unwrap_or_default());
+            identities.extend(registry.auxiliaries.remove(app_id).unwrap_or_default().into_iter().map(|(_, id)| id));
             let databases = identities.iter()
                 .filter_map(|identity| registry.protected.remove(identity))
                 .collect::<Vec<_>>();
