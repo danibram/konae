@@ -232,7 +232,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
         && !(method == "tools/call" && call["params"]["name"] == "actions_invoke")
         && let Err(failure) = state.app_recovery.verify_available(app_id).await
     {
-        return Err(error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
+        return Err(super::http::unconfirmed(&failure));
     }
     if account_only
         && !(["initialize", "ping"].contains(&method)
