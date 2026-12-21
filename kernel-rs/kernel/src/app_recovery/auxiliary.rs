@@ -388,10 +388,10 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct BlockReads(Arc<std::sync::atomic::AtomicBool>);
+    struct Interrupt(Arc<std::sync::atomic::AtomicBool>, &'static str);
 
-    impl aws_sdk_s3::config::Intercept for BlockReads {
-        fn name(&self) -> &'static str { "interrupt identity verification" }
+    impl aws_sdk_s3::config::Intercept for Interrupt {
+        fn name(&self) -> &'static str { "interrupt a protected database request" }
 
         fn read_before_transmit(
             &self,
@@ -399,8 +399,8 @@ mod tests {
             _: &aws_sdk_s3::config::RuntimeComponents,
             _: &mut aws_sdk_s3::config::ConfigBag,
         ) -> std::result::Result<(), aws_sdk_s3::error::BoxError> {
-            if ctx.request().method() == "GET" && self.0.load(std::sync::atomic::Ordering::Acquire) {
-                return Err("interrupted S3 read".into());
+            if ctx.request().method() == self.1 && self.0.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("interrupted S3 request".into());
             }
             Ok(())
         }
@@ -409,14 +409,29 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated loopback S3"]
     async fn identity_rechecks_after_interrupted_close_verification() -> Result<()> {
+        for kind in KINDS.map(Some).into_iter().chain([None]) {
+            for scenario in [Scenario::ExpiredRead, Scenario::UnconfirmedWrite, Scenario::Abandoned] {
+                interrupt_database(kind, scenario).await
+                    .with_context(|| format!("{kind:?} during {scenario:?}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Scenario { ExpiredRead, UnconfirmedWrite, Abandoned }
+
+    async fn interrupt_database(kind: Option<Kind>, scenario: Scenario) -> Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let config = loopback_config()?;
         let root = std::env::temp_dir().join(format!("konae-identity-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
         let _cleanup = TemporaryDirectory(root.clone());
         let app = format!("app_{}", uuid::Uuid::new_v4().simple());
-        let id = identity(&app, Kind::Identity)?;
-        let destination = path(&root, &app, Kind::Identity)?;
+        let (id, destination) = match kind {
+            Some(kind) => (identity(&app, kind)?, path(&root, &app, kind)?),
+            None => (app.clone(), crate::layout::database(&root, &app)),
+        };
         fs::create_dir_all(destination.parent().unwrap())?;
         let seed = root.join("seed.sqlite");
         Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")?;
@@ -424,26 +439,53 @@ mod tests {
         let client = crate::file_store::s3_client(&config.s3);
         let client = aws_sdk_s3::Client::from_conf(
             client.config().to_builder()
-                .interceptor(BlockReads(block.clone())).build(),
+                .interceptor(Interrupt(block.clone(), match scenario {
+                    Scenario::UnconfirmedWrite => "PUT",
+                    _ => "GET",
+                })).build(),
         );
         let repository = konae_backup::database_log::Repository::new(
             client, config.s3.bucket.clone(), &id, config.key.clone(), Duration::from_secs(30),
         )?.for_app_volume(None, Duration::from_secs(1))?;
         let db = Database::create(repository.clone(), seed, destination.clone()).await?;
         let stores = AppRecovery::default();
-        let main_path = crate::layout::database(&root, &app);
-        let main_repo = config.app_repository(&root, &app)?;
-        let main = Database::create(main_repo.clone(), root.join("seed.sqlite"), main_path.clone()).await?;
-        stores.install_database(app.clone(), main_path, main_repo, main)?;
-        stores.install_database(id.clone(), destination, repository, db)?;
-        stores.registry().auxiliaries.insert(app.clone(), vec![id]);
-        let writer = acquire_write(&root, &app, Kind::Identity)?;
+        let sibling = format!("{app}_sibling");
+        for name in std::iter::once(&sibling).chain(kind.map(|_| &app)) {
+            let path = crate::layout::database(&root, name);
+            let repo = config.app_repository(&root, name)?;
+            let database = Database::create(repo.clone(), root.join("seed.sqlite"), path.clone()).await?;
+            stores.install_database(name.clone(), path, repo, database)?;
+        }
+        stores.install_database(id.clone(), destination.clone(), repository, db)?;
+        if kind.is_some() {
+            stores.registry().auxiliaries.insert(app.clone(), vec![id]);
+        }
+        let read = || crate::app_recovery::open_database(&destination, OpenFlags::SQLITE_OPEN_READ_ONLY);
+        let writer = crate::app_recovery::open_read_write(&destination)?;
+        if !matches!(scenario, Scenario::ExpiredRead) {
+            match scenario {
+                Scenario::UnconfirmedWrite => {
+                    block.store(true, Ordering::Release);
+                    assert!(writer.execute("INSERT INTO fixture VALUES (1)", []).is_err());
+                }
+                Scenario::Abandoned => writer.execute_batch("BEGIN; INSERT INTO fixture VALUES (1)")?,
+                Scenario::ExpiredRead => unreachable!(),
+            }
+            drop(writer);
+            block.store(false, Ordering::Release);
+            assert!(read().is_err());
+            stores.verify_available(&sibling).await?;
+            return Ok(());
+        }
         writer.execute("INSERT INTO fixture VALUES (1)", [])?;
         block.store(true, Ordering::Release);
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert!(writer.verify_read().is_err());
         drop(writer);
-        let read = || open_auxiliary(&root, &app, Kind::Identity, OpenFlags::SQLITE_OPEN_READ_ONLY);
+        let neighbor = crate::app_recovery::open_read_write(&crate::layout::database(&root, &sibling))?;
+        neighbor.execute("INSERT INTO fixture VALUES (2)", [])?;
+        drop(neighbor);
+        stores.verify_available(&sibling).await?;
         assert!(read().is_err());
         block.store(false, Ordering::Release);
         stores.ensure_available(&app)?;
