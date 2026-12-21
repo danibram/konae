@@ -810,7 +810,7 @@ Startup checks each published function app. An installed app that fails preparat
 The Wasm worker uses Docker's default seccomp and AppArmor profiles.
 
 - The Kernel keeps `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL`. The worker clears supplementary groups and capabilities, sets `no_new_privs`, and receives finite rlimits.
-- The 24 GiB address-space limit covers four 4 GiB Wasmtime pool reservations, four 32 MiB guard regions and process headroom.
+- The 40 GiB address-space limit covers eight 4 GiB Wasmtime pool reservations, one for each Function a worker keeps loaded, their 32 MiB guard regions and process headroom. It does not reserve physical memory.
 - Wasmtime enforces linear memory and epoch interruption.
 - The Kernel polls worker RSS, and refuses the worker if it cannot read a live worker's RSS.
 - Deadline handling kills and reaps the process group before it reuses its slot.

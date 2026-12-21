@@ -154,7 +154,6 @@ fn call_operation(bridge: &mut Bridge, operation: &str, args: &str) -> wasmtime:
 
 const WORKER_OVERHEAD_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_INHERITED_COMPONENTS: usize = 32;
-const MAX_LOADED_COMPONENTS: usize = 8;
 
 pub struct PreparedComponents {
     descriptors: BTreeMap<String, ComponentDescriptor>,
@@ -249,7 +248,7 @@ impl PreparedComponents {
                 .map(|loaded| loaded.size)
                 .sum::<u64>();
             while mapped + descriptor.size > budget
-                || self.loaded_lru.len() >= MAX_LOADED_COMPONENTS
+                || self.loaded_lru.len() >= crate::engine_config::MAX_LOADED_COMPONENTS as usize
             {
                 mapped -= self.loaded_lru.pop_front().unwrap().size;
             }
