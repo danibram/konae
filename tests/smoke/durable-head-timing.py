@@ -1,4 +1,5 @@
-"""Hold two successful S3 renewals at the proxy and verify the writer's diagnostics."""
+"""Hold two successful S3 publications at the proxy and verify the writer's diagnostics."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import sys
@@ -24,12 +25,14 @@ def main(binary):
             return [line for line in log.read_text().splitlines()
                     if line.startswith("S3 database head method=PUT ")]
 
-        with installation.server(binary, env, log_path=log) as (port, _):
-            for delay, timeout in [(1.8, "false"), (3.3, "true")]:
+        with installation.server(binary, env, log_path=log) as (port, _), ThreadPoolExecutor(1) as pool:
+            owner = fixtures.create_owner(port)
+            for name, delay, timeout in [("timing_one", 1.8, "false"), ("timing_two", 3.3, "true")]:
                 offset = len(gate.observe())
                 gate.arm(installation_head, "after")
+                publication = pool.submit(fixtures.seed_apps, port, owner, [name])
                 try:
-                    assert gate.reached.wait(25), "no installation renewal"
+                    assert gate.reached.wait(25), "no installation publication"
                     time.sleep(delay)
                     if timeout == "true":
                         gate.abort()
@@ -38,6 +41,7 @@ def main(binary):
                             "proxy did not drop the stale response", 3)
                 finally:
                     gate.open()
+                publication.result(timeout=30)
                 line = installation.wait(
                     lambda: next((s for s in reports() if "timeout=" + timeout in s), None),
                     "missing head timing", 8)
@@ -49,8 +53,6 @@ def main(binary):
                 else:
                     assert fields["last_status"] == fields["last_request_id"] == "-"
                 print(line, flush=True)
-            installation.wait(lambda: "recovered its S3 writer lease renewal" in log.read_text(),
-                              "writer did not recover", 15)
             assert installation.request(port, "/_konae/health")[0]["ok"]
 
 

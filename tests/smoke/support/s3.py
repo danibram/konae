@@ -123,6 +123,8 @@ class S3Gate:
                             self.close_connection = True
                             return
                     self.send_response(response.status, response.reason)
+                    if stage == "before":
+                        self.send_header("Connection", "close")
                     for name, value in response.getheaders():
                         if name.lower() not in {"connection", "transfer-encoding", "keep-alive"} and not (
                             name.lower() == "content-length" and self.command != "HEAD"

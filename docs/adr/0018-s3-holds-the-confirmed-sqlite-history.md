@@ -25,10 +25,18 @@ A read can recover a confirmed app image without claiming it. A writer claims an
 | Policy | App databases under `KONAE_STORAGE_*` | Installation database and legacy `KONAE_DURABILITY_*` |
 | --- | --- | --- |
 | Startup | Only the same stable identity holding the exclusive volume lock may reclaim a live head. A replacement volume waits for release or expiry. | `HeadClaim::Startup` can take over immediately by conditional write. Offline `WhenFree` claims refuse active leases. |
-| Renewal | No heartbeat while idle. Long writes and snapshots can renew. The next writer checks that the confirmed state still matches before reclaiming an expired head. | Workers renew near half-life. The default lease lasts 15 seconds. |
-| Reads | Concurrent reads share verification for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. A changed app cut invalidates the image even at the same WAL sequence. A failed check when due refuses the read. | Reads can skip the head request while a valid lease has more than two seconds left. |
+| Renewal | No heartbeat while idle. Long writes and snapshots can renew. The next writer checks that the confirmed state still matches before reclaiming an expired head. | The installation renews on write and during snapshot work. Offline commands and legacy writers renew near half-life. |
+| Reads | Concurrent reads share verification for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. A changed app cut invalidates the image even at the same WAL sequence. A failed check when due refuses the read. | Installation reads reuse the verified head until the earlier of window expiry and two seconds before lease expiry. Later reads check the exact head and ETag. Legacy readers check within the two-second margin. |
 
 A check on every read would add network round trips to each query. The verification window bounds how long readers can use an older image. A read response in the final 350 ms of a cached window can queue one early head check. The worker cancels that check at the old deadline or when foreground work arrives. Only a matching head starts a new window, measured from the start of the check. A full queue or a transient error leaves the previous deadline in place. Sleeping apps schedule no checks. For renewing writers, an outage through expiry suspends service with HTTP 503. They can reclaim an unchanged head conditionally. A replacement head stops the old writer permanently. See [Writer leases in S3](../operate.md#writer-leases-in-s3).
+
+### Resolve an uncertain SQLite commit
+
+An ordinary single-store publication under `KONAE_STORAGE_*` can recover in the same process. The worker denies access until the transaction guard exits. A failed immutable upload leaves the previous confirmed prefix intact. A failed head PUT leaves two possible outcomes. The worker checks for its exact proposal or the previous head with the original ETag. In the latter case a conditional replacement competes against a late PUT. The worker remembers both revisions until it observes a winner. It never uses startup takeover to resolve a publication.
+
+The worker reconstructs the authenticated snapshot and WAL in a temporary file. Under exclusive access it copies the pages through SQLite, resets the WAL and verifies ownership again. Idle SQLite connections retain their inode. The local schema cookie can change during the copy. A clean close authenticates the resulting local bytes separately from the remote history. The worker never replays SQL. A conflicting head, abandoned transaction, uncertain attached commit or ambiguous change to the app cut stays fenced.
+
+See the [database lifecycle and remaining work](../plans/durable-database.md).
 
 ### Open apps on demand
 

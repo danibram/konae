@@ -136,7 +136,9 @@ fn begin_enrollment(root: &Path, app_id: &str) -> Result<()> {
 }
 
 fn group(stores: &AppRecovery, app_id: &str) -> Result<()> {
-    let identities = KINDS.into_iter().map(|kind| identity(app_id, kind)).collect::<Result<Vec<_>>>()?;
+    let identities = KINDS.into_iter()
+        .map(|kind| Ok((kind, identity(app_id, kind)?)))
+        .collect::<Result<Vec<_>>>()?;
     stores.registry().auxiliaries.insert(app_id.into(), identities);
     Ok(())
 }
@@ -418,8 +420,14 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated loopback S3"]
+    async fn an_unconfirmed_attached_commit_keeps_both_writers_closed() -> Result<()> {
+        interrupt_database(Some(Kind::Identity), Scenario::Attached).await
+    }
+
     #[derive(Clone, Copy, Debug)]
-    enum Scenario { ExpiredRead, UnconfirmedWrite, Abandoned }
+    enum Scenario { ExpiredRead, UnconfirmedWrite, Attached, Abandoned }
 
     async fn interrupt_database(kind: Option<Kind>, scenario: Scenario) -> Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -440,7 +448,7 @@ mod tests {
         let client = aws_sdk_s3::Client::from_conf(
             client.config().to_builder()
                 .interceptor(Interrupt(block.clone(), match scenario {
-                    Scenario::UnconfirmedWrite => "PUT",
+                    Scenario::UnconfirmedWrite | Scenario::Attached => "PUT",
                     _ => "GET",
                 })).build(),
         );
@@ -457,10 +465,26 @@ mod tests {
             stores.install_database(name.clone(), path, repo, database)?;
         }
         stores.install_database(id.clone(), destination.clone(), repository, db)?;
-        if kind.is_some() {
-            stores.registry().auxiliaries.insert(app.clone(), vec![id]);
+        if let Some(kind) = kind {
+            stores.registry().auxiliaries.insert(app.clone(), vec![(kind, id)]);
         }
         let read = || crate::app_recovery::open_database(&destination, OpenFlags::SQLITE_OPEN_READ_ONLY);
+        if matches!(scenario, Scenario::Attached) {
+            let main = crate::layout::database(&root, &app);
+            let mut writer = crate::app_recovery::open_read_write(&main)?;
+            writer.attach_protected(&destination, "other")?;
+            block.store(true, Ordering::Release);
+            assert!(writer.execute_batch(
+                "BEGIN; INSERT INTO main.fixture VALUES(1); INSERT INTO other.fixture VALUES(2); COMMIT;"
+            ).is_err());
+            drop(writer);
+            block.store(false, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(2200)).await;
+            assert!(stores.admit_request(&app, crate::app_recovery::RequiredStores::All).await.is_err());
+            assert!(crate::app_recovery::open_read_only(&main).is_err());
+            assert!(read().is_err());
+            return stores.verify_available(&sibling).await;
+        }
         let writer = crate::app_recovery::open_read_write(&destination)?;
         if !matches!(scenario, Scenario::ExpiredRead) {
             match scenario {
@@ -469,12 +493,20 @@ mod tests {
                     assert!(writer.execute("INSERT INTO fixture VALUES (1)", []).is_err());
                 }
                 Scenario::Abandoned => writer.execute_batch("BEGIN; INSERT INTO fixture VALUES (1)")?,
-                Scenario::ExpiredRead => unreachable!(),
+                Scenario::ExpiredRead | Scenario::Attached => unreachable!(),
             }
             drop(writer);
             block.store(false, Ordering::Release);
             assert!(read().is_err());
             stores.verify_available(&sibling).await?;
+            if matches!(scenario, Scenario::UnconfirmedWrite) {
+                stores.admit_request(&app, crate::app_recovery::RequiredStores::All).await?;
+                let reader = read()?;
+                let count: i64 = reader.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
+                assert_eq!(reader.verified_read(count)?, 0);
+            } else {
+                assert!(stores.admit_request(&app, crate::app_recovery::RequiredStores::All).await.is_err());
+            }
             return Ok(());
         }
         writer.execute("INSERT INTO fixture VALUES (1)", [])?;
