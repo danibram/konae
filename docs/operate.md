@@ -332,6 +332,8 @@ Four workers handle periodic renewals for these databases. They stagger requests
 
 Installation storage schedules copies in its bucket. A copy captures an enrolled app's four confirmed S3 heads under a short app lock, then verifies their referenced objects after releasing that lock. The app can remain asleep. The cache is disposable and is excluded from copies.
 
+After a failed copy, the Kernel retries that destination one minute after the failure, then five minutes after the next failure, then every fifteen minutes. A shorter configured interval caps these delays. The worker runs one job at a time and saves each destination's failure count across restarts. A success returns that destination to its usual schedule.
+
 A configured v3 target publishes both a combined point and split points. The signed split installation point names the exact app points it requires. A failed app prevents completion of that split installation point even if other apps completed. Older split manifests without this mapping use the latest eligible app point at or before the cut.
 
 For local storage, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default.
@@ -431,6 +433,16 @@ Run `kernel restore` the same way on an installation of the `kernel` binary.
 - Restoring from `s3://` reads the dedicated `KONAE_COPY_S3_*` connection settings when present. Otherwise it reads the legacy `KONAE_S3_*` settings.
 - Supply `KONAE_COPY_SECRET` when the copies are encrypted.
 - Without `--copy`, restore takes the newest complete copy.
+
+#### Check a complete installation copy in isolation
+
+Run this on a disposable recovery host with temporary disk space. Mount the directory copy read-only or use separate read-only copy credentials. Leave the live data volume unmounted. Supply the original copy and storage secrets through the operator's secret store. Point the storage endpoint and its credentials at an empty disposable bucket named `konae-restore-drill` on `127.0.0.1`. Leave bootstrap unset.
+
+```sh
+konae restore --verify-only --copy "$COPY_ID" --from "$COPY_SOURCE"
+```
+
+The command stages the installation, replays the app histories, checks the files and databases, clears staged sessions and applies revocations. It removes the temporary directory and leaves the disposable bucket for the operator to discard. It does not publish replacement heads or mark a live restore as complete. Separately test starting the recovered service and opening a private app.
 
 #### Verify one app while other apps run
 
