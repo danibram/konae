@@ -1,0 +1,49 @@
+name: Upgrade and outage (throwaway)
+on:
+  push:
+    branches: [check/upgrade]
+permissions:
+  contents: read
+env: { RUSTUP_TOOLCHAIN: 1.91.0, RUST_MIN_STACK: 16777216, PYTHONDONTWRITEBYTECODE: 1 }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy: { matrix: { side: [old, merged, candidate] } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          case ${{ matrix.side }} in
+            old) git checkout -q 9afe883c ;;
+            candidate) cp candidate.rs kernel-rs/backup/src/database_log/writer.rs ;;
+          esac
+          git log --oneline -1 | cat; git status --short
+          cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae
+          mkdir out; cp kernel-rs/target/release/konae out/konae-${{ matrix.side }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "bin-${{ matrix.side }}", path: out }
+  drill:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { side: [old, merged, candidate], drill: [upgrade, outage] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: bin-*, path: bin, merge-multiple: true }
+      - run: |
+          sudo apt-get install -y -q poppler-utils >/dev/null 2>&1 || true
+          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/bin"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          chmod +x bin/*; sha256sum bin/*; test "$(sha256sum bin/* | cut -d' ' -f1 | sort -u | wc -l)" = 3
+      - run: |
+          sed -i 's/^    if args.image:$/    if True:/' tests/smoke/upgrade.py
+          if [ ${{ matrix.drill }} = upgrade ]; then
+            python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py bin/konae-old bin/konae-${{ matrix.side }} --report report.json
+          else
+            python3 tests/smoke/with-minio.py python3 tests/smoke/outage.py "$PWD/bin/konae-old" "$PWD/bin/konae-${{ matrix.side }}" report.json
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.drill }}-${{ matrix.side }}", path: report.json }
