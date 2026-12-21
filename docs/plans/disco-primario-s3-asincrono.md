@@ -2,7 +2,7 @@
 
 El [manual de operación](../disk-async.md) describe la versión experimental y las órdenes disponibles. Este plan incluye trabajo posterior al primer piloto. El almacenamiento síncrono conserva los contratos de [ADR-0018](../adr/0018-s3-holds-the-confirmed-sqlite-history.md) y [ADR-0021](../adr/0021-historical-copies-run-per-app-in-object-storage.md).
 
-La primera entrega conserva todas las apps en disco. El Kernel toma una captura global al arrancar y tras cada intervalo. Cada intento vuelve a recorrer los datos y reutiliza bloques cifrados. No depende de recibir un aviso por cada commit. La protección ante dos máquinas con volúmenes clonados requiere aislamiento externo. Quedan pendientes el relevo con el proveedor, la prueba de corte eléctrico, la retención del nuevo repositorio y la expulsión de apps.
+La primera entrega conserva todas las apps en disco. El Kernel toma una captura global al arrancar y tras cada intervalo. El Kernel comprueba S3 antes de recorrer los datos, reutiliza bloques cifrados y aplica la retención de v3. Una autoridad independiente registra el escritor y las revocaciones. No depende de recibir un aviso por cada commit. La protección ante dos máquinas con volúmenes clonados requiere aislamiento externo. Quedan pendientes el relevo con el proveedor, la prueba de corte eléctrico físico y la expulsión de apps.
 
 ## Decisión propuesta
 

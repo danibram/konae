@@ -38,10 +38,11 @@ impl Startup {
 
 pub struct Running {
     pub state: AppState,
-    pub _lock: std::fs::File,
+    pub _lock: file_store::KernelLock,
     copy_config: Option<copies::CopyConfig>,
     #[cfg(unix)]
     _restore_listener: Option<tokio_util::sync::DropGuard>,
+    _transfer_cleanup: Option<tokio_util::sync::DropGuard>,
     _idle_closer: Option<tokio_util::sync::DropGuard>,
     _ftps: Option<crate::ftps::Runtime>,
     _smtp: Option<crate::file_intake::SmtpRuntime>,
@@ -79,7 +80,7 @@ fn idle_timeout(value: &str) -> Result<Option<std::time::Duration>> {
 
 pub async fn start_locked(
     startup: &Startup,
-    lock: std::fs::File,
+    lock: file_store::KernelLock,
     installation: installation::Installation,
     mail_key: &str,
     own_origins: Vec<String>,
@@ -124,6 +125,7 @@ pub async fn start_locked(
     Ok(Running {
         #[cfg(unix)]
         _restore_listener: copies::live::listen(&state)?,
+        _transfer_cleanup: copies::disk::selected().then(|| crate::transfers::start_cleanup(&state)),
         state, _lock: lock, copy_config, _idle_closer: idle_closer, _ftps: ftps, _smtp: smtp })
 }
 

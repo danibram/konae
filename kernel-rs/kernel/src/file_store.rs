@@ -689,13 +689,19 @@ fn lock_kernel_file(data_root: &Path, blocked: impl FnOnce() -> String) -> Resul
     }
 }
 
-pub fn hold_kernel_lock(data_root: &Path) -> Result<std::fs::File> {
+#[derive(Debug)]
+pub struct KernelLock {
+    _local: std::fs::File,
+    _authority: Option<std::fs::File>,
+}
+
+pub fn hold_kernel_lock(data_root: &Path) -> Result<KernelLock> {
     let file = lock_kernel_file(data_root, || format!(
         "Another Kernel or a files command is using {}. Stop it before starting this Kernel.",
         data_root.display(),
     ))?;
     crate::copies::check_activation(data_root)?;
-    Ok(file)
+    Ok(KernelLock { _local:file, _authority:crate::copies::disk::writer_lock(data_root)? })
 }
 
 pub fn external_operation(root: &Path) -> Result<std::fs::File> {
@@ -707,7 +713,7 @@ pub fn external_operation(root: &Path) -> Result<std::fs::File> {
 
 #[derive(Debug)]
 pub struct StoppedVolume {
-    _kernel: std::fs::File,
+    _kernel: KernelLock,
     _volume: std::fs::File,
 }
 
@@ -718,7 +724,8 @@ pub fn hold_while_stopped(data_root: &Path, command: &str) -> Result<StoppedVolu
     ))?;
     let volume = std::fs::File::open(data_root)?;
     volume.try_lock().with_context(|| format!("An operator command is using the volume. Retry {command} after it exits."))?;
-    Ok(StoppedVolume { _kernel: file, _volume: volume })
+    let lock = KernelLock { _local:file, _authority:crate::copies::disk::enrolled_writer_lock(data_root)? };
+    Ok(StoppedVolume { _kernel: lock, _volume: volume })
 }
 
 fn migrate_usage() -> String {

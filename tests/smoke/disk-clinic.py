@@ -55,7 +55,10 @@ def check(port):
 
 def run(binary, folder, runner):
     with tempfile.TemporaryDirectory() as work, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
-        env = fixtures.storage(Path(work), gate.endpoint)
+        authority = Path(work) / "authority"
+        authority.mkdir()
+        env = fixtures.storage(Path(work) / "volume", gate.endpoint)
+        env["KONAE_STORAGE_AUTHORITY_DIR"] = str(authority)
         env.update(KONAE_STORAGE_MODE="disk-async", KONAE_FUNCTIONS_RUNNER=str(runner.resolve()),
                    KONAE_FUNCTIONS_RUNNER_KIND="deno", KONAE_FUNCTIONS_DEVELOPMENT="1",
                    KONAE_FUNCTIONS_TIMEOUT_MS="15000")

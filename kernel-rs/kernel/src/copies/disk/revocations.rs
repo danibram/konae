@@ -1,122 +1,80 @@
 use super::*;
 
-const OUTBOX: &str = ".disk-revocations";
-const LEDGER: &str = "revocations";
+static READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 pub(crate) fn queue_revocation(root: &Path, entry: &recovery::Entry) -> Result<()> {
     if !selected() {
         return Ok(());
     }
     let c = Config::read()?;
+    let id = c.check(root)?;
+    authority::append(root, &c, &id, entry)?;
+    READY.notify_one();
+    Ok(())
+}
+
+pub(super) fn spawn(root: PathBuf) {
+    tokio::spawn(async move {
+        loop {
+            let path = root.clone();
+            let result = tokio::spawn(async move {
+                let c = Config::read()?;
+                let id = c.check(&path)?;
+                flush_revocations(&path, &c, &id).await
+            })
+            .await
+            .context("Revocation worker stopped")
+            .and_then(|r| r);
+            let delay = match result {
+                Ok(()) => 60,
+                Err(error) => {
+                    eprintln!("Disk revocation pending: {error:#}");
+                    5
+                }
+            };
+            tokio::select! {
+                _=READY.notified()=>{},
+                _=tokio::time::sleep(Duration::from_secs(delay))=>{}
+            }
+        }
+    });
+}
+
+pub(super) async fn flush_revocations(root: &Path, c: &Config, id: &str) -> Result<()> {
     if c.scope == "assets" {
         return Ok(());
     }
-    let id = c.check(root)?;
-    let queue = root.join(OUTBOX);
-    crate::private_dir_builder()
-        .recursive(true)
-        .create(&queue)?;
-    sync_path(root)?;
-    let name = uuid::Uuid::parse_str(&entry.id)?.to_string();
-    let sealed = c
-        .remote
-        .key
-        .seal(&id, &format!("{LEDGER}/{name}"), serde_json::to_vec(entry)?)?;
-    let temp = queue.join(format!(".{name}.tmp"));
-    let mut file = crate::private_file_options()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    std::io::Write::write_all(&mut file, &sealed)?;
-    crate::temporary::commit_synced_file(file, &temp, &queue.join(name))?;
-    Ok(())
-}
-
-pub(super) async fn flush_revocations(
-    root: &Path,
-    c: &Config,
-    id: &str,
-    source: &Source,
-) -> Result<()> {
-    let queue = root.join(OUTBOX);
-    if !queue.try_exists()? {
-        return Ok(());
-    }
-    ensure!(
-        c.scope != "assets",
-        "Unexpected pending revocations for an assets repository."
-    );
+    let source = c.source(id)?;
     let Source::S3 {
         client,
         bucket,
         prefix,
-    } = source
+    } = &source
     else {
         bail!("Expected S3.");
     };
-    for entry in fs::read_dir(&queue)? {
-        let path = entry?.path();
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("Invalid record name.")?;
-        if name.starts_with('.') && name.ends_with(".tmp") {
-            continue;
+    loop {
+        let h = authority::check(root, c, id)?;
+        if h.sent == h.number {
+            return Ok(());
         }
-        uuid::Uuid::parse_str(name)?;
-        let sealed = fs::read(&path)?;
+        let seq = h.sent + 1;
+        let (sealed, _, _) = authority::record(&authority::database(root)?, c, &h, seq)?;
+        let name = format!("{seq:020}");
+        konae_backup::blocks::append_record(&source, "revocations", &name, &sealed).await?;
         ensure!(
-            c.remote
-                .key
-                .open(id, &format!("{LEDGER}/{name}"), &sealed)
-                .is_some(),
-            "Invalid queued revocation."
-        );
-        konae_backup::blocks::append_record(source, LEDGER, name, &sealed).await?;
-        ensure!(
-            read_s3_bytes(client, bucket, &format!("{prefix}{LEDGER}/{name}")).await? == sealed,
+            read_s3_bytes(client, bucket, &format!("{prefix}revocations/{name}")).await? == sealed,
             "Remote revocation differs."
         );
-        fs::remove_file(path)?;
+        let mut db = authority::database(root)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut current = authority::head(&tx, c)?;
+        ensure!(
+            current.owner == id && current.sent == h.sent,
+            "Revocation writer changed."
+        );
+        current.sent = seq;
+        authority::save(&tx, c, &current)?;
+        tx.commit()?;
     }
-    sync_path(&queue)
-}
-
-pub(super) async fn replay_revocations(
-    stage: &Path,
-    installation: &Installation,
-    c: &Config,
-    id: &str,
-    source: &Source,
-    cut: u64,
-) -> Result<()> {
-    let Source::S3 {
-        client,
-        bucket,
-        prefix,
-    } = source
-    else {
-        bail!("Expected S3.");
-    };
-    let prefix = format!("{prefix}{LEDGER}/");
-    let mut entries = Vec::new();
-    for key in list_s3_keys(client, bucket, &prefix).await? {
-        let name = key
-            .strip_prefix(&prefix)
-            .context("Unexpected revocation path.")?;
-        uuid::Uuid::parse_str(name)?;
-        let sealed = read_s3_bytes(client, bucket, &key).await?;
-        let plain = c
-            .remote
-            .key
-            .open(id, &format!("{LEDGER}/{name}"), &sealed)
-            .context("Invalid remote revocation.")?;
-        let entry: recovery::Entry = serde_json::from_slice(&plain)?;
-        ensure!(name == entry.id, "Revocation identity mismatch.");
-        if entry.at >= cut {
-            entries.push(entry);
-        }
-    }
-    recovery::reconcile(stage, installation, &entries)?;
-    Ok(())
 }

@@ -84,6 +84,7 @@ fn save_hold(data_root: &Path, reason: &str, key_check: Option<&str>) -> Result<
 
 fn clear_hold(data_root: &Path) -> Result<()> {
     crate::optional_file(std::fs::remove_file(data_root.join(HOLD_FILE)))?;
+    std::fs::File::open(data_root)?.sync_all()?;
     HOLDS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&data_root.join(HOLD_FILE));
     Ok(())
 }
@@ -124,11 +125,17 @@ fn write_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     std::fs::rename(temporary, directory.join(name))?;
+    std::fs::File::open(directory)?.sync_all()?;
+    if let Some(parent) = directory.parent() { std::fs::File::open(parent)?.sync_all()?; }
     Ok(())
 }
 
 pub async fn record(state: &AppState, entry: Entry) -> Result<()> {
     copies::disk::queue_revocation(&state.data_root, &entry)?;
+    record_targets(state, entry).await
+}
+
+pub(crate) async fn record_targets(state: &AppState, entry: Entry) -> Result<()> {
     let targets = state.copies.ledger_targets();
     if targets.is_empty() {
         return Ok(());
@@ -223,6 +230,10 @@ fn identity_path(root: &Path, installation: &Installation, entry: &Entry) -> Opt
 
 fn revocation_store(installation: &Installation, entry: &Entry) -> Option<RevocationStore> {
     match (entry.kind.as_str(), entry.state.as_str()) {
+        ("invitation", "revoked") => Some(RevocationStore {
+            applied: crate::app_accounts::invitations::revoked,
+            apply: crate::app_accounts::invitations::restore_revocation,
+        }),
         ("passkey", "revoked") => Some(RevocationStore { applied: crate::passkeys::revoked, apply: crate::passkeys::restore }),
         ("api-key", "revoked") => Some(RevocationStore::API_KEY),
         ("app-user", "suspended") => Some(RevocationStore {
@@ -256,8 +267,8 @@ pub(crate) fn prove_revocation(
 pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) -> Result<usize> {
     let mut latest: HashMap<(String, Option<String>, String), &Entry> = HashMap::new();
     for entry in entries {
-        let app_entry = matches!(entry.kind.as_str(), "app-user" | "api-key" | "passkey");
-        let expected = if matches!(entry.kind.as_str(),"api-key" | "passkey") { "revoked" } else { "suspended" };
+        let app_entry = matches!(entry.kind.as_str(), "app-user" | "api-key" | "passkey" | "invitation");
+        let expected = if matches!(entry.kind.as_str(),"api-key" | "passkey" | "invitation") { "revoked" } else { "suspended" };
         ensure!(entry.state == expected && !entry.subject.is_empty() && !entry.id.is_empty()
             && (app_entry || installation.account_for_kind(&entry.kind).is_some())
             && if app_entry { entry.deployment_id.as_deref().is_some_and(crate::runtime::valid_app_id) }
@@ -331,6 +342,16 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         return Ok(false);
     }
     let root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
+    if copies::disk::selected() || root.join(".disk-async.json").try_exists()? {
+        ensure!(matches!(args.as_slice(), [_, option, _, review] if option=="--from" && review=="--reviewed-access"),
+            "Disk restores require reconcile --from <authority directory> --reviewed-access after reviewing permissions.");
+        let _volume=crate::file_store::hold_while_stopped(&root,"reconcile")?;
+        copies::check_activation(&root)?;
+        copies::disk::promote(&root,installation,Path::new(&args[2]))?;
+        clear_hold(&root)?;
+        println!("Revocations checked. The restored volume now owns the writer grant.");
+        return Ok(true);
+    }
     ensure!(matches!(args.as_slice(), [_, option] if option == "--without-record")
         || matches!(args.as_slice(), [_, option, _] if option == "--from"), "{}", reconcile_usage());
     ensure!(root.is_dir(), "The restored directory is missing.");
@@ -435,6 +456,34 @@ mod tests {
             std::fs::remove_dir_all(path).unwrap();
         }
         std::fs::remove_file(blocked).unwrap();
+    }
+
+    #[test]
+    fn replay_invalidates_the_passkey_session_and_remembers_a_missing_credential() {
+        let root = scratch();
+        let data = crate::layout::folder(&root, "app-1").join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let path = data.join("identity.sqlite");
+        let account = AuthService::open(&path).unwrap().signup("key@example.test", "correct horse battery").unwrap();
+        let db = Connection::open(&path).unwrap();
+        let user = account.user.user_id;
+        for id in ["retired", "active"] {
+            db.execute("INSERT INTO passkeys(id,user_id,rp,credential,created) VALUES(?1,?2,'test.localhost','{}',1)",
+                [id, &user]).unwrap();
+        }
+        let sessions = || db.query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&user],
+            |r| r.get::<_,usize>(0)).unwrap();
+        assert!(sessions() > 0);
+        let entries = ["retired", "later"].map(|id| Entry::new("passkey", Some("app-1"), id, "revoked"));
+        let installation = crate::installation::Installation::for_test();
+        assert_eq!(reconcile(&root, &installation, &entries).unwrap(), 2);
+        assert!(crate::passkeys::revoked(&db, "retired").unwrap());
+        assert!(crate::passkeys::revoked(&db, "later").unwrap());
+        assert!(!crate::passkeys::revoked(&db, "active").unwrap());
+        assert_eq!(sessions(), 0);
+        assert_eq!(reconcile(&root, &installation, &entries).unwrap(), 0);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
