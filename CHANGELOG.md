@@ -6,6 +6,26 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- The experimental [disk-async mode](./docs/disk-async.md) lets a single Kernel serve resident apps, accept writes and restart from persistent disk during an S3 outage. Choose whether to replicate databases, assets or both. Only `all` supports a full restore.
+- Operators can [verify a complete installation copy](./docs/operate.md#check-a-complete-installation-copy-in-isolation) on an isolated host before a recovery.
+
+### Changed
+
+- With synchronous S3 storage, the Kernel renews writer leases on demand. Set `KONAE_STORAGE_REVALIDATE_SECONDS` to control how long reads can reuse a verified database head. The default is five seconds.
+- Failed copies retry per destination after one minute, then five minutes, then every fifteen minutes. A shorter copy interval caps these delays.
+
+### Fixed
+
+- After S3 interrupts a single-database write, the Kernel can recover the last confirmed SQLite history without a restart. Check the result before resubmitting the write. Ambiguous writes across attached databases still require operator recovery.
+- On an open app, password sign-in, session checks and plain SQL actions can continue when the usage or secrets database is unavailable.
+
+### Upgrade notes
+
+- Existing installations keep their storage mode. Switching to `disk-async` requires an offline migration, an exclusively attached volume and a separate persistent directory at `KONAE_STORAGE_AUTHORITY_DIR` for writer ownership and revocations. If the primary volume is lost, S3 can recover data only through the last completed copy.
+- A full disk restore stays in maintenance until the operator reviews app permissions and reconciles the revocation history with the original authority. Disk restores refuse `reconcile --without-record`.
+
 ## [0.24.1] - 2026-12-17
 
 ### Fixed
