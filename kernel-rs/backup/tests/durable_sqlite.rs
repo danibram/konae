@@ -79,6 +79,89 @@ impl Intercept for StopBeforePublishing {
     }
 }
 
+#[derive(Debug, Default)]
+struct DelayRenewal {
+    armed: AtomicBool,
+    first: std::sync::OnceLock<(String, Vec<u8>)>,
+}
+
+impl Intercept for HoldHeadWrites {
+    fn name(&self) -> &'static str {
+        "delay a conditional lease update"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let request = context.request();
+        if self.0.armed.load(Ordering::Acquire)
+            && request.method() == "PUT"
+            && request.uri().split('?').next().unwrap_or_default().ends_with("/head")
+        {
+            self.0.first.get_or_init(|| (
+                request.headers().get("if-match").expect("conditional renewal").to_owned(),
+                request.body().bytes().expect("buffered head").to_vec(),
+            ));
+            return Err("renewal still in flight".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct HoldHeadWrites(Arc<DelayRenewal>);
+
+#[tokio::test(start_paused = true)]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn late_renewal_after_a_retry_is_still_our_own_head() -> Result<()> {
+    hold_clock(late_renewal(false)).await
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn late_renewal_cannot_extend_the_original_deadline() -> Result<()> {
+    hold_clock(late_renewal(true)).await
+}
+
+async fn late_renewal(expired: bool) -> Result<()> {
+    let root = Scratch::new()?;
+    let image = root.0.join("seed.sqlite");
+    seed(&image)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let delay = Arc::new(DelayRenewal::default());
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(config.interceptor(HoldHeadWrites(delay.clone())).build());
+    let repository = Repository::new(
+        client.clone(), bucket.clone(), &id,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(30),
+    )?;
+    let mut lease = repository.create(&image).await?;
+    delay.armed.store(true, Ordering::Release);
+    assert!(repository.renew(&mut lease).await.is_err());
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(repository.renew(&mut lease).await.is_err());
+    delay.armed.store(false, Ordering::Release);
+
+    let (etag, bytes) = delay.first.get().context("missing delayed renewal")?;
+    client.put_object().bucket(bucket).key(format!("sqlite-wal/v1/{id}/head"))
+        .if_match(etag).body(bytes.clone().into()).send().await?;
+    let epoch = lease.epoch();
+    if expired {
+        tokio::time::advance(Duration::from_secs(21)).await;
+        assert!(repository.verify_lease(&mut lease).await.is_err());
+        assert_eq!(repository.reclaim_if_unchanged(&mut lease).await?, epoch + 1);
+    } else {
+        repository.renew(&mut lease).await?;
+        assert_eq!(lease.epoch(), epoch);
+    }
+    repository.verify_lease(&mut lease).await?;
+    Ok(())
+}
+
 #[derive(Debug)]
 struct CountHeadWrites(Arc<AtomicU64>);
 
