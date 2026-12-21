@@ -1,0 +1,74 @@
+name: Release suites (throwaway)
+on:
+  push:
+    branches: [check/release-suites]
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.91.0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_MIN_STACK: 16777216
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["-p kernel --lib", "-p kernel --bins --test *", "-p konae", "--workspace --exclude kernel --exclude konae"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/bin"; sudo sh ops/install-typst.sh /usr/local/bin/typst
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: set -f; cargo test --locked --no-fail-fast --manifest-path kernel-rs/Cargo.toml ${{ matrix.part }}
+  bun:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.3.11 }
+      - run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          sudo sh ops/install-typst.sh /usr/local/bin/typst
+          bun install --frozen-lockfile & bun install --cwd examples/site --frozen-lockfile & wait
+          cargo build --locked --manifest-path kernel-rs/Cargo.toml --bins
+      - run: bun run build && bun test --timeout 60000
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          bash tests/smoke/install-minio.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          git worktree add --detach "$RUNNER_TEMP/old" 9afe883c
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          for side in old new; do
+            root=$GITHUB_WORKSPACE; [ $side = old ] && root=$RUNNER_TEMP/old
+            cargo build --release --locked --manifest-path "$root/kernel-rs/Cargo.toml" --bin konae
+            cp "$CARGO_TARGET_DIR/release/konae" "$RUNNER_TEMP/konae-$side"
+          done
+          sha256sum "$RUNNER_TEMP"/konae-*
+      - name: Upgrade and roll back
+        run: |
+          sed -i 's/^    if args.image:$/    if True:/' tests/smoke/upgrade.py
+          git diff tests/smoke/upgrade.py
+          python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py "$RUNNER_TEMP/konae-old" "$RUNNER_TEMP/konae-new" --report upgrade.json
+          cat upgrade.json
+      - name: S3 outage on the new and the old version
+        if: always()
+        run: |
+          python3 tests/smoke/with-minio.py python3 tests/smoke/outage.py "$RUNNER_TEMP/konae-old" "$RUNNER_TEMP/konae-new" outage-new.json > new.log 2>&1 & a=$!
+          python3 tests/smoke/with-minio.py python3 tests/smoke/outage.py "$RUNNER_TEMP/konae-old" "$RUNNER_TEMP/konae-old" outage-old.json > old.log 2>&1 & b=$!
+          r=0; wait $a || r=1; wait $b || echo "old version failed its outage"
+          tail -c 6000 new.log; echo; echo ==== OLD; tail -c 6000 old.log
+          exit $r
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: upgrade, path: "*.json" }
