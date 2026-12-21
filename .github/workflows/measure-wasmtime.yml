@@ -1,0 +1,110 @@
+name: Measure Wasmtime 48
+on:
+  push:
+    branches: ["measure/**"]
+permissions:
+  contents: read
+env:
+  BASE: de363fbc
+jobs:
+  worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build three workers
+        run: |
+          set -e
+          rustup toolchain install 1.91.0 1.95.0 --profile minimal
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --save-exact \
+            @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
+            @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0
+          git worktree add -q "$RUNNER_TEMP/base" "$BASE"
+          git diff --exit-code "$BASE" -- kernel-rs/functions-prepare kernel-rs/functions-runner-wasm/guest kernel-rs/functions-executor
+          KONAE_STARLING_TOOLS="$RUNNER_TEMP/tools" cargo +1.91.0 build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml
+          (cd "$RUNNER_TEMP/base/kernel-rs/functions-runner-wasm" && CARGO_TARGET_DIR="$RUNNER_TEMP/t-base" cargo +1.91.0 test --release --locked --no-run)
+          CARGO_TARGET_DIR="$RUNNER_TEMP/t-cow" RUSTUP_TOOLCHAIN=1.95.0 kernel-rs/functions-runner-wasm/linux-cargo.sh test --release --locked --no-run
+          (cd kernel-rs/functions-runner-wasm && CARGO_TARGET_DIR="$RUNNER_TEMP/t-copy" cargo +1.95.0 test --release --locked --no-run)
+      - name: Alternate the workers
+        env:
+          KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
+        run: |
+          set -e
+          uname -r; nproc
+          for side in base copy cow; do
+            echo "$side $("$RUNNER_TEMP/t-$side/release/konae-functions-runner-wasm" --native-target)"
+          done
+          bin() { find "$RUNNER_TEMP/t-$1/release/deps" -name 'worker_isolation-*' -type f -perm -u+x; }
+          cd kernel-rs/functions-runner-wasm
+          for round in 1 2 3 4 5 6 7; do
+            case $((round % 3)) in 0) order="base copy cow";; 1) order="cow base copy";; *) order="copy cow base";; esac
+            for side in $order; do
+              "$(bin $side)" warm_worker_latency --exact --ignored --nocapture 2>&1 |
+                grep -E 'entries|Component loads|test result|panicked' | sed "s/^/round=$round side=$side /"
+            done
+          done | tee "$RUNNER_TEMP/worker.txt"
+          test "$(grep -c 'test result: ok. 1 passed' "$RUNNER_TEMP/worker.txt")" = 21
+      - name: Run the whole suite on the copying build
+        env:
+          KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
+        run: cd kernel-rs/functions-runner-wasm && CARGO_TARGET_DIR="$RUNNER_TEMP/t-copy" cargo +1.95.0 test --release --locked -- --test-threads=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "worker-${{ matrix.host }}", path: "${{ runner.temp }}/worker.txt" }
+
+  images:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+        side: [base, cow]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: docker/setup-buildx-action@v3
+      - run: |
+          set -e
+          if [ "${{ matrix.side }}" = base ]; then git checkout -q "$BASE"; fi
+          case "$(uname -m)" in x86_64) arch=amd64;; *) arch=arm64;; esac
+          scripts/build-functions-runner.sh $arch "$RUNNER_TEMP/bundle"
+          docker buildx prune --all --force >/dev/null
+          b="$RUNNER_TEMP/bundle"; sha() { sha256sum "$b/$1" | cut -d' ' -f1; }
+          docker buildx build --load --build-context "functions-runner=$b" \
+            --build-arg "FUNCTIONS_RUNNER_SHA256=$(sha konae-functions-runner-wasm)" \
+            --build-arg "FUNCTIONS_DENO_RUNNER_SHA256=$(sha konae-functions-runner-deno)" \
+            --build-arg "FUNCTIONS_PREPARER_SHA256=$(sha konae-functions-prepare)" \
+            -f Dockerfile.kernel -t "measure-${{ matrix.side }}" .
+          docker save "measure-${{ matrix.side }}" | gzip -1 > "$RUNNER_TEMP/image.tgz"
+      - uses: actions/upload-artifact@v4
+        with: { name: "image-${{ matrix.host }}-${{ matrix.side }}", path: "${{ runner.temp }}/image.tgz", retention-days: 3 }
+
+  http:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with: { pattern: "image-${{ matrix.host }}-*", path: "${{ runner.temp }}/images" }
+      - run: |
+          set -e
+          for f in "$RUNNER_TEMP"/images/*/image.tgz; do docker load -i "$f"; done
+          python3 spikes/functions-performance/ab.py "$RUNNER_TEMP/http.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "http-${{ matrix.host }}", path: "${{ runner.temp }}/http.json" }
