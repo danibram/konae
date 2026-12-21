@@ -52,12 +52,13 @@ fn starling_with_scan(scan: bool) -> wasmtime::Config {
         .total_tables(8)
         .max_memory_size(256 << 20);
     // Wasmtime still resets the pages between requests. A slot keeps its image
-    // mapped, so copy-on-write gives each loaded component its own slot. The
+    // mapped, so copy-on-write gives each loaded component its own slot and
+    // keeps few written pages in each, because all slots share one RSS limit. The
     // copying path has no image to keep and reuses one warm slot for all.
     #[cfg(target_os = "linux")]
     pool.max_unused_warm_slots(if copy_on_write { MAX_LOADED_COMPONENTS } else { 0 })
         .pagemap_scan(if scan { wasmtime::Enabled::Auto } else { wasmtime::Enabled::No })
-        .linear_memory_keep_resident(10 << 20)
+        .linear_memory_keep_resident(if copy_on_write { 2 << 20 } else { 10 << 20 })
         .table_keep_resident(256 << 10);
     let mut config = wasmtime::Config::new();
     config
