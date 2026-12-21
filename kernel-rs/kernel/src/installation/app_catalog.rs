@@ -203,7 +203,7 @@ fn stage_build(db: &Connection, app: &str, digest: &str, build: Option<String>) 
     Ok(())
 }
 
-fn confirmed_build(db: &Connection, app: &str, hostname: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn confirmed_build(db: &Connection, app: &str, hostname: Option<&str>) -> Result<Option<String>> {
     Ok(db.query_row(
         "SELECT build_reference FROM installation_app_catalog c
          WHERE app_id=?1 AND deleted_at_ms IS NULL AND pending_cut IS NULL

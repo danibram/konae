@@ -88,7 +88,7 @@ pub(crate) fn restrict_function_database(db: &Connection, receipts: Arc<std::syn
 
 fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
     crate::app_data::search::configure(db)?;
-    db.pragma_update(None, "synchronous", "NORMAL")?;
+    db.pragma_update(None, "synchronous", if crate::copies::disk::selected() { "FULL" } else { "NORMAL" })?;
     use_wal(db);
 
     limit_database_size(db, MAX_APP_DATABASE_BYTES)?;

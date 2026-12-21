@@ -62,6 +62,9 @@ pub async fn start(
 
 impl Running {
     pub fn start_copies(&mut self) {
+        if copies::disk::selected() {
+            copies::disk::spawn(self.state.clone());
+        }
         if let Some(config) = self.copy_config.take() {
             copies::spawn_schedule(self.state.clone(), config);
         }

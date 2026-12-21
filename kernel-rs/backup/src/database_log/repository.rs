@@ -107,6 +107,15 @@ pub struct ConfirmedHead {
     head: Head,
 }
 
+impl ConfirmedHead {
+    pub fn same_generation_and_contents(&self, other: &Self) -> bool {
+        let (a, b) = (&self.head, &other.head);
+        self.scope == other.scope && a.epoch == b.epoch && a.owner == b.owner
+            && a.sequence == b.sequence && a.snapshot == b.snapshot
+            && a.tail == b.tail && a.app_cut == b.app_cut
+    }
+}
+
 /// An immutable encrypted object selected by one authenticated durable head.
 /// `encryption_scope` and `key` are the AES-GCM associated-data context; a
 /// consumer must retain both when it copies or verifies the opaque object.

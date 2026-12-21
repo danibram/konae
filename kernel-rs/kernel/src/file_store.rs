@@ -755,6 +755,8 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
                 _ => bail!("{}", migrate_usage()),
             };
             let _stopped = hold_while_stopped(&data_root, "files-migrate")?;
+            crate::copies::disk::admit(&data_root)?;
+            ensure!(!crate::copies::disk::selected(), "Disk replication requires local files. Use storage-migrate stage-s3 to move a copy.");
             let storage = crate::app_recovery::StorageConfig::from_env()?;
             ensure!(storage.is_none() || to == "s3", "Installation S3 storage keeps its live files in its bucket. Export app folders to carry local files elsewhere.");
             let settings = configured_s3()?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
