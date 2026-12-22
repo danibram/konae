@@ -46,7 +46,7 @@ export function PublishedUploads({ deploymentId, visibility, onSignedOut }: { de
             <td>{byteSizeLabel(file.size)}</td>
             <td>{file.uploadedByEmail ?? (file.uploadedBy ? <>An account without email<small className="access-user-id">{file.uploadedBy}</small></> : "Unknown")}</td>
             <td>{whoReads(file, visibility)}</td>
-            <td>{formatDate(file.createdAt / 1000)}</td>
+            <td className="access-date">{formatDate(file.createdAt / 1000)}</td>
           </tr>)}</tbody>
         </table>
       </div>
