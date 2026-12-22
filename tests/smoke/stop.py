@@ -35,7 +35,10 @@ with tempfile.TemporaryDirectory() as work, S3Gate(os.environ["KONAE_TEST_S3_END
         _, cookie = app.app_account(port, fixtures.HOST, app.ACCOUNTS[0])
         for i in range(FILES):
             body = os.urandom(SIZE); name = f"f{i}.txt"
-            ids[name] = (app.upload_private(port, fixtures.HOST, cookie, name, body), body)
+            transfer = app.upload(port, fixtures.HOST, cookie, body)
+            file = app.runtime_call(port, fixtures.HOST, cookie, "files_upload", {"transferId": transfer, "name": name, "type": "text/plain", "visibility": "private"})
+            app.runtime_call(port, fixtures.HOST, cookie, "transfer_cancel", {"transferId": transfer})
+            ids[name] = (file["id"], body)
             gate.events.clear()
         check(port)
     gate.delay = delay
