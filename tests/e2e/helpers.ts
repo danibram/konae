@@ -154,7 +154,7 @@ export async function askFixture(page: Page, prompt: string) {
   await page.getByRole("button", { name: "Send", exact: true }).click();
 }
 
-export async function fromMore(page: Page, item: "Export" | "Settings") {
+export async function fromMore(page: Page, item: "Export" | "Settings" | "Start over…") {
   await page.getByRole("banner").getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: item, exact: true }).click();
 }

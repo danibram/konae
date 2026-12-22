@@ -326,7 +326,7 @@ test("the owner workspace keeps the Projects theme when opening a Neutral app", 
   await expect(page.locator(".database-studio")).toHaveCSS("background-color", home.canvas);
   await openSettings(page, "Rules");
   await expect(page.locator(".access-card").first()).toHaveCSS("background-color", surface);
-  await fromMore(page, "Export");
+  await fromMore(page, "Start over…");
   await expect(page.getByRole("dialog")).toHaveCSS("background-color", surface);
   await page.keyboard.press("Escape");
   await page.emulateMedia({ colorScheme: "light" });
