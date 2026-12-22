@@ -1,0 +1,50 @@
+name: Build with cached Cargo dependencies
+description: Keep only third-party outputs from a successful main build.
+inputs:
+  directory:
+    description: Workspace directory
+    default: kernel-rs
+  profile:
+    description: Cargo output profile
+    default: release
+  variant:
+    description: Build target and feature selection
+    required: true
+  command:
+    description: Build command from the workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: identity
+      shell: bash
+      run: |
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+        python3 "$GITHUB_ACTION_PATH/cache.py" "${{ inputs.directory }}" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v4
+      id: deps
+      with:
+        lookup-only: ${{ github.event_name == 'push' }}
+        path: ${{ inputs.directory }}/target/${{ inputs.profile }}
+        key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ inputs.profile }}-${{ inputs.variant }}-${{ steps.identity.outputs.hash }}
+    - if: github.event_name != 'push' || steps.deps.outputs.cache-hit != 'true'
+      shell: bash
+      run: ${{ inputs.command }}
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: |
+        profile=${{ inputs.profile }}
+        for package in ${{ steps.identity.outputs.local }}; do
+          cargo clean --locked --profile "${profile/debug/dev}" -p "$package"
+        done
+        if [[ -f wasmtime-open-file.patch ]]; then
+          # linux-cargo.sh unpacks the patched crate at a new path on every build.
+          rm -rf target/"$profile"/{.fingerprint,build}/wasmtime-???????????????? \
+            target/"$profile"/deps/{libwasmtime,wasmtime}-*.{rlib,rmeta,d}
+        fi
+    - uses: actions/cache/save@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true'
+      with:
+        path: ${{ inputs.directory }}/target/${{ inputs.profile }}
+        key: ${{ steps.deps.outputs.cache-primary-key }}
