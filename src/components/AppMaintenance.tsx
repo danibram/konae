@@ -1,11 +1,14 @@
+import { useEffect } from "react";
 import { Wrench } from "lucide-react";
 import { readMaintenance, setMaintenance } from "../deployments/client";
 import { usePublishedSetting } from "./use-published-setting";
 import { Badge, Button, LoadingBlock } from "./ui";
 
-export function AppMaintenance({ deploymentId, onSignedOut }: { deploymentId: string; onSignedOut: () => void }) {
+export function AppMaintenance({ deploymentId, onChange, onSignedOut }: { deploymentId: string; onChange: (on: boolean) => void; onSignedOut: () => void }) {
   const { state, busy, pending, error, errorRef, save, retry } =
     usePublishedSetting(deploymentId, readMaintenance, onSignedOut);
+  const on = state?.maintenance;
+  useEffect(() => { if (on !== undefined) onChange(on); }, [on]);
   const change = (on: boolean) => save(() => setMaintenance(deploymentId, on, state?.maintenance ?? false));
 
   const own = state && state.maintenance && !state.installation;

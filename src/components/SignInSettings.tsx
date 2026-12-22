@@ -2,10 +2,13 @@ import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, readModules, setGoogleClientPart, setModule, signupModes, type SignInMethod, type SignupMode } from "../deployments/client";
 import type { DeploymentVisibility } from "../deployments/manifest";
-import { accessEffect, accountChoice, googleRefusal, methodLabel, redirectUriLabel, signInFacts, signupModeCopy, type GoogleField, type InitialAccess } from "./app-access";
+import { accessEffect, accountChoice, googleClientIdProblem, googleRefusal, methodLabel, redirectUriLabel, signInFacts, signupModeCopy, type GoogleField, type InitialAccess } from "./app-access";
 import { CopyLine } from "./IntegrationsView";
+import { sameJson } from "../lib/same-json";
+import { listTitles, neededBy } from "./module-needs";
+import { settingsPath } from "./settings-sections";
 import { SettingResult } from "./SettingResult";
-import { useSettingsDraft } from "./settings-drafts";
+import { useSettingsDraft, useTextDraft } from "./settings-drafts";
 import { Badge, Button, Card, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
 import { useModuleWrite, type PublishedModules } from "./use-published-modules";
 import "./app-access.css";
@@ -48,12 +51,12 @@ export function SignInSettings({ deploymentId, proposed, onDeploy, onOpenUsers, 
 }
 
 function useAuthWrite({ deploymentId, modules }: Published, key: string) {
-  const write = useModuleWrite(modules, `auth-${key}`);
+  const write = useModuleWrite(modules, `auth-${key}`, "auth");
   const set = (options: Record<string, unknown> | undefined, on: boolean | undefined, notice: string) => write.run(async (accept) => {
     const view = await setModule(deploymentId, "auth", modules.view!.modules.auth.state, on, options);
     accept(view);
     const saved = view.modules.auth.state;
-    if (on !== undefined && saved.on !== on || Object.entries(options ?? {}).some(([name, value]) => JSON.stringify(saved[name]) !== JSON.stringify(value))) {
+    if (on !== undefined && saved.on !== on || Object.entries(options ?? {}).some(([name, value]) => !sameJson(saved[name], value))) {
       throw new Error("The live app does not show the change yet. Check the current settings and try again.");
     }
     return notice;
@@ -63,12 +66,15 @@ function useAuthWrite({ deploymentId, modules }: Published, key: string) {
 
 function AccountsSwitch(app: Published) {
   const { error, notice, disabled, set } = useAuthWrite(app, "on");
-  const on = app.modules.view!.modules.auth.state.on;
+  const states = app.modules.view!.modules;
+  const on = states.auth.state.on;
+  const dependents = on ? neededBy("auth", Object.fromEntries(Object.entries(states).map(([name, module]) => [name, module.state]))) : [];
   return <Card className="access-card" role="group" aria-label="App accounts">
     <header className="access-card-head">
       <div><h3>App accounts</h3><p className="access-note">{on ? "People can have an account in this app." : "Nobody can sign in. Everyone sees the same app."}</p></div>
-      <Switch label="App accounts" state={on ? "On" : "Off"} checked={on} disabled={disabled} onChange={(next) => void set(undefined, next, next ? "App accounts are on in the live app." : "App accounts are off in the live app.")} />
+      <Switch label="App accounts" state={on ? "On" : "Off"} checked={on} disabled={disabled || dependents.length > 0} describedBy={dependents.length ? "accounts-needed" : undefined} onChange={(next) => void set(undefined, next, next ? "App accounts are on in the live app." : "App accounts are off in the live app.")} />
     </header>
+    {dependents.length > 0 && <p id="accounts-needed" className="feature-needs">{listTitles(dependents)} {dependents.length > 1 ? "need" : "needs"} accounts, so they stay on. {settingsPath("features")} has the switch.</p>}
     <SettingResult error={error} notice={notice} />
   </Card>;
 }
@@ -147,13 +153,14 @@ function GoogleMethod(app: Published) {
   const { methods, googleClient, redirectUris, notice: warning } = signInFacts(modules.view!.modules.auth);
   const toggle = useAuthWrite(app, "google");
   const client = useModuleWrite(modules, "auth-google-client");
-  const [clientId, setClientId] = useState("");
-  const [clientSecret, setClientSecret] = useState("");
+  const [clientId, setClientId] = useTextDraft(projectId, "sign-in", "google-id");
+  const [clientSecret, setClientSecret] = useTextDraft(projectId, "sign-in", "google-secret");
   const [refusedField, setRefusedField] = useState<GoogleField>();
   const { clientIdSet, clientSecretSet } = googleClient;
   const ready = clientIdSet && clientSecretSet;
   const on = methods.includes("google");
   const setLabel = (set: boolean) => <Badge tone={set ? "success" : "neutral"}>{set ? "Set" : "Not set"}</Badge>;
+  const idProblem = clientId.trim() ? googleClientIdProblem(clientId.trim()) : "";
   const refusal = client.cause ? googleRefusal(client.cause, refusedField) : null;
 
   const saveClient = () => client.run(async (accept) => {
@@ -193,8 +200,8 @@ function GoogleMethod(app: Published) {
         <li>
           <strong>Paste the client ID and secret Google shows you.</strong>
           <div className="access-form-row">
-            <Field label="Client ID" help={clientIdSet ? "Set. Paste a new one to replace it." : "Ends with .apps.googleusercontent.com"}>
-              <Input value={clientId} aria-invalid={refusal?.field === "clientId" || undefined} autoComplete="off" spellCheck={false} onChange={(event) => setClientId(event.target.value)} />
+            <Field label="Client ID" help={idProblem || (clientIdSet ? "Set. Paste a new one to replace it." : "Ends with .apps.googleusercontent.com")}>
+              <Input value={clientId} aria-invalid={Boolean(idProblem) || refusal?.field === "clientId" || undefined} autoComplete="off" spellCheck={false} onChange={(event) => setClientId(event.target.value)} />
             </Field>
             <Field label="Client secret" help={clientSecretSet ? "Set. Paste a new one to replace it." : "Starts with GOCSPX- for a new client"}>
               <Input type="password" value={clientSecret} aria-invalid={refusal?.field === "clientSecret" || undefined} autoComplete="off" onChange={(event) => setClientSecret(event.target.value)} />
@@ -202,7 +209,7 @@ function GoogleMethod(app: Published) {
           </div>
           <div className="access-actions">
             <span>Client ID {setLabel(clientIdSet)} Client secret {setLabel(clientSecretSet)}</span>
-            <Button variant="primary" size="sm" loading={client.saving} disabled={client.disabled || (!clientId.trim() && !clientSecret.trim())} onClick={() => void saveClient()}>Save client</Button>
+            <Button variant="primary" size="sm" loading={client.saving} disabled={client.disabled || Boolean(idProblem) || (!clientId.trim() && !clientSecret.trim())} onClick={() => void saveClient()}>Save client</Button>
           </div>
           <SettingResult error={refusal?.message ?? client.error} notice={client.notice} />
         </li>

@@ -16,20 +16,27 @@ export function loadWorkspaceState(storage: Pick<Storage, "getItem"> = localStor
   return { projects: [project], activeProjectId: storage.getItem(activeProjectKey) ?? project.id, deployments };
 }
 
+export function freeSlug(name: string, existing: readonly Pick<MiniAppProject, "slug">[]): string {
+  const base = slugify(name) || "untitled-app";
+  const used = new Set(existing.map((item) => item.slug));
+  let slug = base;
+  let suffix = 2;
+  while (used.has(slug)) slug = `${base}-${suffix++}`;
+  return slug;
+}
+
 export function createWorkspaceProject(name: string, existing: readonly MiniAppProject[]): MiniAppProject {
   const project = cloneStarter();
   const normalizedName = name.trim().slice(0, 80) || "Untitled app";
-  const baseSlug = slugify(normalizedName) || "untitled-app";
-  const usedSlugs = new Set(existing.map((item) => item.slug));
-  let slug = baseSlug;
-  let suffix = 2;
-  while (usedSlugs.has(slug)) slug = `${baseSlug}-${suffix++}`;
-  return { ...project, id: `app_${crypto.randomUUID()}`, name: normalizedName, slug, updatedAt: Date.now() };
+  return { ...project, id: `app_${crypto.randomUUID()}`, name: normalizedName, slug: freeSlug(normalizedName, existing), updatedAt: Date.now() };
 }
 
 export function resetWorkspaceProject(project: MiniAppProject): MiniAppProject {
   const seed = cloneStarter();
-  return { ...seed, id: project.id, name: project.name, slug: project.slug, updatedAt: Date.now() };
+  return {
+    ...seed, id: project.id, name: project.name, slug: project.slug, updatedAt: Date.now(),
+    manifest: { ...seed.manifest, visibility: project.manifest.visibility },
+  };
 }
 
 export function persistWorkspace(

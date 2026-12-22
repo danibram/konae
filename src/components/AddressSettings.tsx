@@ -1,12 +1,13 @@
 import { ExternalLink, Globe2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { clearDomain, domainTrafficTarget, readDomain, setDomain, type DomainView } from "../deployments/domains";
-import { hostnameLabel, readGeneratedAddress, setHostname, type HostnameMove } from "../deployments/hostnames";
+import { hostnameLabel, hostnameProblem, readGeneratedAddress, setHostname, type HostnameMove } from "../deployments/hostnames";
 import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, readPath, setPath, type PathChange, type PathView } from "../deployments/paths";
 import { checkHostname } from "../lib/domain-name";
 import { checkPathName } from "../lib/path-name";
 import { isSettingChanged } from "../deployments/client";
 import { CopyButton } from "./CopyButton";
+import { setSettingsDraft, useTextDraft } from "./settings-drafts";
 import { usePublishedSetting } from "./use-published-setting";
 import { isSignedOutError } from "./owner-session";
 import { Badge, Button, EmptyState, Field, Input, LoadingBlock, Switch } from "./ui";
@@ -24,20 +25,21 @@ type Props = {
 };
 
 function useAddressSetting<Name extends string, View extends Record<Name, string | null>, Confirmation>(
-  deploymentId: string | undefined, read: (id: string) => Promise<View>, nameField: Name, onSignedOut: () => void,
+  projectId: string, deploymentId: string | undefined, read: (id: string) => Promise<View>, nameField: Name, onSignedOut: () => void,
 ) {
-  const [name, setName] = useState("");
   const [notice, setNotice] = useState("");
   const [signedOut, setSignedOut] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const confirmationRef = useRef<HTMLElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const reportSignedOut = useCallback(() => { setSignedOut(true); onSignedOut(); }, [onSignedOut]);
-  const syncName = useCallback((value: View | null, source: "load" | "write") => {
-    if (value) setName(value[nameField] ?? "");
-    if (source === "write") setConfirmation(null);
-  }, [nameField]);
-  const setting = usePublishedSetting(deploymentId, read, reportSignedOut, { onRead: syncName, holdWhileReading: true });
+  const settle = useCallback((_: View | null, source: "load" | "write") => {
+    if (source !== "write") return;
+    setConfirmation(null);
+    setSettingsDraft(projectId, "addresses", nameField, undefined);
+  }, [projectId, nameField]);
+  const setting = usePublishedSetting(deploymentId, read, reportSignedOut, { onRead: settle, holdWhileReading: true });
+  const [name, setName] = useTextDraft(projectId, "addresses", nameField, setting.state?.[nameField] ?? "");
   useEffect(() => { if (confirmation) confirmationRef.current?.focus(); }, [confirmation]);
   useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
   return { ...setting, name, setName, notice, setNotice, signedOut, reportSignedOut, confirmation, setConfirmation, confirmationRef, noticeRef };
@@ -48,7 +50,7 @@ export function AddressSettings({ projectId, deploymentId, usesPasskeys, usesGoo
   const inputRef = useRef<HTMLInputElement>(null);
   const { state: view, setState: setView, name: hostname, setName: setHostname, signedOut, reportSignedOut: signedOutOfDomain,
     busy, pending: loading, error, errorRef, save, setError, retry, notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
-    useAddressSetting<"hostname", DomainView, { kind: "replace" | "remove" | "passkeys"; hostname: string }>(deploymentId, readDomain, "hostname", onSignedOut);
+    useAddressSetting<"hostname", DomainView, { kind: "replace" | "remove" | "passkeys"; hostname: string }>(projectId, deploymentId, readDomain, "hostname", onSignedOut);
   useEffect(() => { if (inputError) inputRef.current?.focus(); }, [inputError]);
 
   const perform = (operation: "set" | "remove" | "passkeys", nextHostname: string) => {
@@ -165,14 +167,13 @@ export function AddressSettings({ projectId, deploymentId, usesPasskeys, usesGoo
             </section>}
           </section>
         </>}
-        <PathAddress key={deploymentId} deploymentId={deploymentId} onSignedOut={onSignedOut} />
+        <PathAddress key={deploymentId} projectId={projectId} deploymentId={deploymentId} onSignedOut={onSignedOut} />
   </div>;
 }
 
 function GeneratedAddressName({ projectId, deploymentId, url, usesPasskeys, usesGoogle, disabled, onMoved, onSignedOut }: { usesPasskeys: boolean; usesGoogle: boolean; projectId: string; deploymentId: string; url: string; disabled: boolean; onMoved: (url: string) => void; onSignedOut: () => void }) {
   const current = hostnameLabel(url);
-  const [name, setName] = useState(current);
-  useEffect(() => { setName(current); }, [current]);
+  const [name, setName, discardName] = useTextDraft(projectId, "addresses", "generated", current);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -185,7 +186,8 @@ function GeneratedAddressName({ projectId, deploymentId, url, usesPasskeys, uses
   useEffect(() => { if (confirming) confirmationRef.current?.focus(); }, [confirming]);
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   const wanted = name.trim().toLowerCase();
-  const ready = Boolean(wanted) && wanted !== current;
+  const problem = wanted === current ? "" : hostnameProblem(wanted);
+  const ready = Boolean(wanted) && wanted !== current && !problem;
 
   const move = async () => {
     if (disabled || busy) return;
@@ -200,6 +202,7 @@ function GeneratedAddressName({ projectId, deploymentId, url, usesPasskeys, uses
       setConfirming(false);
       if (readBack) {
         setUnobserved(null);
+        discardName();
         onMoved(readBack);
       }
       if (readBack !== evidence.moved.url) throw new Error("The address does not show the change yet. Reload the editor and check it again.");
@@ -220,8 +223,8 @@ function GeneratedAddressName({ projectId, deploymentId, url, usesPasskeys, uses
 
   return <>
     <form className="domain-form" onSubmit={(event) => { event.preventDefault(); if (ready && !unobserved) { setError(""); setNotice(""); setConfirming(true); } }}>
-      <Field label="Name" help="Letters, digits and hyphens, such as notes. Another app's name, now or before, is refused.">
-        <Input value={name} onChange={(event) => { setName(event.target.value); setConfirming(false); setError(""); }} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder="notes" disabled={disabled || busy || Boolean(unobserved)} />
+      <Field label="Name" help={problem || "Letters, digits and hyphens, such as notes. Another app's name, now or before, is refused."}>
+        <Input value={name} aria-invalid={Boolean(problem) || undefined} onChange={(event) => { setName(event.target.value); setConfirming(false); setError(""); }} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder="notes" disabled={disabled || busy || Boolean(unobserved)} />
       </Field>
       <Button type="submit" disabled={disabled || busy || confirming || !ready || Boolean(unobserved)}>Change address</Button>
     </form>
@@ -243,10 +246,10 @@ function GeneratedAddressName({ projectId, deploymentId, url, usesPasskeys, uses
 
 type PathConfirmation = { kind: "accept"; change: PathChange; message: string } | { kind: "remove-name" };
 
-function PathAddress({ deploymentId, onSignedOut }: { deploymentId: string; onSignedOut: () => void }) {
+function PathAddress({ projectId, deploymentId, onSignedOut }: { projectId: string; deploymentId: string; onSignedOut: () => void }) {
   const { state: view, name, setName, signedOut, busy, pending: loading, error, errorRef, save, setError, retry,
     notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
-    useAddressSetting<"name", PathView, PathConfirmation>(deploymentId, readPath, "name", onSignedOut);
+    useAddressSetting<"name", PathView, PathConfirmation>(projectId, deploymentId, readPath, "name", onSignedOut);
 
   const apply = (next: PathChange) => {
     if (!view || busy) return;

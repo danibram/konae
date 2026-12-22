@@ -10,6 +10,7 @@ import {
   batchKey, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signInFacts,
   userStateView, MAX_INVITATION_BATCH, type PendingBatch } from "./app-access";
 import { Badge, Button, Card, EmptyState, Field, LoadingBlock, Select, Textarea } from "./ui";
+import { useTextDraft } from "./settings-drafts";
 import { useAccessList } from "./use-access-list";
 import { message, observeRequest, signedOut, useAccessAction } from "./access-requests";
 import { CopyButton } from "./CopyButton";
@@ -19,6 +20,7 @@ import type { PublishedModules } from "./use-published-modules";
 import "./app-access.css";
 
 type Props = {
+  projectId: string;
   deploymentId?: string;
   deploymentUrl?: string;
   appName: string;
@@ -33,7 +35,7 @@ type Props = {
 
 const PAGE = 25;
 
-export function AppUsersView({ appName, ownerEmail, deploymentUrl, isFormTemplate, deploymentId, modules, onSignedOut, onOpenSignIn, onDeploy, inviteFocus }: Props) {
+export function AppUsersView({ projectId, appName, ownerEmail, deploymentUrl, isFormTemplate, deploymentId, modules, onSignedOut, onOpenSignIn, onDeploy, inviteFocus }: Props) {
   const [dialog, setDialog] = useState<AppUser | "create">();
   const [mail, setMail] = useState<MailStatus | null>(null);
   const [mailError, setMailError] = useState("");
@@ -67,8 +69,8 @@ export function AppUsersView({ appName, ownerEmail, deploymentUrl, isFormTemplat
         <PersonalEnrollment key={deploymentId} deploymentId={deploymentId} onChanged={onChanged} onSignedOut={onSignedOut} />
       </Card> : <>
         {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
-        <InviteForm deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} />
-        <InvitationList deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
+        <InviteForm projectId={projectId} deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} />
+        <InvitationList deploymentId={deploymentId} localMailbox={mail?.transport === "development"} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
       </>}
       {dialog && <AccountPasskeyDialog deploymentId={deploymentId} signIn={{ methods }} mailReady={readiness.ready}
         user={dialog === "create" ? undefined : dialog} onClose={() => setDialog(undefined)}
@@ -78,8 +80,8 @@ export function AppUsersView({ appName, ownerEmail, deploymentUrl, isFormTemplat
   );
 }
 
-function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOut, focusRequest = 0 }: { deploymentId: string; mailReady: boolean; mailReason: string; onInvited: () => void; onSignedOut: () => void; focusRequest?: number }) {
-  const [text, setText] = useState("");
+function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited, onSignedOut, focusRequest = 0 }: { projectId: string; deploymentId: string; mailReady: boolean; mailReason: string; onInvited: () => void; onSignedOut: () => void; focusRequest?: number }) {
+  const [text, setText] = useTextDraft(projectId, "users", "invite");
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!focusRequest) return;
@@ -141,7 +143,7 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
   );
 }
 
-function InvitationList({ deploymentId, mailReady, mailReason, changed, onChanged, onSignedOut }: { deploymentId: string; mailReady: boolean; mailReason: string; changed: number; onChanged: () => void; onSignedOut: () => void }) {
+function InvitationList({ deploymentId, localMailbox, mailReady, mailReason, changed, onChanged, onSignedOut }: { deploymentId: string; localMailbox: boolean; mailReady: boolean; mailReason: string; changed: number; onChanged: () => void; onSignedOut: () => void }) {
   const read = useCallback(() => listAppInvitations(deploymentId, { limit: PAGE }), [deploymentId]);
   const { list, setList, pending: invitationsPending, error, setError } = useAccessList(read, onSignedOut, changed);
   const rows = list?.invitations ?? null;
@@ -197,7 +199,7 @@ function InvitationList({ deploymentId, mailReady, mailReason, changed, onChange
               <tr key={invitation.invitationId}>
                 <td className="access-email">{invitation.email}</td>
                 <td><Badge tone={view.tone}>{view.label}</Badge></td>
-                <td><Badge tone={view.delivery.tone}>{view.delivery.label}</Badge> <small>{view.sends}</small></td>
+                <td><Badge tone={view.delivery.tone}>{localMailbox && invitation.delivery === "queued" ? "In the mailbox file" : view.delivery.label}</Badge> <small>{view.sends}</small></td>
                 <td><small>{expiryText(invitation)}</small></td>
                 <td className="access-row-actions">
                   {view.canResend && <Button size="sm" disabled={!mailReady} loading={Boolean(resending[invitation.invitationId])} aria-describedby={mailReady ? undefined : reasonId} aria-label={`Resend invitation to ${invitation.email}`} onClick={() => void resend(invitation)}>Resend</Button>}
@@ -339,7 +341,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
           {stateFilters.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </Select>
       </header>
-      {rows && rows.length > 0 && <p className="access-note">Two people can share a name, so each account shows its ID.{!personal && " Open as signs you in as that person, and Konae records it."}</p>}
+      {rows && rows.length > 0 && <p className="access-note">Two people can share a name, so each account shows its ID.{!personal && " Open as signs you in as that person, and Konae writes it to the installation's audit log."}</p>}
       {isFormTemplate && <p className="access-note">Choose an active account to read the form inbox. Receiving email notifications does not grant access.</p>}
       {isFormTemplate && list?.inboxError && <p role="alert">{list.inboxError} <Button size="sm" onClick={reload}>Retry</Button></p>}
       {inbox && <p role="status">{inbox}</p>}

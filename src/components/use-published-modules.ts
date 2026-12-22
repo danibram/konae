@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { isModuleChanged, readModules, type ModuleRead } from "../deployments/client";
+import { moduleRefusal } from "./module-needs";
 import { message, observeRequest, signedOut } from "./access-requests";
 
 export type PublishedModules = {
@@ -44,14 +45,14 @@ export function usePublishedModules(deploymentId: string | undefined, revision: 
   return { view: read && read.id === deploymentId ? read.view : null, error, busy, accept, reload, write };
 }
 
-export function useModuleWrite(modules: PublishedModules, key: string) {
+export function useModuleWrite(modules: PublishedModules, key: string, module = key) {
   const [result, setResult] = useState<{ error?: string; notice?: string; cause?: unknown }>({});
   const run = async (work: (accept: (view: ModuleRead) => void) => Promise<string>) => {
     if (modules.busy) return false;
     setResult({});
     let notice = "";
     const cause = await modules.write(key, async (accept) => { notice = await work(accept); });
-    setResult(cause === undefined ? { notice } : { error: isModuleChanged(cause) ? CHANGED_ELSEWHERE : message(cause), cause });
+    setResult(cause === undefined ? { notice } : { error: isModuleChanged(cause) ? CHANGED_ELSEWHERE : moduleRefusal(cause, module, modules.view?.modules[module]?.state) ?? message(cause), cause });
     return cause === undefined;
   };
   const clear = useCallback(() => setResult({}), []);

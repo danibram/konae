@@ -5,7 +5,7 @@ import { releasedAt } from "../deployments/deployed-changes";
 import type { MiniAppProject } from "../lib/types";
 import { AccessRules } from "./AccessRules";
 import { AddressSettings } from "./AddressSettings";
-import { firstPublishAccess, signInFacts } from "./app-access";
+import { firstPublishAccess, signInFacts, type FirstAccessChoice } from "./app-access";
 import { AppImport } from "./AppImport";
 import { AppMaintenance } from "./AppMaintenance";
 import { AppUsersView } from "./AppUsersView";
@@ -32,6 +32,9 @@ type Props = {
   save: ComponentProps<typeof GeneralSettings>["save"];
   accessUndeployed: boolean;
   inviteFocus: number;
+  firstAccess: FirstAccessChoice;
+  onDelete: () => void;
+  onMaintenance: (on: boolean) => void;
   onRename: (name: string) => void;
   onSetVisibility: ComponentProps<typeof AccessRules>["onSetVisibility"];
   onSetAccess: ComponentProps<typeof AccessRules>["onSetAccess"];
@@ -43,7 +46,7 @@ type Props = {
   onSignedOut: () => void;
 };
 
-export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail, isFormTemplate, section, onSection, changes, save, accessUndeployed, inviteFocus, onRename, onSetVisibility, onSetAccess, onSaveSearch, onTestAccounts, onDeploy, onExport, onAddressMoved, onSignedOut }: Props) {
+export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail, isFormTemplate, section, onSection, changes, save, accessUndeployed, inviteFocus, firstAccess, onDelete, onMaintenance, onRename, onSetVisibility, onSetAccess, onSaveSearch, onTestAccounts, onDeploy, onExport, onAddressMoved, onSignedOut }: Props) {
   const deploymentId = deployment?.id;
   const visibility = project.manifest.visibility;
   const liveVisibility = deployment?.manifest.visibility;
@@ -63,10 +66,10 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
   const authOn = auth?.state.on === true;
 
   const bodies: Record<SettingsSection, () => ReactNode> = {
-    general: () => <GeneralSettings key={changes} projectId={project.id} name={project.name} liveName={deployment?.projectName} otherNames={otherNames} save={save} onRename={onRename} onDeploy={onDeploy} deploymentId={deploymentId} onSignedOut={onSignedOut} />,
+    general: () => <GeneralSettings key={changes} projectId={project.id} name={project.name} liveName={deployment?.projectName} otherNames={otherNames} save={save} onRename={onRename} onDeploy={onDeploy} deploymentId={deploymentId} onMaintenance={onMaintenance} onDelete={onDelete} onSignedOut={onSignedOut} />,
     rules: () => <AccessRules actionsSource={project.files["actions.json"]} visibility={visibility} liveVisibility={liveVisibility} undeployed={accessUndeployed} onSetVisibility={onSetVisibility} onSetAccess={onSetAccess} onTestAccounts={onTestAccounts} onDeploy={onDeploy} />,
-    "sign-in": () => <SignInSettings projectId={project.id} deploymentId={deploymentId} visibility={liveVisibility ?? visibility} url={deployment?.url ?? ""} modules={modules} proposed={deployment ? undefined : firstPublishAccess(project, visibility)} onDeploy={onDeploy} onOpenUsers={openUsers} />,
-    users: () => <AppUsersView deploymentId={deploymentId} deploymentUrl={deployment?.url} appName={project.name} ownerEmail={ownerEmail} isFormTemplate={isFormTemplate} inviteFocus={inviteFocus} modules={modules} onSignedOut={onSignedOut} onOpenSignIn={openSignIn} onDeploy={onDeploy} />,
+    "sign-in": () => <SignInSettings projectId={project.id} deploymentId={deploymentId} visibility={liveVisibility ?? firstAccess.visibility} url={deployment?.url ?? ""} modules={modules} proposed={deployment ? undefined : firstPublishAccess(project, firstAccess.visibility, firstAccess)} onDeploy={onDeploy} onOpenUsers={openUsers} />,
+    users: () => <AppUsersView projectId={project.id} deploymentId={deploymentId} deploymentUrl={deployment?.url} appName={project.name} ownerEmail={ownerEmail} isFormTemplate={isFormTemplate} inviteFocus={inviteFocus} modules={modules} onSignedOut={onSignedOut} onOpenSignIn={openSignIn} onDeploy={onDeploy} />,
     addresses: () => <AddressSettings key={changes} projectId={project.id} deploymentId={deploymentId} usesPasskeys={authOn && methods.includes("passkey")} usesGoogle={authOn && methods.includes("google")} onSignedOut={onSignedOut} onAddressMoved={onAddressMoved} onDeploy={onDeploy} />,
     features: () => <FeatureSettings projectId={project.id} deploymentId={deploymentId} modules={modules} files={files} search={{ schema: project.files["schema.sql"], source: project.files["search.json"], onSave: onSaveSearch }} />,
     connections: () => <IntegrationsView projectId={project.id} deploymentId={deploymentId} deploymentUrl={deployment?.url} actionsSource={project.files["actions.json"]} />,
@@ -74,12 +77,9 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
       <section className="domain-step" aria-label="Export">
         <h3>Export</h3>
         <p>{deployment ? "Download the app folder with its files, accounts, uploads and rules. It runs on another machine as it is." : "Download the app folder with its files. Accounts and data join the export after the first deploy."}</p>
-        <Button onClick={onExport}><Download size={14} /> Export the app</Button>
+        <Button onClick={onExport}><Download size={14} /> Export</Button>
       </section>
-      {deployment && <>
-        <AppMaintenance key={changes} deploymentId={deployment.id} onSignedOut={onSignedOut} />
-        <AppImport deploymentId={deployment.id} project={{ id: project.id, name: project.name, slug: project.slug }} visibility={deployment.manifest.visibility} onImported={() => window.location.reload()} onSignedOut={onSignedOut} />
-      </>}
+      {deployment && <AppImport deploymentId={deployment.id} project={{ id: project.id, name: project.name, slug: project.slug }} visibility={deployment.manifest.visibility} onImported={() => window.location.reload()} onSignedOut={onSignedOut} />}
     </>,
   };
 

@@ -12,13 +12,15 @@ import { actionSentence, actionTitle, deployReadiness, ownerFixes, type ReleaseF
 import { hintOf, refusalCodes, type RefusalCode } from "../kernel/refusal";
 import type { MiniAppProject } from "../lib/types";
 import type { OwnerSession } from "./owner-session";
-import { accessEffect, accountChoice, firstPublishAccess, type AccountChoice, type InitialAccess, firstPublishModes, mailReadiness, methodLabel, republishAccessNote, selfInviteOutcome, signupModeCopy, visibilityCopy } from "./app-access";
+import { accessEffect, accountChoice, firstPublishAccess, type AccountChoice, type FirstAccessChoice, type InitialAccess, firstPublishModes, mailReadiness, methodLabel, republishAccessNote, selfInviteOutcome, signupModeCopy, visibilityCopy } from "./app-access";
 import { Alert, Button, Dialog, Radio, Select } from "./ui";
 import "./app-access.css";
 
 type Props = {
   managedBuild?: { artifactDigest: string | undefined; onOpenBuilds: () => void };
   project: MiniAppProject;
+  access: FirstAccessChoice;
+  onAccess: (choice: FirstAccessChoice) => void;
   deployment: DeploymentReceipt | null;
   publishing: boolean;
   awaitingReadback?: boolean;
@@ -95,23 +97,16 @@ function setsSecret(code: string | undefined): boolean {
   return code !== undefined && refusalCodes().includes(code as RefusalCode) && hintOf(code as RefusalCode).tool === "secret_set";
 }
 
-export function DeployDialog({ managedBuild, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onReadback, onObserved, onSignedOut, onTestAccounts, onEditAuth, current = null, onOpenUsers, isFormTemplate, onOpenIntegrations, onOpenContactEmail, onOpenActions, unchanged = null, ownerEmail }: Props) {
+export function DeployDialog({ managedBuild, access, onAccess, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onReadback, onObserved, onSignedOut, onTestAccounts, onEditAuth, current = null, onOpenUsers, isFormTemplate, onOpenIntegrations, onOpenContactEmail, onOpenActions, unchanged = null, ownerEmail }: Props) {
   const republish = Boolean(current);
-  const [chosenVisibility, setVisibility] = useState<DeploymentVisibility>(project.manifest.visibility);
-  const visibility = republish || managedBuild ? project.manifest.visibility : chosenVisibility;
-  const [chosenMode, setChosenMode] = useState<SignupMode>();
-  const [choice, setChoice] = useState<AccountChoice>();
-  const initial = republish ? undefined : firstPublishAccess(project, visibility, { mode: chosenMode, choice, managed: !!managedBuild });
+  const visibility = republish || managedBuild ? project.manifest.visibility : access.visibility;
+  const initial = republish ? undefined : firstPublishAccess(project, visibility, { ...access, managed: !!managedBuild });
   const signupMode = initial?.signupPolicy.mode;
   const method = initial && accountChoice(initial.signInMethods);
   const personal = method === "personal";
   const { live, notice } = usePublishedPolicy(republish && !deployment ? current?.id : undefined, onObserved);
   const incompatible = visibility === "public" && (republish ? live?.enabled && accountChoice(live.methods) === "personal" : personal);
-  const chooseVisibility = (next: DeploymentVisibility) => {
-    setVisibility(next);
-    setChosenMode(undefined);
-    setChoice(undefined);
-  };
+  const chooseVisibility = (next: DeploymentVisibility) => onAccess({ visibility: next });
   const owner = ownerEmail || (session.state === "signed-in" ? session.ownerId : null);
   const signedOut = session.state === "signed-out";
   const facts = useReleaseFacts(project.id, current?.id, session.state === "signed-in");
@@ -201,7 +196,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
                   {!personal && <div>
                     <dt><label htmlFor={signupPolicyId}>Who can create an app account</label></dt>
                     <dd>
-                      <Select id={signupPolicyId} aria-describedby={`${signupPolicyId}-help`} value={signupMode} onChange={(event) => setChosenMode(event.target.value as SignupMode)}>
+                      <Select id={signupPolicyId} aria-describedby={`${signupPolicyId}-help`} value={signupMode} onChange={(event) => onAccess({ ...access, mode: event.target.value as SignupMode })}>
                         {firstPublishModes.map((mode) => <option key={mode} value={mode}>{signupModeCopy[mode].label}</option>)}
                         {firstPublishAccess(project, visibility)?.signupPolicy.mode === "allowlist" && <option value="allowlist">Allowlist</option>}
                       </Select>
@@ -211,7 +206,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
                   <div>
                     <dt><label htmlFor={`${signupPolicyId}-method`}>How people sign in</label></dt>
                     <dd>
-                      <Select id={`${signupPolicyId}-method`} value={method} onChange={(event) => setChoice(event.target.value as AccountChoice)}>
+                      <Select id={`${signupPolicyId}-method`} value={method} onChange={(event) => onAccess({ ...access, choice: event.target.value as AccountChoice })}>
                         <option value="email">Email and password</option>
                         <option value="optional">Email and password with optional passkeys</option>
                         {(visibility === "private" || personal) && <option value="personal">Passkeys only · invite without email</option>}
@@ -244,7 +239,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
                   <p className="publish-note">{!rules && "We haven't checked which rows another account can see. "}<button type="button" className="link-button" onClick={onTestAccounts}>Test with two accounts</button></p>
                 </section>
               )}
-              <button type="button" className="link-button" onClick={onEditAuth}>Change access</button>
+              {(republish || managedBuild) && <button type="button" className="link-button" onClick={onEditAuth}>Change access</button>}
             </>
           )}
 

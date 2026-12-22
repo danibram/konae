@@ -21,6 +21,7 @@ export type DeploymentRecord = {
   actions?: string;
   artifactVersion?: string;
   sourceDigest?: string;
+  maintenance?: boolean;
   manifest: CapsuleManifest;
 };
 

@@ -147,7 +147,7 @@ export function TabBar<T extends string>({ items, value, onChange, label, classN
 }
 
 export function Switch({ checked, onChange, label, state, disabled, describedBy }: { checked: boolean; onChange: (next: boolean) => void; label: string; state?: string; disabled?: boolean; describedBy?: string }) {
-  return <label className="ui-switch"><button type="button" role="switch" aria-checked={checked} aria-label={state ? label : undefined} aria-describedby={describedBy} disabled={disabled} onClick={() => onChange(!checked)}><span /></button><span>{state ?? label}</span></label>;
+  return <label className="ui-switch"><button type="button" role="switch" aria-checked={checked} aria-label={state ? label : undefined} aria-describedby={describedBy} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onChange(!checked); }}><span /></button><span>{state ?? label}</span></label>;
 }
 
 export function Checkbox({ label, className, ...props }: Omit<ComponentProps<"input">, "type"> & { label: ReactNode }) {

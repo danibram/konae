@@ -5,6 +5,7 @@ import { byteSizeLabel } from "../lib/size";
 import { message, observeRequest } from "./access-requests";
 import { formatDate } from "./app-access";
 import { Button, EmptyState, LoadingBlock } from "./ui";
+import { settingsPath } from "./settings-sections";
 import { useAccessList } from "./use-access-list";
 import "./app-access.css";
 
@@ -33,7 +34,7 @@ export function PublishedUploads({ deploymentId, visibility, onSignedOut }: { de
   if (!list) return failure || (pending ? <LoadingBlock label="Reading uploads" rows={4} className="panel-loading" /> : null);
   return <div className="published-uploads">
     {failure}
-    {list.total === 0 ? <EmptyState icon={<FolderOpen size={24} />} title="No uploads yet" description="Files that people add in the published app appear here." action={<Button onClick={reload}><RefreshCw size={14} /> Refresh</Button>} /> : <>
+    {list.total === 0 ? <EmptyState icon={<FolderOpen size={24} />} title="No uploads yet" description={`Files that people add in the published app appear here. ${settingsPath("features")} has File storage, which turns uploads on or off.`} action={<Button onClick={reload}><RefreshCw size={14} /> Refresh</Button>} /> : <>
       <div className="published-uploads-head">
         <p>{list.total} {list.total === 1 ? "file" : "files"}, {byteSizeLabel(list.totalBytes)}</p>
         <Button size="sm" onClick={reload}><RefreshCw size={14} /> Refresh</Button>

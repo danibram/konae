@@ -982,9 +982,9 @@ test("settings use the observed contact email and maintenance state after a writ
   await expect(settings.getByLabel("Email", { exact: true })).toHaveValue("other@example.test");
   expect(calls.filter((tool) => tool.startsWith("contact_email")).slice(-2)).toEqual(["contact_email_set", "contact_email_read"]);
 
-  settings = await openSettings(page, "Move the app");
+  settings = await openSettings(page, "General");
   await settings.getByRole("button", { name: "Put in maintenance", exact: true }).click();
-  await expect(settings.getByRole("alert")).toContainText("Could not read the maintenance fixture.");
+  await expect(settings.getByRole("region", { name: "Maintenance", exact: true }).getByRole("alert")).toContainText("Could not read the maintenance fixture.");
   await settings.getByRole("button", { name: "Retry loading", exact: true }).click();
   await expect(settings.getByText("In maintenance", { exact: true })).toBeVisible();
   expect(calls.filter((tool) => tool.startsWith("maintenance")).slice(-3)).toEqual(["maintenance_set", "maintenance_read", "maintenance_read"]);
@@ -1099,7 +1099,7 @@ test("Features lists every optional module, saves in place and reads back after 
   const cardImage = await page.request.get(new URL(`/p/${projectId}/retained.png`, page.url()).href);
   expect(cardImage.ok()).toBe(true);
   await seo.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(seo.getByText("Saved. The live app uses it now.", { exact: true })).toBeVisible();
+  await expect(seo.getByText("Saved. What the live app does now is below.", { exact: true })).toBeVisible();
   await seo.getByRole("switch", { name: "Search listing", exact: true }).click();
   await expect(seo.getByText("Search listing is on in the live app.", { exact: true })).toBeVisible();
   await page.reload();
@@ -1369,7 +1369,7 @@ test("files module cannot be turned off while the app has an uploaded file", asy
   await page.goto(projectPath);
   settings = await openSettings(page, "Features");
   await settings.getByRole("switch", { name: "File storage", exact: true }).click();
-  await expect(settings.getByRole("alert")).toHaveText("Module files is in use by the published app. Remove its use before turning it off.");
+  await expect(settings.getByRole("alert")).toHaveText("The published app uses uploads or already holds uploaded files. Remove both, then turn it off.");
 });
 
 test("browser builds, republishes, backs up and exports a persistent app", async ({ page, context }, testInfo) => {
@@ -1547,7 +1547,7 @@ test("Try again compiles sources after a project load fails", async ({ page }) =
   await page.unroute("**/mcp");
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.frameLocator('iframe[title="Mini-app preview"]').getByRole("heading", { name: "Retry succeeded" })).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`${projectPath}$`));
+  await expect(page).toHaveURL(new RegExp(`${projectPath}#code$`));
 });
 
 test("a delayed Try again response cannot select a project after leaving it", async ({ page }) => {
@@ -1898,7 +1898,7 @@ test("a private Invitation only app admits the person the owner invites from Set
   const invitations = users.getByRole("group", { name: "Invitations" });
   const row = invitations.getByRole("row").filter({ hasText: invitee });
   await expect(row).toContainText("Pending");
-  await expect(row).toContainText("Handed to mail");
+  await expect(row).toContainText("In the mailbox file");
   await expect(row).toContainText(/Expires /);
   await expect(users.getByRole("group", { name: "App accounts" }).getByRole("row").filter({ hasText: invitee })).toContainText("Pending");
 

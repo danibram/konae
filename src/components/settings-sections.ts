@@ -5,7 +5,7 @@ export type SettingsSection = (typeof settingsSectionIds)[number];
 type Section = { label: string; group?: "Access"; about: string; applies?: "now" | "on deploy" };
 
 export const settingsSections: Record<SettingsSection, Section> = {
-  general: { label: "General", about: "The app's name, and the address that receives its notices." },
+  general: { label: "General", about: "The app's name and the address that receives its notices. Pause or delete the app here too." },
   rules: { label: "Rules", group: "Access", about: "Who can open the app and who can run each action.", applies: "on deploy" },
   "sign-in": { label: "Sign-in", group: "Access", about: "Whether people have accounts, who can create one and how they sign in.", applies: "now" },
   users: { label: "Users", group: "Access", about: "Invite people and manage their accounts." },
