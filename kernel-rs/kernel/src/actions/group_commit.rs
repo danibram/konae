@@ -205,9 +205,6 @@ impl Batch {
                 }
             }
             Err(error) => {
-                if state.app_recovery.database(app).is_some_and(|db| db.is_stopped()) {
-                    state.app_recovery.mark_unavailable(app);
-                }
                 eprintln!("Could not confirm grouped SQLite actions for app {app}: {error:#}");
                 for job in self.jobs {
                     let _ = job.reply.send(Err(unavailable(

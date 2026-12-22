@@ -207,7 +207,8 @@ impl Database {
         self.external.begin_restore()
     }
 
-    /// False once another writer has claimed this database.
+    /// False once another writer has claimed this database. A lost reply can hide this
+    /// writer's own claim, so a head that names the same volume also counts.
     pub async fn owns_head(&self) -> Result<bool> {
         self.run(async |writer| writer.owns_head().await).await
     }
