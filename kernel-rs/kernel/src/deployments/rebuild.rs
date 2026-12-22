@@ -466,6 +466,18 @@ mod tests {
         other["sourceDigest"] = "different-publication".into();
         std::fs::write(recovered.join(".konae/deployment.json"), serde_json::to_vec(&other)?)?;
         assert!(!retain_recovered_build(&previous, &recovered, id).await?);
+        let mut moved: serde_json::Value = serde_json::from_slice(&std::fs::read(layout::record(&root, id))?)?;
+        moved["hostname"] = "moved.localhost".into();
+        let mut rebuilt_elsewhere = moved.clone();
+        rebuilt_elsewhere["released"]["artifactDigest"] = "different-build".into();
+        rebuilt_elsewhere["artifactVersion"] = "different-version".into();
+        std::fs::write(recovered.join(".konae/deployment.json"), serde_json::to_vec(&rebuilt_elsewhere)?)?;
+        assert!(!retain_recovered_build(&previous, &recovered, id).await?);
+        std::fs::write(recovered.join(".konae/deployment.json"), serde_json::to_vec(&moved)?)?;
+        assert!(retain_recovered_build(&previous, &recovered, id).await?, "a changed hostname keeps the published build");
+        std::fs::remove_dir_all(recovered.join("dist"))?;
+        std::fs::write(recovered.join("konae.json"), &settings_before)?;
+        std::fs::write(recovered.join(".konae/rebuild-pending.json"), "{}")?;
         std::fs::write(recovered.join(".konae/deployment.json"), &record_before)?;
         assert!(retain_recovered_build(&previous, &recovered, id).await?);
         assert_eq!(std::fs::read(recovered.join("dist/index.html"))?, built_bytes);

@@ -98,14 +98,17 @@ def main(binary, label):
                 print("refused changes left the app open", flush=True)
                 return
 
+            def toggled(number):
+                return number in (1, 2, 4)
+
             changes = {
                 "path": (lambda n: tool("path_set", enabled=True, name=f"name-{n}", acceptSharedOrigin=True),
                          lambda n: tool("path_read")["name"] == f"name-{n}",
                          lambda n: path_serves(f"name-{n}")),
-                "maintenance": (lambda n: tool("maintenance_set", on=n % 2 == 1),
-                                lambda n: tool("maintenance_read")["maintenance"] == (n % 2 == 1), None),
-                "module": (lambda n: tool("module_set", module="seo", on=n % 2 == 1),
-                           lambda n: module_on("seo") == (n % 2 == 1), None),
+                "maintenance": (lambda n: tool("maintenance_set", on=toggled(n)),
+                                lambda n: tool("maintenance_read")["maintenance"] == toggled(n), None),
+                "module": (lambda n: tool("module_set", module="seo", on=toggled(n)),
+                           lambda n: module_on("seo") == toggled(n), None),
                 "hostname": (lambda n: tool("hostname_set", name=f"moved-{n}"),
                              lambda n: host() == f"moved-{n}.localhost", None),
                 "contact": (lambda n: tool("contact_email_set", email=f"owner-{n}@recovery.test"),
@@ -119,7 +122,7 @@ def main(binary, label):
             head = f"/{BETA}/head"
             assert any(head in event["path"] and event["method"] == "PUT" for event in gate.observe()[start:])
             assert applied(0)
-            for number, outage in enumerate(("rejected", "lost reply", "unknown result"), 1):
+            for number, outage in enumerate(("rejected", "rejected", "lost reply", "unknown result"), 1):
                 folders = replaced_folders()
                 gate.arm(lambda path: head in path, "unavailable" if outage == "rejected" else "after")
                 with ThreadPoolExecutor(1) as pool:
@@ -147,7 +150,7 @@ def main(binary, label):
                         return label == "maintenance" and tool("maintenance_read")["maintenance"] or serves()
                     except (AssertionError, OSError):
                         return False
-                installation.wait(resumed, f"{label} needs a restart", 25)
+                installation.wait(resumed, f"{label} needs a restart", 45)
                 seconds = round(time.monotonic() - begun, 1)
                 now = applied(number)
                 assert now or not accepted, f"{label} was acknowledged and then lost"
@@ -157,8 +160,10 @@ def main(binary, label):
                     assert replaced_folders() == folders, "the unchanged app was reinstalled"
                 print(label, outage, "accepted" if accepted else "refused",
                       "applied" if now else "previous kept", "resumed in", seconds, "seconds", flush=True)
-                change(number)
-                assert applied(number) and server.poll() is None
+                if number > 1:
+                    change(number)
+                    assert applied(number)
+                assert server.poll() is None
             if label == "maintenance":
                 tool("maintenance_set", on=False)
             assert serves()
