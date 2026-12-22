@@ -6,6 +6,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- A refused path address or custom domain, such as a name another app holds, no longer closes the app until a restart.
+- If S3 fails while an owner publishes an app, changes its address or modules, or toggles maintenance, the app reopens from its confirmed history without a restart. When S3 stored the change but its reply was lost, the app reopens with the change. Read it back before you repeat it.
+- An S3 failure while Konae records a sent email or an outbound call no longer blocks installation copies until a restart.
+- When an app reopens after an S3 failure, Konae marks an outbound call with an unknown result as failed. It does not send the call again.
+- The Kernel log shows the full cause of an availability incident.
+
 ## [0.25.0] - 2026-12-22
 
 ### Added
@@ -37,7 +45,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Upgrade notes
 
 - The StarlingMonkey runner now uses Wasmtime 48.0.11. Upgrade the Kernel and the runner together.
-- The first start prepares published Functions again, one app at a time, and the Kernel does not listen until it finishes. One Function took 25 seconds on a server with two shared CPUs. Run `prepare-functions` from the new image before you switch, while the current version keeps serving. See [Prepare Functions before an upgrade](docs/operate.md#prepare-functions-before-an-upgrade).
+- The new version prepares published Functions again, one app at a time. One Function took 25 seconds on a server with two shared CPUs. With local storage, the Kernel does not listen until it finishes. With synchronous S3 storage, each app prepares its Functions when it first opens, so its first visitor waits. Run `prepare-functions` from the new image before you switch, while the current version keeps serving. See [Prepare Functions before an upgrade](docs/operate.md#prepare-functions-before-an-upgrade).
 - Existing installations keep their storage mode. Switching to `disk-async` requires an offline migration, an exclusively attached volume and a separate persistent directory at `KONAE_STORAGE_AUTHORITY_DIR` for writer ownership and revocations. If the primary volume is lost, S3 can recover data only through the last completed copy.
 - A full disk restore stays in maintenance until the operator reviews app permissions and reconciles the revocation history with the original authority. Disk restores refuse `reconcile --without-record`.
 - If S3 fails while an owner publishes an app, changes its address or toggles maintenance, that app can stay closed until the Kernel restarts. Wait for S3 to recover before making those changes.

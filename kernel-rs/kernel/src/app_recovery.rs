@@ -716,6 +716,14 @@ impl AppRecovery {
         Ok(Some(app.database.clone()))
     }
 
+    /// Stops serving the app until it reopens from its confirmed S3 history.
+    pub(crate) fn reopen_from_history(&self, app_id: &str) {
+        if let Some(app) = self.registry().protected.get(app_id) {
+            app.unavailable.store(true, Ordering::Release);
+        }
+    }
+
+    /// Keeps the app closed until a restart or an explicit recovery.
     pub fn mark_unavailable(&self, app_id: &str) {
         let mut registry = self.registry();
         registry.offline.insert(app_id.to_owned(), Offline::Unavailable);

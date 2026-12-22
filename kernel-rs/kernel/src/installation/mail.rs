@@ -748,7 +748,13 @@ impl MailQueue {
 
     async fn deliver(&self, job: Claimed, email: OutgoingEmail) -> Result<bool> {
         let pending = crate::copies::Pending::begin(&self.data_root, &job.id, "delivering mail and recording the provider outcome")?;
-        let delivered: Result<bool> = match self.transport.send(&email).await {
+        let delivered = self.send_and_record(&job, &email).await;
+        pending.finish()?;
+        delivered
+    }
+
+    async fn send_and_record(&self, job: &Claimed, email: &OutgoingEmail) -> Result<bool> {
+        match self.transport.send(email).await {
             SendOutcome::Accepted { provider_id, delivered } => {
                 self.record_accepted(&job.id, provider_id.as_deref(), delivered)?;
                 Ok(true) } SendOutcome::Retry(reason) => { eprintln!("Email job {} will retry: {reason}", job.id);
@@ -772,10 +778,7 @@ impl MailQueue {
             SendOutcome::SenderRefused(reason) => {
                 self.release(&job.id, 0, false, Some("sender-refused"))?;
                 self.set_preflight(PreflightResult::Refused(reason));
-                Ok(false) } };
-        let delivered = delivered?;
-        pending.finish()?;
-        Ok(delivered)
+                Ok(false) } }
     }
 
     fn release(&self, id: &str, delay_ms: i64, counted: bool, error_kind: Option<&str>) -> Result<()> {
@@ -1647,6 +1650,21 @@ mod tests {
         let session = accounts::complete_app(&fixture.state, &fixture.app, Purpose::Verification, &token, "correct horse battery").await;
         assert!(session.is_ok());
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0, "an accepted job is not sent again");
+    }
+
+    #[tokio::test]
+    async fn a_failed_delivery_record_does_not_block_later_copies() {
+        let transport = Scripted::new();
+        let fixture = fixture(transport.clone()).await;
+        fixture.signup(&fixture.app, "person@example.test").await.unwrap();
+        fixture.db().execute_batch(
+            "CREATE TRIGGER refuse_accepted BEFORE UPDATE OF state ON jobs WHEN NEW.state='accepted' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;",
+        ).unwrap();
+
+        assert!(fixture.queue().run_once().await.is_err());
+        assert_eq!(transport.sent().len(), 1);
+        assert_eq!(fixture.jobs()[0].1, "pending");
+        crate::copies::operation::check(&fixture.root).unwrap();
     }
 
     #[tokio::test]

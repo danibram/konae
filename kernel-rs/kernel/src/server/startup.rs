@@ -544,9 +544,7 @@ pub(crate) async fn open_storage_app(state: &AppState, id: &str, ordinary_reopen
         }
     }
     ensure!(!installation::app_catalog::is_deleted(state, id).await?, "App {id} was marked for deletion while opening.");
-    if !ordinary_reopen {
-        crate::calls::retire_recovered_outcomes(&state.data_root, id)?;
-    }
+    crate::calls::retire_recovered_outcomes(&state.data_root, id)?;
     state.app_recovery.verify_available(id).await?;
     state.pending_views.flush(&state.data_root, id);
     let deployment = crate::deployments::load_recovered_deployment(
@@ -779,6 +777,7 @@ async fn finish_recovery(
         }
         return Err(failure);
     }
+    crate::routing::reload_addresses(state);
     if let Some(publication) = publication {
         publication.complete(state)?;
     }

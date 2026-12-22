@@ -315,7 +315,7 @@ Each protected database has one writer. Set `KONAE_STORAGE_LEASE_SECONDS` to a v
 
 With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A write publishes the new S3 head with `If-Match` and extends the lease. Long writes and snapshots can renew it while active. A clean close releases the lease. After a crash, only a Kernel holding the same volume lock and node identity can reclaim a live app lease. A replacement volume must wait for release or expiry.
 
-Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
+Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. A longer window lets pages load through a longer S3 stall, but delays detecting another writer. Writes always wait for S3. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
 
 The installation database checks its exact head and ETag. Reads share that check for `KONAE_STORAGE_REVALIDATE_SECONDS`, even after the lease expires. A read never extends the lease, and the next write reclaims it. A background worker checks whether a snapshot is due. It sends no periodic lease renewals. The [legacy single-app writer](./app-recovery.md) and offline maintenance commands still renew active leases.
 
@@ -534,7 +534,7 @@ The signatures detect forged or altered manifests and revocation entries. A mani
 
 Signatures do not detect removal of an object, removal of a signed entry or replay of a complete older signed copy. Keep the copy bucket and its revocation record protected against deletion and rollback.
 
-A copy can be up to an hour old, so each copy target also keeps a revocation record. The Kernel writes every suspension of an app account or an owner, and every API key revocation, to `revocations/` on each target before the tool answers. Restore applies the available record before installing, so recorded suspensions and revocations survive the restore.
+A copy can be up to an hour old, so each copy target also keeps a revocation record. The Kernel writes every suspension of an app account or an owner, and every revocation of an API key, passkey or invitation, to `revocations/` on each target before the tool answers. Restore applies the available record before installing, so recorded suspensions and revocations survive the restore.
 
 If restore cannot read the record, because the target is unreachable or has no `revocations/started.json`, it still installs. But every app starts in maintenance. Each app shows its maintenance page, and owner changes are refused. Then either apply the record once it is reachable, or reopen without it after you check suspensions and keys by hand.
 
@@ -817,7 +817,7 @@ The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.kon
 
 #### Prepare Functions before an upgrade
 
-A release that changes the Wasmtime version, the engine or the preparer cannot use the native components already in the cache. Its first start prepares every published Function before the Kernel listens. To avoid that wait, run `prepare-functions` from the new image while the current Kernel keeps serving:
+A release that changes the Wasmtime version, the engine or the preparer cannot use the native components already in the cache. With local storage, the first start prepares every published Function before the Kernel listens. With synchronous S3 storage, each app prepares its Functions when it first opens, so its first visitor waits. To avoid either wait, run `prepare-functions` from the new image while the current Kernel keeps serving:
 
 ```sh
 docker run --rm --network=none --security-opt=no-new-privileges:true \

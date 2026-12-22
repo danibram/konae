@@ -1452,8 +1452,9 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
 async fn process_live(state: &AppState, job: Claimed) -> Result<()> {
     let subject = format!("{}/{} job {}", job.deployment, job.action, job.id);
     let pending = crate::copies::Pending::begin(&state.data_root, &subject, "delivering a call and committing its continuation")?;
-    crate::usage::confirmed_signals(process(state, job)).await??;
-    pending.finish()
+    let processed = crate::usage::confirmed_signals(process(state, job)).await;
+    pending.finish()?;
+    processed?
 }
 
 fn resolve_sent(sent: &BodyValue, input: &Value) -> Option<Value> {

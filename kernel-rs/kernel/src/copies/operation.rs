@@ -147,7 +147,7 @@ fn retire_matching(root: &Path, matches: impl Fn(&Path) -> Result<bool>) -> Resu
     Ok(())
 }
 
-pub(super) fn check(root: &Path) -> Result<()> {
+pub(crate) fn check(root: &Path) -> Result<()> {
     let entries = match fs::read_dir(root.join(DIRECTORY)) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),

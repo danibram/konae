@@ -219,7 +219,7 @@ impl FailedRequest {
     fn respond(self, failure: &anyhow::Error) -> Response {
         let reference = uuid::Uuid::new_v4().simple().to_string();
         let reference = &reference[..12];
-        eprintln!("Konae availability incident {reference}: {failure}");
+        eprintln!("Konae availability incident {reference}: {failure:#}");
         let message = match (self.spanish, self.google, self.safe_read) {
             (true, true, _) => "No se pudo completar el acceso. Vuelve a la aplicación e inicia sesión de nuevo con Google.",
             (true, _, true) => "No se pudo abrir la aplicación. Vuelve a intentarlo en unos segundos.",

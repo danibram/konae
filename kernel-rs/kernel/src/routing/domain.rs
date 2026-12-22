@@ -110,6 +110,10 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
 type Index = HashMap<String, (String, bool)>;
 static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
+pub(super) fn reload(state: &AppState) {
+    RECORDS.reload(state);
+}
+
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
     for (id, record) in RECORDS.installed(root) {
