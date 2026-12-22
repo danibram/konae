@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-22
+
 ### Added
 
 - The experimental [disk-async mode](./docs/disk-async.md) lets a single Kernel serve resident apps, accept writes and restart from persistent disk during an S3 outage. Choose whether to replicate databases, assets or both. Only `all` supports a full restore.
@@ -38,6 +40,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - The first start prepares published Functions again, one app at a time, and the Kernel does not listen until it finishes. One Function took 25 seconds on a server with two shared CPUs. Run `prepare-functions` from the new image before you switch, while the current version keeps serving. See [Prepare Functions before an upgrade](docs/operate.md#prepare-functions-before-an-upgrade).
 - Existing installations keep their storage mode. Switching to `disk-async` requires an offline migration, an exclusively attached volume and a separate persistent directory at `KONAE_STORAGE_AUTHORITY_DIR` for writer ownership and revocations. If the primary volume is lost, S3 can recover data only through the last completed copy.
 - A full disk restore stays in maintenance until the operator reviews app permissions and reconciles the revocation history with the original authority. Disk restores refuse `reconcile --without-record`.
+- If S3 fails while an owner publishes an app, changes its address or toggles maintenance, that app can stay closed until the Kernel restarts. Wait for S3 to recover before making those changes.
 
 ## [0.24.1] - 2026-12-17
 
