@@ -1,0 +1,10 @@
+{
+  "linkset": [
+    {
+      "anchor": "https://konae.es/_konae/mcp",
+      "service-desc": [{ "href": "https://konae.es/openapi.json", "type": "application/json" }],
+      "service-doc": [{ "href": "https://konae.es/docs/", "type": "text/html" }],
+      "status": [{ "href": "https://konae.es/_konae/health", "type": "application/json" }]
+    }
+  ]
+}

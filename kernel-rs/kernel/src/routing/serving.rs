@@ -64,7 +64,15 @@ pub(crate) async fn serve_key_with_routes(
         _ => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
     let publication_headers = crate::security::PublicationHeaders::from_deployment(&state, &deployment);
+    let discovery = if path == "index.html" && !is_private(&deployment)
+        && modules::is_on(&deployment.modules, "seo") && crate::path::prefix(&headers).is_none()
+    {
+        seo::discovery::links(&state, &deployment).await
+    } else { None };
     let mut response = serve_deployment(state, deployment, headers, path, check_pages).await;
+    if let Some(links) = discovery && matches!(response.status(), StatusCode::OK | StatusCode::NOT_MODIFIED) {
+        response.headers_mut().append(header::LINK, links);
+    }
     response.extensions_mut().insert(publication_headers);
     response
 }
@@ -87,6 +95,11 @@ async fn serve_deployment(
     }
     let address = modules::is_on(&deployment.modules, "seo").then(|| seo::address(&state, &deployment));
     let cache = ArtifactCache::of(&deployment);
+    if address.is_some() && !cache.private && path.starts_with(".well-known/")
+        && let Some(response) = seo::discovery::catalog(&state, &deployment, &path, &headers, &cache).await
+    {
+        return response;
+    }
     let navigation = is_document_navigation(&headers);
     let routing = artifact::routing(&deployment.manifest);
     let candidates = artifact::candidates(&path, routing);
@@ -97,7 +110,10 @@ async fn serve_deployment(
                 && (!safe_relative_path(&path) || tokio::fs::metadata(layout::dist(&state.data_root, &deployment.id).join(&path)).await.is_err()))
     } else {
         false };
-    if !navigation && !seo_document && let Some(response) = cache.conditional(&headers) {
+    if !navigation && !seo_document && let Some(response) = cache.conditional(&headers)
+        && safe_relative_path(&path)
+        && tokio::fs::metadata(layout::dist(&state.data_root, &deployment.id).join(&path)).await.is_ok_and(|entry| entry.is_file())
+    {
         return response;
     }
     if let Some(address) = &address {
@@ -119,10 +135,10 @@ async fn serve_deployment(
         }
         if let Ok(bytes) = result {
             count_page_view(&state, &deployment, &headers, &candidate).await;
-            if let Some(response) = address.as_ref().and_then(|address| {
-                seo::html_response(&deployment, &candidate, &bytes, address, &headers, &cache)
-            }) {
-                return response;
+            if let Some(address) = &address && is_html_file(&candidate) {
+                let html = || seo::html_response(&deployment, &candidate, &bytes, address, &headers, &cache).unwrap();
+                if cache.private { return html(); }
+                return seo::discovery::document(&state, &deployment, &candidate, &bytes, &headers, &cache, html).await;
             }
             return cache.respond(&headers, bytes, &candidate);
         }
@@ -157,12 +173,28 @@ async fn serve_deployment(
                 response
             }
         },
-        artifact::Routing::Pages => match read_artifact(&state, &deployment, "404.html").await {
-            Ok(bytes) => {
-                not_found_response(Some(bytes), is_private(&deployment), false)
+        artifact::Routing::Pages => {
+            let public_seo = address.is_some() && !cache.private;
+            let mut response = if public_seo
+                && seo::discovery::preferred_format(&headers) == seo::discovery::Format::Markdown
+                && let Ok(body) = read_artifact(&state, &deployment, "404.md").await
+            {
+                let mut response = artifact_response(body, "404.md");
+                *response.status_mut() = StatusCode::NOT_FOUND;
+                response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
+                crate::security::no_store(response)
+            } else {
+                let resource = read_artifact(&state, &deployment, "404.html").await;
+                if let Err(failure) = &resource && remote_failure(failure) {
+                    return error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable.");
+                }
+                let bytes = resource.ok();
+                not_found_response(bytes, cache.private, false)
+            };
+            if public_seo {
+                response.headers_mut().append(header::VARY, HeaderValue::from_static("Accept"));
             }
-            Err(failure) if remote_failure(&failure) => error(StatusCode::SERVICE_UNAVAILABLE, "Published asset unavailable."),
-            Err(_) => not_found_response(None, is_private(&deployment), false),
+            response
         },
     }
 }

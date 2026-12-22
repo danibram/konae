@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "konae-first-app",
+      "type": "skill-md",
+      "description": "Create a local task list with the Konae CLI and check that it saves a task before sharing it.",
+      "url": "https://konae.es/discovery/agent-skills/konae-first-app/SKILL.md",
+      "digest": "sha256:2530e0fb6cc2c8829afce5d95fa520a3ad12afdb41a14b36dbe2e3b879d04129"
+    }
+  ]
+}
