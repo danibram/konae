@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 
 from support import app, fixtures, installation
@@ -67,6 +68,13 @@ def main(binary, label):
                 assert any(event.get("status") == 503 or event.get("response_dropped") for event in events)
                 return accepted
 
+            def visit(stop):
+                while not stop.is_set():
+                    try:
+                        app.app_request(port, host, "/_konae/files/" + next(iter(files)), cookie=session)
+                    except OSError:
+                        pass
+
             def resumes():
                 try:
                     return serving()
@@ -79,7 +87,14 @@ def main(binary, label):
                 for number, head in enumerate(heads):
                     accepted = interrupt(head, work, lose_reply)
                     start = time.monotonic()
-                    installation.wait(resumes, f"{label} {number} needs a restart", 45)
+                    stop = threading.Event()
+                    with ThreadPoolExecutor(24) as visitors:
+                        for _ in range(24):
+                            visitors.submit(visit, stop)
+                        try:
+                            installation.wait(resumes, f"{label} {number} needs a restart", 45)
+                        finally:
+                            stop.set()
                     upload("after.txt")
                     _, session = app.app_login(port, host, email)
                     assert serving() and server.poll() is None
