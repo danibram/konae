@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-22
+
 ### Fixed
 
 - A refused path address or custom domain, such as a name another app holds, no longer closes the app until a restart.
