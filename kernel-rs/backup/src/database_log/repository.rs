@@ -1263,6 +1263,10 @@ impl Repository {
         self.require_writer(lease)
     }
 
+    pub(super) async fn is_owner(&self, lease: &Lease) -> Result<bool> {
+        Ok(self.read_head().await?.is_some_and(|observed| observed.head.owner == lease.version.head.owner))
+    }
+
     pub(super) async fn revalidate_image(&self, lease: &mut Lease) -> Result<()> {
         if self.installation_store() {
             self.read_lease_head(lease).await?;

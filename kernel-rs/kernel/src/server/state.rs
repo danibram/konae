@@ -139,7 +139,7 @@ impl AppState {
     /// The next request reopens each app from its confirmed S3 history.
     async fn close_failed_apps(&self) {
         if !crate::installation::app_catalog::enabled(self) { return; }
-        let failed = self.app_recovery.failed_apps();
+        let failed = self.app_recovery.failed_apps().await;
         self.close_writers(failed, std::time::Duration::ZERO, true).await;
     }
 
