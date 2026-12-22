@@ -1,0 +1,38 @@
+{
+  "specVersion": "0.9",
+  "entries": [
+    {
+      "identifier": "urn:air:konae.es:owner:mcp",
+      "type": "application/mcp-server-card+json",
+      "displayName": "Konae owner MCP",
+      "representativeQueries": [
+        "Which of my Konae projects can I publish?",
+        "What checks failed on my last build?",
+        "How do I export an app with its accounts and data?"
+      ],
+      "data": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+        "name": "es.konae/owner",
+        "version": "0.26.0",
+        "title": "Konae",
+        "description": "Create, check and publish Konae apps with an owner account.",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://app.konae.es/mcp"
+          }
+        ]
+      }
+    },
+    {
+      "identifier": "urn:air:konae.es:docs:openapi",
+      "type": "application/vnd.oai.openapi+json",
+      "url": "https://konae.es/openapi.json",
+      "displayName": "Konae documentation API",
+      "representativeQueries": [
+        "Where does Konae explain Server Actions?",
+        "How do I try an app locally with the CLI?"
+      ]
+    }
+  ]
+}

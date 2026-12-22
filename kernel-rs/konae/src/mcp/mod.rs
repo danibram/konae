@@ -45,6 +45,7 @@ pub(super) fn owner_cookie_name(state: &Konae) -> &'static str {
 pub fn routes() -> Router<Konae> {
     Router::new()
         .route("/mcp", post(admin))
+        .route("/mcp/server-card", get(server_card))
         .route("/_konae/owner/login", get(owner_page).post(owner_login))
         .route("/_konae/owner/signup", post(owner_signup))
         .route("/_konae/owner/logout", post(owner_logout))
@@ -52,6 +53,26 @@ pub fn routes() -> Router<Konae> {
         .route("/_konae/owner/passkeys", post(owner_passkeys))
         .route("/_konae/owner/session", get(owner_session))
         .route("/_konae/owner/clerk", post(owner_clerk))
+}
+
+async fn server_card(State(state): State<Konae>, headers: HeaderMap) -> Response {
+    if !super::owners::oauth::on_owner_host(&state, &headers).await {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let base = kernel::runtime::configured_request_origin(&state).unwrap_or(&state.public_origin).trim_end_matches('/');
+    let card = json!({
+        "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+        "name": "es.konae/owner",
+        "title": "Konae",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "Create, check and publish Konae apps with an owner account.",
+        "remotes": [{"type": "streamable-http", "url": format!("{base}/mcp")}]
+    });
+    ([
+        (header::CONTENT_TYPE, "application/mcp-server-card+json"),
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        (header::CACHE_CONTROL, "public, max-age=3600"),
+    ], Json(card)).into_response()
 }
 
 const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 22] = [

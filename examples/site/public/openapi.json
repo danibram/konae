@@ -1,0 +1,159 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Konae documentation API",
+    "version": "1.0.0",
+    "description": "Find and read Konae documentation without signing in. The owner MCP server for managing projects runs separately at https://app.konae.es/mcp."
+  },
+  "servers": [{ "url": "https://konae.es" }],
+  "externalDocs": { "url": "https://konae.es/docs/" },
+  "paths": {
+    "/llms.txt": {
+      "get": {
+        "operationId": "listDocs",
+        "summary": "List Markdown guides by topic",
+        "responses": {
+          "200": {
+            "description": "Index of links relative to the site root.",
+            "content": { "text/plain": { "schema": { "type": "string" } } }
+          }
+        }
+      }
+    },
+    "/docs/content/{page}.md": {
+      "get": {
+        "operationId": "readReference",
+        "summary": "Read a Konae reference page in Markdown",
+        "parameters": [
+          {
+            "name": "page", "in": "path", "required": true,
+            "schema": { "type": "string", "enum": ["index", "reference", "cli", "sdk", "mcp-tools"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The source of the reference page.",
+            "content": { "text/markdown": { "schema": { "type": "string" } } }
+          },
+          "404": { "description": "No page exists at this address." }
+        }
+      }
+    },
+    "/_konae/mcp": {
+      "post": {
+        "operationId": "searchDocs",
+        "summary": "Search the public docs through the Konae Home runtime",
+        "description": "Send Accept: application/json, text/event-stream. Initialize the MCP client, send notifications/initialized, then call actions_invoke with docs.search. Read up to 12 matches from result.structuredContent.result. Resolve each path against /docs/.",
+        "parameters": [
+          { "name": "MCP-Protocol-Version", "in": "header", "schema": { "type": "string", "const": "2025-11-25" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["jsonrpc", "method"],
+                "properties": {
+                  "jsonrpc": { "const": "2.0" },
+                  "id": { "type": ["integer", "string"] }
+                },
+                "oneOf": [
+                  {
+                    "required": ["id", "params"],
+                    "properties": {
+                      "method": { "const": "initialize" },
+                      "params": {
+                        "type": "object", "required": ["protocolVersion", "capabilities", "clientInfo"],
+                        "properties": {
+                          "protocolVersion": { "const": "2025-11-25" },
+                          "capabilities": { "type": "object" },
+                          "clientInfo": {
+                            "type": "object", "required": ["name", "version"],
+                            "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  { "properties": { "method": { "const": "notifications/initialized" }, "id": false } },
+                  {
+                    "required": ["id", "params"],
+                    "properties": {
+                      "method": { "const": "tools/call" },
+                      "params": {
+                        "type": "object", "required": ["name", "arguments"],
+                        "properties": {
+                          "name": { "const": "actions_invoke" },
+                          "arguments": {
+                            "type": "object", "required": ["name", "input"],
+                            "properties": {
+                              "name": { "const": "docs.search" },
+                              "input": {
+                                "type": "object", "required": ["q"],
+                                "properties": { "q": { "type": "string", "maxLength": 100 } }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "examples": {
+                "initialize": { "value": { "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "docs-reader", "version": "1" } } } },
+                "ready": { "value": { "jsonrpc": "2.0", "method": "notifications/initialized" } },
+                "search": { "value": { "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "actions_invoke", "arguments": { "name": "docs.search", "input": { "q": "CLI" } } } } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC reply. Check error and result.isError before reading matches.",
+            "headers": { "Retry-After": { "description": "Seconds to wait when rate limited.", "schema": { "type": "integer" } } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object", "required": ["jsonrpc", "id"],
+                  "properties": {
+                    "jsonrpc": { "const": "2.0" },
+                    "id": { "type": ["string", "integer", "null"] },
+                    "error": { "type": "object" },
+                    "result": {
+                      "type": "object",
+                      "properties": {
+                        "isError": { "type": "boolean" },
+                        "structuredContent": {
+                          "type": "object",
+                          "properties": {
+                            "result": { "type": "array", "maxItems": 12, "items": { "$ref": "#/components/schemas/Match" } }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "oneOf": [{ "required": ["error"] }, { "required": ["result"] }]
+                }
+              }
+            }
+          },
+          "202": { "description": "The server accepted the initialized notification." },
+          "default": { "description": "The runtime rejected the HTTP request." }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Match": {
+        "type": "object", "required": ["path", "page", "title", "snippet", "clipped", "cut"],
+        "properties": {
+          "path": { "type": "string" }, "page": { "type": "string" }, "title": { "type": "string" },
+          "snippet": { "type": "string" }, "clipped": { "enum": [0, 1] }, "cut": { "enum": [0, 1] }
+        }
+      }
+    }
+  }
+}

@@ -53,6 +53,10 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
 }
 
 pub(crate) async fn valid_owner_host(state: &Konae, headers: &HeaderMap) -> bool {
+    on_owner_host(state, headers).await && !super::security::from_app_origin(state, headers).await
+}
+
+pub(crate) async fn on_owner_host(state: &Konae, headers: &HeaderMap) -> bool {
     if super::path::on_path_host(state, headers) {
         return false;
     }
@@ -72,9 +76,7 @@ pub(crate) async fn valid_owner_host(state: &Konae, headers: &HeaderMap) -> bool
         || configured.as_ref().is_some_and(|origin| origin.host_str() == Some(host));
     let local = public.as_ref().and_then(|origin| origin.host_str()).is_some_and(is_local_host)
         && ["localhost", "127.0.0.1", "[::1]", "app.localhost"].contains(&host);
-    (exact || local)
-        && deployment_for(state, headers).await.is_none()
-        && !super::security::from_app_origin(state, headers).await
+    (exact || local) && deployment_for(state, headers).await.is_none()
 }
 
 async fn resource_metadata(State(state): State<Konae>, headers: HeaderMap) -> Response {

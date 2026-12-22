@@ -3,6 +3,9 @@ use axum::{http::{HeaderMap, HeaderValue}, response::Response};
 use sha2::Digest;
 use std::path::Path;
 
+#[path = "seo_discovery.rs"]
+pub(crate) mod discovery;
+
 pub struct Address {
     pub url: String,
     pub reason: String,
