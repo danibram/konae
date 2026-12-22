@@ -12,6 +12,23 @@ use crate::{
     AppState, DeployInput, Deployment, Installed, Settings, artifact, functions, layout, sources,
 };
 
+/// `remove_stale_dist` deletes this folder after the next release.
+const UNCONFIRMED_BUILD: &str = "dist-unconfirmed";
+
+/// S3 can hold a release whose confirmation never arrived. Recovery reuses this build if it does.
+pub(super) async fn keep_unconfirmed_build(root: &Path, id: &str) -> Result<()> {
+    let folder = layout::folder(root, id);
+    let kept = layout::private(root, id).join(UNCONFIRMED_BUILD);
+    crate::optional_file(tokio::fs::remove_dir_all(&kept).await)?;
+    tokio::fs::create_dir_all(kept.join(".konae")).await?;
+    tokio::fs::copy(layout::settings(root, id), kept.join(layout::SETTINGS_FILE)).await?;
+    tokio::fs::copy(layout::record(root, id), kept.join(".konae/deployment.json")).await?;
+    for name in ["dist", "server"] {
+        crate::rename_existing(&folder.join(name), &kept.join(name)).await?;
+    }
+    Ok(())
+}
+
 pub async fn retain_recovered_build(previous: &Path, recovered: &Path, id: &str) -> Result<bool> {
     let pending = Path::new(".konae").join(crate::installation::source_objects::REBUILD_PENDING);
     if previous.join(&pending).exists() || recovered.join("dist").exists() {
@@ -20,7 +37,9 @@ pub async fn retain_recovered_build(previous: &Path, recovered: &Path, id: &str)
     let record_path = Path::new(".konae/deployment.json");
     let mut installed: Installed = serde_json::from_slice(&std::fs::read(recovered.join(record_path))?)?;
     let mut settings: Settings = serde_json::from_slice(&std::fs::read(recovered.join(layout::SETTINGS_FILE))?)?;
-    let Some((metadata, build)) = reusable_build(previous, id, &installed, &settings).ok() else {
+    let unconfirmed = previous.join(".konae").join(UNCONFIRMED_BUILD);
+    let Some((metadata, build)) = [previous, unconfirmed.as_path()].into_iter()
+        .find_map(|folder| reusable_build(folder, id, &installed, &settings).ok()) else {
         return Ok(false);
     };
     for (path, bytes) in build.files {

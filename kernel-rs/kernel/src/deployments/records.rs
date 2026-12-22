@@ -33,7 +33,7 @@ pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &
         }
         if let Some(publication) = publication {
             if let Err(failure) = publication.confirm(state) {
-                state.app_recovery.mark_unavailable(id);
+                state.app_recovery.reopen_from_history(id);
                 return Err(failure);
             }
         }

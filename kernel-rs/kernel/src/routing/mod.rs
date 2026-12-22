@@ -21,3 +21,10 @@ pub use address::{deployment_url, safe_slug, content_type, is_dns_label};
 pub(crate) use serving::serve_key_with_routes;
 pub(crate) use serving::{not_found_response, require_page_session};
 pub(crate) use address::{is_reserved_action_segment, valid_action_path};
+
+/// Drops the in-memory addresses so the next lookup reads the recovered records.
+pub(crate) fn reload_addresses(state: &crate::AppState) {
+    path::reload(state);
+    domain::reload(state);
+    hostname::reload(state);
+}

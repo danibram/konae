@@ -55,6 +55,10 @@ pub fn load(state: &AppState) {
     RECORDS.with_index(state, |_| ());
 }
 
+pub(super) fn reload(state: &AppState) {
+    RECORDS.reload(state);
+}
+
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
     for (id, record) in RECORDS.installed(root) {

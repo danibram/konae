@@ -49,6 +49,10 @@ pub fn check_free(hostname: &str, installation_host: bool, taken: bool) -> std::
 type Index = HashMap<String, String>;
 static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
+pub(super) fn reload(state: &AppState) {
+    RECORDS.reload(state);
+}
+
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
     for (id, record) in RECORDS.installed(root) {
