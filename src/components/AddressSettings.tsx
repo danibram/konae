@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, Globe2 } from "lucide-react";
+import { ExternalLink, Globe2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { clearDomain, domainTrafficTarget, readDomain, setDomain, type DomainView } from "../deployments/domains";
 import { hostnameLabel, readGeneratedAddress, setHostname, type HostnameMove } from "../deployments/hostnames";
@@ -6,6 +6,7 @@ import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, readPath, set
 import { checkHostname } from "../lib/domain-name";
 import { checkPathName } from "../lib/path-name";
 import { isSettingChanged } from "../deployments/client";
+import { CopyButton } from "./CopyButton";
 import { usePublishedSetting } from "./use-published-setting";
 import { isSignedOutError } from "./owner-session";
 import { Badge, Button, EmptyState, Field, Input, LoadingBlock, Switch } from "./ui";
@@ -323,16 +324,6 @@ function PathAddress({ deploymentId, onSignedOut }: { deploymentId: string; onSi
       </>}
     </section>}
   </section>;
-}
-
-function CopyButton({ label, value }: { label: string; value: string }) {
-  const [feedback, setFeedback] = useState("");
-  return <>
-    <Button aria-label={label} onClick={async () => {
-      try { await navigator.clipboard.writeText(value); setFeedback("Copied"); } catch { setFeedback("Could not copy. Select and copy the value above."); }
-    }}>{feedback === "Copied" ? <Check size={14} /> : <Copy size={14} />}Copy</Button>
-    {feedback && <small role="status">{feedback}</small>}
-  </>;
 }
 
 function CopyRecord({ label, value }: { label: string; value: string }) {

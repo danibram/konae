@@ -1001,9 +1001,9 @@ An upload is a transfer of at most the installation's per-file limit, 2 MiB by d
         {
           "default": null,
           "defaultLabel": "Only the uploader",
-          "help": "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader.",
+          "help": "Files that a person sends over FTPS always stay private to that person.",
           "key": "fileAccess",
-          "label": "Who can read Files uploads",
+          "label": "Who can open uploaded files",
           "type": "enum",
           "valueLabels": {
             "app-users": "All signed-in users"
@@ -1078,9 +1078,9 @@ An upload is a transfer of at most the installation's per-file limit, 2 MiB by d
         {
           "default": null,
           "defaultLabel": "Only the uploader",
-          "help": "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader.",
+          "help": "Files that a person sends over FTPS always stay private to that person.",
           "key": "fileAccess",
-          "label": "Who can read Files uploads",
+          "label": "Who can open uploaded files",
           "type": "enum",
           "valueLabels": {
             "app-users": "All signed-in users"

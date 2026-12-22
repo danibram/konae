@@ -157,7 +157,7 @@ The `files` module option `fileAccess` shares ordinary uploads with signed-in us
 { "module": "files", "options": { "fileAccess": "app-users" } }
 ```
 
-In the editor, open **Settings > Features** on a published app, find **File storage** and set **Who can read Files uploads** to **All signed-in users**. That saves through `module_set` too. You can also put the option in `konae.json`, where it takes effect at the next publish.
+In the editor, open **Settings > Features** on a published app, find **File storage** and set **Who can open uploaded files** to **All signed-in users**. That saves through `module_set` too. You can also put the option in `konae.json`, where it takes effect at the next publish.
 
 - Every person signed in to this app lists and reads ordinary uploads, including files uploaded before the policy. Member FTPS files and files with a destination keep their own rules. A signed-out visitor reads none, even on a public app.
 - An API key reads no file of the app.

@@ -117,8 +117,8 @@
           },
           "defaultLabel": "Only the uploader",
           "default": null,
-          "label": "Who can read Files uploads",
-          "help": "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader."
+          "label": "Who can open uploaded files",
+          "help": "Files that a person sends over FTPS always stay private to that person."
         }
       ],
       "permission": "publish",

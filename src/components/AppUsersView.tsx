@@ -12,6 +12,7 @@ import {
 import { Badge, Button, Card, EmptyState, Field, LoadingBlock, Select, Textarea } from "./ui";
 import { useAccessList } from "./use-access-list";
 import { message, observeRequest, signedOut, useAccessAction } from "./access-requests";
+import { CopyButton } from "./CopyButton";
 import { useConfirm } from "./useConfirm";
 import { PersonalEnrollment } from "./PersonalEnrollment";
 import type { PublishedModules } from "./use-published-modules";
@@ -131,7 +132,8 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
         <ul className="access-results" aria-label="Invitation results">
           {results.map((result) => {
             const view = invitationResultMessage(result);
-            return <li key={result.email}><strong>{result.email}</strong><Badge tone={view.tone}>{view.label}</Badge><small>{view.text}</small></li>;
+            return <li key={result.email}><strong>{result.email}</strong><Badge tone={view.tone}>{view.label}</Badge><small>{view.text}</small>
+              {result.status === "invited" && result.acceptUrl && <div className="access-invite-link"><code>{result.acceptUrl}</code><CopyButton label={`Copy the invitation link for ${result.email}`} value={result.acceptUrl} /></div>}</li>;
           })}
         </ul>
       )}
@@ -337,7 +339,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
           {stateFilters.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </Select>
       </header>
-      <p className="access-note">Use the ID below each name to distinguish accounts.{!personal && " Open as starts an audited support session. It cannot register a passkey."}</p>
+      {rows && rows.length > 0 && <p className="access-note">Two people can share a name, so each account shows its ID.{!personal && " Open as signs you in as that person, and Konae records it."}</p>}
       {isFormTemplate && <p className="access-note">Choose an active account to read the form inbox. Receiving email notifications does not grant access.</p>}
       {isFormTemplate && list?.inboxError && <p role="alert">{list.inboxError} <Button size="sm" onClick={reload}>Retry</Button></p>}
       {inbox && <p role="status">{inbox}</p>}
@@ -358,7 +360,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
                     </Badge>{" "}
                     <small>{accountNotice(user, passkeyHost)}</small>
                   </td>
-                  <td><small>{formatDate(user.createdAt)}</small></td>
+                  <td className="access-date"><small>{formatDate(user.createdAt)}</small></td>
                   <td className="access-row-actions">
                     {isFormTemplate && list && !list.inboxError && (list.readers.has(user.userId)
                       ? <Button size="sm" onClick={() => updateInbox(user, false)}>Remove inbox access</Button>

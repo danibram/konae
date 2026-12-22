@@ -36,7 +36,7 @@ export function IntegrationsView({ projectId, deploymentId, deploymentUrl, actio
         <SecretsCard projectId={projectId} actionsSource={actionsSource} onSignedOut={onSignedOut} />
         {deploymentId && deploymentUrl
           ? <><ApiKeysCard deploymentId={deploymentId} deploymentUrl={deploymentUrl} routes={routes} onSignedOut={onSignedOut} /><FtpsCard deploymentId={deploymentId} onSignedOut={onSignedOut} /></>
-          : <Card className="access-card"><EmptyState icon={<KeyRound size={24} />} title="API keys need a published app" description="A key belongs to one published app and calls its routes. Deploy the app, then create a key here." /></Card>}
+          : <EmptyState icon={<KeyRound size={24} />} title="API keys need a published app" description="A key belongs to one published app and calls its routes. Deploy the app, then create a key here." />}
       </>}
     </section>
   );

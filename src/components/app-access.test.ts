@@ -135,7 +135,7 @@ describe("invitation state", () => {
     expect(invitationResultMessage({ email: "a@x.test", status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "failed" }).text).toContain("Resend");
     const local = invitationResultMessage({ email: "a@x.test", status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "local-mailbox", acceptUrl: "https://notes.example.test/_konae/invitation#invitation=t" });
     expect(local.tone).toBe("success");
-    expect(local.text).toContain("https://notes.example.test/_konae/invitation#invitation=t");
+    expect(local.text).toContain("Send this link");
     expect(invitationResultMessage({ email: "a@x.test", status: "already-member" }).text).toBe("Already has an active app account.");
     expect(invitationResultMessage({ email: "a@x.test", status: "suspended" }).text).toContain("Resume");
     expect(invitationResultMessage({ email: "nope", status: "invalid-email" }).tone).toBe("danger");

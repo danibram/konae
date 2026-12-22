@@ -1079,7 +1079,7 @@ test("Features lists every optional module, saves in place and reads back after 
   await publish(page);
   settings = await openSettings(page, "Features");
   const files = settings.locator("#feature-files");
-  const access = files.getByLabel("Who can read Files uploads", { exact: true });
+  const access = files.getByLabel("Who can open uploaded files", { exact: true });
   await access.selectOption("app-users");
   await files.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(files.getByText("Saved. The live app uses it now.", { exact: true })).toBeVisible();
@@ -1115,7 +1115,7 @@ test("Settings keeps a draft, turns on what a feature needs and renames the app"
   let settings = await openSettings(page, "Features");
   const files = settings.locator("#feature-files");
   await files.getByText("Options", { exact: true }).click();
-  const access = files.getByLabel("Who can read Files uploads", { exact: true });
+  const access = files.getByLabel("Who can open uploaded files", { exact: true });
   await access.selectOption("app-users");
   await page.keyboard.press("Escape");
   await showSection(page, "Data");
