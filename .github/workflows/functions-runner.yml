@@ -97,7 +97,7 @@ jobs:
           cargo build --locked --manifest-path kernel-rs/Cargo.toml -p konae
           cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib -- --ignored --test-threads=1 \
             functions_export_import_executes_the_published_bundle_with_imported_identity \
-            startup_refuses_one_apps_functions_and_repairs_a_cold_cache_miss | tee "$RUNNER_TEMP/kernel-tests.txt"
+            startup_refuses_one_apps_functions_and_keeps_serving_without_its_cache_entry | tee "$RUNNER_TEMP/kernel-tests.txt"
           grep -q 'test result: ok. 2 passed' "$RUNNER_TEMP/kernel-tests.txt"
 
   export-compose:
