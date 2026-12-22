@@ -71,6 +71,13 @@
   .access-form-row { grid-template-columns: 1fr; }
   .access-list li { grid-template-columns: 1fr auto; }
   .access-list li small { grid-column: 1 / -1; }
+  .access-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .access-table, .access-table tbody { display: block; }
+  .access-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-1) var(--ds-space-3); padding: var(--ds-space-3); border-bottom: 1px solid var(--ds-border); }
+  .access-table tr:last-child { border-bottom: 0; }
+  .access-table td { display: block; padding: 0; border: 0; }
+  .access-table td:first-child { flex: 1 0 100%; min-width: 0; }
+  .access-table .access-row-actions { display: flex; flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-start; padding-top: var(--ds-space-1); }
 }
 
 .rules-view > .ui-alert { margin: 0; }

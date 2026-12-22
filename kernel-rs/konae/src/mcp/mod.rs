@@ -273,7 +273,8 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
 .await.map_err(|message| anyhow::anyhow!(message))?;
     let mut project_lock = kernel::AppLock::Project.acquire(state, id, true).await;
     let (project, _) = owned_project(state, owner, id, "write")?;
-    anyhow::ensure!(&project["name"] == expected_name, "{}", DELETE_NAME_MISMATCH);
+    let draft = crate::sources::read_metadata(&state.data_root, id).await?;
+    anyhow::ensure!(&project["name"] == expected_name || draft.is_some_and(|draft| &draft["name"] == expected_name), "{}", DELETE_NAME_MISMATCH);
     let deployment = find_project_deployment(&*state.deployments.read().await, id);
     let app = deployment.as_ref().map_or(id, |app| app.id.as_str());
     let protected = state.kernel.app_recovery.protects(app);
@@ -902,6 +903,14 @@ async fn cancel_owner_transfer(
     Ok(result)
 }
 
+fn receipt_with_maintenance(state: &Konae, deployment: &kernel::Deployment) -> Result<Value> {
+    let mut receipt = serde_json::to_value(deployment)?;
+    if kernel::maintenance::read(&state.data_root, &deployment.id)["maintenance"] == true {
+        receipt["maintenance"] = json!(true);
+    }
+    Ok(receipt)
+}
+
 async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> Result<Value> {
     owner.require_scope("read")?;
     let rows = {
@@ -939,7 +948,7 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
         let Some((body, revision, sources_revision)) = record else { continue };
         let deployment = if let Some(host) = hosts.get(&id) {
             state.deployments.read().await.get(host)
-.filter(|deployment| deployment.project_id == id).map(serde_json::to_value).transpose()? } else { None };
+.filter(|deployment| deployment.project_id == id).map(|deployment| receipt_with_maintenance(state, deployment)).transpose()? } else { None };
         let sources = crate::sources::read_metadata(&state.data_root, &id).await?;
         let sources_revision = if sources.is_some() { sources_revision } else { 0 };
         let project = serde_json::from_str::<Value>(&body)?;
@@ -2474,8 +2483,8 @@ mod tests {
             }
             db.execute("UPDATE projects SET sources=1 WHERE id=?1", [draft]).unwrap();
         }
-        let saved = json!({"id": draft, "name": "Draft", "slug": "draft", "files": {"index.html": "<main></main>"}, "directories": [], "manifest": {}, "updatedAt": 1});
-        crate::Settings::new(draft, "Draft", "draft", &saved["manifest"]).write(&state.data_root).await.unwrap();
+        let saved = json!({"id": draft, "name": "Renamed draft", "slug": "draft", "files": {"index.html": "<main></main>"}, "directories": [], "manifest": {}, "updatedAt": 1});
+        crate::Settings::new(draft, "Renamed draft", "draft", &saved["manifest"]).write(&state.data_root).await.unwrap();
         crate::sources::write(&state.data_root, draft, &saved).await.unwrap();
         let call = |name: &'static str, a: Value| { let (state, owner) = (state.clone(), owner.clone()); async move { admin_call(&state, &owner, "owner:o", name, a).await } };
 
@@ -2488,7 +2497,7 @@ mod tests {
         assert!(state.deployments.read().await.is_empty(), "the address stops answering");
         assert!(!crate::layout::folder(&state.data_root, &deployment.id).exists(), "its folder is gone");
 
-        call("project_delete", json!({"projectId": draft, "name": "Draft"})).await.unwrap();
+        call("project_delete", json!({"projectId": draft, "name": "Renamed draft"})).await.unwrap();
         let listed = call("projects_list", json!({})).await.unwrap();
         assert_eq!(listed["projects"], json!([]));
         assert!(!crate::layout::folder(&state.data_root, draft).exists(), "a project never published leaves no folder");

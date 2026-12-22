@@ -41,20 +41,20 @@ export function AccessRules({ actionsSource, visibility, liveVisibility, undeplo
         {actions.length > 0 && <ul className="rule-list">
           {actions.map((action) => {
             const title = actionTitle(action.name);
-            const editable = visibility === "public" && action.access !== "scheduled" && !action.schedule
-              && !(action.http && routeCallers(action.http, visibility));
             const needsAccount = action.bindings.some((binding) => binding.source === "actor");
+            const editable = visibility === "public" && !(needsAccount && action.access === "authenticated") && action.access !== "scheduled" && !action.schedule
+              && !(action.http && routeCallers(action.http, visibility));
             return <li key={action.name}>
               <div className="rule-text">
                 <strong>{title}</strong>
-                <span>{actionSentence(action, visibility)}</span>
+                <span>{actionSentence(action, visibility)}{needsAccount && visibility === "public" && " It uses the person's account, so it always needs one."}</span>
               </div>
               {editable && <Select
                 aria-label={`Who can ${title.toLowerCase()}`}
                 value={action.access === "anonymous" ? "anonymous" : "authenticated"}
                 onChange={(event) => onSetAccess(action.name, event.target.value === "anonymous" ? "anonymous" : "authenticated")}
               >
-                <option value="anonymous">{needsAccount ? "The action still requires sign-in" : "Anyone"}</option>
+                <option value="anonymous">Anyone</option>
                 <option value="authenticated">A signed-in person</option>
               </Select>}
             </li>;

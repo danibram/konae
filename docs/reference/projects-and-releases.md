@@ -320,7 +320,7 @@ Owner tools that would change the app answer with the same message. These keep w
 - `database_execute` with `inspect`, `browse` or `list-backups`;
 - `maintenance_set`.
 
-`maintenance_set { projectId, on }` needs `publish`. **Settings > Move the app** in the editor has the same switch.
+`maintenance_set { projectId, on }` needs `publish`. **Settings > General** in the editor has the same switch.
 
 `maintenance_read { projectId }` answers `{ maintenance, since, unreadable, installation }`. `installation` names a hold on the whole installation after a restore. Taking the app out of maintenance does not lift that hold.
 

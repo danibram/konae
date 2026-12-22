@@ -23,7 +23,7 @@
 .ui-switch > button > span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; background: var(--ds-text); transition: translate 120ms ease, background 120ms ease; }
 .ui-switch > button[aria-checked="true"] { background: var(--ds-accent); }
 .ui-switch > button[aria-checked="true"] > span { translate: 18px 0; background: var(--ds-on-accent); }
-.ui-switch > button:disabled, .ui-switch > button:disabled + span { opacity: .5; }
+.ui-switch > button[aria-disabled="true"], .ui-switch > button[aria-disabled="true"] + span { opacity: .5; }
 .ui-switch:has(button:focus-visible) > button { outline: 2px solid var(--ds-blue); outline-offset: 2px; }
 
 .ui-check { display: inline-flex; align-items: flex-start; gap: 10px; font: 500 13px/1.45 var(--ds-font); cursor: pointer; }

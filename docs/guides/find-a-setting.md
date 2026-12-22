@@ -21,7 +21,10 @@ The editor keeps an app's configuration in the **Settings** tab. Its sections ar
 | Calls to other services, incoming routes, functions, documents and OCR | Settings > Features | At once |
 | Searchable columns | Settings > Features > Search app data | At the next deploy |
 | Signing secrets, API keys and device credentials | Settings > Connections | At once |
-| Export, maintenance and import | Settings > Move the app | At once |
+| Put the app in maintenance, or delete it | Settings > General | At once |
+| Export and import | Settings > Move the app | At once |
+
+The browser's address names the open tab and section, such as `#settings/users`, so you can bookmark it or send it to yourself.
 
 A section with an unsaved change shows a dot. The change stays there while you use other tabs, and until you save it, discard it or close the page.
 
@@ -36,9 +39,9 @@ An outside agent reads and changes the same options over the owner's MCP.
 | Section | Read | Change |
 | --- | --- | --- |
 | Sign-in and Features | `modules_read` | `module_set` |
-| General | `contact_email_read` | `contact_email_set` |
+| General | `contact_email_read`, `maintenance_read` | `contact_email_set`, `maintenance_set`, `project_delete` |
 | Addresses | `domain_read`, `path_read` | `hostname_set`, `domain_set`, `path_set` |
 | Connections | `secrets_list`, `api_keys_list` | `secret_set`, `api_keys_create` |
-| Move the app | `maintenance_read` | `maintenance_set`, `project_import` |
+| Move the app | `project_inspect` | `project_export`, `project_import` |
 
 [Manage app modules](./manage-modules.md) covers the modules behind Features and Sign-in.

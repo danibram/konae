@@ -1,3 +1,4 @@
+import { McpError } from "../mcp/client";
 import { sdkContract, type SdkModule } from "../sdk/contract";
 
 export type ModuleSwitchStates = Record<string, { on: boolean } | undefined>;
@@ -28,4 +29,19 @@ export function neededBy(name: string, states: ModuleSwitchStates): string[] {
 export function listTitles(names: string[]): string {
   const titles = names.map(moduleTitle);
   return titles.length < 2 ? titles.join("") : `${titles.slice(0, -1).join(", ")} and ${titles.at(-1)}`;
+}
+
+const inUse: Record<string, (state?: Record<string, unknown>) => string> = {
+  auth: () => "The published app needs accounts: it is private, one of its actions asks for a signed-in person, or its pages use sign-in. Change that and deploy, then turn accounts off.",
+  files: (state) => state?.fileAccess === "app-users"
+    ? "Every signed-in person can open its files. Set who can open uploaded files to Only the uploader, save, then turn it off."
+    : "The published app uses uploads or already holds uploaded files. Remove both, then turn it off.",
+};
+
+export function moduleRefusal(cause: unknown, module: string, state?: Record<string, unknown>): string | null {
+  if (!(cause instanceof McpError)) return null;
+  if (cause.refusal?.code === "module.in-use" && inUse[module]) return inUse[module](state);
+  const dependent = /^Module (\S+) is required by (\S+), which is on\./.exec(cause.message);
+  if (dependent) return `${moduleTitle(dependent[2])} needs ${moduleTitle(dependent[1])}. Turn ${moduleTitle(dependent[2])} off first.`;
+  return /^Module \S+ is in use by/.test(cause.message) ? cause.message.replace(/^Module (\S+)/, (_, name: string) => moduleTitle(name)) : null;
 }

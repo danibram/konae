@@ -98,9 +98,9 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
           <p className="access-note">{mailReady
             ? "The user must accept the email invitation before adding a passkey."
             : "Set up mail to send invitations, or leave the email blank."}</p>
-        </> : needsKeys && <EnableNote />}
+        </> : needsKeys && <p className="access-note">Passkeys are off in this app. Creating this user turns them on for everyone, and they stay on while an account signs in only with a passkey. To keep them off, enter an email.</p>}
         <Button type="submit" variant="primary" loading={busy} disabled={!name.trim() || (invite && !mailReady)}>
-          {invite ? (needsEmail ? "Enable email and invite" : "Send invitation") : "Create user and register passkey"}
+          {invite ? (needsEmail ? "Enable email and invite" : "Send invitation") : needsKeys ? "Turn on passkeys and create user" : "Create user and register passkey"}
         </Button>
       </form>}
       {!done && user && <>

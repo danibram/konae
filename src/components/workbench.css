@@ -425,4 +425,7 @@ body:has(.workshop.is-compact) { min-height: 100dvh; }
 @media (max-width: 700px) {
   .workshop.is-compact .topbar-status:has(.app-status-access) .app-status-state { font-size: 0; gap: 0; }
   .workshop.is-compact .topbar-status .app-status-access { font-size: 11px; }
+  .workshop.is-compact .topbar-status[data-state="maintenance"] .app-status-state { font-size: 11px; gap: 5px; }
+  .workshop.is-compact .topbar-status[data-state="maintenance"] .app-status-access { display: none; }
 }
+.workshop .workbench:has(.ui-dialog-backdrop) { z-index: 45; }

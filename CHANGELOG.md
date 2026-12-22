@@ -10,16 +10,26 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 - Rename an app in **Settings > General**. The live app takes the new name on the next deploy.
 - **Uploads** lists the files people added in the published app, with who uploaded each one, who can open it and its size. Agents read the same list with `project_files_list`. Uploader emails need the `manage_users` permission.
-- The [Find a setting](./docs/guides/find-a-setting.md) guide says where each app option is and when a change takes effect.
+- The [App settings](./docs/guides/find-a-setting.md) guide says where each app option is and when a change takes effect.
 
 ### Changed
 
 - **Settings** is a workspace tab. It gathers the options that were in **App users**, **Modules** and the app settings dialog. Each section says whether a change applies now or on the next deploy.
 - Turning on a feature that needs another one names it and offers to turn on both. Results appear next to the control that caused them.
+- **Settings > General** also pauses and deletes the app. The editor and the project list show when an app is in maintenance.
+- The browser's address names the open tab and Settings section, so a reload returns to it.
+- An import from the editor asks before it replaces the live app, and says when the folder comes from another app.
+- **Start over** keeps who can open the app and names the example it puts in place.
 - Links between docs pages work without JavaScript, and the home demo shows the domain where apps are served.
 
 ### Fixed
 
+- Saving who can create an account no longer reports a failure after it succeeds.
+- A renamed app can be deleted by its new name. Renaming an app before its first deploy also changes the address it gets and its name in Usage.
+- The first deploy keeps the access choices made in its dialog when you close and reopen it.
+- Creating a user without an email says that it turns passkeys on for the app.
+- A switch keeps keyboard focus after it changes. Dialogs opened from Settings block the page behind them.
+- Refusals to turn a feature off use the names shown in the editor and say what to change first.
 - Unsaved settings stay when you change section, tab or project. Leaving the page asks first.
 - **Deploy changes** is highlighted only when the draft differs from the live app.
 - While `konae dev` runs, `konae test schedule`, `konae test reply` and the test account invitation work again. The Kernel refused them because it was in use.

@@ -37,9 +37,17 @@ export function readSettingsDraft<Value>(projectId: string, section: SettingsSec
 }
 
 export function useSettingsDraft<Value>(projectId: string, section: SettingsSection, field: string) {
-  const value = useSyncExternalStore(subscribe, () => readSettingsDraft<Value>(projectId, section, field));
+  const read = () => readSettingsDraft<Value>(projectId, section, field);
+  const value = useSyncExternalStore(subscribe, read, read);
   const setValue = useCallback((next: Value | undefined) => setSettingsDraft(projectId, section, field, next), [projectId, section, field]);
   return [value, setValue] as const;
+}
+
+export function useTextDraft(projectId: string, section: SettingsSection, field: string, saved = "") {
+  const [draft, setDraft] = useSettingsDraft<string>(projectId, section, field);
+  const setText = useCallback((next: string) => setDraft(next === saved ? undefined : next), [setDraft, saved]);
+  const discard = useCallback(() => setDraft(undefined), [setDraft]);
+  return [draft ?? saved, setText, discard] as const;
 }
 
 export function useDraftedSections(projectId: string) {

@@ -80,7 +80,7 @@ function Feature({ module, live, states, images, projectId, deploymentId, module
     const view = await setModule(deploymentId, module.name, live.state, undefined, draft);
     accept(view);
     setDraft(undefined);
-    return "Saved. The live app uses it now.";
+    return module.name === "seo" ? "Saved. What the live app does now is below." : "Saved. The live app uses it now.";
   });
 
   const change = (key: string, value: unknown) => {
@@ -150,7 +150,7 @@ function SeoStatus({ current }: { current: unknown }): ReactNode {
   const excluded = current.excluded.filter((page): page is { page: string; reason: string } => isRecord(page) && typeof page.page === "string" && typeof page.reason === "string");
   return <section className="feature-current" aria-label="Search listing current behavior">
     <h4>What it does now</h4>
-    <p>Search engines see <a href={canonical.url} target="_blank" rel="noreferrer">{canonical.url}</a>. {canonical.reason}</p>
+    <p>Search engines see <a href={canonical.url} target="_blank" rel="noreferrer">{canonical.url}</a>. {canonical.reason} Its addresses are in {settingsPath("addresses")}.</p>
     <p><a href={new URL("sitemap.xml", canonical.url.endsWith("/") ? canonical.url : `${canonical.url}/`).toString()} target="_blank" rel="noreferrer">Open sitemap</a></p>
     {excluded.length > 0 && <>
       <h4>Pages left out</h4>

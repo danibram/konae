@@ -1,3 +1,4 @@
+import type { EditorDoor } from "../lib/editor-place";
 import type { Motif } from "./project-motif";
 import type { DesignChoice } from "../lib/templates/design";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -22,9 +23,9 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
   ownerSession: Extract<OwnerSession, { state: "signed-in" }>;
   sources: ProjectSources;
   loaded: Loaded;
-  onProjectCreated: (project: MiniAppProject, entry: "preview" | "agent" | "code") => void;
+  onProjectCreated: (project: MiniAppProject, entry: EditorDoor) => void;
   onProjectDeleted: (projectId: string) => void;
-  onOpenProject: (projectId: string, entry: "preview" | "agent" | "code") => void;
+  onOpenProject: (projectId: string, entry: EditorDoor) => void;
   notice: string;
   onNotice: (notice: string) => void;
 }) {
@@ -49,7 +50,7 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
     return () => window.removeEventListener("popstate", interruptPendingCreate);
   }, []);
 
-  const openProject = (projectId: string, entry: "preview" | "agent" | "code" = "preview") => {
+  const openProject = (projectId: string, entry: EditorDoor = "preview") => {
     navigationVersion.current++;
     onOpenProject(projectId, entry);
   };

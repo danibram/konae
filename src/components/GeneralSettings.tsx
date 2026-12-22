@@ -1,4 +1,6 @@
 import type { FormEvent } from "react";
+import { Trash2 } from "lucide-react";
+import { AppMaintenance } from "./AppMaintenance";
 import { AppContactEmail } from "./AppContactEmail";
 import { useSettingsDraft } from "./settings-drafts";
 import { Button, Field, Input } from "./ui";
@@ -12,6 +14,8 @@ type Props = {
   onRename: (name: string) => void;
   onDeploy: () => void;
   deploymentId?: string;
+  onMaintenance: (on: boolean) => void;
+  onDelete: () => void;
   onSignedOut: () => void;
 };
 
@@ -24,7 +28,7 @@ export function nameProblem(value: string, otherNames: string[]): string {
   return "";
 }
 
-export function GeneralSettings({ projectId, name, liveName, otherNames, save, onRename, onDeploy, deploymentId, onSignedOut }: Props) {
+export function GeneralSettings({ projectId, name, liveName, otherNames, save, onRename, onDeploy, deploymentId, onMaintenance, onDelete, onSignedOut }: Props) {
   const [draft, setDraft] = useSettingsDraft<string>(projectId, "general", "name");
   const value = draft ?? name;
   const problem = draft === undefined ? "" : nameProblem(value, otherNames);
@@ -51,7 +55,13 @@ export function GeneralSettings({ projectId, name, liveName, otherNames, save, o
       {save.error && <p className="settings-error" role="alert">{save.error}</p>}
     </section>
     {deploymentId
-      ? <AppContactEmail deploymentId={deploymentId} onSignedOut={onSignedOut} />
+      ? <AppContactEmail projectId={projectId} deploymentId={deploymentId} onSignedOut={onSignedOut} />
       : <section className="domain-step" aria-label="Contact email"><h3>Contact email</h3><p>The app sends its notices to your account's email after the first deploy. You can change that address here afterwards.</p></section>}
+    {deploymentId && <AppMaintenance deploymentId={deploymentId} onChange={onMaintenance} onSignedOut={onSignedOut} />}
+    <section className="domain-step" aria-label="Delete">
+      <header className="domain-heading"><Trash2 size={20} /><h3>Delete</h3></header>
+      <p>{deploymentId ? "Stops the app's address and deletes its rows, accounts, uploads and backups. Put it in maintenance instead if you want it back later." : "Removes the app and its files from your account."}</p>
+      <Button variant="danger" onClick={onDelete}>Delete the app…</Button>
+    </section>
   </>;
 }

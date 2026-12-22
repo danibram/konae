@@ -220,10 +220,23 @@ export function secretUsage(source: string | undefined): Map<string, string[]> {
 
 export const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
+export type FirstAccessChoice = { visibility: DeploymentVisibility; mode?: SignupMode; choice?: AccountChoice };
+
+export function secretNameProblem(name: string): string {
+  return SECRET_NAME.test(name) ? "" : "A secret name uses lowercase letters, digits and \"_\", starting with a letter, up to 64 characters.";
+}
+
+export function googleClientIdProblem(value: string): string {
+  if (value.startsWith("GOCSPX-")) return "This looks like the client secret. The client ID ends with .apps.googleusercontent.com.";
+  return /^[\w-]+\.apps\.googleusercontent\.com$/.test(value) ? "" : "The client ID ends with .apps.googleusercontent.com. Copy it whole from the Google console.";
+}
+
+export function secretValueProblem(value: string): string {
+  return value.length < 16 || value.length > 512 || !/^[\x21-\x7e]+$/.test(value) ? "A secret value is 16 to 512 printable ASCII characters without spaces." : "";
+}
+
 export function secretProblem(name: string, value: string): string {
-  if (!SECRET_NAME.test(name)) return "A secret name uses lowercase letters, digits and \"_\", starting with a letter, up to 64 characters.";
-  if (value.length < 16 || value.length > 512 || !/^[\x21-\x7e]+$/.test(value)) return "A secret value is 16 to 512 printable ASCII characters without spaces.";
-  return "";
+  return secretNameProblem(name) || secretValueProblem(value);
 }
 
 export function redirectUriLabel(uri: string, index: number): string {

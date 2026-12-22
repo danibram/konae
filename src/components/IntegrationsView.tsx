@@ -7,8 +7,9 @@ import {
   type ApiKey, type FileVisibility, type FtpsConnection, type FtpsCredentialList,
 } from "../deployments/client";
 import { namedSecrets } from "./action-readiness";
-import { apiKeyProblem, fileCurl, revokedKeyNotes, routeActions, routeCurl, secretProblem, type RouteAction } from "./app-access";
+import { apiKeyProblem, fileCurl, revokedKeyNotes, routeActions, routeCurl, secretNameProblem, secretProblem, secretValueProblem, type RouteAction } from "./app-access";
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, LoadingBlock, Select } from "./ui";
+import { useTextDraft } from "./settings-drafts";
 import { useAccessList } from "./use-access-list";
 import { useAccessAction } from "./access-requests";
 import { useConfirm } from "./useConfirm";
@@ -150,8 +151,8 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   const read = useCallback(() => listSecrets(projectId), [projectId]);
   const { list: response, pending: secretsPending, error, reload } = useAccessList(read, onSignedOut);
   const secrets = response?.secrets ?? null;
-  const [name, setName] = useState("");
-  const [value, setValue] = useState("");
+  const [name, setName] = useTextDraft(projectId, "connections", "secret-name");
+  const [value, setValue] = useTextDraft(projectId, "connections", "secret-value");
   const [formError, setFormError] = useState("");
   const { busy: saving, run: saveCredential } = useAccessAction(onSignedOut, setFormError);
   const [notice, setNotice] = useState("");
@@ -160,7 +161,8 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
 
   const set = new Set((secrets ?? []).map((secret) => secret.name));
   const missing = [...usage.keys()].filter((secret) => !set.has(secret)).sort();
-  const problem = name || value ? secretProblem(name, value) : "";
+  const nameProblem = name ? secretNameProblem(name) : "";
+  const valueProblem = value ? secretValueProblem(value) : "";
 
   const save = async () => {
     const refusal = secretProblem(name, value);
@@ -220,10 +222,10 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
       <p className="access-note">A sender signs each request with the secret in the header the route declares. Konae shows names only, never values.</p>
       {list}
       <div className="access-form-row">
-        <Field label="Secret name"><Input value={name} placeholder="orders_webhook" autoComplete="off" spellCheck={false} onChange={(event) => { setName(event.target.value); setFormError(""); }} /></Field>
-        <Field label="Secret value" help="16 to 512 printable characters without spaces."><Input type="password" value={value} autoComplete="new-password" aria-invalid={Boolean(formError || problem) || undefined} onChange={(event) => { setValue(event.target.value); setFormError(""); }} /></Field>
+        <Field label="Secret name"><Input value={name} placeholder="orders_webhook" autoComplete="off" spellCheck={false} aria-invalid={Boolean(nameProblem) || undefined} onChange={(event) => { setName(event.target.value); setFormError(""); }} /></Field>
+        <Field label="Secret value" help="16 to 512 printable characters without spaces."><Input type="password" value={value} autoComplete="new-password" aria-invalid={Boolean(valueProblem) || undefined} onChange={(event) => { setValue(event.target.value); setFormError(""); }} /></Field>
       </div>
-      {(formError || (problem && value)) && <div className="access-error" role="alert">{formError || problem}</div>}
+      {(formError || nameProblem || valueProblem) && <div className="access-error" role="alert">{formError || nameProblem || valueProblem}</div>}
       <div className="access-actions">
         <Button variant="primary" size="sm" loading={saving} disabled={!name || !value} onClick={() => void save()}>Save secret</Button>
         <span role="status">{notice}</span>
