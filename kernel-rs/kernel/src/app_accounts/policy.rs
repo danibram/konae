@@ -60,7 +60,7 @@ pub struct SignupPolicy {
 }
 
 pub const PASSKEY_POLICY: &str =
-    "Use passkeys on a private app with Auth on. Keep signup closed when passkeys are the only method.";
+    "Turn on Auth to use passkeys. Keep signup closed when passkeys are the only method.";
 fn mixed(methods: &[SignInMethod]) -> bool {
     use SignInMethod::*;
     matches!(methods, [Password, Passkey] | [Password, Google, Passkey])
@@ -76,14 +76,13 @@ pub fn passkeys_only(app: &Deployment) -> bool {
 
 pub fn check_passkeys(
     methods: &Value,
-    private: bool,
     auth: bool,
     closed: bool,
 ) -> Result<(), crate::refusal::Refusal> {
     if methods
         .as_array()
         .is_some_and(|values| values.iter().any(|item| item == "passkey"))
-        && !(private && auth && ((methods == &json!(["passkey"]) && closed)
+        && !(auth && ((methods == &json!(["passkey"]) && closed)
             || serde_json::from_value::<Vec<SignInMethod>>(methods.clone()).is_ok_and(|m| mixed(&m))))
     {
         return Err(crate::refusal::refuse("module.requires", PASSKEY_POLICY));
@@ -93,13 +92,11 @@ pub fn check_passkeys(
 
 pub fn check_methods(
     methods: &[SignInMethod],
-    private: bool,
     auth: bool,
     policy: &SignupPolicy,
 ) -> anyhow::Result<()> {
     check_passkeys(
         &json!(methods),
-        private,
         auth,
         policy.mode == SignupMode::Closed,
     )?;
@@ -110,7 +107,6 @@ pub fn check_methods(
 pub fn validate_app(app: &Deployment) -> anyhow::Result<()> {
     check_methods(
         &app.sign_in_methods,
-        is_private(app),
         crate::modules::is_on(&app.modules, "auth"),
         &app.signup_policy,
     )?;

@@ -208,7 +208,6 @@ fn validate_candidate(project: &Value, id: &str, modules: &Value) -> Result<()> 
                 .transpose()?.unwrap_or_else(|| kernel::SignupPolicy::initial(visibility));
             kernel::app_accounts::check_methods(
                 &methods,
-                visibility == "private",
                 initial["modules"]["auth"]["on"] != false,
                 &policy,
             )?;

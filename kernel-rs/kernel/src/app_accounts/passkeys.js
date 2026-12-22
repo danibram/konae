@@ -18,10 +18,10 @@ if (accountPage) {
     : "Use an existing passkey first. Then choose where to save the new one.";
   if (addition) {
     const signIn = document.createElement("a");
-    signIn.href = "/";
+    signIn.href = "/_konae/login";
     signIn.target = "_blank";
     signIn.rel = "noopener noreferrer";
-    signIn.textContent = "Open app to sign in";
+    signIn.textContent = "Sign in to the app";
     help.append(" ", signIn);
   }
 }

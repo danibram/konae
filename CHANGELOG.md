@@ -6,6 +6,12 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-22
+
+### Added
+
+- Public apps can offer passkeys at `/_konae/login` while visitors continue to browse without signing in. In **Access > Users**, choose **Manage > Add passkey** on an existing account to keep its ID, permissions and other sign-in methods.
+
 ### Changed
 
 - A scheduled copy downloads only new history objects. It used to download the whole history of every app from S3, then every file already stored in the S3 copy. It now keeps the encrypted history objects in `.copy-objects/`, which needs about as much disk as that history.
@@ -19,6 +25,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Upgrade
 
 - Konae 0.25.1 and earlier cannot restore an installation copy made by this version if it holds apps with S3 history. This version restores older copies. Keep the new binary for a restore after you upgrade.
+- Konae 0.25.1 and earlier refuse the settings of a public app that uses passkeys. Before you roll back, turn passkeys off in those apps.
 
 ## [0.25.1] - 2026-12-22
 
