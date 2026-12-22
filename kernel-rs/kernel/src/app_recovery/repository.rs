@@ -309,6 +309,7 @@ pub(crate) fn matches_reopened_cut(root: &Path, app: &str, package: &AppCutPacka
         if database(&relative) || publication_omits(&relative) || relative.starts_with(".konae/backups/") || relative == ".konae/function-traces.jsonl" {
             continue;
         }
+        if relative.strip_prefix(".konae/").is_some_and(staged_build) { continue; }
         if omitted && (relative.starts_with("dist/") || relative.starts_with("server/")) {
             continue;
         }
@@ -587,11 +588,15 @@ fn copy_app_tree(source: &Path, target: &Path) -> Result<()> {
     })
 }
 
+fn staged_build(name: &str) -> bool {
+    name.starts_with("dist-") || name.starts_with("server-")
+}
+
 fn excluded_app_path(parts: &[&str]) -> bool {
     let source_generated = parts.first() == Some(&"app")
         && parts.iter().skip(1).any(|part| !crate::sources::source_entry(part));
     let staged_artifact = parts.first() == Some(&".konae")
-        && parts.get(1).is_some_and(|part| part.starts_with("dist-") || part.starts_with("server-"));
+        && parts.get(1).is_some_and(|part| staged_build(part));
     matches!(parts.first(), Some(&"dist" | &"server"))
         || parts.starts_with(&[".konae", "backups"])
         || parts == [".konae", "function-traces.jsonl"]

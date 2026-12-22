@@ -83,7 +83,6 @@ pub async fn set_for_app(state: &AppState, id: &str, on: bool) -> Result<Value> 
     let previous = crate::optional_file(std::fs::read(&path))?;
     let answer = set(&state.data_root, id, on)?;
     if let Err(error) = state.app_recovery.publish_app_cut(state, id).await {
-        state.app_recovery.mark_unavailable(id);
         match previous {
             Some(bytes) => crate::write_atomic(&path, &bytes).await?,
             None => if path.try_exists()? { std::fs::remove_file(path)?; },
