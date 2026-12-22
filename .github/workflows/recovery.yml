@@ -137,6 +137,16 @@ jobs:
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/durable-demand.py "$CARGO_TARGET_DIR/release/konae"
           python3 tests/smoke/with-minio.py python3 tests/smoke/durable-head-timing.py "$CARGO_TARGET_DIR/release/konae"
+      - name: Refuse or interrupt a release and settings changes without closing the app
+        run: |
+          failed=0
+          pids=()
+          for change in refused path maintenance module hostname contact release; do
+            python3 tests/smoke/with-minio.py python3 tests/smoke/setting-outage.py "$CARGO_TARGET_DIR/release/konae" "$change" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          exit "$failed"
       - name: Migrate from synchronous S3, restart offline and migrate back
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/disk-async.py "$CARGO_TARGET_DIR/release/konae"
@@ -238,7 +248,11 @@ jobs:
         run: >-
           python3 tests/smoke/with-minio.py cargo test --release --locked
           --manifest-path kernel-rs/Cargo.toml -p kernel --lib
-          identity_rechecks_after_interrupted_close_verification -- --ignored
+          -- --ignored --test-threads=1
+          identity_rechecks_after_interrupted_close_verification
+          an_unconfirmed_attached_commit_returns_each_database_to_its_confirmed_history
+          a_failed_app_reopens_only_while_this_kernel_owns_it
+          an_abandoned_commit_reopens_as_an_ordinary_open
       - name: Exercise writes, timeouts and interrupted activation
         working-directory: kernel-rs
         run: |

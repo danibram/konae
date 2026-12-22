@@ -12,6 +12,23 @@ use crate::{
     AppState, DeployInput, Deployment, Installed, Settings, artifact, functions, layout, sources,
 };
 
+/// `remove_stale_dist` deletes this folder after the next release.
+const UNCONFIRMED_BUILD: &str = "dist-unconfirmed";
+
+/// S3 can hold a release whose confirmation never arrived. Recovery reuses this build if it does.
+pub(super) async fn keep_unconfirmed_build(root: &Path, id: &str) -> Result<()> {
+    let folder = layout::folder(root, id);
+    let kept = layout::private(root, id).join(UNCONFIRMED_BUILD);
+    crate::optional_file(tokio::fs::remove_dir_all(&kept).await)?;
+    tokio::fs::create_dir_all(kept.join(".konae")).await?;
+    tokio::fs::copy(layout::settings(root, id), kept.join(layout::SETTINGS_FILE)).await?;
+    tokio::fs::copy(layout::record(root, id), kept.join(".konae/deployment.json")).await?;
+    for name in ["dist", "server"] {
+        crate::rename_existing(&folder.join(name), &kept.join(name)).await?;
+    }
+    Ok(())
+}
+
 pub async fn retain_recovered_build(previous: &Path, recovered: &Path, id: &str) -> Result<bool> {
     let pending = Path::new(".konae").join(crate::installation::source_objects::REBUILD_PENDING);
     if previous.join(&pending).exists() || recovered.join("dist").exists() {
@@ -20,7 +37,9 @@ pub async fn retain_recovered_build(previous: &Path, recovered: &Path, id: &str)
     let record_path = Path::new(".konae/deployment.json");
     let mut installed: Installed = serde_json::from_slice(&std::fs::read(recovered.join(record_path))?)?;
     let mut settings: Settings = serde_json::from_slice(&std::fs::read(recovered.join(layout::SETTINGS_FILE))?)?;
-    let Some((metadata, build)) = reusable_build(previous, id, &installed, &settings).ok() else {
+    let unconfirmed = previous.join(".konae").join(UNCONFIRMED_BUILD);
+    let Some((metadata, build)) = [previous, unconfirmed.as_path()].into_iter()
+        .find_map(|folder| reusable_build(folder, id, &installed, &settings).ok()) else {
         return Ok(false);
     };
     for (path, bytes) in build.files {
@@ -100,11 +119,15 @@ fn reusable_build(
             }
         }
         Ok(value) };
-    ensure!(
-        without_build(&old)? == without_build(installed)?
-            && crate::modules::same_recovered_state(&old_settings.modules, &settings.modules),
-        "Build cache belongs to a different publication.");
     let released = old.released.as_ref().context("Build cache has no released metadata.")?;
+    let same_artifact = old.artifact_version == installed.artifact_version
+        && old.source_digest == installed.source_digest
+        && installed.released.as_ref().is_some_and(|recovered|
+            recovered.artifact_digest == released.artifact_digest && recovered.server == released.server);
+    ensure!(
+        same_artifact || (without_build(&old)? == without_build(installed)?
+            && crate::modules::same_recovered_state(&old_settings.modules, &settings.modules)),
+        "Build cache belongs to a different publication.");
     let digest = released.artifact_digest.as_ref().context("Build cache has no digest.")?;
     let (files, encodings) = read_build_tree(&previous.join("dist"), None)?;
     let files = artifact::decode(&crate::BuildArtifact::new(files, encodings)).map_err(anyhow::Error::msg)?;
@@ -443,6 +466,18 @@ mod tests {
         other["sourceDigest"] = "different-publication".into();
         std::fs::write(recovered.join(".konae/deployment.json"), serde_json::to_vec(&other)?)?;
         assert!(!retain_recovered_build(&previous, &recovered, id).await?);
+        let mut moved: serde_json::Value = serde_json::from_slice(&std::fs::read(layout::record(&root, id))?)?;
+        moved["hostname"] = "moved.localhost".into();
+        let mut rebuilt_elsewhere = moved.clone();
+        rebuilt_elsewhere["released"]["artifactDigest"] = "different-build".into();
+        rebuilt_elsewhere["artifactVersion"] = "different-version".into();
+        std::fs::write(recovered.join(".konae/deployment.json"), serde_json::to_vec(&rebuilt_elsewhere)?)?;
+        assert!(!retain_recovered_build(&previous, &recovered, id).await?);
+        std::fs::write(recovered.join(".konae/deployment.json"), serde_json::to_vec(&moved)?)?;
+        assert!(retain_recovered_build(&previous, &recovered, id).await?, "a changed hostname keeps the published build");
+        std::fs::remove_dir_all(recovered.join("dist"))?;
+        std::fs::write(recovered.join("konae.json"), &settings_before)?;
+        std::fs::write(recovered.join(".konae/rebuild-pending.json"), "{}")?;
         std::fs::write(recovered.join(".konae/deployment.json"), &record_before)?;
         assert!(retain_recovered_build(&previous, &recovered, id).await?);
         assert_eq!(std::fs::read(recovered.join("dist/index.html"))?, built_bytes);

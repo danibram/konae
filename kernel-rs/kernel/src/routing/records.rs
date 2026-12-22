@@ -73,10 +73,17 @@ impl<R: Serialize + DeserializeOwned, I> Store<R, I> {
             let answer = change.await?;
             state.app_recovery.publish_app_cut(state, id).await?;
             Ok(answer) }.await;
-        if result.is_err() {
-            state.app_recovery.mark_unavailable(id);
-            self.write(state, id, previous.as_ref()).await?;
+        let Err(failure) = result else { return result };
+        if let Err(restore) = self.write(state, id, previous.as_ref()).await {
+            state.app_recovery.reopen_from_history(id);
+            return Err(failure.context(format!("Restoring the previous address failed: {restore:#}")));
         }
-        result
+        Err(failure)
+    }
+
+    pub(super) fn reload(&self, state: &AppState) {
+        if let Some(indexes) = self.indexes.get() {
+            indexes.lock().unwrap_or_else(|e| e.into_inner()).remove(&state.data_root);
+        }
     }
 }
