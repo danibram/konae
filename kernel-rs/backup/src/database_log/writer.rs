@@ -250,7 +250,7 @@ impl Writer {
         let started = tokio::time::Instant::now();
         repository.verify_lease(&mut lease).await?;
         if let Some(window) = repository.read_window() {
-            external.set_cached(read_deadline(&repository, &lease, started + window));
+            external.set_cached(started + window);
         } else {
             let deadline = lease.deadline().context("Recovered lease has no deadline.")?;
             external.set_ready(deadline);
@@ -494,7 +494,7 @@ impl Writer {
             let started = tokio::time::Instant::now();
             let result = self.repository.revalidate_image(&mut self.lease).await;
             self.after_lease_check(result)?;
-            self.external.set_cached(read_deadline(&self.repository, &self.lease, started + window));
+            self.external.set_cached(started + window);
             return Ok(());
         }
         let result = self.repository.verify_lease(&mut self.lease).await;
@@ -689,7 +689,7 @@ impl Writer {
         self.repository.verify_lease(&mut self.lease).await?;
         self.usable = true;
         let window = self.repository.read_window().context("Missing recovery window.")?;
-        self.external.set_cached(read_deadline(&self.repository, &self.lease, started + window));
+        self.external.set_cached(started + window);
         Ok(())
     }
 
@@ -934,16 +934,6 @@ impl Drop for Writer {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn read_deadline(repository: &Repository, lease: &Lease, until: tokio::time::Instant) -> tokio::time::Instant {
-    if !repository.installation_store() {
-        return until;
-    }
-    // An expired installation may still read after checking the exact head.
-    // It cannot cache that proof or extend ownership with a read.
-    lease.deadline().and_then(|d| d.checked_sub(READ_MARGIN))
-        .map_or_else(tokio::time::Instant::now, |deadline| deadline.min(until))
 }
 
 fn open_writer_connection(path: &Path) -> Result<Connection> {

@@ -165,7 +165,8 @@ def expect_fenced(label, operation):
         reasons = ("lease", "epoch", "fencing", "durable state")
         if isinstance(http_error, HTTPError) and http_error.code == 503:
             reasons += (f"app {APP_ID} cannot verify database {APP_ID}.",
-                        f"app {APP_ID} has no confirmed available s3 database.")
+                        f"app {APP_ID} has no confirmed available s3 database.",
+                        "the result is unknown. check whether your changes were saved before trying again.")
         assert any(reason in detail for reason in reasons), (
             f"{label} failed without a fencing reason: {detail}"
         )
