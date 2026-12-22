@@ -775,7 +775,7 @@ impl AppRecovery {
             let databases = identities.iter()
                 .filter_map(|identity| registry.protected.remove(identity))
                 .collect::<Vec<_>>();
-            let closing = if next == Offline::Evicted { Offline::ReopenFailed } else { Offline::Unavailable };
+            let closing = if next == Offline::Unavailable { next } else { Offline::ReopenFailed };
             registry.offline.insert(app_id.to_owned(), closing);
             let mut paths = protected_databases();
             for app in &databases {
