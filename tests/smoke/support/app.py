@@ -330,14 +330,14 @@ def terminate(process):
 
 
 @contextmanager
-def start_after_takeover(binary, env, root, timeout=90):
+def start_after_takeover(binary, env, root, timeout=90, *, log_path=None):
     root.mkdir(exist_ok=True)
     deadline = time.monotonic() + timeout
     last_log = ""
     while time.monotonic() < deadline:
         port = reserve_port()
         process_env = dict(env, KONAE_DATA_DIR=str(root), KONAE_KERNEL_PORT=str(port))
-        log = tempfile.TemporaryFile()
+        log = log_path.open("w+b") if log_path else tempfile.TemporaryFile()
         process = subprocess.Popen([str(binary)], env=process_env, stdout=log, stderr=log)
         attempt_end = time.monotonic() + 15
         ready = False
