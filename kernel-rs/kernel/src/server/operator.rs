@@ -138,7 +138,8 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         println!("{}", serde_json::to_string_pretty(&answer)?);
         return Ok(true);
     }
-    let _kernel_lock = crate::file_store::hold_kernel_lock(&startup.data_root)?;
+    let _kernel_lock = (!startup.execution_mode.is_test())
+        .then(|| crate::file_store::hold_kernel_lock(&startup.data_root)).transpose()?;
     let _operation = crate::file_store::external_operation(&startup.data_root)?;
     let _generation = if name == "import" {
         Some(crate::file_store::external_operation(&layout::apps(
