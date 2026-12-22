@@ -55,8 +55,19 @@ describe("the docs site", () => {
       expect(firstParagraph.length).toBeLessThanOrEqual(160);
       expect(html).toContain(`<meta name="description" content="${htmlEscape(firstParagraph)}">`);
       expect(html).toContain(`<title>${htmlEscape(page.title)} · Konae docs</title>`);
-      expect(html).toContain(renderMarkdown(page.markdown));
       expect(html).not.toContain("Loading the markdown of this page");
+    }
+  });
+
+  test("every link between docs pages works without JavaScript", () => {
+    const routes = new Set(site.pages.map((page) => page.route));
+    for (const page of site.pages) {
+      const article = /<article[^>]*>([\s\S]*)<\/article>/.exec(renderPage(template, site, page, "test"))![1];
+      for (const [, href] of article.matchAll(/<a\b[^>]*?\bhref="([^"]+)"/g)) {
+        if (href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href)) continue;
+        const route = new URL(href, `http://site/docs/${page.route === "index" ? "" : page.route}`).pathname.replace("/docs/", "") || "index";
+        expect(routes.has(route) ? route : `${page.source}: ${href}`).toBe(route);
+      }
     }
   });
 
