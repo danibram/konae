@@ -53,7 +53,7 @@ function UploadsPanel(props: Props) {
   </section>;
 }
 
-function TestUploads({ host, onFilesChanged }: Props) {
+function TestUploads({ host, onFilesChanged, deployment }: Props) {
   const [files, setFiles] = useState<StoredFile[]>(host.getFiles());
   const [error, setError] = useState("");
   const [actor, setActor] = useState(host.getPreviewActor());
@@ -75,7 +75,7 @@ function TestUploads({ host, onFilesChanged }: Props) {
   };
 
   return (
-    <section className="cap-workspace" aria-label="Test uploads">
+    <section className="cap-workspace" aria-label={deployment ? "Test uploads" : "Uploads"}>
       {files.length > 0 && <p className="preview-uploads-context">Test uploads, kept in this browser. The published app keeps its own.</p>}
       <div className="preview-upload-actor"><Field label="Upload as" help={actor === "guest" ? "A signed-out visitor cannot upload. Owner sign-in is separate from the app's users." : "Files you upload belong to this preview user."}><Select value={actor} onChange={(event) => { host.setPreviewActor(event.target.value as "guest" | "alice" | "bob"); setError(""); onFilesChanged(); }}><option value="guest">Signed out</option><option value="alice">Alice</option><option value="bob">Bob</option></Select></Field></div>
       <input ref={inputRef} className="sr-only" type="file" disabled={actor === "guest"} onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = ""; }} />
