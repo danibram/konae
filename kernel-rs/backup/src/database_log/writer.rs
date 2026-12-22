@@ -50,6 +50,14 @@ pub(super) enum Availability {
     Stopped,
 }
 
+impl Availability {
+    /// The failed commit still holds its transaction, so an immediate attempt
+    /// would fail. A request can restore sooner than `retry_at`.
+    fn first_restore() -> Self {
+        Self::Recovering { retry_at: tokio::time::Instant::now() + Duration::from_secs(2), failures: 0 }
+    }
+}
+
 pub(super) enum MaintenanceStep {
     Healthy { recovered_epoch: Option<u64> },
     Retry { after: Duration, remaining: Duration, failure: anyhow::Error },
@@ -96,7 +104,7 @@ impl ExternalState {
     pub(super) fn begin_restore(&self) -> bool {
         let Ok(mut current) = self.availability.lock() else { return false };
         if let Availability::Cached { .. } = *current {
-            *current = Availability::Recovering { retry_at: tokio::time::Instant::now(), failures: 0 };
+            *current = Availability::first_restore();
         }
         matches!(*current, Availability::Recovering { .. })
     }
@@ -641,10 +649,7 @@ impl Writer {
             self.usable = true;
             guard.disarm();
         } else if ordinary && !self.keeps_lease_warm() && self.lease.can_restore() {
-            self.external.set_availability(Availability::Recovering {
-                retry_at: tokio::time::Instant::now() + Duration::from_secs(2),
-                failures: 0,
-            });
+            self.external.set_availability(Availability::first_restore());
             guard.disarm();
         }
         result
