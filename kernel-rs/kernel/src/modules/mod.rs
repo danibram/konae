@@ -323,7 +323,7 @@ pub(crate) fn check_method_change(
 ) -> Result<()> {
     use crate::SignInMethod::{Password, Passkey};
     if before.contains(&Password) && !after.contains(&Password) {
-        ensure!(!identity_in_use(root, id, true)?, "Switch sign-in methods only on an app without accounts or pending invitations.");
+        ensure!(!identity_in_use(root, id, true)?, "Keep email and password enabled while accounts or pending invitations exist. To add passkeys, select both methods.");
     }
     if before.contains(&Passkey) && !after.contains(&Passkey) {
         if let Some(db) = crate::app_db::read_optional(&crate::layout::identity(root, id))? {
@@ -1042,7 +1042,13 @@ mod tests {
                 "switch" => check_switch(module, case["switch"] == true),
                 "known" => check_known(module, case["known"] == true),
                 "on" => require_on(&BTreeMap::from([(module.to_owned(), case["state"].clone())]), module),
-                "passkeys" => crate::app_accounts::policy::check_passkeys(&case["state"]["signInMethods"], case["value"]==true, case["state"]["on"]==true, case["state"]["signupPolicy"]["mode"]=="closed"),
+                "passkeys" => {
+                    let closed = case["state"]["signupPolicy"]["mode"].as_str().map_or_else(
+                        || crate::SignupPolicy::initial(case["visibility"].as_str().unwrap()).mode == crate::SignupMode::Closed,
+                        |mode| mode == "closed",
+                    );
+                    crate::app_accounts::policy::check_passkeys(&case["state"]["signInMethods"], case["state"]["on"] == true, closed)
+                }
                 "private-auth" => check_private_auth(case["requiredState"]["on"] == true),
                 "requires" => check_requires(module, case["required"].as_str().unwrap(), case["requiredState"]["on"] == true),
                 "dependent-requires" => check_dependent_requires(module, case["dependent"].as_str().unwrap(), case["dependentState"]["on"] == true),

@@ -40,7 +40,7 @@
             "password"
           ],
           "label": "Sign-in methods",
-          "help": "Private apps can add passkeys alongside password and Google sign-in. Using only passkeys closes signup."
+          "help": "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require closed signup."
         }
       ],
       "permission": "manage_users",

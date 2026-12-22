@@ -198,7 +198,7 @@ impl Settings {
 
     pub(crate) fn check_draft_access(&self) -> Result<()> {
         crate::app_accounts::policy::check_methods(
-            &self.sign_in_methods, self.visibility == "private",
+            &self.sign_in_methods,
             modules::is_on(&self.modules, "auth"), &self.signup_policy,
         )
     }
@@ -228,15 +228,7 @@ impl Settings {
             None => default_sign_in_methods(),
         };
         if let Some(released) = &settings.released {
-            crate::app_accounts::policy::check_methods(&released.sign_in_methods, released.visibility == "private", modules::is_on(&settings.modules,"auth"), &released.signup_policy)?;
-            // A public draft saved before the visibility check must leave the private release reachable.
-            if settings.visibility == "public"
-                && released.sign_in_methods.contains(&SignInMethod::Passkey)
-                && settings.sign_in_methods == released.sign_in_methods
-                && layout::record(root, id).is_file()
-            {
-                settings.visibility.clone_from(&released.visibility);
-            }
+            crate::app_accounts::policy::check_methods(&released.sign_in_methods, modules::is_on(&settings.modules,"auth"), &released.signup_policy)?;
         }
         settings.check_draft_access()?;
         settings.sync_auth_options();

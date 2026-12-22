@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Public apps can offer passkeys at `/_konae/login` while visitors continue to browse without signing in. In **Access > Users**, choose **Manage > Add passkey** on an existing account to keep its ID, permissions and other sign-in methods.
+
 ## [0.25.1] - 2026-12-22
 
 ### Fixed

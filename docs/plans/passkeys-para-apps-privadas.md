@@ -1,8 +1,10 @@
-# Acceso con passkeys en apps privadas
+# Acceso con passkeys en apps públicas y privadas
 
 El [ADR-0023](../adr/0023-passkeys-for-private-apps.md) recoge la decisión del 15 de diciembre de 2026. Las cinco fases tienen implementación en el Kernel, el editor y la CLI. [La prueba de navegador](../../tests/passkeys.integration.test.ts) usa Chromium y autenticadores virtuales con credenciales detectables y copia de seguridad. Antes de publicar falta repetir el alta y el acceso con PIN o biometría en un dispositivo real y probar la sincronización entre dos dispositivos.
 
 ## Qué puede hacer el dueño
+
+En una app pública puedo enlazar a `/_konae/login` para entrar con mi cuenta. Los visitantes pueden abrir la app sin identificarse. Las Server Actions comprueban mis permisos con el mismo `actor.id` que al entrar con contraseña.
 
 Publico una app privada y abro Access > Users > App accounts. Pulso "Create user", escribo "Dani", dejo vacío el correo y elijo "Create user and register passkey". Mi dispositivo me pide confirmación en el dominio de la app. Al volver con la sesión abierta entro directamente. Cuando caduca, pulso "Entrar con passkey" y vuelvo a la página que pedí. La app carece de formulario de acceso y funciona sin correo ni cliente de Google.
 
@@ -16,10 +18,10 @@ La primera entrega admite cuentas personales sin email desde el alta. El dueño 
 | --- | --- |
 | Falta `signInMethods` | Mantener el valor histórico `["password"]` |
 | `["password"]` o `["password", "google"]` | Mantener las reglas actuales |
-| `["passkey"]`, app privada, Auth activo, registro cerrado y dominio propio de la app | Admitir al publicar por primera vez o al cambiar una app sin cuentas ni invitaciones pendientes |
+| `["passkey"]`, app pública o privada, Auth activo, registro cerrado y dominio propio de la app | Admitir al publicar por primera vez o al cambiar una app sin cuentas ni invitaciones pendientes |
 | Republicación o importación con cuentas de passkey compatibles | Conservar el método, los identificadores y la política |
-| `["password","passkey"]` o `["password","google","passkey"]`, app privada y origen propio | Conservar el acceso por correo y la política de alta. Añadir passkeys por usuario |
-| App pública con passkeys, registro abierto con passkeys como único método, origen compartido o combinación no admitida | Rechazar el cambio e indicar cómo corregirlo |
+| `["password","passkey"]` o `["password","google","passkey"]`, app pública o privada con Auth activo y origen propio | Conservar el acceso por correo y la política de alta. Añadir passkeys por usuario |
+| Registro abierto con passkeys como único método, origen compartido o combinación no admitida | Rechazar el cambio e indicar cómo corregirlo |
 | Cambio que deja cuentas sin acceso o datos importados incompatibles con el método de destino | Rechazar antes de sustituir datos o ajustes |
 
 - [x] Actualizar [el contrato del SDK](../../src/sdk/contract.ts), los tipos de carpeta y paquete, el validador del editor y el Kernel. Regenerar los lectores con `bun run sdk:render`. Compartir casos de aceptación, códigos y mensajes entre la Validation Gate y el Kernel para los datos que ambos conocen.
@@ -42,7 +44,7 @@ Probar una base antigua y una nueva, dos cuentas con el mismo nombre visible y v
 - [ ] Comprobar la sincronización de una passkey entre dos dispositivos físicos y la confirmación con PIN o biometría.
 - [x] Desde una sesión del dueño, reservar la cuenta pendiente y un permiso breve de un solo uso. Guardar solo la huella del enlace, vincularlo a la app, cuenta y origen, y evitar que aparezca en registros o referencias HTTP. Reemitirlo invalida el anterior. Abrirlo con GET no lo consume.
 - [x] Usar el dominio generado de la app o su dominio personalizado verificado. Mostrar la dirección elegida antes del alta. Exigir HTTPS en producción y comprobar el origen exacto. Probar el desarrollo local en un origen aislado admitido por el navegador. La vista previa del editor explica dónde probarlo.
-- [x] En [la página privada del Kernel](../../kernel-rs/kernel/src/routing/serving.rs), pedir una credencial detectable con verificación del usuario. Activar la cuenta al validar el registro. Para entrar, verificar la respuesta sin pedir email y usar [la sesión habitual](../../kernel-rs/kernel/src/app_accounts/session.rs). Volver solo a rutas locales de la app.
+- [x] En [la página de acceso del Kernel](../../kernel-rs/kernel/src/routing/serving.rs), pedir una credencial detectable con verificación del usuario. Activar la cuenta al validar el registro. Para entrar, verificar la respuesta sin pedir email y usar [la sesión habitual](../../kernel-rs/kernel/src/app_accounts/session.rs). Volver solo a rutas locales de la app.
 - [x] Limitar los intentos y retos pendientes. Validar caducidad, propósito, navegador, origen, RP ID, firma y correspondencia entre credencial y cuenta. Consumir cada reto una vez bajo el bloqueo de identidad. Si el usuario cancela, ofrecer reintento sin abrir la app ni duplicar la cuenta.
 
 Con Playwright y un autenticador virtual, completar alta, cierre de sesión y acceso a una ruta interna. Dos respuestas simultáneas al mismo reto deben producir una sola sesión. Repetir con otra app, un origen incorrecto, una cuenta suspendida, una clave revocada y un reto caducado. Ninguno debe abrir la página privada.

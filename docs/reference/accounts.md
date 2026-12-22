@@ -39,7 +39,7 @@ When the owner's request leaves access open for an app with accounts, an agent p
 
 ## Sign-in methods
 
-The `auth` module's `signInMethods` option defaults to `["password"]`. An app can add Google after configuring its client. On a private app with Auth on and an isolated hostname, append `"passkey"` to either list to add passkeys. A private app with closed signup can choose `["passkey"]` alone. [Changing methods](../guides/manage-modules.md#choose-passkeys-for-a-private-app) needs `manage_users`.
+The `auth` module's `signInMethods` option defaults to `["password"]`. An app can add Google after configuring its client. On a public or private app with Auth on and an isolated hostname, append `"passkey"` to either list to add passkeys. An app with closed signup can choose `["passkey"]` alone. [Changing methods](../guides/manage-modules.md#choose-passkeys) needs `manage_users`.
 
 ### Passkey accounts
 

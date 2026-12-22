@@ -6,8 +6,8 @@ const manifest = () => ({
   visibility: "private", publishedRevision: 1, excluded: [], contents: [{ name: "database", size: 4096, sha256: "a".repeat(64) }] });
 
 describe("package manifests", () => {
-  test("a passkey package must keep signup closed and Auth on in a private app", () => {
-    const keys = { ...manifest(), signInMethods: ["passkey"], modules: { auth: { on: true } }, signupPolicy: { mode: "closed" } };
+  test.each(["public", "private"])("a %s app can carry passkeys with Auth on", visibility => {
+    const keys = { ...manifest(), visibility, signInMethods: ["passkey"], modules: { auth: { on: true } }, signupPolicy: { mode: "closed" } };
     for (const signInMethods of [["password", "passkey"], ["password", "google", "passkey"]]) {
       expect(checkPackageManifest({ ...keys, signInMethods, signupPolicy: { mode: "invitation" } }).signInMethods).toEqual(signInMethods);
     }
@@ -21,8 +21,11 @@ describe("package manifests", () => {
     }
     expect(checkPackageManifest({ ...keys, path: { enabled: false } }).signInMethods).toEqual(["passkey"]);
     expect(checkPackageManifest({ ...manifest(), signInMethods: ["password"], path: { enabled: true } }).signInMethods).toEqual(["password"]);
-    for (const change of [{ visibility: "public" }, { signupPolicy: { mode: "open" } }, { modules: {} }, { signInMethods: ["passkey", "google"] }]) {
-      expect(() => checkPackageManifest({ ...keys, ...change })).toThrow("Use passkeys on a private app with Auth on. Keep signup closed when passkeys are the only method.");
+    const implicit = { ...keys, signupPolicy: undefined };
+    if (visibility === "public") expect(() => checkPackageManifest(implicit)).toThrow("Keep signup closed");
+    else expect(checkPackageManifest(implicit).signInMethods).toEqual(["passkey"]);
+    for (const change of [{ signupPolicy: { mode: "open" } }, { modules: {} }, { signInMethods: ["passkey", "google"] }]) {
+      expect(() => checkPackageManifest({ ...keys, ...change })).toThrow("Turn on Auth to use passkeys. Keep signup closed when passkeys are the only method.");
     }
   });
 

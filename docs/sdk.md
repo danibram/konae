@@ -49,7 +49,7 @@ Owner control: the owner can change this module with module_set. Permission: `ma
 | Option | Type | Default | Help |
 | --- | --- | --- | --- |
 | `signupPolicy` (Who can create an account) | `signup-policy`: `open` (Open), `allowlist` (Allowlist), `invitation` (Invitation only), `closed` (Closed) | Default | Choose who may create an app account. Allowlist entries stay as separate email addresses or domains. |
-| `signInMethods` (Sign-in methods) | `sign-in-methods`: `password` (Email and password), `google` (Continue with Google), `passkey` (Passkeys) | `password` | Private apps can add passkeys alongside password and Google sign-in. Using only passkeys closes signup. |
+| `signInMethods` (Sign-in methods) | `sign-in-methods`: `password` (Email and password), `google` (Continue with Google), `passkey` (Passkeys) | `password` | Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require closed signup. |
 
 - Visibility decides who may open the app shell. It never grants data access on its own.
 - An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.
