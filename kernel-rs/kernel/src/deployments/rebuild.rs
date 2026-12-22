@@ -119,11 +119,15 @@ fn reusable_build(
             }
         }
         Ok(value) };
-    ensure!(
-        without_build(&old)? == without_build(installed)?
-            && crate::modules::same_recovered_state(&old_settings.modules, &settings.modules),
-        "Build cache belongs to a different publication.");
     let released = old.released.as_ref().context("Build cache has no released metadata.")?;
+    let same_artifact = old.artifact_version == installed.artifact_version
+        && old.source_digest == installed.source_digest
+        && installed.released.as_ref().is_some_and(|recovered|
+            recovered.artifact_digest == released.artifact_digest && recovered.server == released.server);
+    ensure!(
+        same_artifact || (without_build(&old)? == without_build(installed)?
+            && crate::modules::same_recovered_state(&old_settings.modules, &settings.modules)),
+        "Build cache belongs to a different publication.");
     let digest = released.artifact_digest.as_ref().context("Build cache has no digest.")?;
     let (files, encodings) = read_build_tree(&previous.join("dist"), None)?;
     let files = artifact::decode(&crate::BuildArtifact::new(files, encodings)).map_err(anyhow::Error::msg)?;

@@ -9,9 +9,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Fixed
 
 - A refused path address or custom domain, such as a name another app holds, no longer closes the app until a restart.
-- If S3 fails while an owner publishes an app, changes its address or modules, or toggles maintenance, the app reopens from its confirmed history without a restart. When S3 stored the change but its reply was lost, the app reopens with the change. Read it back before you repeat it.
+- If S3 fails while an owner publishes an app, changes its address, modules or contact email, or toggles maintenance, the app reopens from its confirmed history without a restart. When S3 stored the change but its reply was lost, the app reopens with the change. Read it back before you repeat it.
+- An app that recovers a changed setting from S3 keeps its published build. Before, its pages returned 404 until the owner rebuilt it.
 - An S3 failure while Konae records a sent email or an outbound call no longer blocks installation copies until a restart.
-- When an app reopens after an S3 failure, Konae marks an outbound call with an unknown result as failed. It does not send the call again.
+- When an app reopens after an S3 failure, Konae marks each outbound call it had started as failed, as a restart does. It cannot tell whether the call left, so it does not send it again.
 - The Kernel log shows the full cause of an availability incident.
 
 ## [0.25.0] - 2026-12-22
