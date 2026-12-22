@@ -19,7 +19,10 @@ preparer="$output/konae-functions-prepare"
 valid=0
 if [ -x "$runner" ] && [ -x "$deno_runner" ] && [ -x "$preparer" ] && command -v file >/dev/null 2>&1; then
   description=$(file -b "$runner")
-  case "$description" in *"$expected"*) valid=1 ;; esac
+  wasmtime=$(sed -n 's/^wasmtime = .*"=\([0-9.]*\)".*/\1/p' "$root/kernel-rs/functions-runner-wasm/Cargo.toml")
+  case "$description" in
+    *"$expected"*) if LC_ALL=C grep -aqF "$wasmtime" "$runner"; then valid=1; fi ;;
+  esac
 fi
 if [ "$valid" -ne 1 ]; then
   sh "$root/scripts/build-functions-runner.sh" "$arch" "$output"

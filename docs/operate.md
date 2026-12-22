@@ -1,5 +1,7 @@
 # Operate an installation
 
+To keep serving from persistent disk during an S3 outage, see [asynchronous replication and migration](disk-async.md). This experimental mode requires explicit enrollment.
+
 An installation is one running Kernel and its data directory. This page lists what an operator sets up, in order, and every setting the Kernel reads.
 
 An installation runs as one of two binaries, both built from `kernel-rs`:
@@ -315,22 +317,26 @@ With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A writ
 
 Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
 
-The installation database and [legacy single-app recovery](./app-recovery.md) use the following lease rules.
+The installation database checks its exact head and ETag. Reads share that check for `KONAE_STORAGE_REVALIDATE_SECONDS`, even after the lease expires. A read never extends the lease, and the next write reclaims it. A background worker checks whether a snapshot is due. It sends no periodic lease renewals. The [legacy single-app writer](./app-recovery.md) and offline maintenance commands still renew active leases.
 
 | Situation | What happens |
 | --- | --- |
 | Normal server startup | The new Kernel claims the lease immediately. It uses `If-Match` to advance the writer epoch on the current S3 record, also called the head. |
-| Offline maintenance | Stop the server first. If `restore`, `rebuild`, `storage-config-save` or `storage-convert` reports an active lease, wait for it to expire before retrying. |
-| Read request | The Kernel reads local SQLite while more than two seconds remain. With two seconds or less, or if ownership is uncertain, it checks the S3 head first. |
-| S3 outage | The Kernel retries transient errors. If the lease expires, requests to that database return HTTP 503. |
+| Offline maintenance | Stop the server first. An idle server can lose its expired installation lease to another process. If `restore`, `rebuild`, `storage-config-save` or `storage-convert` reports an active lease, wait for it to expire before retrying. |
+| Read request | The Kernel checks S3 when the read window ends. Legacy writers check when two seconds or less remain. |
+| S3 outage | Writes need S3 confirmation. When the verified read window ends, affected requests return HTTP 503. |
 | S3 recovers with the same head | The Kernel automatically reclaims the lease with `If-Match` and resumes serving the database. |
 | Another Kernel has replaced the head | The old Kernel permanently stops serving that database. It cannot reclaim the new writer's lease. |
 
-Four workers handle periodic renewals for these databases. They stagger requests around the midpoint of each lease and share an S3 client for each bucket configuration.
+If SQLite commits but S3 confirmation fails, the Kernel blocks the affected database. For an ordinary single-database write under `KONAE_STORAGE_*`, the next request can trigger recovery. The worker also tries after two seconds, then backs off from one to sixteen seconds between failed attempts. It restores only the history confirmed in S3. Check the result before resubmitting a mutation.
+
+A password login, session check or plain SQL action on an open app can proceed when Usage or secrets fail. These requests still need the installation, app data and identity. Cold opens, copies, imports and actions with side effects can require all four app stores. If S3 does not confirm a transaction across attached databases, each database returns to its own confirmed history, as after a restart. An account email can then be missing while its account exists, so request it again.
 
 ### Scheduled copies
 
 Installation storage schedules copies in its bucket. A copy captures an enrolled app's four confirmed S3 heads under a short app lock, then verifies their referenced objects after releasing that lock. The app can remain asleep. The cache is disposable and is excluded from copies.
+
+After a failed copy, the Kernel retries that destination one minute after the failure, then five minutes after the next failure, then every fifteen minutes. A shorter configured interval caps these delays. The worker runs one job at a time and saves each destination's failure count across restarts. A success returns that destination to its usual schedule.
 
 A configured v3 target publishes both a combined point and split points. The signed split installation point names the exact app points it requires. A failed app prevents completion of that split installation point even if other apps completed. Older split manifests without this mapping use the latest eligible app point at or before the cut.
 
@@ -372,6 +378,8 @@ A copy failure leaves the Kernel serving. Read `copies.targets` on `/_konae/heal
 | `lastCopyId`, `lastCutAt`, `lastSuccessAt` | Last complete point, start of its capture and time of publication. A failed send preserves these values. |
 | `cutAgeMs`, `stale`, `alert` | Health measures age at request time. It alerts when there is no recorded complete point or its cut is older than the copy interval plus five minutes. An hourly copy goes stale after 65 minutes, including upload time. |
 | `lastVerifiedRestoreAt`, `lastVerifiedRestoreCopyId` | Completion time and point of the last restore that checked the files and SQLite databases, installed the copy and applied the revocation record. Both fields are null until a receipt is available. |
+
+In [disk-async mode](./disk-async.md#observe-and-restore), read `diskReplica` instead of `copies.targets`. It reports `state`, `scope`, `lastCutAgeSeconds`, `failures`, `freeBytes` and `retentionPending`. In other modes it is null.
 
 The top-level `copies.alert` includes each target's alert. With no targets, `copies.targets` is empty. Keep the status directory across restarts. A directory path, or an S3 endpoint, bucket and prefix, identifies each target. On upgrade, the first attempt starts the record for that target.
 
@@ -431,6 +439,16 @@ Run `kernel restore` the same way on an installation of the `kernel` binary.
 - Restoring from `s3://` reads the dedicated `KONAE_COPY_S3_*` connection settings when present. Otherwise it reads the legacy `KONAE_S3_*` settings.
 - Supply `KONAE_COPY_SECRET` when the copies are encrypted.
 - Without `--copy`, restore takes the newest complete copy.
+
+#### Check a complete installation copy in isolation
+
+Run this on a disposable recovery host with temporary disk space. Mount the directory copy read-only or use separate read-only copy credentials. Leave the live data volume unmounted. Supply the original copy and storage secrets through the operator's secret store. Point the storage endpoint and its credentials at an empty disposable bucket named `konae-restore-drill` on `127.0.0.1`. Leave bootstrap unset.
+
+```sh
+konae restore --verify-only --copy "$COPY_ID" --from "$COPY_SOURCE"
+```
+
+The command stages the installation, replays the app histories, checks the files and databases, clears staged sessions and applies revocations. It removes the temporary directory and leaves the disposable bucket for the operator to discard. It does not publish replacement heads or mark a live restore as complete. Separately test starting the recovered service and opening a private app.
 
 #### Verify one app while other apps run
 
@@ -797,6 +815,21 @@ The Kernel and runner speak `konae-functions-ipc/7`. The Kernel and preparer use
 
 The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.konae/wasm-cache`. The entrypoint creates the cache before it drops to the Kernel UID. The cache holds validated native components outside the portable app files.
 
+#### Prepare Functions before an upgrade
+
+A release that changes the Wasmtime version, the engine or the preparer cannot use the native components already in the cache. Its first start prepares every published Function before the Kernel listens. To avoid that wait, run `prepare-functions` from the new image while the current Kernel keeps serving:
+
+```sh
+docker run --rm --network=none --security-opt=no-new-privileges:true \
+  -v /path/to/data:/data <new-image> prepare-functions
+```
+
+For the standalone Kernel image, mount the data at `/kernel`. If the service sets `KONAE_FUNCTIONS_RUNNER_KIND`, `KONAE_FUNCTIONS_WASM_CACHE` or `KONAE_FUNCTIONS_WASM_CACHE_BYTES`, pass the same values and mount the same cache. The command reads the published Functions on disk and writes only to the cache. It keeps the components of the current version, within the cache limit.
+
+If the new version refuses a Function, the command names the app and exits with an error. That app's Functions would return 503 after the upgrade. A dormant app whose files are only in S3 is prepared when it opens.
+
+#### Set up Functions by hand
+
 On a manual installation:
 
 - Set `KONAE_FUNCTIONS_PREPARER` to the matching binary.
@@ -810,7 +843,9 @@ Startup checks each published function app. An installed app that fails preparat
 The Wasm worker uses Docker's default seccomp and AppArmor profiles.
 
 - The Kernel keeps `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL`. The worker clears supplementary groups and capabilities, sets `no_new_privs`, and receives finite rlimits.
-- The 24 GiB address-space limit covers four 4 GiB Wasmtime pool reservations, four 32 MiB guard regions and process headroom.
+- The 40 GiB address-space limit covers eight 4 GiB Wasmtime pool reservations, one for each Function a worker keeps loaded, their 32 MiB guard regions and process headroom. It does not reserve physical memory.
+- A worker keeps up to eight Functions loaded. On Linux it unloads the least recently used one when its resident memory leaves no room for the next. On macOS it uses the size of the component files.
+- On Linux with `PAGEMAP_SCAN`, each loaded Function keeps its own memory slot. Wasmtime resets the pages a request wrote before the next request uses the slot.
 - Wasmtime enforces linear memory and epoch interruption.
 - The Kernel polls worker RSS, and refuses the worker if it cannot read a live worker's RSS.
 - Deadline handling kills and reaps the process group before it reuses its slot.
@@ -878,7 +913,7 @@ While it serves, the Kernel reads an app's `konae.json` again when the file chan
 
 Stop the serving Kernel before running these commands. They take the same exclusive lock on the data directory as the server. `import` replaces the app's data with the `data/` of an exported folder, after a backup.
 
-Both binaries also run the installation commands `restore`, `reconcile`, `files-migrate` and `files-reconcile`.
+Both binaries also run the installation commands `restore`, `reconcile`, `files-migrate`, `files-reconcile` and [`storage-migrate`](./disk-async.md). [`prepare-functions`](#prepare-functions-before-an-upgrade) can run while the Kernel is serving.
 
 ### Images
 
@@ -1010,13 +1045,18 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_STORAGE_S3_ACCESS_KEY`, `KONAE_STORAGE_S3_SECRET_KEY` | required for installation storage | Credentials for that bucket. |
 | `KONAE_STORAGE_S3_REGION` | `us-east-1` | Region of the storage bucket. |
 | `KONAE_STORAGE_S3_PATH_STYLE` | `1` | Set to `0` to address the bucket by hostname. |
-| `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to disable this sweep. The Functions worker timeout and legacy single-app writer policy remain independent. |
+| `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to keep idle apps open. The Kernel still closes an app that stopped after a storage failure, and the next request reopens it from S3. The Functions worker timeout and legacy single-app writer policy remain independent. |
 | `KONAE_STORAGE_CACHE_BYTES` | `21474836480` | Maximum total bytes of closed SQLite images and receipts for [installation storage](#installation-storage-in-s3). Set `0` to retain none. |
 | `KONAE_STORAGE_RESERVE_BYTES` | `0` | [Free disk space target](#check-storage-pressure) in bytes. The Kernel can evict closed SQLite images until it meets the target or exhausts the cache. |
 | `KONAE_STORAGE_PUBLISHED_BUILDS` | unset | Comma-separated app IDs or `*` to [store exact builds](#keep-exact-published-artifacts-in-installation-storage) with new publications. Existing build references persist. |
 | `KONAE_LIVE_RESTORE_DIR` | unset | Private directory for the optional [single-app restore socket](#restore-one-running-app) on Unix. The service and command must use the same path. |
-| `KONAE_STORAGE_LEASE_SECONDS` | `15` | [Writer lease duration](#writer-leases-in-s3) in seconds, from 15 to 300. App databases under `KONAE_STORAGE_*` claim on demand. The installation database and legacy `KONAE_DURABILITY_*` writer renew periodically. |
-| `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long an app can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
+| `KONAE_STORAGE_LEASE_SECONDS` | `15` | [Writer lease duration](#writer-leases-in-s3) in seconds, from 15 to 300. The serving Kernel renews installation and app leases on demand under `KONAE_STORAGE_*`. Legacy `KONAE_DURABILITY_*` writers renew periodically. |
+| `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long the Kernel can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
+| `KONAE_STORAGE_MODE` | unset | Set to `disk-async` for the experimental [disk mode](./disk-async.md). Unset keeps synchronous S3 storage when the other storage variables are present. The Kernel refuses any other value. |
+| `KONAE_STORAGE_S3_SCOPE` | `all` | What `disk-async` replicates: `all`, `databases` or `assets`. Only `all` supports a full restore. |
+| `KONAE_STORAGE_SYNC_SECONDS` | `60` | Seconds between the end of one `disk-async` replication and the start of the next, from 1 to 86400. |
+| `KONAE_STORAGE_AUTHORITY_DIR` | required for `disk-async` | Persistent directory outside the data volume that records the current writer and revocations. |
+| `KONAE_STORAGE_VOLUME_ID` | unset | Volume ID from the provider. Set it before enrollment. `disk-async` refuses to start if it changes later. |
 | `KONAE_STORAGE_BOOTSTRAP` | `0` | Set to `1` for first adoption, then remove it. Recovery uses the existing confirmed state. |
 | `KONAE_DURABILITY_APP_ID` | unset | Published app whose confirmed state the Kernel records in S3. See [Recover a published app](app-recovery.md). |
 | `KONAE_DURABILITY_BOOTSTRAP` | unset | Set to `1` on the first start that enrolls an existing app. Remove it for later starts and recovery. |

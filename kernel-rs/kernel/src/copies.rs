@@ -1,6 +1,7 @@
 
 pub(crate) mod blocks;
 mod cut;
+pub(crate) mod disk;
 #[cfg(unix)]
 pub(crate) mod live;
 mod conversion;
@@ -92,7 +93,7 @@ impl CopyConfig {
         let key = CopyKey::from_env()?;
         let get = crate::file_store::env_var;
         let blocks = blocks::targets(data_root, s3_configured, key.is_some())?;
-        let copy_s3 = get("KONAE_COPY_S3").or_else(|| get("KONAE_STORAGE_S3_BUCKET").map(|_| "1".into()));
+        let copy_s3 = get("KONAE_COPY_S3").or_else(|| get("KONAE_STORAGE_S3_BUCKET").filter(|_| !disk::selected()).map(|_| "1".into()));
         Self::parse(
             blocks,
             get("KONAE_COPY_DIR").as_deref(),
@@ -170,7 +171,7 @@ pub fn spawn_schedule(state: AppState, config: CopyConfig) {
             state.copies.initialize_schedule(&config.targets, now_ms()).await;
         }
         let interval_ms = config.interval.as_millis().min(u64::MAX as u128) as u64;
-        let durable = crate::file_store::env_var("KONAE_STORAGE_S3_BUCKET").is_some();
+        let durable = !disk::selected() && crate::file_store::env_var("KONAE_STORAGE_S3_BUCKET").is_some();
         let mut initial_local_tick = !durable;
         loop {
             let now = now_ms();
@@ -269,13 +270,7 @@ async fn run_copy_locked(
                 }
             }
         };
-        state.copies.update(kind, |report| {
-            report.running = false;
-            report.last_error = error;
-            if let Some(failed_apps) = failed_apps {
-                report.failed_apps = failed_apps;
-            }
-        }).await;
+        state.copies.finish_attempt(kind, error, now_ms(), failed_apps).await;
     }
     if published && let Ok(staged) = staged {
         if let Err(error) = source_cache.keep(&staging, staged.checked_files) {
@@ -342,6 +337,10 @@ async fn stage_copy(state: &AppState, staging: &Path, cache: &mut ManifestCache,
         .map(|file| (file.path.as_str(), file.sha256.as_str())).collect();
     crate::private_dir_builder().recursive(true).create(crate::layout::apps(staging))?;
     let (created_at, indexed_files) = cut::stage(state, staging, &previous_files, source_cache).await?;
+    finish_staging(staging, created_at, indexed_files).await
+}
+
+async fn finish_staging(staging: &Path, created_at: u64, indexed_files: Vec<cut::CheckedFile>) -> Result<StagedCopy> {
     let root = staging.to_owned();
     tokio::task::spawn_blocking(move || {
         let manifest = Manifest::capture(&root, created_at)?;
@@ -403,7 +402,7 @@ async fn prune_s3(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now:
 }
 
 fn restore_usage() -> String {
-    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID> [--verify-only | --live]] [--require-revocation <entry SHA-256>]", crate::program())
+    format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--app <app ID>] [--verify-only | --live] [--require-revocation <entry SHA-256>]", crate::program())
 }
 
 fn ensure_app_restore_storage(app: Option<&str>, storage_configured: bool) -> Result<()> {
@@ -461,10 +460,21 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             && config.s3.bucket == "konae-restore-drill",
             "Use an empty konae-restore-drill bucket on 127.0.0.1 for verification.");
         ensure!(witness.is_none(), "App verification checks the signed revocation record.");
-        let app = app.context("Verification requires --app.")?;
+
         let selected = copy.context("Verification requires --copy.")?;
         let key = CopyKey::from_env()?.context("Verification needs the copy signing secret.")?;
         let start = std::time::Instant::now();
+        let Some(app) = app else {
+            ensure!(parse_copy_id(&selected).is_some(), "Specify a valid installation copy ID.");
+            let staging = Staging(std::env::temp_dir().join(format!("konae-verify-{}", uuid::Uuid::new_v4())));
+            let summary = restore_with_witness(
+                &source, Some(&selected), &staging.0, Some(&key), installation, None, Some(&config),
+            ).await?;
+            ensure!(summary.reconciled.is_ok(), "Cannot verify the revocation record.");
+            println!("{}", serde_json::json!({"installationPoint":summary.copy_id, "verified":true,
+                "deployments":summary.deployments, "files":summary.files, "elapsedMs":start.elapsed().as_millis()}));
+            return Ok(true);
+        };
         let point = verify_app_point(&source, &key, &selected, &app, installation, &config).await?;
         println!("{}", serde_json::json!({"app":app, "installationPoint":selected, "appPoint":point,
             "verified":true, "elapsedMs":start.elapsed().as_millis()}));
@@ -1037,7 +1047,7 @@ fn sync_path(path: &Path) -> Result<()> {
     std::fs::File::open(path)?.sync_all().with_context(|| format!("Could not sync {}", path.display()))
 }
 
-fn sync_tree(path: &Path) -> Result<()> {
+pub(crate) fn sync_tree(path: &Path) -> Result<()> {
     if path.is_dir() {
         for entry in std::fs::read_dir(path)? {
             sync_tree(&entry?.path())?;

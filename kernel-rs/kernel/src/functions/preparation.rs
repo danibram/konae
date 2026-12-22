@@ -169,7 +169,7 @@ impl Preparation {
             check_cache_directory(&directory)?;
             cache_limit()?;
             let target: NativeTarget = json_command(&runner, &["--native-target"], deadline)?;
-            ensure!(target.wasmtime == "38.0.4", "The configured runner uses an unsupported Wasmtime version");
+            ensure!(target.wasmtime == "48.0.11", "The configured runner uses an unsupported Wasmtime version");
             Some(NativeCache {
                 runner,
                 directory,
@@ -1092,9 +1092,10 @@ fi
             builder_fingerprint: "builder".into(),
         };
         let target = NativeTarget { wasmtime: "38.0.4".into(), target_fingerprint: "430b97da8d3bc6db".into(), };
-        assert_eq!(
-            alias_key("export default {}", &identity, &target),
-            "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2");
+        let previous = alias_key("export default {}", &identity, &target);
+        assert_eq!(previous, "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2");
+        let upgraded = NativeTarget { wasmtime: "48.0.11".into(), ..target };
+        assert_ne!(previous, alias_key("export default {}", &identity, &upgraded));
     }
 
     #[test]

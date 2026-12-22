@@ -1,9 +1,8 @@
 use crate::bridge::Bridge;
-use anyhow::Result;
 pub(crate) use konae_functions_executor::webcrypto::Keys;
 use konae_functions_executor::webcrypto::{self, CryptoError};
 use wasmtime::{
-    AsContext, StoreContextMut,
+    AsContext, Result, StoreContextMut,
     component::{Linker, WasmList},
 };
 
@@ -12,7 +11,7 @@ fn request<T>(
     run: impl FnOnce(&mut StoreContextMut<'_, Bridge>) -> std::result::Result<T, CryptoError>,
 ) -> Result<(std::result::Result<T, String>,)> {
     store.data().check()?;
-    anyhow::ensure!(store.data().request.is_some(), "request capability expired");
+    wasmtime::ensure!(store.data().request.is_some(), "request capability expired");
     let reply = run(&mut store);
     store.data().check()?;
     Ok((reply.map_err(str::to_owned),))

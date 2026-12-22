@@ -34,7 +34,7 @@ fn main() -> Result<()> {
 
 fn native_target() -> Result<()> {
     let engine = wasmtime::Engine::new(&engine_config::starling())?;
-    println!("{}", serde_json::json!({ "wasmtime": "38.0.4", "targetFingerprint": native_fingerprint(&engine), }));
+    println!("{}", serde_json::json!({ "wasmtime": "48.0.11", "targetFingerprint": native_fingerprint(&engine), }));
     Ok(())
 }
 
@@ -51,6 +51,10 @@ fn native_fingerprint_tracks_engine_configuration() {
     let mut config = engine_config::starling();
     let first = wasmtime::Engine::new(&config).unwrap();
     assert_eq!(native_fingerprint(&first), native_fingerprint(&wasmtime::Engine::new(&config).unwrap()));
+    let mut other = engine_config::starling();
+    other.memory_init_cow(!first.get_memory_init_cow());
+    let other = wasmtime::Engine::new(&other).unwrap();
+    assert_ne!(native_fingerprint(&first), native_fingerprint(&other));
     config.epoch_interruption(false);
     let second = wasmtime::Engine::new(&config).unwrap();
     assert_ne!(native_fingerprint(&first), native_fingerprint(&second));

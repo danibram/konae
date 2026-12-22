@@ -143,6 +143,8 @@ The store keeps 400 days and at most 100,000 rows of totals, the newest 50,000 S
 
 Server function request bodies have a separate 100,000,000-byte limit and an 8 MiB aggregate pending-chunk budget. These do not raise worker memory, action, query, response or file limits. See [Server functions](./functions.md#separate-limits).
 
+The initialization of each Function has 30 seconds to finish when you publish it. The Kernel refuses a slower one with `function.wasm-build-limit`.
+
 ## Read next
 
 - [The Gate and the Kernel](./gate-and-kernel.md)

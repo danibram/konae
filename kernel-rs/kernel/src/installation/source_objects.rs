@@ -459,6 +459,38 @@ pub(crate) async fn restore_all(
     Ok(())
 }
 
+pub(crate) const DISK_RELEASE: &str = "disk-release.json";
+
+pub(crate) async fn stage_release(root: &Path, stage: &Path, id: &str) -> Result<()> {
+    let released = load_released(root, id).await?.context("Missing confirmed published sources.")?;
+    let draft = capture_version(stage, id).await?;
+    let checked = configured_release(&draft, Some(released))?;
+    crate::write_atomic(&layout::private(stage, id).join(DISK_RELEASE), &serde_json::to_vec(&checked)?).await?;
+    Ok(())
+}
+
+pub async fn preserve_before_edit(root: &Path, id: &str) -> Result<()> {
+    if !crate::copies::disk::selected() || !layout::record(root, id).is_file() {
+        return Ok(());
+    }
+    let version = capture_version(root, id).await?;
+    let path = layout::private(root, id).join(DISK_RELEASE);
+    if released_document(&version).is_ok() {
+        crate::write_atomic(&path, &serde_json::to_vec(&version)?).await?;
+    } else {
+        disk_release(&version, &path, id)?;
+    }
+    Ok(())
+}
+
+fn disk_release(draft: &Version, path: &Path, id: &str) -> Result<Version> {
+    let previous: Version = serde_json::from_slice(&std::fs::read(path).with_context(|| format!(
+        "App {id} has a saved draft that differs from its published source version. Recover its published sources before enabling S3 storage."
+    ))?)?;
+    validate(&previous, id)?;
+    configured_release(draft, Some(previous))
+}
+
 pub async fn read_released(root: &Path, id: &str) -> Result<Option<Value>> {
     load_released(root, id)
         .await?
@@ -584,19 +616,20 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
         let Some(id) = configured_app(entry?)? else { continue };
         let version = capture_version(root, &id).await?;
         let published = version.installed.is_some();
-        if let Some(installed) = &version.installed {
-            let source = version.source.as_ref().context("Published app has no source files to enroll.")?;
-            let digest = source_digest(source)?;
-            ensure!(
-                installed.source_digest.as_deref() == Some(digest.as_str()),
-                "App {id} has a saved draft that differs from its published source version. Recover its published sources before enabling S3 storage."
-            );
-        }
-        prepared.push((id, published, serde_json::to_vec(&version)?));
+        let draft = serde_json::to_vec(&version)?;
+        let released = if published && released_document(&version).is_err() {
+            let saved = disk_release(&version, &layout::private(root, &id).join(DISK_RELEASE), &id)?;
+            Some(serde_json::to_vec(&saved)?)
+        } else { None };
+        prepared.push((id, published, draft, released));
     }
     let repository = config.repository("installation")?;
-    for (id, published, bytes) in prepared {
-        let released = repository.put_source_object(&bytes).await?;
+    for (id, published, bytes, separate) in prepared {
+        let saved_draft = repository.put_source_object(&bytes).await?;
+        let released = match separate {
+            Some(data) => repository.put_source_object(&data).await?,
+            None => saved_draft.clone(),
+        };
         let previous_draft = if recovered_app == Some(id.as_str()) {
             let db = open_catalogue(root)?;
             reference(&db, &id, "draft")? } else { None };
@@ -607,7 +640,7 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
                 version.settings.released = current.settings.released;
                 version.settings.modules = current.settings.modules;
                 version.installed = current.installed;
-                repository.put_source_object(&serde_json::to_vec(&version)?).await? } None => released.clone(), };
+                repository.put_source_object(&serde_json::to_vec(&version)?).await? } None => saved_draft, };
         confirm_versions(root, &id, Some(&draft), published.then_some(released.as_str()))?;
     }
     Ok(())

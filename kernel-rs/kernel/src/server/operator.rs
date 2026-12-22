@@ -39,6 +39,7 @@ pub fn usage() -> &'static str {
   kernel test intake <source> --path <relative-path> --file <completed-file> [--delivery-key <key>] [--app <id>]
   kernel test reply <call id> [--app <id>]   reads response JSON from standard input
   kernel test reset-effects [--app <id>]   retires pending work after a stopped local reset
+  kernel prepare-functions   fill the Functions cache for this version while another Kernel serves the data directory
   kernel queues preflight|migrate|rollback <backup>   migrate legacy queues while consumers are stopped
   kernel ftps status   show the installation's saved FTPS listener settings
   kernel maintenance on|off
@@ -697,6 +698,16 @@ mod tests {
 }
 
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
+    if std::env::args().nth(1).as_deref() == Some("prepare-functions") {
+        ensure!(std::env::args().len() == 2, "prepare-functions takes no arguments.");
+        let root = std::path::PathBuf::from(crate::env("KONAE_DATA_DIR", "/data"));
+        super::startup::prepare_published_functions(&root).await?;
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-migrate") {
+        copies::disk::command(installation).await?;
+        return Ok(true);
+    }
     if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
         ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
         let config = crate::app_recovery::StorageConfig::from_env()?.context("Set the installation storage configuration.")?;

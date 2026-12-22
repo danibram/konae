@@ -38,11 +38,12 @@ impl Startup {
 
 pub struct Running {
     pub state: AppState,
-    pub _lock: std::fs::File,
+    pub _lock: file_store::KernelLock,
     copy_config: Option<copies::CopyConfig>,
     #[cfg(unix)]
     _restore_listener: Option<tokio_util::sync::DropGuard>,
-    _idle_closer: Option<tokio_util::sync::DropGuard>,
+    _transfer_cleanup: Option<tokio_util::sync::DropGuard>,
+    _app_closer: tokio_util::sync::DropGuard,
     _ftps: Option<crate::ftps::Runtime>,
     _smtp: Option<crate::file_intake::SmtpRuntime>,
 }
@@ -62,6 +63,9 @@ pub async fn start(
 
 impl Running {
     pub fn start_copies(&mut self) {
+        if copies::disk::selected() {
+            copies::disk::spawn(self.state.clone());
+        }
         if let Some(config) = self.copy_config.take() {
             copies::spawn_schedule(self.state.clone(), config);
         }
@@ -76,7 +80,7 @@ fn idle_timeout(value: &str) -> Result<Option<std::time::Duration>> {
 
 pub async fn start_locked(
     startup: &Startup,
-    lock: std::fs::File,
+    lock: file_store::KernelLock,
     installation: installation::Installation,
     mail_key: &str,
     own_origins: Vec<String>,
@@ -117,11 +121,37 @@ pub async fn start_locked(
         mail::spawn_worker(queue, state.copies.clone(), state.clone());
     }
     crate::modules::start_durable_work(&state);
-    let idle_closer = idle.map(|timeout| state.start_idle_closer(timeout));
+    let app_closer = state.start_app_closer(idle);
     Ok(Running {
         #[cfg(unix)]
         _restore_listener: copies::live::listen(&state)?,
-        state, _lock: lock, copy_config, _idle_closer: idle_closer, _ftps: ftps, _smtp: smtp })
+        _transfer_cleanup: copies::disk::selected().then(|| crate::transfers::start_cleanup(&state)),
+        state, _lock: lock, copy_config, _app_closer: app_closer, _ftps: ftps, _smtp: smtp })
+}
+
+async fn prepare_published(runtime: &functions::runtime::Runtime, root: &Path, id: &str) -> Result<Option<functions::PreparedPin>> {
+    let Some(artifact) = functions::read_artifact(&crate::layout::server(root, id))? else { return Ok(None) };
+    functions::prepare_artifact_for(runtime, Some(&artifact)).await.map(Some)
+}
+
+/// Takes no data directory lock, so an operator can fill the cache for a new
+/// version while the current Kernel serves the same directory.
+pub(super) async fn prepare_published_functions(root: &Path) -> Result<()> {
+    ensure!(functions::runtime::wasm_selected(), "prepare-functions needs the StarlingMonkey runner.");
+    let runtime = functions::runtime::Runtime::from_env()?;
+    let mut refused = Vec::new();
+    for id in published_folders(root)? {
+        match prepare_published(&runtime, root, &id).await {
+            Ok(Some(_)) => println!("Prepared functions for apps/{id}."),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Could not prepare functions for apps/{id}: {error:#}");
+                refused.push(id);
+            }
+        }
+    }
+    ensure!(refused.is_empty(), "This version cannot serve functions for: {}.", refused.join(", "));
+    Ok(())
 }
 
 async fn prepare_functions(state: &AppState, deployment: &crate::Deployment) -> Result<()> {
@@ -129,11 +159,8 @@ async fn prepare_functions(state: &AppState, deployment: &crate::Deployment) -> 
         return Ok(());
     }
     let id = &deployment.id;
-    let prepared = async {
-        let artifact = functions::read_artifact(&crate::layout::server(&state.data_root, id))?
-            .context("Published Server Artifact is missing")?;
-        functions::prepare_artifact_for(&state.functions, Some(&artifact)).await
-    }.await;
+    let prepared = prepare_published(&state.functions, &state.data_root, id).await
+        .and_then(|pin| pin.context("Published Server Artifact is missing"));
     match prepared {
         Ok(pin) => state.functions.retain_prepared(id, pin),
         Err(error) if error.is::<functions::ConfigurationError>()
@@ -925,7 +952,7 @@ mod function_tests {
 
     #[tokio::test]
     #[ignore = "requires the Konae binary, preparer and a real function worker"]
-    async fn startup_refuses_one_apps_functions_and_repairs_a_cold_cache_miss() {
+    async fn startup_refuses_one_apps_functions_and_keeps_serving_without_its_cache_entry() {
         let runner = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap();
         let helper = std::env::var_os("KONAE_TEST_FUNCTION_PREPARER")
             .or_else(|| std::env::var_os("KONAE_FUNCTIONS_PREPARER")).unwrap();
@@ -960,6 +987,16 @@ mod function_tests {
         if !wasm {
             command.env("KONAE_FUNCTIONS_RUNNER_KIND", "deno");
         }
+        if wasm {
+            let _serving = file_store::hold_kernel_lock(&root).unwrap();
+            let warmed = Command::new(&konae).arg("prepare-functions").env_clear()
+                .envs(command.get_envs().filter_map(|(name, value)| Some((name, value?)))).output().unwrap();
+            let refusal = String::from_utf8_lossy(&warmed.stderr);
+            assert!(!warmed.status.success());
+            assert!(refusal.contains("cannot serve functions for: bad"), "{refusal}");
+            assert_eq!(String::from_utf8_lossy(&warmed.stdout), "Prepared functions for apps/good.\n");
+            assert!(fs::read_dir(&cache).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".alias-")));
+        }
         let mut server = Server(command.spawn().unwrap());
         let client = reqwest::Client::builder().timeout(Duration::from_secs(8)).no_proxy().build().unwrap();
         let get = |host: &str, path: &str| client.get(format!("{origin}{path}")).header("Host", host);
@@ -983,12 +1020,6 @@ mod function_tests {
             let alias = fs::read_dir(&cache).unwrap().map(|entry| entry.unwrap())
                 .find(|entry| entry.file_name().to_string_lossy().starts_with(".alias-")).unwrap().path();
             fs::remove_file(&alias).unwrap();
-            assert_eq!(get(&good.hostname, "/api/orders").send().await.unwrap().status(), 503);
-            let deadline = Instant::now() + Duration::from_secs(185);
-            while !alias.exists() {
-                assert!(Instant::now() < deadline, "{}", fs::read_to_string(&log).unwrap());
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
         }
         let reply = get(&good.hostname, "/api/orders").send().await.unwrap();
         let status = reply.status();

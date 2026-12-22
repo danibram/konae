@@ -137,6 +137,20 @@ pub(crate) async fn capture(
     })
 }
 
+pub(crate) async fn materialize_static(repo: &Repository, root: &Path, app: &str, record: &str) -> Result<()> {
+    let reference = serde_json::from_str(record)?;
+    let build = manifest(repo, app, &reference).await?;
+    let dist = layout::dist(root, app);
+    ensure!(!dist.try_exists()?, "Expected an empty build destination.");
+    for (name, digest) in build.files {
+        let path = dist.join(name);
+        let bytes = repo.read_source_object(&digest).await?;
+        tokio::fs::create_dir_all(path.parent().context("Missing asset directory.")?).await?;
+        tokio::fs::write(path, bytes).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn restore(
     repo: &Repository,
     root: &Path,
