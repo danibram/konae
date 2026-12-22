@@ -333,7 +333,7 @@ test "$worker_filters" -gt "$kernel_filters" || { echo "Worker lacks its own sec
 worker_rss_kib=$(printf '%s\n' "$worker_report" | awk '/^VmRSS:/ {print $2}')
 test "$worker_rss_kib" -le 262144 || { echo "Worker RSS exceeds 256 MiB: ${worker_rss_kib} KiB" >&2; exit 1; }
 printf '%s\n' "$worker_report" | grep -Eq '^Max file size[[:space:]]+0[[:space:]]+0' || { echo "Worker file-size rlimit is not zero" >&2; exit 1; }
-printf '%s\n' "$worker_report" | grep -Eq '^Max address space[[:space:]]+25769803776[[:space:]]+25769803776[[:space:]]+bytes' || { echo "Worker address-space rlimit differs from the 24 GiB Wasmtime pool budget" >&2; exit 1; }
+printf '%s\n' "$worker_report" | grep -Eq '^Max address space[[:space:]]+42949672960[[:space:]]+42949672960[[:space:]]+bytes' || { echo "Worker address-space rlimit differs from the 40 GiB Wasmtime pool budget" >&2; exit 1; }
 kernel_caps=$(compose exec -T kernel awk '/^CapEff:/ {print $2}' /proc/1/status)
 test "$kernel_caps" = 00000000000000e0 || { echo "Unexpected Kernel effective capabilities: $kernel_caps" >&2; exit 1; }
 container_id=$(compose ps -q kernel)

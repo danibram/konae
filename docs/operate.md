@@ -317,7 +317,7 @@ With `KONAE_STORAGE_*`, each app database claims its own lease on demand. A writ
 
 Protected app reads can reuse a verified head for `KONAE_STORAGE_REVALIDATE_SECONDS`, five seconds by default. Once that window expires, the next read checks S3. If the check fails, the Kernel refuses the read. If the confirmed image changed, the Kernel must recover it before serving new reads. See [app database ownership](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#claim-each-database-head-on-write).
 
-The installation database checks its exact head and ETag. Its read window ends at least two seconds before lease expiry. After that, each read checks S3 until a write reclaims the lease. A background worker checks whether a snapshot is due. It sends no periodic lease renewals. The [legacy single-app writer](./app-recovery.md) and offline maintenance commands still renew active leases.
+The installation database checks its exact head and ETag. Reads share that check for `KONAE_STORAGE_REVALIDATE_SECONDS`, even after the lease expires. A read never extends the lease, and the next write reclaims it. A background worker checks whether a snapshot is due. It sends no periodic lease renewals. The [legacy single-app writer](./app-recovery.md) and offline maintenance commands still renew active leases.
 
 | Situation | What happens |
 | --- | --- |
@@ -330,7 +330,7 @@ The installation database checks its exact head and ETag. Its read window ends a
 
 If SQLite commits but S3 confirmation fails, the Kernel blocks the affected database. For an ordinary single-database write under `KONAE_STORAGE_*`, the next request can trigger recovery. The worker also tries after two seconds, then backs off from one to sixteen seconds between failed attempts. It restores only the history confirmed in S3. Check the result before resubmitting a mutation.
 
-A password login, session check or plain SQL action on an open app can proceed when Usage or secrets fail. These requests still need the installation, app data and identity. Cold opens, copies, imports and actions with side effects can require all four app stores. An ambiguous transaction across attached databases requires operator recovery.
+A password login, session check or plain SQL action on an open app can proceed when Usage or secrets fail. These requests still need the installation, app data and identity. Cold opens, copies, imports and actions with side effects can require all four app stores. If S3 does not confirm a transaction across attached databases, each database returns to its own confirmed history, as after a restart. An account email can then be missing while its account exists, so request it again.
 
 ### Scheduled copies
 
@@ -1045,7 +1045,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_STORAGE_S3_ACCESS_KEY`, `KONAE_STORAGE_S3_SECRET_KEY` | required for installation storage | Credentials for that bucket. |
 | `KONAE_STORAGE_S3_REGION` | `us-east-1` | Region of the storage bucket. |
 | `KONAE_STORAGE_S3_PATH_STYLE` | `1` | Set to `0` to address the bucket by hostname. |
-| `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to disable this sweep. The Functions worker timeout and legacy single-app writer policy remain independent. |
+| `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to keep idle apps open. The Kernel still closes an app that stopped after a storage failure, and the next request reopens it from S3. The Functions worker timeout and legacy single-app writer policy remain independent. |
 | `KONAE_STORAGE_CACHE_BYTES` | `21474836480` | Maximum total bytes of closed SQLite images and receipts for [installation storage](#installation-storage-in-s3). Set `0` to retain none. |
 | `KONAE_STORAGE_RESERVE_BYTES` | `0` | [Free disk space target](#check-storage-pressure) in bytes. The Kernel can evict closed SQLite images until it meets the target or exhausts the cache. |
 | `KONAE_STORAGE_PUBLISHED_BUILDS` | unset | Comma-separated app IDs or `*` to [store exact builds](#keep-exact-published-artifacts-in-installation-storage) with new publications. Existing build references persist. |

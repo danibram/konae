@@ -2543,7 +2543,7 @@ mod tests {
             assert_eq!(resolved, app, "{name}");
         }
         let refused = admin_call(&state, &owner, "owner:owner", "release_apply", json!({"planId":"plan"})).await.unwrap_err();
-        assert!(refused.to_string().contains("storage"), "{refused:#}");
+        assert!(refused.to_string().contains("has no confirmed available S3 database"), "{refused:#}");
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 

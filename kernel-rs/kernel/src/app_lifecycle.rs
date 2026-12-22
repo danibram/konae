@@ -377,9 +377,13 @@ impl AppLifecycle {
         Fut: Future<Output = Result<bool>> + Send + 'static,
     {
         let slot = self.slot(app);
-        let Ok(operation) = slot.operations.clone().try_write_owned() else {
-            return Ok(false);
+        // Steady traffic can hold this lock at every attempt, so a stopped app queues for it.
+        let operation = if idle.is_zero() {
+            tokio::time::timeout(Duration::from_secs(5), slot.operations.clone().write_owned()).await.ok()
+        } else {
+            slot.operations.clone().try_write_owned().ok()
         };
+        let Some(operation) = operation else { return Ok(false) };
         {
             let Ok(state) = slot.state.try_lock() else {
                 return Ok(false);

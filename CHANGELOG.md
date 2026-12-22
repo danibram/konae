@@ -17,14 +17,17 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - With synchronous S3 storage, the Kernel renews writer leases on demand. Set `KONAE_STORAGE_REVALIDATE_SECONDS` to control how long reads can reuse a verified database head. The default is five seconds.
 - Failed copies retry per destination after one minute, then five minutes, then every fifteen minutes. A shorter copy interval caps these delays.
 - StarlingMonkey Functions spend less time creating and clearing the instance for each request on Linux. The worker maps the prepared memory from a read-only file and copies only the pages a request writes. Each request still gets a new instance. Kernels without `PAGEMAP_SCAN` keep copying the whole initial memory.
-- On Linux, a worker decides which Functions to keep loaded from the memory it uses. It counted whole file sizes before, so an app that alternated six Functions on amd64 could load one again on most requests.
+- On Linux, a worker decides which Functions to keep loaded from the memory it uses. It counted whole file sizes before, so an app that alternated six Functions on amd64 could load one again on most requests. How many fit in the 256 MiB limit depends on the kernel. Six stayed loaded on one amd64 test machine and five on Linux 7.0.
 - Preparing a Function can take up to 30 seconds instead of 10, so a small or busy server can finish it.
 - Usage reuses its SQLite statements within a batch and deletes old Function timings by range, which takes less Kernel CPU per request.
 
 ### Fixed
 
 - When an app or its storage is unavailable, a visitor now sees a page in English or Spanish with an incident reference. The Kernel log has the cause under the same reference. After an unconfirmed write, the message says to check whether the change was saved before repeating it.
-- After S3 interrupts a single-database write, the Kernel can recover the last confirmed SQLite history without a restart. Check the result before resubmitting the write. Ambiguous writes across attached databases still require operator recovery.
+- After S3 interrupts a database write, the Kernel can recover the last confirmed SQLite history without a restart. Check the result before resubmitting the write.
+- An S3 failure during a file upload no longer stops the app until a restart. The Kernel closes the app and the next request reopens it from S3.
+- An S3 failure while queuing an account email no longer stops every app until a restart.
+- A copy that finishes but cannot delete older copies waits for the next interval instead of copying everything again.
 - On an open app, password sign-in, session checks and plain SQL actions can continue when the usage or secrets database is unavailable.
 - A slow S3 answer could make Konae drop its own writer lease and refuse writes until a restart. Konae now repeats the same renewal and keeps the lease when S3 already accepted it.
 - An app database whose S3 check failed while it closed stayed unavailable. The next access now checks it again.

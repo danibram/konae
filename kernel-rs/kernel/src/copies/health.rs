@@ -142,7 +142,9 @@ impl CopyStatus {
         }
         let reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
         targets.iter().map(|target| {
-            if let Some(report) = reports.get(target.kind()).filter(|r| r.last_error.is_some()) {
+            if let Some(report) = reports.get(target.kind())
+                .filter(|r| r.last_error.is_some() && r.last_success_at.is_none_or(|at| Some(at) < r.last_attempt_at))
+            {
                 let delay = match report.failures {
                     0 | 1 => 60_000,
                     2 => 300_000,
@@ -317,6 +319,13 @@ mod tests {
         assert_eq!(open().deadlines(&config.targets, 3_600_000, 5_000_002, false)[1], 8_600_000);
         open().finish_attempt("s3", Some("timeout".into()), 9_000_000, None).await;
         assert_eq!(open().deadlines(&config.targets, 3_600_000, 9_000_000, false)[1], 9_060_000);
+        open().update("s3", |r| {
+            r.last_attempt_at = Some(9_100_000);
+            r.last_cut_at = Some(9_100_001);
+            r.last_success_at = Some(9_100_002);
+        }).await;
+        open().finish_attempt("s3", Some("could not prune".into()), 9_100_003, None).await;
+        assert_eq!(open().deadlines(&config.targets, 3_600_000, 9_100_003, false)[1], 12_700_001);
         std::fs::remove_dir_all(root).unwrap();
     }
 
