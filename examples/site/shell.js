@@ -220,8 +220,8 @@ async function run() {
   if (!q) { results.hidden = true; results.innerHTML = ""; return; }
   let html;
   try {
-    const [first, second = first, third = first] = searchWords(q);
-    const rows = await miniapp.actions.call("docs.search", { first, second, third });
+    const [first, second = null, third = null] = searchWords(q);
+    const rows = await miniapp.actions.call("docs.search", { q: first, second, third });
     if (search.value.trim() !== q) return;
     const counts = new Map();
     for (const r of rows) counts.set(r.title, (counts.get(r.title) ?? 0) + 1);
