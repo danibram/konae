@@ -148,20 +148,28 @@ def restore_published_app(binary, env, root, host, rebuild_input):
         return False
 
     installation.wait(rebuild, "The old writer lease did not expire before rebuilding.", 90)
-    with start_after_takeover(binary, env, root) as (port, process):
+    with start_after_takeover(binary, env, root, log_path=root.with_suffix(".log")) as (port, process):
         assert not pending.exists(), "Restart lost the rebuilt publication."
         yield port, process
 
 
-def expect_fenced(label, operation):
+def expect_fenced(root, label, operation):
     try:
         operation()
     except Exception as error:
-        detail = str(error)
-        if isinstance(error, HTTPError):
-            detail += " " + error.read().decode(errors="replace")
-        detail = detail.lower()
         http_error = error if isinstance(error, HTTPError) else error.__cause__
+        detail = error.read().decode(errors="replace") if isinstance(error, HTTPError) else str(error)
+        if isinstance(http_error, HTTPError) and http_error.code == 503:
+            payload = json.loads(detail.removeprefix("HTTP 503: "))
+            if "incident" in payload:
+                reference = payload["incident"]
+                assert len(reference) == 12 and all(c in "0123456789abcdef" for c in reference)
+                prefix = f"Konae availability incident {reference}: "
+                lines = root.with_suffix(".log").read_text(errors="replace").splitlines()
+                matches = [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
+                assert len(matches) == 1, f"{label} had no unique private incident {reference}"
+                detail = matches[0]
+        detail = detail.lower()
         reasons = ("lease", "epoch", "fencing", "durable state")
         if isinstance(http_error, HTTPError) and http_error.code == 503:
             reasons += (f"app {APP_ID} cannot verify database {APP_ID}.",
@@ -389,10 +397,10 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                 os.kill(final_process.pid, signal.SIGCONT)
                 time.sleep(0.3)
                 assert final_process.poll() is None, "The resumed old writer exited before fencing checks."
-                expect_fenced("write by the old writer after takeover", lambda: write(port, host, old_cookie, {
+                expect_fenced(final_root, "write by the old writer after takeover", lambda: write(port, host, old_cookie, {
                     "key": "stale-writer-write", "fileId": file_id, "body": "must be refused",
                 }))
-                expect_fenced("read by the old writer after takeover", lambda: read(port, host, old_cookie))
+                expect_fenced(final_root, "read by the old writer after takeover", lambda: read(port, host, old_cookie))
                 rows = runtime_call(takeover_port, host, takeover_cookie, "entries.mine", {})
                 keys = {row["idempotency_key"] for row in rows}
                 assert "stale-writer-write" not in keys, rows
@@ -402,14 +410,14 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                 # A fresh lease can skip a head GET. Each commit still needs a conditional PUT.
                 gate.arm(lambda path: urlsplit(path).path == pointer_path, "unavailable", method="PUT")
                 try:
-                    expect_fenced("commit by the new writer during an S3 outage", lambda: write(takeover_port, host, takeover_cookie, {
+                    expect_fenced(takeover_root, "commit by the new writer during an S3 outage", lambda: write(takeover_port, host, takeover_cookie, {
                         "key": "s3-failure-write", "fileId": file_id, "body": "must fail during outage",
                     }))
                 finally:
                     gate.open()
                 assert any(event.get("status") == 503 and conditional_put(event)
                            and urlsplit(event["path"]).path == pointer_path for event in gate.observe()[start:])
-                expect_fenced("read by the new writer after S3 recovered",
+                expect_fenced(takeover_root, "read by the new writer after S3 recovered",
                               lambda: read(takeover_port, host, takeover_cookie))
                 fetched = [event for event in gate.observe()[final_start:]
                            if event["method"] == "GET" and event.get("status", 0) in range(200, 300)]
