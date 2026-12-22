@@ -270,6 +270,7 @@ mod tests {
             key: std::sync::Arc::new(konae_backup::CopyKey::derive(
                 "configuration fixture encryption secret",
             )),
+            copy_objects: None,
         };
         let original = root();
         let recovered = root();

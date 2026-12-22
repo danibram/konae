@@ -6,6 +6,16 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- A scheduled copy downloads only new history objects. It used to download the whole history of every app from S3, then every file already stored in the S3 copy. It now keeps the encrypted history objects in `.copy-objects/`, which needs about as much disk as that history.
+- An S3 copy compares the ETags of files it checked before instead of downloading them. Once a week a copy downloads and checks everything again. `lastFullCheckAt` in the copy health shows when.
+- A change to a database uploads its new segments and any new snapshot. It used to upload the app files and older segments of that database again under new names.
+
+### Upgrade
+
+- Konae 0.25.1 and earlier cannot restore an installation copy made by this version if it holds apps with S3 history. This version restores older copies. Keep the new binary for a restore after you upgrade.
+
 ## [0.25.1] - 2026-12-22
 
 ### Fixed

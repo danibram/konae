@@ -120,7 +120,8 @@ The data root may also hold these:
 
 - `mailbox.jsonl`, with the development transport
 - `files-store.json`, once the file store is recorded
-- `.copy-state.json`, for the previous copy's file hashes and cached S3 manifests
+- `.copy-state.json`, for the previous copy's file hashes, cached S3 manifests and the ETags of verified S3 objects
+- `.copy-objects/`, for the encrypted S3 history objects of the previous copy
 - `kernel.lock`, while a Kernel serves
 - `.copy-staging/`, while a copy runs
 
@@ -334,7 +335,9 @@ A password login, session check or plain SQL action on an open app can proceed w
 
 ### Scheduled copies
 
-Installation storage schedules copies in its bucket. A copy captures an enrolled app's four confirmed S3 heads under a short app lock, then verifies their referenced objects after releasing that lock. The app can remain asleep. The cache is disposable and is excluded from copies.
+Installation storage schedules copies in its bucket. A copy captures an enrolled app's four confirmed S3 heads under a short app lock, then verifies their referenced objects after releasing that lock. The app can remain asleep.
+
+History objects never change, so each copy keeps them, still encrypted, in `.copy-objects/`. The next copy reads the current heads from S3 and downloads only the objects it does not have. The folder takes about as much space as the confirmed history of all apps. Failed copies can add to it until one succeeds. New objects use at most half of the free space, and the Kernel empties the folder when less than twice its size is free. It is disposable and copies exclude it. Recovery never reads it.
 
 After a failed copy, the Kernel retries that destination one minute after the failure, then five minutes after the next failure, then every fifteen minutes. A shorter configured interval caps these delays. The worker runs one job at a time and saves each destination's failure count across restarts. A success returns that destination to its usual schedule.
 
@@ -366,7 +369,11 @@ Older indexes carry only a size. For those files the Kernel compares the bytes w
 
 Removing an entry before capture excludes the blob, even if its bytes still await deletion.
 
-Before publishing, the Kernel checks each directory file and downloads each referenced S3 object, reused objects included. An encrypted target also has to decrypt each object. S3 still uploads only changed files. Budget for a full read from each target on every copy. The writer checks the final manifest against the reader's 4 MiB limit, including S3 references, encryption fields and the signature.
+Before publishing, the Kernel checks each directory file. On an S3 target it uploads only changed files and downloads each one to check its bytes. An encrypted target also has to decrypt each object. For a file that an earlier copy stored and checked, it compares the object's current ETag with the one it recorded. A missing object fails the copy. A different ETag makes the Kernel download the object and check its bytes.
+
+Once a week, a copy to each target downloads the whole confirmed history again, and an S3 copy also downloads every stored object. `lastFullCheckAt` records it. Only this full read finds a history object that S3 lost or damaged after a copy kept it, or stored bytes that the provider damaged. Budget for one full read of the history per target and one of the S3 target a week. A missing `.copy-state.json` also makes the next S3 copy download every stored object.
+
+A v3 S3 target still downloads its previous app point before it reuses it. The writer checks the final manifest against the reader's 4 MiB limit, including S3 references, encryption fields and the signature.
 
 ### Copy health
 
@@ -376,6 +383,7 @@ A copy failure leaves the Kernel serving. Read `copies.targets` on `/_konae/heal
 | --- | --- |
 | `lastAttemptAt`, `inProgress`, `lastError` | Start of the latest attempt, whether the worker is still running it, and the last recorded error. A restart reports an interrupted attempt. |
 | `lastCopyId`, `lastCutAt`, `lastSuccessAt` | Last complete point, start of its capture and time of publication. A failed send preserves these values. |
+| `lastFullCheckAt` | Last copy that downloaded and checked the whole confirmed history and, on an S3 target, every stored object. |
 | `cutAgeMs`, `stale`, `alert` | Health measures age at request time. It alerts when there is no recorded complete point or its cut is older than the copy interval plus five minutes. An hourly copy goes stale after 65 minutes, including upload time. |
 | `lastVerifiedRestoreAt`, `lastVerifiedRestoreCopyId` | Completion time and point of the last restore that checked the files and SQLite databases, installed the copy and applied the revocation record. Both fields are null until a receipt is available. |
 

@@ -408,7 +408,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
     ensure!(StorageConfig::from_env()?.is_none(), "Use the original DURABILITY settings to convert storage.");
     let legacy = crate::app_recovery::configuration()?.context("Set the original KONAE_DURABILITY settings before converting.")?;
     ensure!(!legacy.bootstrap, "Unset KONAE_DURABILITY_BOOTSTRAP before converting.");
-    let target = StorageConfig { bootstrap: false, s3: legacy.s3.clone(), key: legacy.key.clone() };
+    let target = StorageConfig { bootstrap: false, s3: legacy.s3.clone(), key: legacy.key.clone(), copy_objects: None };
     heap::limit_from_env()?;
     if storage::begin_conversion(root, &target, &legacy.app_id).await? { return Ok(()); }
 

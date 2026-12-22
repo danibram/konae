@@ -3,7 +3,7 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use konae_backup::{
     CopyKey, SqliteSnapshot,
-    database_log::{Database, HeadClaim, Recovery, Repository},
+    database_log::{CopyObjects, Database, HeadClaim, Recovery, Repository},
 };
 
 use super::AppRecovery;
@@ -22,6 +22,8 @@ pub struct StorageConfig {
     pub bootstrap: bool,
     pub s3: S3Settings,
     pub key: Arc<CopyKey>,
+    /// Set only while a copy reads confirmed history.
+    pub copy_objects: Option<Arc<CopyObjects>>,
 }
 
 pub fn valid_app_identity(id: &str) -> bool {
@@ -58,6 +60,7 @@ impl StorageConfig {
             bootstrap: parse_flag(get, BOOTSTRAP, false)?,
             s3: S3Settings::durability(get, S3_PREFIX, "installation storage")?,
             key: Arc::new(CopyKey::derive(&secret)),
+            copy_objects: None,
         }))
     }
 
@@ -72,7 +75,11 @@ impl StorageConfig {
     }
 
     pub fn repository(&self, identity: &str) -> Result<Repository> {
-        open_repository(&self.s3, &self.key, identity)
+        let repository = open_repository(&self.s3, &self.key, identity)?;
+        Ok(match &self.copy_objects {
+            Some(objects) => repository.with_copy_objects(objects.clone()),
+            None => repository,
+        })
     }
     pub(crate) fn app_repository(&self, root: &Path, identity: &str) -> Result<Repository> {
         let node = crate::optional_file(fs::read_to_string(root.join(crate::file_store::KERNEL_LOCK_FILE)))?
@@ -562,6 +569,7 @@ mod tests {
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
             },
             key: Arc::new(CopyKey::derive("isolated installation storage test secret")),
+            copy_objects: None,
         };
         let root = std::env::temp_dir().join(format!("konae-recover-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;

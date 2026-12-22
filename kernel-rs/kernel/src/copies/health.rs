@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
 const GRACE_SECONDS: u64 = 300;
+const FULL_CHECK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,8 @@ pub(super) struct TargetReport {
     pub(super) last_success_at: Option<u64>,
     pub(super) last_copy_id: Option<String>,
     pub(super) last_error: Option<String>,
+    #[serde(default)]
+    pub(super) last_full_check_at: Option<u64>,
     #[serde(default)]
     pub(super) failures: u32,
     #[serde(default)]
@@ -173,6 +176,13 @@ impl CopyStatus {
         }).await;
     }
 
+    /// Whether the next copy must download the live history and every stored object again.
+    pub(super) fn full_check_due(&self, kind: &str) -> bool {
+        let reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
+        reports.get(kind).and_then(|report| report.last_full_check_at)
+            .is_none_or(|at| now_ms().saturating_sub(at) >= FULL_CHECK_MS)
+    }
+
     pub(super) async fn update(&self, kind: &'static str, change: impl FnOnce(&mut TargetReport)) {
         let report = {
             let mut reports = self.reports.lock().unwrap_or_else(|err| err.into_inner());
@@ -226,6 +236,7 @@ impl CopyStatus {
                 "lastSuccessAt": report.last_success_at,
                 "lastCopyId": report.last_copy_id,
                 "lastError": report.last_error,
+                "lastFullCheckAt": report.last_full_check_at,
                 "failedAppCount": report.failed_apps.len(),
                 "inProgress": report.running,
                 "cutAgeMs": age,

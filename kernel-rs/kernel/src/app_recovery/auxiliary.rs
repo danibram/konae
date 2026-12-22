@@ -385,6 +385,7 @@ mod tests {
             key: Arc::new(konae_backup::CopyKey::derive(
                 "auxiliary fixture encryption secret",
             )),
+            copy_objects: None,
         };
         Ok(config)
     }

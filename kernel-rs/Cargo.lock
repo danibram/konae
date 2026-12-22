@@ -2310,6 +2310,7 @@ dependencies = [
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
  "base64 0.22.1",
+ "futures-util",
  "hex",
  "ring",
  "rusqlite",

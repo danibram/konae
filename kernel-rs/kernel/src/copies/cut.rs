@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use futures_util::{stream, StreamExt, TryStreamExt};
-use konae_backup::SqliteSnapshot;
+use konae_backup::{SqliteSnapshot, database_log::CopyObjects};
 #[cfg(any(test, unix))]
 use sha2::{Digest, Sha256};
 use std::{
@@ -787,18 +787,12 @@ impl ConfirmedAppHistorySet {
                 if objects.contains_key(&object.key) {
                     continue;
                 }
-                let relative = format!(
-                    ".konae/durable/{}/{}/{}.envelope",
-                    identity,
-                    history.fingerprint(),
-                    object.key,
-                );
+                let relative = history_object_path(identity, &object.key);
                 ensure!(crate::safe_relative_path(&relative), "Confirmed durable object path is invalid.");
                 let path = app_root.join(&relative);
                 fs::create_dir_all(path.parent().context("Durable object path has no parent.")?)?;
                 reserve_bytes(remaining, object.ciphertext_size)?;
-                let ciphertext = repository.read_confirmed_ciphertext(object).await?;
-                fs::write(&path, ciphertext)?;
+                repository.write_confirmed_ciphertext(object, &path).await?;
                 objects.insert(object.key.clone(), relative);
             }
             durable.databases.push(PortableDatabaseHistory {
@@ -832,6 +826,12 @@ impl ConfirmedAppHistorySet {
         fs::write(metadata, encoded)?;
         Ok(())
     }
+}
+
+/// A stable path per object. A copy reuses every envelope that a change to the
+/// same database left alone.
+pub(super) fn history_object_path(identity: &str, key: &str) -> String {
+    format!(".konae/durable/{identity}/{key}.envelope")
 }
 
 fn merge_tree(source: &Path, target: &Path) -> Result<()> {
@@ -1154,9 +1154,24 @@ pub(super) async fn stage(
     staging: &Path,
     prior: &HashMap<&str, &str>,
     cache: &mut SourceCache,
+    refresh: bool,
 ) -> Result<(u64, Vec<CheckedFile>)> {
-    let storage = crate::app_recovery::StorageConfig::from_env()?;
-    stage_with_storage(state, staging, prior, cache, storage, false).await
+    let Some(mut storage) = crate::app_recovery::StorageConfig::from_env()? else {
+        return stage_with_storage(state, staging, prior, cache, None, false).await;
+    };
+    let root = state.data_root.join(".copy-objects");
+    let objects = crate::package::free_bytes(&state.data_root)
+        .and_then(|available| CopyObjects::open(&root, &storage.s3.endpoint, available, refresh));
+    match objects {
+        Ok(objects) => storage.copy_objects = Some(std::sync::Arc::new(objects)),
+        Err(error) => eprintln!("This copy downloads the whole history: {error:#}"),
+    }
+    let objects = storage.copy_objects.clone();
+    let staged = stage_with_storage(state, staging, prior, cache, Some(storage), false).await?;
+    if let Some(Err(error)) = objects.map(|objects| objects.retain_used()) {
+        eprintln!("Could not remove old history objects: {error:#}");
+    }
+    Ok(staged)
 }
 
 pub(super) async fn stage_with_storage(
