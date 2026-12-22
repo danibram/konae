@@ -38,7 +38,7 @@ export function spanishHome(html: string) {
     return tag.replace(`aria-label="${label}"`, `aria-label="${words.es.labels[key] ?? label}"`);
   });
   page = page.replace(/<(a|link)\b[^>]*>/gi, (tag) => {
-    if (/\bhreflang=/.test(tag)) return tag;
+    if (/\bhreflang=|\btype="text\/markdown"/.test(tag)) return tag;
     return tag.replace(/\bhref="([^"]+)"/i, (attribute, href: string) => {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#|\.\.\/)/i.test(href)) return attribute;
       return `href="../${href === "./" ? "" : href}"`;

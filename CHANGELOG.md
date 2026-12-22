@@ -22,6 +22,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 - Unsaved settings stay when you change section, tab or project. Leaving the page asks first.
 - **Deploy changes** is highlighted only when the draft differs from the live app.
+- While `konae dev` runs, `konae test schedule`, `konae test reply` and the test account invitation work again. The Kernel refused them because it was in use.
+- Docs search finds pages that hold every word of a query, in any order.
 
 ## [0.27.0] - 2026-12-22
 

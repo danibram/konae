@@ -1,4 +1,4 @@
-# Find an app setting
+# App settings
 
 The editor keeps an app's configuration in the **Settings** tab. Its sections are the same before and after the first deploy. On a narrow screen, open **More > Settings** and choose the section from the list at the top.
 
@@ -6,7 +6,7 @@ The editor keeps an app's configuration in the **Settings** tab. Its sections ar
 
 | To change | Open | Applies |
 | --- | --- | --- |
-| The app's name | Settings > General | On the live app at the next deploy |
+| Rename the app | Settings > General | On the live app at the next deploy |
 | The address that receives notices to the owner | Settings > General | At once |
 | Who can open the app | Settings > Access > Rules | At the next deploy |
 | Who can run each action | Settings > Access > Rules | At the next deploy |
