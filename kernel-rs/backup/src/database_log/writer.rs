@@ -84,6 +84,15 @@ impl ExternalState {
         self.set_availability(Availability::Cached { verified_until, scheduled: false });
     }
 
+    /// A head check proves the S3 history, so it cannot end a pending restore of the local image.
+    fn extend_cached(&self, verified_until: tokio::time::Instant) {
+        if let Ok(mut current) = self.availability.lock() {
+            if let Availability::Cached { .. } = *current {
+                *current = Availability::Cached { verified_until, scheduled: false };
+            }
+        }
+    }
+
     pub(super) fn begin_restore(&self) -> bool {
         let Ok(mut current) = self.availability.lock() else { return false };
         if let Availability::Cached { .. } = *current {
@@ -145,7 +154,7 @@ impl ExternalState {
     }
 
     pub(super) fn is_stopped(&self) -> bool {
-        matches!(self.availability(), Availability::Stopped)
+        self.uncertain.load(Ordering::Acquire) || matches!(self.availability(), Availability::Stopped)
     }
 
     pub(super) fn record_skipped(&self) {
@@ -502,8 +511,8 @@ impl Writer {
             let started = tokio::time::Instant::now();
             let result = self.repository.revalidate_image(&mut self.lease).await;
             self.after_lease_check(result)?;
-            self.external.set_cached(started + window);
-            return Ok(());
+            self.external.extend_cached(started + window);
+            return self.require_ready();
         }
         let result = self.repository.verify_lease(&mut self.lease).await;
         self.after_lease_check(result)?;
@@ -974,6 +983,21 @@ fn validate_closed_image(path: &Path) -> Result<()> {
 mod refresh_tests {
     use super::*;
     use tokio::time::Instant;
+
+    #[test]
+    fn a_head_check_cannot_end_a_pending_restore() {
+        let state = ExternalState::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        state.set_cached(deadline);
+        assert!(state.begin_restore());
+        state.extend_cached(deadline);
+        assert!(!state.ready() && matches!(state.availability(), Availability::Recovering { .. }));
+        state.set_cached(deadline);
+        state.extend_cached(deadline + Duration::from_secs(5));
+        assert!(state.ready() && !state.is_stopped());
+        state.uncertain.store(true, Ordering::Release);
+        assert!(state.is_stopped());
+    }
 
     #[test]
     fn only_a_hot_cached_image_can_refresh_once_before_expiry() {

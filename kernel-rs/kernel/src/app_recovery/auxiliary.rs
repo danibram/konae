@@ -429,6 +429,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated loopback S3"]
     async fn a_failed_app_reopens_only_while_this_kernel_owns_it() -> Result<()> {
+        reopen_after_another_claim(true).await?;
+        reopen_after_another_claim(false).await
+    }
+
+    async fn reopen_after_another_claim(same_volume: bool) -> Result<()> {
         let config = loopback_config()?;
         let root = std::env::temp_dir().join(format!("konae-owner-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
@@ -441,14 +446,27 @@ mod tests {
         let repository = konae_backup::database_log::Repository::new(
             crate::file_store::s3_client(&config.s3), config.s3.bucket.clone(), &app, config.key.clone(), Duration::from_secs(30),
         )?;
+        let repository = if same_volume {
+            repository.for_app_volume(Some(uuid::Uuid::new_v4()), Duration::from_secs(1))?
+        } else {
+            repository
+        };
         let database = Database::create(repository.clone(), seed, path.clone()).await?;
         let stores = AppRecovery::default();
         stores.install_database(app.clone(), path, repository.clone(), database)?;
         assert!(stores.failed_apps().await.is_empty());
-        stores.registry().protected[&app].unavailable.store(true, std::sync::atomic::Ordering::Release);
-        assert_eq!(stores.failed_apps().await, [app]);
+        if !same_volume {
+            stores.registry().protected[&app].unavailable.store(true, std::sync::atomic::Ordering::Release);
+            assert_eq!(stores.failed_apps().await, [app.as_str()]);
+        }
         repository.claim_at_startup().await?;
-        assert!(stores.failed_apps().await.is_empty());
+        let writer = stores.database(&app).unwrap();
+        assert!(writer.write(|tx| Ok(tx.execute("INSERT INTO fixture VALUES (1)", [])?)).await.is_err());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !writer.is_stopped() { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await?;
+        assert!(stores.verify_available(&app).await.is_err());
+        assert_eq!(stores.failed_apps().await.contains(&app), same_volume);
         Ok(())
     }
 

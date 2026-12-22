@@ -609,14 +609,10 @@ impl AppRecovery {
         // on failure, so each stopped writer is fenced before returning.
         let results = futures_util::future::join_all(identities.into_iter().map(|identity| async move {
             if let Some(database) = self.database(&identity) {
-                if let Err(failure) = verification.check(&database).await {
-                    if database.is_stopped() {
-                        self.mark_unavailable(&identity);
-                    }
-                    return Err(failure).with_context(|| format!("App {app_id} cannot verify database {identity}."));
-                }
+                verification.check(&database).await
+                    .with_context(|| format!("App {app_id} cannot verify database {identity}."))?;
             }
-            Ok(())
+            Ok::<_, anyhow::Error>(())
         })).await;
         for result in results {
             result?;
@@ -744,15 +740,11 @@ impl AppRecovery {
                 .filter(|(_, databases)| databases.iter().any(failed))
                 .collect::<Vec<_>>()
         };
-        let mut recoverable = Vec::new();
-        for (id, databases) in apps {
-            let mut owned = true;
-            for app in databases.iter().filter(|app| failed(app)) {
-                owned &= app.database.owns_head().await.unwrap_or(false);
-            }
-            if owned { recoverable.push(id); }
-        }
-        recoverable
+        futures_util::future::join_all(apps.into_iter().map(|(id, databases)| async move {
+            let owned = futures_util::future::join_all(databases.iter().filter(|app| failed(app))
+                .map(|app| app.database.owns_head())).await;
+            owned.into_iter().all(|owned| owned.unwrap_or(false)).then_some(id)
+        })).await.into_iter().flatten().collect()
     }
 
     pub async fn uninstall_app(&self, app_id: &str) -> Result<()> {

@@ -22,7 +22,8 @@ def main(binary, label):
     host, other, email = fixtures.SLEEPER, fixtures.HOST, app.ACCOUNTS[1]
     with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         env = fixtures.storage(Path(tmp), gate.endpoint)
-        env.update(KONAE_STORAGE_BOOTSTRAP="1", KONAE_STORAGE_LEASE_SECONDS="60", KONAE_APP_IDLE_SECONDS="0")
+        env.update(KONAE_STORAGE_BOOTSTRAP="1", KONAE_STORAGE_LEASE_SECONDS="60", KONAE_APP_IDLE_SECONDS="0",
+                   KONAE_STORAGE_REVALIDATE_SECONDS="1")
         with installation.server(binary, env) as (port, server):
             fixtures.seed_two_apps(port, fixtures.create_owner(port), private_beta=True)
             _, session = app.app_account(port, host, email)
@@ -57,6 +58,7 @@ def main(binary, label):
                     pending = pool.submit(work)
                     if lose_reply:
                         assert gate.reached.wait(20)
+                        time.sleep(1.5)
                         gate.abort()
                     try:
                         pending.result()
@@ -82,16 +84,17 @@ def main(binary, label):
                     return False
 
             work = {"upload": lambda: upload("first.txt"), "email": reset_password}[label]
+            upload("seed.txt")
             heads = head_writes(gate, work)
             for lose_reply in (False, True):
                 for number, head in enumerate(heads):
-                    accepted = interrupt(head, work, lose_reply)
-                    start = time.monotonic()
                     stop = threading.Event()
                     with ThreadPoolExecutor(24) as visitors:
                         for _ in range(24):
                             visitors.submit(visit, stop)
                         try:
+                            accepted = interrupt(head, work, lose_reply)
+                            start = time.monotonic()
                             installation.wait(resumes, f"{label} {number} needs a restart", 45)
                         finally:
                             stop.set()

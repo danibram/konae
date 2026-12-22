@@ -36,7 +36,7 @@ An ordinary single-store publication under `KONAE_STORAGE_*` can recover in the 
 
 A publication that carries files changes the app folder as well as SQLite. If S3 does not confirm it, the Kernel closes the app. The next request reopens the folder and the databases from the confirmed history.
 
-The worker reconstructs the authenticated snapshot and WAL in a temporary file. Under exclusive access it copies the pages through SQLite, resets the WAL and verifies ownership again. Idle SQLite connections retain their inode. The local schema cookie can change during the copy. A clean close authenticates the resulting local bytes separately from the remote history. The worker never replays SQL. A conflicting head, abandoned transaction, uncertain attached commit or ambiguous change to the app cut stays fenced.
+The worker reconstructs the authenticated snapshot and WAL in a temporary file. Under exclusive access it copies the pages through SQLite, resets the WAL and verifies ownership again. Idle SQLite connections retain their inode. The local schema cookie can change during the copy. A clean close authenticates the resulting local bytes separately from the remote history. The worker never replays SQL. A conflicting head, abandoned transaction or ambiguous change to the app cut stays fenced until the app closes and reopens from S3. An uncertain commit across attached databases restores each one to its own confirmed history.
 
 See the [database lifecycle and remaining work](../plans/durable-database.md).
 

@@ -1264,7 +1264,8 @@ impl Repository {
     }
 
     pub(super) async fn is_owner(&self, lease: &Lease) -> Result<bool> {
-        Ok(self.read_head().await?.is_some_and(|observed| observed.head.owner == lease.version.head.owner))
+        let Some(VersionedHead { head, .. }) = self.read_head().await? else { return Ok(false) };
+        Ok(head.owner == lease.version.head.owner || (self.node.is_some() && head.node == self.node))
     }
 
     pub(super) async fn revalidate_image(&self, lease: &mut Lease) -> Result<()> {
