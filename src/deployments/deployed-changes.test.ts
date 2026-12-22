@@ -37,6 +37,13 @@ describe("changes not deployed", () => {
     expect(accessNotDeployed(project({}, "private"), live)).toBe(true);
   });
 
+  test("a new name waits for the next deploy", async () => {
+    const digest = await sourceDigest(project());
+    const published = { ...live, projectName: "Book club" };
+    expect(sameAsDeployed({ ...project(), name: "Book club" }, published, digest)).toBe(true);
+    expect(sameAsDeployed({ ...project(), name: "Reading club" }, published, digest)).toBe(false);
+  });
+
   test("a card compares only known metadata until the files load", () => {
     const card = { ...project({}, "private"), files: {}, metadataOnly: {} };
     const published = { ...live, actions: '{"actions":{"list":{}}}' };

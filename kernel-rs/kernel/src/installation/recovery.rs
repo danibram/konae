@@ -369,7 +369,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         Some("--without-record") if args.len() == 2 => {
             clear_hold(&root)?;
             println!(
-                "Reopened {} without the revocation record. Accounts suspended and API keys revoked after the restored copy may be active again; check them in each app's Users view and revoke again. Start the Kernel again.",
+                "Reopened {} without the revocation record. Accounts suspended and API keys revoked after the restored copy may be active again; check them in each app's Settings > Access > Users and revoke again. Start the Kernel again.",
                 root.display());
         }
         Some("--from") if args.len() == 3 => {

@@ -54,7 +54,7 @@ export function actionSentence(action: DescribedAction, visibility: Visibility):
   const who = only
     ? `Only its route, ${route}, runs it, for ${callerWords(only)}.`
     : `${actionWho(access, visibility)} can run it.${action.http ? ` It also answers on ${route}.` : ""}`;
-  const guard = action.guard ? ` When no row changes it refuses with "${action.guard}"` : "";
+  const guard = action.guard ? ` When no row changes it refuses with "${action.guard.replace(/\.$/, "")}"` : "";
   if (action.kind === "signal") return `${who} It records a Signal and writes no row.`;
   if (action.kind === "call") return `${who} The app sends the request it describes and writes no row itself.`;
   const actorFilter = action.statement !== undefined && actorFiltered(action.statement, action.bindings ?? []);

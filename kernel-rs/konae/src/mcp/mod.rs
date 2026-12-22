@@ -75,7 +75,7 @@ async fn server_card(State(state): State<Konae>, headers: HeaderMap) -> Response
     ], Json(card)).into_response()
 }
 
-const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 22] = [
+const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 23] = [
     "platform_guide",
     "platform_describe",
     "mail_status",
@@ -94,6 +94,7 @@ const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 22] = [
     "token_revoke",
     "secrets_list",
     "api_keys_list",
+    "project_files_list",
     "usage_summary",
     "signals_read",
     "project_export",
@@ -508,6 +509,8 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     groups.push((Authenticated, vec![
         project_read_tool("secrets_list", "List a project's signing secrets: each one's name, use and svixKey, which says whether its value decodes as a svix whsec_ key. Values are never returned."),
         project_read_tool("api_keys_list", "List a deployment's API keys without their secrets."),
+        tool("project_files_list", "List the files people uploaded to a published app, newest first, with who uploaded each one and who can read it. It returns no contents. uploadedByEmail is null without manage_users. Pass nextCursor back as cursor for the next page.",
+            json!({"projectId":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":kernel::files::OWNER_FILES_PAGE},"cursor":{"type":"string","minLength":1,"maxLength":80}}), &["projectId"], true),
         project_read_tool("domain_read", "Read a deployment's custom domain: the hostname, whether it serves yet, and the TXT record that proves control of it."),
         project_read_tool("path_read", "Read a deployment's path address: whether it is on, its name, whether the owner accepted the shared origin, and the addresses it answers on."),
         project_read_tool("maintenance_read", "Read whether a deployment is in maintenance and since when. installation names a hold of the whole installation that the app's own state cannot lift."),
@@ -1163,6 +1166,11 @@ async fn admin_call(
             } else {
                 super::http::secrets_store(&state.data_root, id)? };
             super::http::secrets_call(&db, id, deployment.as_ref(), name, &a)
+        }
+        "project_files_list" => {
+            let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap(), "read").await?;
+            let with_emails = owner.require("manage_users", Some(&deployment.project_id)).is_ok();
+            kernel::files::owner_files(state, &deployment, a["limit"].as_u64().unwrap_or(50) as usize, a["cursor"].as_str(), with_emails).await
         }
         "api_keys_list" | "api_keys_create" | "api_keys_revoke" => {
             let id = a["projectId"].as_str().unwrap();

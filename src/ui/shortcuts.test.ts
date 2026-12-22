@@ -13,7 +13,7 @@ describe("editor shortcuts", () => {
     expect(shortcutFor(chord("1"))).toEqual({ kind: "show", panel: "code" });
     expect(shortcutFor(chord("2"))).toEqual({ kind: "show", panel: "data" });
     expect(shortcutFor(chord("3"))).toEqual({ kind: "show", panel: "files" });
-    expect(shortcutFor(chord("4"))).toEqual({ kind: "show", panel: "auth" });
+    expect(shortcutFor(chord("4"))).toEqual({ kind: "show", panel: "settings" });
     expect(shortcutFor(chord("5"))).toBeNull();
     expect(shortcutFor(chord("0"))).toBeNull();
   });

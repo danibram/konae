@@ -244,7 +244,7 @@ describe("the default arrangement", () => {
   test("opens with explorer, code, preview and agent, and the rest closed", () => {
     const state = defaultLayout();
     expect(panelsIn(state.root)).toEqual(["preview", "agent"]);
-    expect([...state.closed].sort()).toEqual(["activity", "auth", "code", "data", "explorer", "files"]);
+    expect([...state.closed].sort()).toEqual(["activity", "code", "data", "explorer", "files", "settings"]);
     expect(state.focused).toBe("preview");
     expect(split("row", [stack(["code"])]).children).toHaveLength(1);
   });
@@ -284,14 +284,14 @@ describe("closed panels remember their slot", () => {
     const noExplorer = closePanel(defaultLayout(), "explorer");
     const stale: LayoutState = { ...noExplorer, homes: { explorer: { target: "agent", zone: "left", size: 15 } } };
     const withoutAgent = closePanel(stale, "agent");
-    const reopened = openPanel({ ...withoutAgent, homes: { ...withoutAgent.homes, explorer: { target: "auth", zone: "left" } } }, "explorer");
+    const reopened = openPanel({ ...withoutAgent, homes: { ...withoutAgent.homes, explorer: { target: "settings", zone: "left" } } }, "explorer");
     expect(isVisible(reopened, "explorer")).toBe(true);
     expect(groupOf(reopened, "explorer").panels).toEqual(["explorer"]);
     expect(stackPathOf(reopened.root, "explorer")).toEqual([0]);
   });
 
   test("layouts stored before slots were remembered still load, and slots survive storage", () => {
-    const old = normalizeLayout({ root: defaultLayout().root, closed: ["explorer", "code", "data", "files", "auth"], focused: "preview" });
+    const old = normalizeLayout({ root: defaultLayout().root, closed: ["explorer", "code", "data", "files", "settings"], focused: "preview" });
     expect(old.homes).toEqual({});
     const folded = togglePanel(defaultLayout(), "explorer");
     const restored = normalizeLayout(JSON.parse(JSON.stringify(folded)));
@@ -310,7 +310,7 @@ describe("the stage", () => {
   const right = (state: LayoutState) => (state.root as { children: StackNode[] }).children[1];
 
   test("choosing a section only switches a tab, so no panel ever leaves its group", () => {
-    const shapes = ["preview", "code", "data", "auth", "files", "activity"].map((panel) => stageLayout(panel as never, { rail: true }));
+    const shapes = ["preview", "code", "data", "settings", "files", "activity"].map((panel) => stageLayout(panel as never, { rail: true }));
     for (const state of shapes) {
       expect(panelsIn(state.root)).toEqual(panelsIn(shapes[0].root));
       expect(accountedFor(state)).toEqual(everything);

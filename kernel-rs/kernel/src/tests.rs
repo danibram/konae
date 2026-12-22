@@ -1726,7 +1726,7 @@ async fn release_checks_files_before_actions_when_both_modules_are_off() {
     assert_eq!(refused["code"], "module.off");
     assert_eq!(
         refused["error"],
-        "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."
+        "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
     );
 }
 
@@ -2235,7 +2235,7 @@ async fn files_off_refuses_upload_listing_and_read_with_the_module_sentence() {
     drop(deployments);
     let deployment = state.deployments.read().await.values().next().cloned().unwrap();
     let (headers, _) = signed_in(&state, &deployment.id, &headers, "owner@example.test");
-    let expected = "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.";
+    let expected = "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.";
     let upload = Request::builder()
 .body(Body::from(json!({"name":"a.txt","type":"text/plain","dataUrl":"data:text/plain;base64,aGk="}).to_string())).unwrap();
     for response in [
@@ -2264,7 +2264,7 @@ async fn release_refuses_a_capsule_that_uses_files_while_the_module_is_off() {
     let refused = response_json(response).await;
     assert_eq!(
         refused["error"],
-        "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."
+        "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
     );
     assert_eq!(refused["code"], "module.off");
 }

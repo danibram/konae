@@ -988,7 +988,7 @@ mod tests {
         let refused = require_api_key_modules(&modules, &["hooks.receive".into()], &[]).unwrap_err();
         assert_eq!(
             refused.to_string(),
-            "Module http is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."
+            "Module http is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
         );
         modules.get_mut("http").unwrap()["on"] = json!(true);
         modules.get_mut("actions").unwrap()["on"] = json!(false);
@@ -996,7 +996,7 @@ mod tests {
             require_api_key_modules(&modules, &["hooks.receive".into()], &[])
                 .unwrap_err()
                 .to_string(),
-            "Module actions is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."
+            "Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
         );
     }
 
@@ -1253,7 +1253,7 @@ mod tests {
         assert_eq!(get_refusal["code"], "module.off");
         assert_eq!(
             get_refusal["error"],
-            "Module http is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."
+            "Module http is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
         );
         let head = Request::builder()
 .method(axum::http::Method::HEAD).uri("/hooks/incoming").header(header::HOST, &deployment.hostname).body(Body::empty()).unwrap();
@@ -1290,7 +1290,7 @@ mod tests {
         assert_eq!(signature_refusal["code"], "module.off");
         assert_eq!(
             signature_refusal["error"],
-            "Module http is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."
+            "Module http is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
         );
         let token = format!("{KEY_PREFIX}http-off-test-key");
         let db = identity_connection(&state, &post_deployment).unwrap();
@@ -1440,7 +1440,7 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap()["error"],
-            "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."
+            "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."
         );
         let _ = tokio::fs::remove_dir_all(root).await;
     }

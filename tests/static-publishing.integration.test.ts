@@ -158,8 +158,8 @@ test("the Konae home without its docs builds and publishes with only Search list
     headers.set("host", hosts[project.id]!);
     return fetch(input, { ...init, headers });
   } });
-  await expect(visitor.call("actions_invoke", { name: "missing.action" })).rejects.toThrow("Module actions is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.");
-  await expect(owner.call("database_execute", { projectId: project.id, operation: "inspect" })).rejects.toThrow("Module actions is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.");
+  await expect(visitor.call("actions_invoke", { name: "missing.action" })).rejects.toThrow("Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.");
+  await expect(owner.call("database_execute", { projectId: project.id, operation: "inspect" })).rejects.toThrow("Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.");
   expect(await readdir(directory).catch(() => [])).not.toContain("database.sqlite");
 });
 

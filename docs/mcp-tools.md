@@ -73,7 +73,7 @@ A call to a tool outside the credential's list answers `Unknown tool or insuffic
 | Permission | Tools |
 | --- | --- |
 | None | `platform_describe`, `platform_guide`, `session_inspect` and `mail_status` |
-| `read` | `projects_list`, `project_inspect`, `project_sources_read`, `release_read`, `domain_read`, `path_read`, `maintenance_read`, `contact_email_read`, `modules_read`, `secrets_list`, `api_keys_list`, `signals_read`, `usage_summary`, `usage_overview`, `calls_read`, `notices_read`, and `database_execute` reads |
+| `read` | `projects_list`, `project_inspect`, `project_sources_read`, `release_read`, `domain_read`, `path_read`, `maintenance_read`, `contact_email_read`, `modules_read`, `secrets_list`, `api_keys_list`, `project_files_list`, `signals_read`, `usage_summary`, `usage_overview`, `calls_read`, `notices_read`, and `database_execute` reads |
 | `write` | `project_create`, `project_sources_save`, `project_delete`, `project_dependencies_edit` and `database_execute` writes |
 | `publish` | `release_plan`, `release_apply`, `secret_set`, `secret_delete`, `api_keys_create`, `api_keys_revoke`, `hostname_set`, `domain_set`, `domain_clear`, `path_set`, `path_clear`, `maintenance_set`, `contact_email_set`, `module_set`, `project_import`, and `initialSignupPolicy` on a first release |
 | `write` or `publish` | `project_build` and `project_build_cancel` |
@@ -109,6 +109,7 @@ A delegated token cannot create tokens or add permissions to itself. Run `konae 
 | Signup policy and sign-in methods | `modules_read`, `module_set` on `auth` |
 | Signing secrets | `secrets_list`, `secret_set`, `secret_delete` |
 | API keys | `api_keys_list`, `api_keys_create`, `api_keys_revoke` |
+| Uploads | `project_files_list` |
 | Generated hostname | `hostname_set` |
 | Custom domain | `domain_read`, `domain_set`, `domain_clear` |
 | Path address | `path_read`, `path_set`, `path_clear` |

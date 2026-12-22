@@ -158,7 +158,7 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
 
 const pinned = ["projectId"] as const;
 const publishedProjectTools = new Set([
-  "database_execute", "api_keys_list", "domain_read", "path_read", "maintenance_read", "contact_email_read",
+  "database_execute", "api_keys_list", "project_files_list", "domain_read", "path_read", "maintenance_read", "contact_email_read",
   "project_export", "calls_read", "notices_read", "usage_summary", "signals_read",
   "app_user_enter", "app_users_list", "app_user_suspend",
   "app_user_resume", "app_invitations_create", "app_invitations_list", "app_invitation_resend",

@@ -1354,7 +1354,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
     expect(releaseUpload()).not.toHaveProperty("initialModules");
     expect(calls.find((call) => call.name === "project_inspect")!.arguments).toEqual({ projectId: "app_test" });
     expect(warnings).toEqual([
-      "konae.json asks for signup Invitation only, but this app has Closed. A publish sets the policy only on the first release and never changes who may join afterwards. Change it in the editor's Access > Users view, or use module_set on auth with a credential that holds manage_users.",
+      "konae.json asks for signup Invitation only, but this app has Closed. A publish sets the policy only on the first release and never changes who may join afterwards. Change it in the editor's Settings > Access > Sign-in, or use module_set on auth with a credential that holds manage_users.",
     ]);
 
     for (const answer of [{ mode: "invitation", allowlist: ["kept@example.test"] }, undefined]) {

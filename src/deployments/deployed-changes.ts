@@ -2,8 +2,8 @@ import type { MiniAppProject } from "../lib/types";
 import type { DeploymentRecord } from "./manifest";
 
 type Released = Pick<DeploymentRecord, "createdAt" | "releasedAt">;
-type Compared = Pick<DeploymentRecord, "manifest" | "actions" | "sourceDigest">;
-type Draft = Pick<MiniAppProject, "files" | "manifest" | "metadataOnly">;
+type Compared = Pick<DeploymentRecord, "manifest" | "actions" | "sourceDigest"> & { projectName?: string };
+type Draft = Pick<MiniAppProject, "files" | "manifest" | "metadataOnly"> & { name?: string };
 
 export function releasedAt(deployment: Released): number {
   return deployment.releasedAt ?? deployment.createdAt;
@@ -39,6 +39,7 @@ export function accessNotDeployed(project: Draft, deployment: Compared | null | 
 export function sameAsDeployed(project: Draft, deployment: Compared | null | undefined, digest: string | null): boolean | null {
   if (!deployment) return null;
   if (accessNotDeployed(project, deployment)) return false;
+  if (project.name && deployment.projectName && project.name !== deployment.projectName) return false;
   if (project.metadataOnly) digest = project.metadataOnly.sourceDigest ?? null;
   if (!deployment.sourceDigest || !digest) return null;
   return deployment.sourceDigest === digest;

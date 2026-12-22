@@ -39,7 +39,7 @@ export const loadBrowserSqlJs: SqlJsLoader = () => {
   return browserSql;
 };
 
-const RELEASE_OWNER = "Deploy refuses this until the owner sets the secret in Access > Integrations. No edit to the files clears it.";
+const RELEASE_OWNER = "Deploy refuses this until the owner sets the secret in Settings > Connections. No edit to the files clears it.";
 const PREVIEW_BEHIND = "The preview's test database is behind schema.sql, so the preview cannot run the actions that need the change. Publishing applies it to the published database, so try the change on konae dev or a published Deployment.";
 const RELEASE_AUTHOR = "The Kernel refuses this at publish. Change actions.json.";
 
@@ -198,7 +198,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         if (Object.values(program.actions).some((action) => action.search)) warnings.push({ stage: "actions", message: previewSearchUnavailable });
         const usesMcp = Object.values(program.actions).some((action) => action.mcp !== undefined);
         if (usesMcp && modules?.mcp && modules.mcp.on !== true) {
-          const message = "Module mcp is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.";
+          const message = "Module mcp is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.";
           errors.push({ stage: "actions", message, detail: message, code: "module.off", hint: hintOf("module.off") });
         }
       }

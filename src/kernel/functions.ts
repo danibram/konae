@@ -333,7 +333,7 @@ export function validateFunctions(manifest: FunctionsManifest, context: Function
   const entries = Object.entries(manifest.functions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const files = new Set(context.files);
   for (const [name, fn] of entries) if (!files.has(fn.entry)) throw refusal("function.entry-missing", `Function ${name} entry ${fn.entry} is missing from the app sources.`);
-  if (entries.length && context.modules?.functions?.on !== true) throw refusal("module.off", "Module functions is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.");
+  if (entries.length && context.modules?.functions?.on !== true) throw refusal("module.off", "Module functions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.");
   for (const required of ["auth", "actions"] as const) {
     const needed = entries.some(([, fn]) => required === "auth" ? fn.access === "authenticated" : fn.actions.length > 0);
     if (needed && context.modules?.[required]?.on !== true) throw refusal("module.requires", `Module functions requires ${required}, which is off. Turn ${required} on first.`);

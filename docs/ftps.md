@@ -26,7 +26,7 @@ When upgrading from 0.13.0, rename the existing settings files to `ftp.json` bef
 
 2. **Turn on the modules a member destination needs.** A member destination needs `auth` and `files`. A device destination needs neither `file-intake` nor `actions`.
 3. **Publish the app.** Publishing applies the destinations.
-4. **Issue a credential.** For a device, open **Access > Integrations > FTP / FTPS device credentials** in the editor and create one. Copy the password when Konae shows it, because Konae shows it once. For an app user, the app's page asks the app's runtime MCP for a 10-minute credential. [Credentials](#credentials) has the tools for both.
+4. **Issue a credential.** For a device, open **Settings > Connections > FTP / FTPS device credentials** in the editor and create one. Copy the password when Konae shows it, because Konae shows it once. For an app user, the app's page asks the app's runtime MCP for a 10-minute credential. [Credentials](#credentials) has the tools for both.
 5. **Configure the listener.** The operator writes `$KONAE_DATA_DIR/ftp.json`, opens the ports and restarts the Kernel. See [Configure the installation](#configure-the-installation).
 6. **Upload.** Point an FTP or FTPS client at the listener with the credential, using the transport its connection response permits. See [Connect and upload](#connect-and-upload).
 

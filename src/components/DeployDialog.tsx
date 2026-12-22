@@ -12,7 +12,7 @@ import { actionSentence, actionTitle, deployReadiness, ownerFixes, type ReleaseF
 import { hintOf, refusalCodes, type RefusalCode } from "../kernel/refusal";
 import type { MiniAppProject } from "../lib/types";
 import type { OwnerSession } from "./owner-session";
-import { accessEffect, accountChoice, firstPublishAccess, type AccountChoice, type InitialAccess, firstPublishModes, mailReadiness, republishAccessNote, selfInviteOutcome, signupModeCopy, visibilityCopy } from "./app-access";
+import { accessEffect, accountChoice, firstPublishAccess, type AccountChoice, type InitialAccess, firstPublishModes, mailReadiness, methodLabel, republishAccessNote, selfInviteOutcome, signupModeCopy, visibilityCopy } from "./app-access";
 import { Alert, Button, Dialog, Radio, Select } from "./ui";
 import "./app-access.css";
 
@@ -37,7 +37,7 @@ type Props = {
   onOpenUsers?: () => void;
   isFormTemplate?: boolean;
   onOpenIntegrations?: () => void;
-  onOpenAppSettings?: () => void;
+  onOpenContactEmail?: () => void;
   onOpenActions?: () => void;
   unchanged?: boolean | null;
   ownerEmail?: string | null;
@@ -71,11 +71,6 @@ function usePublishedPolicy(deploymentId?: string, onObserved?: Props["onObserve
   return { live: policy.status === "ready" ? policy.value : null, notice };
 }
 
-function methodLabel(methods: PublishedAccess["methods"]) {
-  if (accountChoice(methods) === "personal") return "Passkeys only";
-  return ["Password", ...(methods.includes("google") ? ["Google"] : []), ...(methods.includes("passkey") ? ["optional passkeys"] : [])].join(", ");
-}
-
 function useReleaseFacts(projectId: string, deploymentId: string | undefined, signedIn: boolean): ReleaseFacts {
   const [secrets, setSecrets] = useState<ReleaseFacts["secrets"]>();
   const [rules, setRules] = useState<ReleaseFacts["rules"]>();
@@ -100,7 +95,7 @@ function setsSecret(code: string | undefined): boolean {
   return code !== undefined && refusalCodes().includes(code as RefusalCode) && hintOf(code as RefusalCode).tool === "secret_set";
 }
 
-export function DeployDialog({ managedBuild, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onReadback, onObserved, onSignedOut, onTestAccounts, onEditAuth, current = null, onOpenUsers, isFormTemplate, onOpenIntegrations, onOpenAppSettings, onOpenActions, unchanged = null, ownerEmail }: Props) {
+export function DeployDialog({ managedBuild, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onReadback, onObserved, onSignedOut, onTestAccounts, onEditAuth, current = null, onOpenUsers, isFormTemplate, onOpenIntegrations, onOpenContactEmail, onOpenActions, unchanged = null, ownerEmail }: Props) {
   const republish = Boolean(current);
   const [chosenVisibility, setVisibility] = useState<DeploymentVisibility>(project.manifest.visibility);
   const visibility = republish || managedBuild ? project.manifest.visibility : chosenVisibility;
@@ -159,7 +154,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
     >
       {deployment ? (
         <>
-          <PublishedState owner={owner} isFormTemplate={isFormTemplate} onObserved={onObserved} onSignedOut={onSignedOut} deployment={deployment} ownerEmail={ownerEmail} busy={publishing} onClose={onClose} onOpenUsers={onOpenUsers} onOpenAppSettings={onOpenAppSettings} />
+          <PublishedState owner={owner} isFormTemplate={isFormTemplate} onObserved={onObserved} onSignedOut={onSignedOut} deployment={deployment} ownerEmail={ownerEmail} busy={publishing} onClose={onClose} onOpenUsers={onOpenUsers} onOpenContactEmail={onOpenContactEmail} />
           {awaitingReadback && error && <div className="ui-dialog-body" ref={errorRef} tabIndex={-1}><Alert tone="danger" action={<Button disabled={publishing} onClick={onReadback}>Check again</Button>}>{error}</Alert></div>}
         </>
       ) : (
@@ -172,7 +167,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
             : <Alert tone="warning" action={<Button size="sm" onClick={managedBuild.onOpenBuilds}>Build console</Button>}>Build the current candidate and open its review before publishing.</Alert>)}
           {refusal ? (
             <Alert tone="danger" title="Deploy is refused" action={ownerActs
-              ? onOpenIntegrations && <Button size="sm" onClick={onOpenIntegrations}>Open Access &gt; Integrations</Button>
+              ? onOpenIntegrations && <Button size="sm" onClick={onOpenIntegrations}>Open Connections</Button>
               : onOpenActions && <Button size="sm" onClick={onOpenActions}>Open actions.json</Button>}>
               {refusal}
             </Alert>
@@ -255,7 +250,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
 
           {error && (
             <div className="publish-failure" tabIndex={-1} ref={errorRef}>
-              <Alert tone="danger" title={awaitingReadback ? "Checking deployment" : "Deployment failed"} action={awaitingReadback ? <Button disabled={publishing} onClick={onReadback}>Check again</Button> : onOpenIntegrations && ownerFixes(errorCode) && setsSecret(errorCode) ? <Button size="sm" onClick={onOpenIntegrations}>Set it in Access &gt; Integrations</Button> : signedOut ? <a className="ui-button ui-button-sm ui-button-secondary" href={signInHref}>Sign in to deploy</a> : undefined}>{error}</Alert>
+              <Alert tone="danger" title={awaitingReadback ? "Checking deployment" : "Deployment failed"} action={awaitingReadback ? <Button disabled={publishing} onClick={onReadback}>Check again</Button> : onOpenIntegrations && ownerFixes(errorCode) && setsSecret(errorCode) ? <Button size="sm" onClick={onOpenIntegrations}>Set it in Connections</Button> : signedOut ? <a className="ui-button ui-button-sm ui-button-secondary" href={signInHref}>Sign in to deploy</a> : undefined}>{error}</Alert>
             </div>
           )}
         </div>
@@ -285,13 +280,13 @@ function useFirstAccount(deploymentId: string, enabled: boolean, readMail: boole
 
 type SelfInvite = { status: "idle" } | { status: "sending"; key: string } | { status: "sent"; text: string } | { status: "failed"; key: string; text: string };
 
-type ReceiptProps = Pick<Props, "isFormTemplate" | "onObserved" | "onClose" | "onOpenUsers" | "onOpenAppSettings" | "ownerEmail" | "onSignedOut"> & {
+type ReceiptProps = Pick<Props, "isFormTemplate" | "onObserved" | "onClose" | "onOpenUsers" | "onOpenContactEmail" | "ownerEmail" | "onSignedOut"> & {
   deployment: DeploymentReceipt;
   owner: string | null;
   busy: boolean;
 };
 
-function PublishedState({ deployment, owner, isFormTemplate, onObserved, ownerEmail, busy, onClose, onOpenUsers, onOpenAppSettings, onSignedOut }: ReceiptProps) {
+function PublishedState({ deployment, owner, isFormTemplate, onObserved, ownerEmail, busy, onClose, onOpenUsers, onOpenContactEmail, onSignedOut }: ReceiptProps) {
   const { live, notice } = usePublishedPolicy(deployment.id, onObserved);
   const current = live?.deployment ?? deployment;
   const isPrivate = current.manifest.visibility === "private";
@@ -368,7 +363,7 @@ function PublishedState({ deployment, owner, isFormTemplate, onObserved, ownerEm
     {invite.status === "sent" && <p className="receipt-self-invite" role="status" tabIndex={-1} ref={resultRef}>{invite.text}{devMailbox}</p>}
     {invite.status === "failed" && <p className="deploy-contact-missing" role="alert">{invite.text}</p>}
     {offerSelfInvite && !mail.ready && <p id={mailReasonId} className="publish-note">{mail.reason}</p>}
-    {missingContact && <p className="deploy-contact-missing" role="status">{missingContact}{onOpenAppSettings && <> <button type="button" className="link-button" onClick={onOpenAppSettings}>Set a contact email</button></>}</p>}
+    {missingContact && <p className="deploy-contact-missing" role="status">{missingContact}{onOpenContactEmail && <> <button type="button" className="link-button" onClick={onOpenContactEmail}>Set a contact email</button></>}</p>}
     <div className="receipt-actions">
       {offerSelfInvite && <Button ref={inviteRef} variant="primary" disabled={!mail.ready} aria-busy={invite.status === "sending" || undefined} aria-describedby={mail.ready ? undefined : mailReasonId} onClick={() => void inviteSelf()}>{invite.status === "sending" ? <><Loader2 className="spin" size={14} aria-hidden="true" /> Inviting…</> : <><Send size={14} aria-hidden="true" /> Invite yourself</>}</Button>}
       <a ref={openRef} className={`ui-button ui-button-md ${offerSelfInvite ? "ui-button-secondary" : "ui-button-primary"} published-open`} href={current.url} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden="true" /> {personal ? "Sign in" : "Open the app"}</a>

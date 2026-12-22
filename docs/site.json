@@ -21,6 +21,7 @@
       "file-intake.md"
     ] },
     { "section": "Guides", "pages": [
+      "guides/find-a-setting.md",
       "guides/add-a-server-action.md",
       "guides/refuse-a-write-with-guard.md",
       "guides/email-when-a-row-changes.md",

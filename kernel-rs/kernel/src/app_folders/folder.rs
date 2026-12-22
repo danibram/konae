@@ -636,7 +636,7 @@ mod tests {
         let response = crate::invoke_action(State(state), AxumPath("missing.action".into()), headers, Json(json!({}))).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "Module actions is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.");
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.");
         std::fs::remove_dir_all(root).unwrap();
     }
 

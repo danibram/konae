@@ -7,7 +7,7 @@ Start with a Server Action whenever the work is one SQL statement per call. Writ
 ## Before you start
 
 - **An app with a `schema.sql`.** Open it in the editor, or keep it as an app folder for `konae dev`.
-- **The `actions` module on.** App settings lists it under **Modules**, and `modules_read` reads it.
+- **The `actions` module on.** **Settings > Features** in the editor lists it, and `modules_read` reads it.
 
 ## Steps
 

@@ -1,4 +1,4 @@
-import { Check, Copy, Download, ExternalLink, Globe2 } from "lucide-react";
+import { Check, Copy, ExternalLink, Globe2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { clearDomain, domainTrafficTarget, readDomain, setDomain, type DomainView } from "../deployments/domains";
 import { hostnameLabel, readGeneratedAddress, setHostname, type HostnameMove } from "../deployments/hostnames";
@@ -6,43 +6,21 @@ import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, readPath, set
 import { checkHostname } from "../lib/domain-name";
 import { checkPathName } from "../lib/path-name";
 import { isSettingChanged } from "../deployments/client";
-import { AppContactEmail } from "./AppContactEmail";
-import { AppImport } from "./AppImport";
-import { AppMaintenance } from "./AppMaintenance";
-import { ModulesSettings } from "./ModulesSettings";
 import { usePublishedSetting } from "./use-published-setting";
 import { isSignedOutError } from "./owner-session";
-import { Badge, Button, Dialog, Field, Input, LoadingBlock, Switch, TabBar } from "./ui";
+import { Badge, Button, EmptyState, Field, Input, LoadingBlock, Switch } from "./ui";
 import { message as errorText } from "./access-requests";
-import "./app-settings.css";
+import "./settings.css";
 
 type Props = {
   projectId: string;
-  projectName: string;
-  section: Section;
-  onSectionChange: (section: Section) => void;
-  modules?: Record<string, { on: boolean; [key: string]: unknown }>;
-  files?: string[];
-  search?: { schema: string; source?: string; onSave: (source: string) => void };
-
-  importTarget?: { project: { id: string; name: string; slug: string }; visibility: "public" | "private"; onImported: () => void };
   deploymentId?: string;
-  onClose: () => void;
+  usesPasskeys: boolean;
+  usesGoogle: boolean;
   onSignedOut: () => void;
-
-  onAddressMoved?: (url: string) => void;
-  signInHref: string;
-
-  onExport?: () => void;
+  onAddressMoved: (url: string) => void;
+  onDeploy: () => void;
 };
-
-type Section = "addresses" | "modules" | "email" | "move";
-const sections: { id: Section; label: string }[] = [
-  { id: "addresses", label: "Addresses" },
-  { id: "modules", label: "Modules" },
-  { id: "email", label: "Contact email" }, { id: "move", label: "Move this app" }];
-
-export type AppSettingsSection = Section;
 
 function useAddressSetting<Name extends string, View extends Record<Name, string | null>, Confirmation>(
   deploymentId: string | undefined, read: (id: string) => Promise<View>, nameField: Name, onSignedOut: () => void,
@@ -64,7 +42,7 @@ function useAddressSetting<Name extends string, View extends Record<Name, string
   return { ...setting, name, setName, notice, setNotice, signedOut, reportSignedOut, confirmation, setConfirmation, confirmationRef, noticeRef };
 }
 
-export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
+export function AddressSettings({ projectId, deploymentId, usesPasskeys, usesGoogle, onSignedOut, onAddressMoved, onDeploy }: Props) {
   const [inputError, setInputError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const { state: view, setState: setView, name: hostname, setName: setHostname, signedOut, reportSignedOut: signedOutOfDomain,
@@ -75,7 +53,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
   const perform = (operation: "set" | "remove" | "passkeys", nextHostname: string) => {
     if (!deploymentId || busy) return;
     setNotice("");
-    const notObserved = "The domain does not show the change yet. Reload the app settings and check it again.";
+    const notObserved = "The domain does not show the change yet. Reload the editor and check it again.";
     return save(async () => {
       if (operation === "passkeys") return setDomain(deploymentId, nextHostname, nextHostname, view?.passkeyHost === "custom" ? "generated" : "custom");
       if (operation === "set") return setDomain(deploymentId, nextHostname, view?.hostname ?? null);
@@ -122,29 +100,21 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
     } else void perform("set", checked.hostname);
   };
 
-  return <Dialog title="App settings" description={projectName} onClose={() => { if (!busy) onClose(); }} className="app-settings-dialog">
-    <TabBar label="App settings" className="app-settings-tabs" value={section} onChange={onSectionChange}
-      items={sections.filter((item) => deploymentId || item.id === "addresses" || item.id === "modules").map((item) => ({ ...item, tabId: `app-settings-tab-${item.id}`, controls: `app-settings-${item.id}` }))} />
-    <div className="app-settings-body" aria-busy={busy || loading}>
-      <div className="app-settings-section" role="tabpanel" id="app-settings-addresses" aria-labelledby="app-settings-tab-addresses" hidden={section !== "addresses"}>
-        {!deploymentId ? <>
-          <header className="domain-heading"><Globe2 size={20} /><h3>Addresses</h3></header>
-          <p>Deploy this app first. Then its addresses appear here.</p>
-        </> : <>
-        {loading && <LoadingBlock label="Reading domain settings" rows={2} />}
+  if (!deploymentId) return <EmptyState className="settings-empty" icon={<Globe2 size={24} />} title="No address yet" description="The app gets its address the first time you deploy it. Then you can rename it or add your own domain here." action={<Button variant="primary" onClick={onDeploy}>Deploy</Button>} />;
+
+  return <div className="address-settings" aria-busy={busy || loading}>
+        {loading && <LoadingBlock label="Reading addresses" rows={2} />}
         {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
-        {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
         {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
         {!loading && view && <>
-          <p className="domain-notice">Passkeys work only on the hostname where people registered them. Before changing it, plan to issue recovery links for personal accounts. Email users can sign in again and add a new passkey.</p>
           <section className="domain-step" aria-label="Generated address">
-            <h4>Generated address</h4>
+            <h3>Address</h3>
             <a className="domain-address" href={view.generatedUrl} target="_blank" rel="noreferrer">{view.generatedUrl}<ExternalLink size={14} /></a>
-            <p>Always on. Sessions on this address stay on this app's own origin.</p>
-            <GeneratedAddressName key={deploymentId} projectId={projectId} deploymentId={deploymentId} url={view.generatedUrl} disabled={busy || signedOut} onSignedOut={signedOutOfDomain} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved?.(url); }} />
+            <p>Always on. Change the name to get a shorter address.</p>
+            <GeneratedAddressName key={deploymentId} projectId={projectId} deploymentId={deploymentId} url={view.generatedUrl} usesPasskeys={usesPasskeys} usesGoogle={usesGoogle} disabled={busy || signedOut} onSignedOut={signedOutOfDomain} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved(url); }} />
           </section>
           <section className="domain-step" aria-label="Custom domain">
-            <h4>Custom domain</h4>
+            <h3>Your own domain</h3>
             <div className="domain-status"><Badge tone={view.status === "active" ? "success" : view.status === "pending" ? "warning" : "neutral"}>{view.status === "active" ? "Ownership verified" : view.status === "pending" ? "Waiting for TXT" : "No custom domain"}</Badge></div>
             <form onSubmit={submit} className="domain-form">
               <Field label="Domain" help={inputError || "Use a hostname such as notes.example.org, without https:// or a path."}>
@@ -169,7 +139,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
               <TrafficInstructions view={view} />
               <p className="domain-portability">Moving this app to another machine issues a new TXT token. Verify it at the destination before switching traffic.</p>
               {view.status === "active" && view.url && <a className="domain-address" href={view.url} target="_blank" rel="noreferrer">Open domain<ExternalLink size={14} /></a>}
-              {view.passkeyHost && <>
+              {(usesPasskeys || view.passkeyHost === "custom") && view.passkeyHost && <>
                 <p>Passkey sign-in and new enrollment links use {view.passkeyOrigin}. Verifying a domain does not move sign-in.</p>
                 {view.status === "active" && <Button disabled={busy || signedOut} onClick={() => {
                   setError("");
@@ -194,30 +164,11 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
             </section>}
           </section>
         </>}
-        <PathAddress key={deploymentId} deploymentId={deploymentId} signInHref={signInHref} onSignedOut={onSignedOut} />
-        </>}
-      </div>
-      {deploymentId && <div className="app-settings-section" role="tabpanel" id="app-settings-email" aria-labelledby="app-settings-tab-email" hidden={section !== "email"}>
-        <AppContactEmail key={`contact-${deploymentId}`} deploymentId={deploymentId} onSignedOut={onSignedOut} />
-      </div>}
-      <div className="app-settings-section" role="tabpanel" id="app-settings-modules" aria-labelledby="app-settings-tab-modules" hidden={section !== "modules"}>
-        <ModulesSettings key={`modules-${deploymentId}`} projectId={deploymentId ?? null} initial={modules} files={files} search={search} onSignedOut={onSignedOut} />
-      </div>
-      {deploymentId && <div className="app-settings-section" role="tabpanel" id="app-settings-move" aria-labelledby="app-settings-tab-move" hidden={section !== "move"}>
-        <p>To take this app to another machine with its accounts, rows and rules, export its folder here and import it there. Pause it first so nothing changes in between.</p>
-        {onExport && <section className="domain-step" aria-label="Export">
-          <header className="domain-heading"><Download size={20} /><h3>Export</h3></header>
-          <p>Downloads the app folder as a .tar with its files, accounts, rows, uploads and rules.</p>
-          <Button onClick={onExport}><Download size={14} aria-hidden="true" /> Export app folder</Button>
-        </section>}
-        <AppMaintenance key={`maintenance-${deploymentId}`} deploymentId={deploymentId} onSignedOut={onSignedOut} />
-        {importTarget && <AppImport deploymentId={deploymentId} {...importTarget} onSignedOut={onSignedOut} />}
-      </div>}
-    </div>
-  </Dialog>;
+        <PathAddress key={deploymentId} deploymentId={deploymentId} onSignedOut={onSignedOut} />
+  </div>;
 }
 
-function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved, onSignedOut }: { projectId: string; deploymentId: string; url: string; disabled: boolean; onMoved: (url: string) => void; onSignedOut: () => void }) {
+function GeneratedAddressName({ projectId, deploymentId, url, usesPasskeys, usesGoogle, disabled, onMoved, onSignedOut }: { usesPasskeys: boolean; usesGoogle: boolean; projectId: string; deploymentId: string; url: string; disabled: boolean; onMoved: (url: string) => void; onSignedOut: () => void }) {
   const current = hostnameLabel(url);
   const [name, setName] = useState(current);
   useEffect(() => { setName(current); }, [current]);
@@ -250,8 +201,8 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
         setUnobserved(null);
         onMoved(readBack);
       }
-      if (readBack !== evidence.moved.url) throw new Error("The address does not show the change yet. Reload the app settings and check it again.");
-      setNotice(`This app now answers at ${readBack}. ${evidence.previousUrl} redirects there. If the app offers Google sign-in, add ${evidence.moved.googleCallback} to its Google client's redirect URIs.`);
+      if (readBack !== evidence.moved.url) throw new Error("The address does not show the change yet. Reload the editor and check it again.");
+      setNotice(`This app now answers at ${readBack}. ${evidence.previousUrl} redirects there.${usesGoogle ? ` Add ${evidence.moved.googleCallback} to the Google client's redirect URIs.` : ""}`);
     } catch (cause) {
       if (!alive.current) return;
       setConfirming(false);
@@ -278,7 +229,9 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
     {notice && <p className="domain-notice" role="status">{notice}</p>}
     {confirming && <section className="domain-confirm" aria-label="Confirm address change" tabIndex={-1} ref={confirmationRef}>
       <h4>Move this app to {wanted}?</h4>
-      <p>{`${url} will redirect to the new address, and no other app can take it. People signed in to the app sign in again there. Passkeys registered on the old address will not work on the new one. Personal accounts will need a reset. If the app offers Google sign-in, add the new address's callback to its Google client. A service that calls the app's HTTP routes needs the new address.`}</p>
+      <p>{url} will redirect to the new address, and no other app can take it. People sign in again there. A service that calls the app's HTTP routes needs the new address.</p>
+      {usesPasskeys && <p>Passkeys created on the old address do not work on the new one. People with a password sign in with it and add a new passkey. People without one need a reset from Users.</p>}
+      {usesGoogle && <p>Add the new address's callback to the app's Google client before you move, or Continue with Google stops working.</p>}
       <div className="domain-actions">
         <Button onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
         <Button variant="primary" loading={busy} onClick={() => void move()}>Move address</Button>
@@ -289,7 +242,7 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
 
 type PathConfirmation = { kind: "accept"; change: PathChange; message: string } | { kind: "remove-name" };
 
-function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: string; signInHref: string; onSignedOut: () => void }) {
+function PathAddress({ deploymentId, onSignedOut }: { deploymentId: string; onSignedOut: () => void }) {
   const { state: view, name, setName, signedOut, busy, pending: loading, error, errorRef, save, setError, retry,
     notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
     useAddressSetting<"name", PathView, PathConfirmation>(deploymentId, readPath, "name", onSignedOut);
@@ -297,7 +250,7 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
   const apply = (next: PathChange) => {
     if (!view || busy) return;
     setNotice("");
-    const notObserved = "The path address does not show the change yet. Reload the app settings and check it again.";
+    const notObserved = "The path address does not show the change yet. Reload the editor and check it again.";
     return save(() => setPath(deploymentId, next, { enabled: view.enabled, name: view.name, acceptSharedOrigin: view.acceptSharedOrigin }), {
       prepare(readBack) {
         if (readBack.deploymentId !== deploymentId) throw new Error(notObserved);
@@ -309,7 +262,7 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
           || (next.acceptSharedOrigin !== undefined && readBack.acceptSharedOrigin !== next.acceptSharedOrigin)) {
           throw new Error(notObserved);
         }
-        setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "Path address on." : "Path address off. Its name is free for another app.");
+        setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "The path address is on." : "The path address is off. Its name is free for another app.");
       }, handleRefusal(cause) { if (!isSharedOriginRefusal(cause)) return false;
         setConfirmation({ kind: "accept", change: next, message: errorText(cause) });
         return true;
@@ -327,15 +280,14 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
   };
 
   return <section className="domain-step" aria-label="Path address" aria-busy={busy || loading}>
-    <h4>Path address</h4>
-    {loading && <LoadingBlock label="Reading path address" rows={2} />}
+    <h3>Path address</h3>
+    {loading && <LoadingBlock label="Reading the path address" rows={2} />}
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
-    {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
     {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
-    {!loading && view && pathNeedsDomain(view) && <p className="domain-notice" role="status">This installation has no short links. Its operator turns them on.</p>}
+    {!loading && view && pathNeedsDomain(view) && <p className="domain-notice" role="status">This installation has no path addresses. Whoever runs it can turn them on.</p>}
     {!loading && view && !pathNeedsDomain(view) && <>
-      <p>Answers on the installation's domain, under /p/. Other apps on that domain share its origin.</p>
-      <Switch checked={view.enabled} label="Answer on the path" disabled={busy || signedOut || Boolean(confirmation)} onChange={(enabled) => void apply({ enabled })} />
+      <p>A short link on this installation's own domain, under /p/. It shares that domain with other apps, so keep private data on the app's own address.</p>
+      <Switch checked={view.enabled} label="Path address" disabled={busy || signedOut || Boolean(confirmation)} onChange={(enabled) => void apply({ enabled })} />
       {view.enabled && <>
         <dl className="domain-record">
           {view.addresses.map((url, index) => <div key={url}>
