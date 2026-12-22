@@ -1119,7 +1119,8 @@ async fn plain_s3_rejects_a_same_size_substitution_at_the_object_home() {
         encryption: None,
     };
     let mut cache = ManifestCache::new();
-    send_to_s3(
+    let mut verified = VerifiedObjects::new();
+    send_to_s3_reusing(
         repository(),
         &root,
         &manifest,
@@ -1127,9 +1128,11 @@ async fn plain_s3_rejects_a_same_size_substitution_at_the_object_home() {
         &mut cache,
         &HashMap::new(),
         &Installation::for_test(),
+        &mut verified,
     )
     .await
     .unwrap();
+    assert!(!verified.is_empty());
     client
         .put_object()
         .bucket(&bucket)
@@ -1143,7 +1146,7 @@ async fn plain_s3_rejects_a_same_size_substitution_at_the_object_home() {
         copy_id: second.clone(),
         ..manifest
     };
-    let error = send_to_s3(
+    let error = send_to_s3_reusing(
         repository(),
         &root,
         &manifest,
@@ -1151,9 +1154,14 @@ async fn plain_s3_rejects_a_same_size_substitution_at_the_object_home() {
         &mut cache,
         &HashMap::new(),
         &Installation::for_test(),
+        &mut verified,
     )
     .await
     .unwrap_err();
+    assert!(format!("{error:#}").contains("SHA-256"));
+    let error = send_to_s3(repository(), &root, &manifest, &second, &mut cache, &HashMap::new(), &Installation::for_test())
+        .await
+        .unwrap_err();
     assert!(format!("{error:#}").contains("SHA-256"));
     let from = Source::S3 {
         client,

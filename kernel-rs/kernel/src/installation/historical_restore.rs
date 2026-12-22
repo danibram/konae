@@ -889,6 +889,7 @@ mod tests {
                 region: "us-east-1".into(),
                 path_style: true,
             },
+            copy_objects: None,
         };
         let root = std::env::temp_dir().join(format!("historical-s3-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;

@@ -147,6 +147,11 @@ jobs:
           done
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           exit "$failed"
+      - name: Download and upload only what changed since the last copy
+        run: |
+          python3 tests/smoke/with-minio.py python3 tests/smoke/unchanged-copies.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-minio.py cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib \
+            confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause -- --ignored
       - name: Migrate from synchronous S3, restart offline and migrate back
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/disk-async.py "$CARGO_TARGET_DIR/release/konae"

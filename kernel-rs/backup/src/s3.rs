@@ -4,6 +4,7 @@ use crate::reader::{manifest_cache_key, read_manifest_cached};
 use crate::writer::check_legacy_blobs;
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::{Client as S3Client, operation::put_object::builders::PutObjectFluentBuilder, primitives::ByteStream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use ring::aead::NONCE_LEN;
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, path::Path};
@@ -22,6 +23,25 @@ pub async fn send_to_s3(
     cache: &mut ManifestCache,
     legacy: &HashMap<String, String>,
     scope: &dyn PathScope,
+) -> Result<()> {
+    send_to_s3_reusing(target, staging, manifest, id, cache, legacy, scope, &mut VerifiedObjects::new()).await
+}
+
+/// ETags of the objects whose bytes a previous copy verified, by bucket and key.
+pub type VerifiedObjects = HashMap<String, String>;
+
+/// Verifies each new object by reading it back. A reused object is read again
+/// only if S3 no longer lists the ETag that `verified` recorded for it.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_to_s3_reusing(
+    target: S3CopyTarget<'_>,
+    staging: &Path,
+    manifest: &Manifest,
+    id: &str,
+    cache: &mut ManifestCache,
+    legacy: &HashMap<String, String>,
+    scope: &dyn PathScope,
+    verified: &mut VerifiedObjects,
 ) -> Result<()> {
     let S3CopyTarget { client: s3, bucket, prefix, key } = target;
     let source = Source::S3 { client: s3.clone(), bucket: bucket.to_owned(), prefix: normalize_prefix(prefix) };
@@ -70,18 +90,42 @@ pub async fn send_to_s3(
     while let Some(result) = uploads.join_next().await {
         result??;
     }
-    for file in &stored.files {
-        let home = file.home_copy.as_deref().unwrap_or(id);
-        verify_s3_file(&target, home, file).await
-            .with_context(|| format!("Could not verify {} in S3 copy {home}", file.path))?;
-    }
+    let listed: HashMap<String, Option<String>> = if verified.is_empty() {
+        HashMap::new()
+    } else {
+        list_s3_objects(s3, bucket, prefix).await?.into_iter()
+            .filter_map(|object| Some((object.key?, object.e_tag))).collect()
+    };
+    let known = &*verified;
+    let checked: VerifiedObjects = stream::iter(stored.files.clone())
+        .map(|file| {
+            let (target, listed) = (&target, &listed);
+            async move {
+                let home = file.home_copy.as_deref().unwrap_or(id);
+                let object = format!("{prefix}{home}/{}", file.path);
+                let name = format!("{bucket}/{object}");
+                if home != id
+                    && let Some(etag) = known.get(&name)
+                    && listed.get(&object).is_some_and(|current| current.as_ref() == Some(etag))
+                {
+                    return Ok((name, etag.clone()));
+                }
+                let etag = verify_s3_file(target, home, &file).await
+                    .with_context(|| format!("Could not verify {} in S3 copy {home}", file.path))?;
+                Ok::<_, anyhow::Error>((name, etag))
+            }
+        })
+        .buffer_unordered(8)
+        .try_collect()
+        .await?;
+    *verified = checked;
     s3.put_object()
 .bucket(bucket).key(format!("{prefix}{id}/{MANIFEST}")).body(ByteStream::from(manifest_bytes)).send().await?;
     cache.insert(manifest_cache_key(&source, id), Ok(stored));
     Ok(())
 }
 
-async fn verify_s3_file(target: &S3CopyTarget<'_>, home: &str, file: &ManifestFile) -> Result<()> {
+async fn verify_s3_file(target: &S3CopyTarget<'_>, home: &str, file: &ManifestFile) -> Result<String> {
     let object = format!("{}{home}/{}", target.prefix, file.path);
     let response = target.client.get_object().bucket(target.bucket).key(object).send().await?;
     let overhead = if target.key.is_some() { (NONCE_LEN + 16) as u64 } else { 0 };
@@ -89,6 +133,7 @@ async fn verify_s3_file(target: &S3CopyTarget<'_>, home: &str, file: &ManifestFi
     if let Some(length) = response.content_length() {
         ensure!(u64::try_from(length)? == expected, "S3 reports {length} bytes. The manifest requires {expected}.");
     }
+    let etag = response.e_tag().context("S3 returned an object without an ETag.")?.to_owned();
     let mut body = response.body;
     let mut length = 0u64;
     let mut sealed = Vec::new();
@@ -104,7 +149,7 @@ async fn verify_s3_file(target: &S3CopyTarget<'_>, home: &str, file: &ManifestFi
         hash.update(plain);
     }
     ensure!(hex::encode(hash.finalize()) == file.sha256, "The stored bytes do not match the manifest SHA-256.");
-    Ok(())
+    Ok(etag)
 }
 pub async fn prune_s3_cached(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now: u64, cache: &mut ManifestCache) -> Result<usize> {
     let mut groups: HashMap<String, Vec<String>> = HashMap::new();

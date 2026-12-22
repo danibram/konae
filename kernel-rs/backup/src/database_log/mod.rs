@@ -1,7 +1,9 @@
+mod copy_objects;
 mod database;
 mod repository;
 mod wal;
 
+pub use copy_objects::CopyObjects;
 pub use database::{Database, ExternalCommitGuard, ReadRevision};
 pub use repository::{
     AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, AppCutSource, ConfirmedAppCut,

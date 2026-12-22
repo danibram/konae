@@ -119,6 +119,7 @@ async fn confirmed_app_history_refuses_a_pending_cross_store_import() -> Result<
             secret_key: "unused".into(),
         },
         key: Arc::new(CopyKey::derive("pending copy fixture secret")),
+        copy_objects: None,
     };
     let failure = confirmed_app_histories_with_storage(&state, "pending_fixture", &storage)
         .await
@@ -306,7 +307,7 @@ async fn slow_durable_head_reads_leave_admission_open() -> Result<()> {
 
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
-        async move { stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
+        async move { stage(&state, &staging, &HashMap::new(), &mut SourceCache::default(), false).await } });
     tokio::time::timeout(Duration::from_secs(5), metrics.wait_for_delayed_head()).await?;
     f.released();
     let permission = f.state.copies.operations.try_read()?;
@@ -383,7 +384,7 @@ async fn slow_remote_get_leaves_admission_open_and_the_cut_includes_the_write() 
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
         async move {
-            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
+            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default(), false).await } });
     slow.opened.notified().await;
     let permission = f.state.copies.operations.try_read().unwrap();
     Connection::open(layout::database(&f.state.data_root, "app")).unwrap().execute("UPDATE seq SET n=2", []).unwrap();
@@ -403,7 +404,7 @@ async fn a_replaced_index_discards_the_remote_preparation_and_retries() {
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
         async move {
-            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
+            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default(), false).await } });
     slow.opened.notified().await;
     let permission = f.state.copies.operations.try_read().unwrap();
     let index = layout::files(&f.state.data_root, "app").join("index.json");
@@ -430,7 +431,7 @@ async fn abort_while_preparing_remote_files_leaves_admission_open() {
     let worker = tokio::spawn({
         let (state, staging) = (f.state.clone(), f.stage());
         async move {
-            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await } });
+            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default(), false).await } });
     slow.opened.notified().await;
     worker.abort();
     assert!(worker.await.err().unwrap().is_cancelled());
@@ -524,14 +525,14 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
         cache.keep(&stage, saved).unwrap();
         let next_stage = f.root.join("next");
         fs::create_dir_all(layout::apps(&next_stage)).unwrap();
-        let (_, files) = super::stage(&f.state, &next_stage, &HashMap::new(), &mut cache).await.unwrap();
+        let (_, files) = super::stage(&f.state, &next_stage, &HashMap::new(), &mut cache, false).await.unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(fs::read(layout::files(&next_stage, "app").join(format!("{}.blob", f.file))).unwrap(), b"new");
         assert_eq!(fs::read(layout::files(&stage, "app").join(format!("{}.blob", f.file))).unwrap(), b"old");
         cache.keep(&next_stage, files).unwrap();
         let repeat_stage = f.root.join("repeat");
         fs::create_dir_all(layout::apps(&repeat_stage)).unwrap();
-        let (_, repeated) = super::stage(&f.state, &repeat_stage, &HashMap::new(), &mut cache).await.unwrap();
+        let (_, repeated) = super::stage(&f.state, &repeat_stage, &HashMap::new(), &mut cache, false).await.unwrap();
         assert_eq!(repeated.len(), 1);
         let repeated_path = layout::files(&repeat_stage, "app").join(format!("{}.blob", f.file));
         assert_eq!(fs::read(&repeated_path).unwrap(), b"new");
@@ -560,6 +561,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
         bootstrap: false,
         s3: settings,
         key: Arc::new(CopyKey::derive("per-app confirmed history test secret")),
+        copy_objects: None,
     };
     let scratch = crate::temporary::TemporaryDirectory::create(
         &std::env::temp_dir(),
@@ -743,6 +745,17 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     assert!(layout::folder(&portable, app)
         .join(".konae/copy-v3-durable-history.json")
         .is_file());
+    let metadata = layout::folder(&portable, app).join(".konae/copy-v3-durable-history.json");
+    let mut earlier: super::PortableAppHistory = serde_json::from_slice(&fs::read(&metadata)?)?;
+    let identity = &mut earlier.databases[0];
+    for (key, relative) in &mut identity.objects {
+        let moved = format!(".konae/durable/{}/{}/{key}.envelope", identity.identity, identity.history.fingerprint());
+        let target = layout::folder(&portable, app).join(&moved);
+        fs::create_dir_all(target.parent().unwrap())?;
+        fs::rename(layout::folder(&portable, app).join(&*relative), target)?;
+        *relative = moved;
+    }
+    fs::write(&metadata, serde_json::to_vec(&earlier)?)?;
     let mut restore_storage = storage.clone();
     restore_storage.s3.bucket = format!("restore-{}", uuid::Uuid::new_v4().simple());
     let restore_client = s3_client(&restore_storage.s3);

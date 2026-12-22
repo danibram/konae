@@ -630,6 +630,7 @@ mod tests {
             key: Arc::new(konae_backup::CopyKey::derive(
                 "durable import fixture secret",
             )),
+            copy_objects: None,
         };
         let root = std::env::temp_dir().join(format!("konae-import-recovery-{}", Uuid::new_v4()));
         fs::create_dir(&root)?;

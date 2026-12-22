@@ -236,6 +236,7 @@ mod tests {
                 path_style: true,
             },
             key: std::sync::Arc::new(konae_backup::CopyKey::derive("publication recovery fixture key")),
+            copy_objects: None,
         };
         let root = std::env::temp_dir().join(format!("konae-verify-release-{}", uuid::Uuid::new_v4()));
         let state = AppState::for_test(&root);

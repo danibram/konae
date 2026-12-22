@@ -168,7 +168,7 @@ def exclusion(rel, root):
     root_files = {
         "kernel.lock": "installation lock", "mail-key": "operator custody", "files-store.json": "live backend",
         "transfers": "transfer scratch", ".copy-health": "copy health", ".copy-state.json": "copy cache",
-        ".copy-staging": "staging", ".copy-operations": "completed operation scratch", "google.sqlite": "OAuth flows",
+        ".copy-staging": "staging", ".copy-objects": "copy cache", ".copy-operations": "completed operation scratch", "google.sqlite": "OAuth flows",
     }
     if rel.parts[0] in root_files:
         return root_files[rel.parts[0]]

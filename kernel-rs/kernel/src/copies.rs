@@ -42,9 +42,9 @@ pub fn vacuum_into(source: &Path, destination: &Path) -> Result<()> {
     fence.verify_read()
 }
 use konae_backup::{
-    CopyReader, MANIFEST, Manifest, ManifestCache, ManifestFile, PathScope, S3CopyTarget, Source,
+    CopyReader, MANIFEST, Manifest, ManifestCache, ManifestFile, PathScope, S3CopyTarget, Source, VerifiedObjects,
     check_sealed, copy_id, newest_authentic_copy, normalize_prefix, parse_copy_id, prune_directory, prune_s3_cached,
-    read_manifest, send_to_directory, send_to_s3, verified_bytes,
+    read_manifest, send_to_directory, send_to_s3, send_to_s3_reusing, verified_bytes,
 };
 #[cfg(test)]
 use konae_backup::{DAY_MS, MAX_MANIFEST_BYTES, manifest_cache_key, encode_manifest, expired_copies, list_files, sealed_manifest};
@@ -196,6 +196,8 @@ struct CopyState {
     files: Vec<ManifestFile>,
     #[serde(default)]
     s3_manifests: HashMap<String, Manifest>,
+    #[serde(default)]
+    s3_verified: VerifiedObjects,
 }
 
 struct StagedCopy {
@@ -225,7 +227,12 @@ async fn run_copy_locked(
     let staging = staging_root.join(uuid::Uuid::new_v4().to_string());
     let _scratch = Staging(staging.clone());
     let mut cache = ManifestCache::new();
-    let staged = stage_copy(state, &staging, &mut cache, source_cache).await;
+    let mut verified = VerifiedObjects::new();
+    let full_check = targets.iter().any(|target| state.copies.full_check_due(target.kind()));
+    let staged = stage_copy(state, &staging, &mut cache, &mut verified, source_cache, full_check).await;
+    if full_check && targets.iter().any(|target| matches!(target, Target::S3 { .. })) {
+        verified.clear();
+    }
     let cut_at = staged.as_ref().map_or(started, |s| s.manifest.created_at);
     let id = copy_id(cut_at);
     let mut failures = Vec::new();
@@ -235,7 +242,7 @@ async fn run_copy_locked(
         let outcome = match &staged {
             Err(error_value) => Err(anyhow::anyhow!("the snapshot failed: {error_value:#}")),
             Ok(staged) => match recovery::start_with_key(target, state.copy_client(), state.copy_bucket(), state.copies.key()).await {
-                Ok(()) => send(state, target, &staging, staged, &id, &mut cache).await,
+                Ok(()) => send(state, target, &staging, staged, &id, &mut cache, &mut verified).await,
                 Err(error_value) => Err(error_value.context("the revocation record could not be started")),
             },
         };
@@ -252,6 +259,9 @@ async fn run_copy_locked(
                     report.last_success_at = Some(now_ms());
                     report.last_copy_id = Some(id.clone());
                     report.last_error = None;
+                    if full_check {
+                        report.last_full_check_at = Some(now_ms());
+                    }
                 }).await;
                 prune(state, target, &id, &mut cache).await.context("The copy is complete but pruning failed")
             }
@@ -279,13 +289,14 @@ async fn run_copy_locked(
         let saved = CopyState {
             files: staged.manifest.files,
             s3_manifests: cache.into_iter().filter_map(|(key, result)| result.ok().map(|manifest| (key, manifest))).collect(),
+            s3_verified: verified,
         };
         crate::write_atomic(&state.data_root.join(".copy-state.json"), &serde_json::to_vec(&saved)?).await?;
     }
     if failures.is_empty() { Ok(id) } else { bail!("{}", failures.join("; ")) }
 }
 
-async fn send(state: &AppState, target: &Target, staging: &Path, staged: &StagedCopy, id: &str, cache: &mut ManifestCache) -> Result<()> {
+async fn send(state: &AppState, target: &Target, staging: &Path, staged: &StagedCopy, id: &str, cache: &mut ManifestCache, verified: &mut VerifiedObjects) -> Result<()> {
     match target {
         Target::BlocksDirectory(_) | Target::BlocksS3 { .. } => blocks::publish(state, target, staging, staged).await,
         Target::Directory(directory) => {
@@ -297,7 +308,7 @@ async fn send(state: &AppState, target: &Target, staging: &Path, staged: &Staged
         Target::S3 { prefix } => {
             let client = state.copy_client().context("Copy S3 is not configured.")?;
             let target = S3CopyTarget { client, bucket: state.copy_bucket(), prefix, key: state.copies.key().map(CopyKey::files) };
-            send_to_s3(target, staging, &staged.manifest, id, cache, &staged.legacy_blobs, state.installation.as_ref()).await
+            send_to_s3_reusing(target, staging, &staged.manifest, id, cache, &staged.legacy_blobs, state.installation.as_ref(), verified).await
         }
     }
 }
@@ -325,18 +336,19 @@ impl Drop for Staging {
     }
 }
 
-async fn stage_copy(state: &AppState, staging: &Path, cache: &mut ManifestCache, source_cache: &mut cut::SourceCache) -> Result<StagedCopy> {
+async fn stage_copy(state: &AppState, staging: &Path, cache: &mut ManifestCache, verified: &mut VerifiedObjects, source_cache: &mut cut::SourceCache, full_check: bool) -> Result<StagedCopy> {
     let prior = tokio::fs::read(state.data_root.join(".copy-state.json")).await.ok()
         .and_then(|bytes| serde_json::from_slice::<CopyState>(&bytes).ok());
     if let Some(prior) = prior.as_ref() {
         for (key, manifest) in &prior.s3_manifests {
             cache.insert(key.clone(), Ok(manifest.clone()));
         }
+        verified.clone_from(&prior.s3_verified);
     }
     let previous_files: HashMap<_, _> = prior.iter().flat_map(|prior| &prior.files)
         .map(|file| (file.path.as_str(), file.sha256.as_str())).collect();
     crate::private_dir_builder().recursive(true).create(crate::layout::apps(staging))?;
-    let (created_at, indexed_files) = cut::stage(state, staging, &previous_files, source_cache).await?;
+    let (created_at, indexed_files) = cut::stage(state, staging, &previous_files, source_cache, full_check).await?;
     finish_staging(staging, created_at, indexed_files).await
 }
 
@@ -779,7 +791,9 @@ async fn restore_portable_app_history(
             let relative = database.objects.get(key).context("Durable object path is missing.")?;
             ensure!(
                 crate::safe_relative_path(relative)
-                    && relative.starts_with(&format!(".konae/durable/{}/{}/", database.identity, database.history.fingerprint())),
+                    && (*relative == cut::history_object_path(&database.identity, key)
+                        // Copies made before 0.26 put each history in its own folder.
+                        || *relative == format!(".konae/durable/{}/{}/{key}.envelope", database.identity, database.history.fingerprint())),
                 "Durable object path is outside its signed app history."
             );
             let ciphertext = std::fs::read(app_root.join(relative))?;

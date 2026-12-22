@@ -3,6 +3,7 @@ mod head_trace;
 use head_trace::HeadTrace;
 pub use cache::ClosedImage;
 use crate::hex_lower;
+use super::CopyObjects;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
 use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
@@ -787,6 +788,7 @@ pub struct Repository {
     node: Option<String>,
     app_read_window: Option<Duration>,
     installation_read_window: Option<Duration>,
+    copy_objects: Option<Arc<CopyObjects>>,
 }
 
 impl Repository {
@@ -815,7 +817,14 @@ impl Repository {
             node: None,
             app_read_window: None,
             installation_read_window: None,
+            copy_objects: None,
         })
+    }
+
+    /// Reads immutable objects from the previous copy before asking S3.
+    pub fn with_copy_objects(mut self, objects: Arc<CopyObjects>) -> Self {
+        self.copy_objects = Some(objects);
+        self
     }
 
     /// The caller holds the exclusive lock of the volume that owns this identity.
@@ -1560,6 +1569,17 @@ impl Repository {
             "Confirmed object ciphertext differs."
         );
         Ok(ciphertext)
+    }
+
+    /// Writes the authenticated envelope for a captured object to `path`.
+    pub async fn write_confirmed_ciphertext(&self, object: &ConfirmedObject, path: &Path) -> Result<()> {
+        let ciphertext = self.read_confirmed_ciphertext(object).await?;
+        let linked = self.copy_objects.as_ref()
+            .is_some_and(|objects| objects.link(&objects.name(&self.bucket, &self.scope, &object.key), path).is_ok());
+        if !linked {
+            std::fs::write(path, ciphertext)?;
+        }
+        Ok(())
     }
 
     /// Installs one verified encrypted object under its original scope and key.
@@ -2457,7 +2477,24 @@ impl Repository {
         key: &str,
         limit: usize,
     ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
-        self.fetch_envelope(key, limit, None).await
+        let immutable = key.starts_with("sources/") || confirmed_object_limit(key).is_ok();
+        let Some(objects) = self.copy_objects.as_ref().filter(|_| immutable) else {
+            return self.fetch_envelope(key, limit, None).await;
+        };
+        let name = objects.name(&self.bucket, &self.scope, key);
+        if let Some((etag, ciphertext)) = objects.read(&name)
+            && ciphertext.len() <= limit + ENVELOPE_BYTES
+            && let Some(plain) = self.key.open(&self.scope, key, &ciphertext)
+        {
+            return Ok(Some((etag, plain, ciphertext)));
+        }
+        let fetched = self.fetch_envelope(key, limit, None).await?;
+        if let Some((etag, _, ciphertext)) = &fetched {
+            if let Err(error) = objects.keep(&name, etag, ciphertext) {
+                eprintln!("The next copy will download {key} again: {error:#}");
+            }
+        }
+        Ok(fetched)
     }
 
     async fn fetch_envelope(
