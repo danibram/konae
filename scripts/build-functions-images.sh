@@ -25,13 +25,19 @@ runner_sha256=$(shasum -a 256 "$runner" | awk '{print $1}')
 deno_runner_sha256=$(shasum -a 256 "$deno_runner" | awk '{print $1}')
 preparer_sha256=$(shasum -a 256 "$preparer" | awk '{print $1}')
 
-docker buildx build --load --platform "$platform" --build-context "functions-runner=$bundle" \
-  --build-arg "FUNCTIONS_RUNNER_SHA256=$runner_sha256" \
-  --build-arg "FUNCTIONS_DENO_RUNNER_SHA256=$deno_runner_sha256" \
-  --build-arg "FUNCTIONS_PREPARER_SHA256=$preparer_sha256" \
-  -f Dockerfile.kernel -t "$prefix-kernel" .
-docker buildx build --load --platform "$platform" --build-context "functions-runner=$bundle" \
-  --build-arg "FUNCTIONS_RUNNER_SHA256=$runner_sha256" \
-  --build-arg "FUNCTIONS_DENO_RUNNER_SHA256=$deno_runner_sha256" \
-  --build-arg "FUNCTIONS_PREPARER_SHA256=$preparer_sha256" \
-  -f Dockerfile.konae -t "$prefix-konae" .
+case "${3:-both}" in
+  kernel|konae) images=$3 ;;
+  both) images="kernel konae" ;;
+  *) exit 2 ;;
+esac
+for image in $images; do
+  set --
+  if [ -n "${KONAE_IMAGE_CACHE:-}" ]; then
+    set -- --cache-from "type=gha,scope=$KONAE_IMAGE_CACHE"
+  fi
+  docker buildx build "$@" --load --platform "$platform" --build-context "functions-runner=$bundle" \
+    --build-arg "FUNCTIONS_RUNNER_SHA256=$runner_sha256" \
+    --build-arg "FUNCTIONS_DENO_RUNNER_SHA256=$deno_runner_sha256" \
+    --build-arg "FUNCTIONS_PREPARER_SHA256=$preparer_sha256" \
+    -f "Dockerfile.$image" -t "$prefix-$image" .
+done
