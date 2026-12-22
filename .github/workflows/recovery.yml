@@ -292,6 +292,14 @@ jobs:
           --kernel "$CARGO_TARGET_DIR/release/kernel"
           --report reports/s3-publication-import.json
           --s3-publication-import
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.shard == 'c'
+      - name: Run local test commands beside konae dev
+        if: matrix.shard == 'c'
+        run: |
+          bun install --frozen-lockfile
+          KONAE_KERNEL_BIN="$CARGO_TARGET_DIR/release/kernel" bun test --timeout 90000 \
+            scripts/local-test.integration.test.ts
       - name: Recover a publication interrupted after its app cut
         if: matrix.shard == 'e'
         run: >-
