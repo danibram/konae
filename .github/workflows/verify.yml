@@ -1,0 +1,21 @@
+name: Stop length (throwaway)
+on:
+  push:
+    branches: [check/stop]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: { delay: ["0.1", "0.2"] }
+    env: { PYTHONDONTWRITEBYTECODE: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "bin-*", path: bin, merge-multiple: true, run-id: 50930559871, github-token: "${{ github.token }}" }
+      - run: bash tests/smoke/install-minio.sh "$RUNNER_TEMP/bin"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: chmod +x bin/*; python3 tests/smoke/with-minio.py python3 tests/smoke/stop.py bin/konae-merged bin/konae-old ${{ matrix.delay }}
