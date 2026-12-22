@@ -189,11 +189,19 @@ menu.addEventListener("click", () => (document.body.classList.contains("nav-open
 scrim.addEventListener("click", closeNav);
 sidebar.addEventListener("click", (event) => { if (event.target.closest("a")) closeNav(); });
 
+const fillerWords = new Set(["a", "an", "and", "can", "do", "for", "how", "i", "in", "is", "it", "my", "of", "on", "or", "the", "to", "with"]);
+
+function searchWords(query) {
+  const words = [...new Set(query.trim().split(/\s+/).filter(Boolean))];
+  const telling = words.filter((word) => !fillerWords.has(word.toLowerCase()));
+  return (telling.length ? telling : words).sort((a, b) => b.length - a.length).slice(0, 3);
+}
+
 function mark(text, query) {
   const safe = esc(text);
-  const needle = esc(query.trim());
-  if (!needle) return safe;
-  return safe.replace(new RegExp(`[\\w-]*${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\w-]*`, "gi"), (match) => `<mark>${match}</mark>`);
+  const needles = searchWords(query).map((word) => esc(word).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!needles.length) return safe;
+  return safe.replace(new RegExp(`[\\w-]*(?:${needles.join("|")})[\\w-]*`, "gi"), (match) => `<mark>${match}</mark>`);
 }
 
 function snippet(r) {
@@ -212,7 +220,8 @@ async function run() {
   if (!q) { results.hidden = true; results.innerHTML = ""; return; }
   let html;
   try {
-    const rows = await miniapp.actions.call("docs.search", { q });
+    const [first, second = first, third = first] = searchWords(q);
+    const rows = await miniapp.actions.call("docs.search", { first, second, third });
     if (search.value.trim() !== q) return;
     const counts = new Map();
     for (const r of rows) counts.set(r.title, (counts.get(r.title) ?? 0) + 1);
