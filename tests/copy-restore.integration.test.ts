@@ -7,7 +7,7 @@ import { McpClient, type Transfer } from "../src/mcp/client";
 import { checkWork, checkReceiver, checkRevocations, checkWorkers, seedWork } from "./recovery-work";
 import type { PackageManifest } from "../src/lib/portable-package";
 
-const binary = path.resolve(process.env.CARGO_TARGET_DIR ?? "kernel-rs/target", "debug/konae");
+const binary = path.resolve(process.env.CARGO_TARGET_DIR ?? "kernel-rs/target", "release/konae");
 const setupKey = "copy-restore-setup-secret";
 const password = "copy-restore-password-2026";
 const attachment = new TextEncoder().encode("Attachment survives the copy");
