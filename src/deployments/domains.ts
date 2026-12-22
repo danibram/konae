@@ -7,6 +7,8 @@ export type DomainView = {
   status: "none" | "pending" | "active";
   generatedUrl: string;
   url?: string;
+  passkeyHost?: "custom" | "generated";
+  passkeyOrigin?: string;
   record?: { type: "TXT"; name: string; value: string };
   verifiedAt?: number | null;
   dns?: string;
@@ -14,7 +16,7 @@ export type DomainView = {
 };
 
 export const readDomain = (deploymentId: string) => platformMcp.call<DomainView>("domain_read", { projectId: deploymentId });
-export const setDomain = (deploymentId: string, hostname: string, expected: string | null) => platformMcp.call<DomainView>("domain_set", { projectId: deploymentId, hostname, expected });
+export const setDomain = (deploymentId: string, hostname: string, expected: string | null, passkeyHost?: DomainView["passkeyHost"]) => platformMcp.call<DomainView>("domain_set", { projectId: deploymentId, hostname, expected, ...(passkeyHost ? { passkeyHost } : {}) });
 export const clearDomain = (deploymentId: string, expected: string | null) => platformMcp.call<{ deploymentId: string; cleared: string | null; status: "none"; generatedUrl: string }>("domain_clear", { projectId: deploymentId, expected });
 
 export function domainTrafficTarget(generatedUrl: string): { local: boolean; hostname: string } {

@@ -33,12 +33,12 @@ async function post(data) {
   if (!response.ok) throw Error(result.error || "Try again.");
   return result;
 }
-button.onclick = async () => {
+async function run(action, trigger, data) {
   const alert = document.querySelector("#passkey-error");
   alert.textContent = "";
-  button.disabled = true;
+  trigger.disabled = true;
   try {
-    let step = await post({purpose, token});
+    let step = await post({purpose: action, ...data});
     while (step.options) {
       const credential = step.purpose === "register"
         ? await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(step.options)})
@@ -49,7 +49,54 @@ button.onclick = async () => {
     else location.reload();
   } catch (error) {
     alert.textContent = error.name === "NotAllowedError" ? "No passkey confirmed. Try again." : error.message;
-    button.disabled = false;
+    trigger.disabled = false;
   }
 };
+
+button.onclick = () => run(purpose, button, {token});
+if (accountPage && !token) {
+  const help = document.querySelector("#help");
+  const password = document.querySelector("#password");
+  const proof = () => {
+    const value = password.value;
+    password.value = "";
+    return {password: value};
+  };
+  post({purpose: "account"}).then(account => {
+    document.querySelector("#account").hidden = false;
+    document.querySelector("#account-name").textContent = account.name;
+    document.querySelector("#password-label").hidden = account.personal || account.fresh;
+    button.hidden = !account.personal;
+    help.textContent = account.fresh
+      ? "Confirm on your device to add a passkey. If more than five minutes have passed, sign in again."
+      : account.personal ? "Sign in again with a passkey before making changes."
+      : "Enter your app password or sign in again with Google or a passkey.";
+    const register = document.querySelector("#register");
+    register.hidden = account.personal;
+    register.onclick = () => run("register", register, proof());
+    if (account.personal) help.textContent = "Use an existing passkey to add another. To remove a key, sign in again within five minutes.";
+    for (const key of account.keys) {
+      const row = document.createElement("li");
+      row.textContent = key.rp + " · " + new Date(key.created * 1000).toLocaleString() + " ";
+      if (!account.personal || account.keys.length > 1) {
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove passkey";
+        remove.disabled = account.personal && !account.fresh;
+        remove.onclick = () => {
+          if (confirm("Remove this passkey and sign out on all devices?")) {
+            run("remove", remove, {...proof(), key: key.id});
+          }
+        };
+        row.append(remove);
+      }
+      document.querySelector("#keys").append(row);
+    }
+  }).catch(() => {
+    const signIn = document.createElement("a");
+    signIn.href = "/_konae/login";
+    signIn.textContent = "Sign in";
+    help.append(" To manage keys, ", signIn, " with your own verified account. Use password recovery to verify an email address.");
+  });
+}
 }

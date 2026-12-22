@@ -14,9 +14,7 @@ Leave [Clerk installations](../clerk-owner-access.md) on Clerk. The first releas
 
 ## A read-only installation role
 
-The first native owner gets the **Installation viewer** role on their first passkey. Record their ID in the admission transaction, even if email verification is pending. Only an active owner can enroll. A faster enrollment by another owner never changes that choice.
-
-On upgrade, select the earliest account by creation time and insertion order. Apply the default to its oldest key if the owner is active, has no grant and the audit log records no revocation for that key. Record the decision separately from the key so removal, suspension or recovery cannot repeat it. The [operator](../../CONTEXT.md#words-for-running-an-installation) can approve more keys or revoke any grant.
+As of 0.27.0, only the [operator](../../CONTEXT.md#words-for-running-an-installation) can grant the **Installation viewer** role to a specific passkey. The order in which people join a shared installation says nothing about who runs it. Keep current grants on upgrade. Earlier versions automatically approved the first native owner's first key. Review those grants before opening registration to other owners.
 
 | Who | What they can do |
 | --- | --- |

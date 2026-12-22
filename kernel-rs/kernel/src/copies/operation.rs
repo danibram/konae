@@ -26,6 +26,23 @@ tokio::task_local! {
 }
 
 impl Pending {
+    pub(crate) fn unfinished(root: &Path, subject: &str, phase: &str) -> Result<Vec<Self>> {
+        let mut pending = Vec::new();
+        let Some(entries) = crate::optional_file(fs::read_dir(root.join(DIRECTORY)))? else {
+            return Ok(pending);
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") { continue; }
+            let Some(bytes) = crate::optional_file(fs::read(&path))? else { continue };
+            let record: Record = serde_json::from_slice(&bytes)?;
+            if record.subject == subject && record.phase == phase {
+                pending.push(Self { path, local_import: false });
+            }
+        }
+        Ok(pending)
+    }
+
     pub(crate) async fn during_local_import<T>(id: &str, work: impl Future<Output = T>) -> T {
         LOCAL_IMPORT.scope(id.to_owned(), work).await
     }

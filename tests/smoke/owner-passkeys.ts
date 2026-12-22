@@ -96,7 +96,7 @@ try {
   await page.fill("#auth input[name=email]", email);
   await page.fill("#auth input[name=password]", password);
   await page.click("#auth-submit");
-  await page.locator("#first-owner").waitFor();
+  await page.locator("#add-key").waitFor();
   assert.equal((await post("dashboard")).status(), 403);
   await page.click("#add-key");
   await page.fill("#key-name", "Test laptop");
@@ -107,15 +107,15 @@ try {
   assert.equal(added.status(), 200, await added.text());
   const { id } = await added.json();
   await page.getByText("Passkey added.", { exact: true }).waitFor();
-  assert.equal(await page.isVisible("#installation"), true);
-  assert.equal(await page.isVisible("#first-owner"), false);
+  assert.equal(await page.isVisible("#installation"), false);
+  assert.equal((await post("dashboard")).status(), 403);
   const secondCookie = second.headers.get("set-cookie")!.split(";")[0];
   const otherOwner = await fetch(origin + "/_konae/owner/account-passkeys", {
     method: "POST",
     headers: { origin, cookie: secondCookie, "content-type": "application/json" },
     body: JSON.stringify({ action: "list" }),
   });
-  assert.deepEqual(await otherOwner.json(), { keys: [], firstKeyGrantsDashboard: false });
+  assert.deepEqual(await otherOwner.json(), { keys: [] });
   assert.equal((await post("list", { origin: "https://another.test" })).status(), 403);
   assert.equal((await post("list", { authorization: "Bearer bogus" })).status(), 403);
   await page.click("#logout");
@@ -136,6 +136,7 @@ try {
     await page.reload();
     await page.locator("#passkeys li").waitFor();
   }
+  await operator("grant");
   const summary = await clickAndWait("#show-counts", "verify");
   assert.deepEqual(await summary.json(), { owners: 2, projects: 2, deployments: 1, databases: 1 });
   await page.locator("#counts").waitFor();
@@ -159,7 +160,7 @@ try {
   await page.fill("#key-password", password);
   const removed = await clickAndWait("#key-save", "remove");
   assert.equal(removed.status(), 200);
-  assert.deepEqual(await (await post("list")).json(), { keys: [], firstKeyGrantsDashboard: false });
+  assert.deepEqual(await (await post("list")).json(), { keys: [] });
   await page.click("#logout");
   assert.equal((await clickAndWait("#passkey-login", "verify")).status(), 403);
   const health = await fetch(kernel.url + "/_konae/health", { signal: AbortSignal.timeout(5000) });

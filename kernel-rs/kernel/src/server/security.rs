@@ -322,7 +322,7 @@ mod tests {
             serde_json::to_vec(&crate::domain::Record {
                 hostname: "editor.apps.example.com".into(),
                 token: "legacy-token".into(),
-                verified: true,
+                passkeys_on_generated: false, verified: true,
                 verified_at: Some(1),
                 created_at: 1,
             }).unwrap()).await.unwrap();

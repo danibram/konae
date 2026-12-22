@@ -9,6 +9,7 @@ To expose named Actions to an MCP client, see [MCP tools for app users](mcp-app-
 ```js
 const session = await miniapp.auth.session();                                  // { userId, name, role }; role is "anonymous" when signed out
 await miniapp.auth.signIn();                                                   // published login page, preview selects Alice
+miniapp.auth.managePasskeys()                                                  // Add or remove a passkey for this account
 miniapp.auth.signInWithGoogle();                                               // Continue with Google
 await miniapp.auth.signOut();                                                  // revoke this app session
 const rows = await miniapp.actions.call("tasks.list");                         // array of row objects
@@ -58,19 +59,19 @@ Owner control: the owner can change this module with module_set. Permission: `ma
 
 ### miniapp.auth.session()
 
-Read the signed-in Runtime Actor, or the anonymous state so the app can show a sign-in button.
+Read the Runtime Actor or anonymous state.
 
 Signed-out visitors on a public Deployment: allowed.
 
 Runtime MCP tools: `auth_session`.
 
-Returns { userId, name, role }. Signed in, name is the account email and role is "member". Signed out, { userId: "anonymous", name: "Anonymous", role: "anonymous" }.
+Returns { userId, name, role }. Signed in, name is the account email or personal display name and role is "member". Signed out, { userId: "anonymous", name: "Anonymous", role: "anonymous" }.
 
 Editor preview: Returns Alice or Bob, the preview's test accounts, with role "member", or the anonymous state.
 
 ### miniapp.auth.signIn()
 
-Send the visitor to the Deployment's login page at /_konae/login, under the page's base path.
+Open /_konae/login under the page's base path.
 
 Signed-out visitors on a public Deployment: allowed.
 
@@ -79,6 +80,18 @@ Runtime MCP tools: none.
 Returns nothing; the page navigates away.
 
 Editor preview: Signs in as Alice without leaving the page and returns her session.
+
+### miniapp.auth.managePasskeys()
+
+Open /_konae/passkeys. Key changes require sign-in.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+Returns nothing, the page navigates away.
+
+Editor preview: The editor preview has no passkeys. Use the published app.
 
 ### miniapp.auth.signInWithGoogle()
 

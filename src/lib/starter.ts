@@ -170,7 +170,7 @@ export function cloneStarter(): MiniAppProject {
     files: {...starterProject.files }, manifest: createDefaultManifest(), updatedAt: Date.now() };
 }
 
-export const plainListPurpose = "A private list. People with an app account add rows and tick them off.";
+export const plainListPurpose = "Only people with an account can open this list. Everyone shares it and can tick off any task.";
 
 export function purposeLine(description: string): string {
   const line = description.replace(/\s+/g, " ").trim();

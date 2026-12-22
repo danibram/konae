@@ -59,7 +59,7 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
   const hasData = Boolean(folder?.read.data.database);
   return <section className="domain-step" aria-label="Import" aria-busy={busy}>
     <header className="domain-heading"><Upload size={20} /><h3>Import</h3></header>
-    <p>Replace this app with an exported app folder (the .tar that Export downloads). A backup of what the import replaces comes first; restore it from the Data panel's Backups. Rows are never merged, and people stay signed in.</p>
+    <p>Choose the .tar file from Export. Konae backs up what you replace. You can restore it from Backups in the Data panel. Import replaces rows without merging them.</p>
     <div className="import-file">
       <span>App folder</span>
       <input ref={fileRef} type="file" accept=".tar,application/x-tar" hidden disabled={busy} onChange={(event) => void choose(event.target.files?.[0])} />
@@ -74,6 +74,8 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
           onChange={() => { setReplace(choice.value); setLosses(null); setDone(null); }}
           label={<span><strong>{choice.label}</strong> <small>{choice.help}</small></span>} />)}
       </fieldset>
+      {replace !== "sources" && <p>Accounts missing from the imported data lose access. Matching accounts keep their current passwords and passkeys. Suspended accounts stay suspended. Issue new enrollment links after import.</p>}
+      {replace !== "sources" && folder.read.settings.signInMethods?.includes("passkey") && <p>Passkeys work only on their original hostname. Plan how people will sign in if this app uses another address.</p>}
       {!losses && <Button variant="primary" loading={busy} onClick={() => void run()}>Import</Button>}
     </>}
     {losses && <section className="domain-confirm" aria-label="Confirm data loss">
@@ -87,6 +89,7 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
     {done && <div className="domain-notice" role="status">
       <p>Imported {done.replace === "both" ? "the sources and the data" : done.replace === "sources" ? "the sources" : "the data"}. Backup "{done.backup.label}" from {new Date(done.backup.createdAt).toLocaleString()} holds what it replaced.</p>
+      {done.passkeyNotice && <p>{done.passkeyNotice}</p>}
       <Button onClick={onImported}>Reload the editor</Button>
     </div>}
   </section>;

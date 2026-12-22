@@ -1,8 +1,9 @@
+import { AccountPasskeyDialog } from "./AccountPasskeyDialog";
 import { platformAccessHref } from "./owner-session";
 import { MailWarning, RefreshCw, Send, TriangleAlert, Users } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  createAppInvitations, listAppInvitations, listAppUsers, readMailStatus, readSignInMethods, readSignupPolicy, resendAppInvitation, resumeAppUser,
+  HostedDatabaseClient, readModules, setModule, type ModuleRead, createAppInvitations, listAppInvitations, listAppUsers, readMailStatus, readSignInMethods, readSignupPolicy, resendAppInvitation, resumeAppUser,
   revokeAppInvitation, enterAsAppUser, saveSignInMethods, saveSignupPolicy, setGoogleClientPart, signupModes, suspendAppUser, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
   type AppInvitation, type AppUser, type AppUserState, type InvitationResult, type MailStatus, type SignInMethods, type SignupMode, type SignupPolicy,
 } from "../deployments/client";
@@ -10,7 +11,6 @@ import type { DeploymentVisibility } from "../deployments/manifest";
 import {
   batchKey, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signupModeCopy,
   userStateView, visibilityCopy, MAX_INVITATION_BATCH, type PendingBatch } from "./app-access";
-import { AccountPasskeyDialog } from "./AccountPasskeyDialog";
 import { CopyLine } from "./IntegrationsView";
 import { googleRefusal, redirectUriLabel, type GoogleField } from "./app-access";
 import { Badge, Button, Card, EmptyState, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
@@ -18,6 +18,7 @@ import { useAccessList } from "./use-access-list";
 import { useLoadingHold } from "./loading-hold";
 import { message, observeRequest, signedOut, useAccessAction } from "./access-requests";
 import { useConfirm } from "./useConfirm";
+import { PersonalEnrollment } from "./PersonalEnrollment";
 import "./app-access.css";
 
 type Props = {
@@ -27,6 +28,10 @@ type Props = {
   onSetVisibility?: (visibility: DeploymentVisibility) => void;
   openAccess?: boolean;
   inviteFocus?: number;
+  appName?: string;
+  ownerEmail?: string;
+  deploymentUrl?: string;
+  isFormTemplate?: boolean;
 };
 
 const PAGE = 25;
@@ -53,63 +58,118 @@ function SignedOut() {
   return <p className="access-note">Sign in with <a href={platformAccessHref(window.location.pathname)}>owner sign-in</a> to manage this app's accounts.</p>;
 }
 
-export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibility, openAccess = true, inviteFocus = 0 }: Props) {
+export function AppUsersView({ appName, ownerEmail, deploymentUrl, isFormTemplate, projectId, deploymentId, visibility, onSetVisibility, openAccess = true, inviteFocus = 0 }: Props) {
+  const [dialog, setDialog] = useState<AppUser | "create">();
   const [mail, setMail] = useState<MailStatus | null>(null);
   const [mailError, setMailError] = useState("");
-  const [signIn, setSignIn] = useState<SignInMethods | null>(null);
-  const [policyError, setPolicyError] = useState("");
   const [changed, setChanged] = useState(0);
   const [ownerSignedOut, setOwnerSignedOut] = useState(false);
 
+  const [auth, setAuth] = useState<ModuleRead["modules"][string]["state"]>();
+  const [passkeyOrigin, setPasskeyOrigin] = useState<string>();
+  const loadAuth = useCallback((read: ModuleRead) => {
+    const { state, current } = read.modules.auth;
+    setAuth(state);
+    setPasskeyOrigin((current as { passkeyOrigin?: string } | undefined)?.passkeyOrigin);
+  }, []);
+  const [readError, setReadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [modeError, setModeError] = useState("");
+  const onChanged = useCallback(() => setChanged((value) => value + 1), []);
+  const onSignedOut = useCallback(() => setOwnerSignedOut(true), []);
+  const { busy, run } = useAccessAction(onSignedOut, setModeError);
+  const methods = (auth?.signInMethods ?? ["password"]) as SignInMethods["methods"];
+  const personal = methods.length === 1 && methods[0] === "passkey";
+  const optional = methods.includes("passkey") && !personal;
+
   useEffect(() => {
+    setAuth(undefined);
+    setReadError("");
     if (!deploymentId) return;
+    return observeRequest(readModules(deploymentId), loadAuth, (cause) => {
+      if (signedOut(cause)) onSignedOut();
+      else setReadError(message(cause));
+    });
+  }, [deploymentId, attempt, onSignedOut, loadAuth]);
+
+  const changeMode = (only: boolean) => run(async () => {
+    if (!deploymentId || !auth) return;
+    const signInMethods = only ? ["passkey"] : personal ? ["password"] :
+      optional ? methods.filter((method) => method !== "passkey") : [...methods, "passkey"];
+    const options = only ? { signInMethods, signupPolicy: { mode: "closed", allowlist: [] } } : { signInMethods };
+    const after = await setModule(deploymentId, "auth", auth, undefined, options);
+    const saved = after.modules.auth.state;
+    loadAuth(after);
+    onChanged();
+    if (JSON.stringify(saved.signInMethods) !== JSON.stringify(signInMethods)) throw new Error("The sign-in methods changed. Check the current settings.");
+  });
+
+  useEffect(() => {
+    if (!deploymentId || !auth?.on || personal) return;
     return observeRequest(readMailStatus(), setMail, (cause) => {
       if (signedOut(cause)) setOwnerSignedOut(true);
       else setMailError(message(cause));
     });
-  }, [deploymentId]);
+  }, [deploymentId, auth?.on, personal]);
 
-  useEffect(() => {
-    if (!deploymentId) return;
-    return observeRequest(readSignInMethods(deploymentId), setSignIn, cause => setPolicyError(message(cause)));
-  }, [deploymentId, changed]);
-  const methods = signIn?.deploymentId === deploymentId ? signIn : null;
-  const keysOnly = methods?.methods.length === 1 && methods.methods[0] === "passkey";
   const readiness = mailError ? { ready: false, reason: `Could not read the mail status: ${mailError}` } : mailReadiness(mail);
-  const onChanged = useCallback(() => setChanged((value) => value + 1), []);
-  const onSignedOut = useCallback(() => setOwnerSignedOut(true), []);
-
   return (
     <section className="access-view" aria-label="App users">
+      {openAccess && <OpenAccessFields visibility={visibility} onSetVisibility={onSetVisibility} />}
       {!deploymentId ? (
         <Card className="access-card">
-          <EmptyState icon={<Users size={24} />} title="No app accounts yet" description="Deploy the app to create accounts and invite people." />
+          <EmptyState icon={<Users size={24} />} title="No app accounts yet" description="Choose who can create an account when you publish. Then invite people and manage their accounts here." />
         </Card>
-      ) : ownerSignedOut ? null : (
+      ) : ownerSignedOut ? <SignedOut /> : readError ? <div role="alert">{readError} <Button onClick={() => setAttempt((n) => n + 1)}>Retry</Button></div>
+        : !auth ? <LoadingBlock label="Reading sign-in methods" rows={2} />
+        : !auth.on ? <p className="access-note">Accounts are off for this app. Turn on Auth in App settings to use accounts.</p> : (
         <>
-          {policyError && <p role="alert">{policyError}</p>}
-          <AccountList key={deploymentId} deploymentId={deploymentId} changed={changed} onSignedOut={onSignedOut}
-            signIn={methods} mailReady={readiness.ready} onChanged={onChanged} />
-          {!keysOnly && <>
-          {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
-          <InviteForm deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} />
-          <InvitationList deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
+          <div className="access-intro">
+            <strong>{appName || "Published app"}</strong>{ownerEmail && <> · Managing as {ownerEmail}</>}
+            <p>Changes apply now. Inviting someone to use this app gives them no access to the editor.</p>
+            {deploymentUrl && <a href={deploymentUrl} target="_blank" rel="noreferrer">Open app</a>}
+          </div>
+          {personal ? <Card className="access-card">
+            <h3>Invite without email</h3>
+            <p className="access-note">Only people you invite can join. Each person creates their own passkey on the app's site.</p>
+            <PersonalEnrollment key={deploymentId} deploymentId={deploymentId} onChanged={onChanged} onSignedOut={onSignedOut} />
+          </Card> : <>
+            {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
+            <InviteForm deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} />
+            <InvitationList deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
           </>}
+          {dialog && <AccountPasskeyDialog deploymentId={deploymentId} signIn={{ methods }} mailReady={readiness.ready}
+            user={dialog === "create" ? undefined : dialog} onClose={() => setDialog(undefined)}
+            onChanged={() => { onChanged(); void readModules(deploymentId).then(loadAuth, (e) => setReadError(message(e))); }} />}
+          <AccountList manage={setDialog} key={deploymentId} deploymentId={deploymentId} changed={changed} onSignedOut={onSignedOut} personal={personal} passkeyHost={passkeyOrigin ? new URL(passkeyOrigin).hostname : undefined} isFormTemplate={isFormTemplate} />
+          {!personal && <Card className="access-card" role="group" aria-label="Who can join">
+            <h3>Who can join</h3>
+            <p className="access-note">Closing signup keeps existing accounts and pending invitations. Suspend an account or revoke an invitation to withdraw access.</p>
+            <SignupPolicyControl deploymentId={deploymentId} onSignedOut={onSignedOut} onSaved={(policy) => { setAuth({ ...auth, signupPolicy: { mode: policy.mode, allowlist: policy.allowlist } }); onChanged(); }} />
+          </Card>}
+          <Card className="access-card">
+            <h3>{personal ? "Passkeys only" : "Optional passkeys"}</h3>
+            {passkeyOrigin && <p className="access-note">Passkeys work on {passkeyOrigin}. A new hostname requires a new passkey.</p>}
+            {!personal && <>
+              <p className="access-note">Customers with verified email can add a passkey after signing in. Their password, permissions and data stay the same. If signup skips email verification, customers must confirm their email through password recovery first. Turning this off stops passkey sign-in.</p>
+              {optional && (passkeyOrigin || deploymentUrl) && <CopyLine label="Account settings" text={(passkeyOrigin || deploymentUrl || "").replace(/\/$/, "") + "/_konae/passkeys"} />}
+              <Button loading={busy} onClick={() => void changeMode(false)}>{optional ? "Disable optional passkeys" : "Allow optional passkeys"}</Button>
+            </>}
+            {visibility === "private" && <details>
+              <summary>Change how people join an empty app</summary>
+              <p className="access-note">Requires no accounts or pending invitations and a dedicated HTTPS address or localhost subdomain. Switching to passkeys only closes signup and removes email and Google sign-in. To reset lost passkeys, confirm your Konae password or sign in again with Clerk.</p>
+              <Button loading={busy} onClick={() => void changeMode(!personal)}>{personal ? "Use email and password" : "Close signup and use passkeys only"}</Button>
+            </details>}
+            {modeError && <div className="access-error" role="alert">{modeError} <Button size="sm" onClick={() => { setModeError(""); setAttempt((n) => n + 1); }}>Refresh</Button></div>}
+          </Card>
+          {!personal && projectId && <GoogleSignIn projectId={projectId} deploymentId={deploymentId} onSignedOut={onSignedOut} onSaved={(signInMethods) => setAuth({ ...auth, signInMethods })} />}
         </>
       )}
-      {!keysOnly && <Card className="access-card" role="group" aria-label={openAccess ? "Who can open and join" : "Who can join"}>
-        <h3>{openAccess ? "Who can open and join" : "Who can join"}</h3>
-        {openAccess && <OpenAccessFields visibility={visibility} onSetVisibility={onSetVisibility} />}
-        {deploymentId
-          ? ownerSignedOut ? <SignedOut /> : <SignupPolicyControl deploymentId={deploymentId} onSignedOut={onSignedOut} onSaved={onChanged} />
-          : <p className="access-note">You choose who can create an app account when you deploy. Invitation only is the choice for a private app.</p>}
-      </Card>}
-      {!keysOnly && deploymentId && projectId && !ownerSignedOut && <GoogleSignIn projectId={projectId} deploymentId={deploymentId} onSignedOut={onSignedOut} />}
     </section>
   );
 }
 
-function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymentId: string; onSignedOut: () => void; onSaved: () => void }) {
+function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymentId: string; onSignedOut: () => void; onSaved: (policy: SignupPolicy) => void }) {
   const [policy, setPolicy] = useState<SignupPolicy | null>(null);
   const policyPending = useLoadingHold(!policy);
   const [{ mode, entries }, setDraft] = useState<{ mode: SignupMode; entries: string }>({ mode: "invitation", entries: "" });
@@ -141,7 +201,7 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
       setPolicy(next);
       setDraft({ mode: next.mode, entries: next.allowlist.join("\n") });
       setSaved(true);
-      onSaved();
+      onSaved(next);
     });
   };
 
@@ -165,7 +225,7 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
   </>;
 }
 
-function GoogleSignIn({ projectId, deploymentId, onSignedOut }: { projectId: string; deploymentId: string; onSignedOut: () => void }) {
+function GoogleSignIn({ projectId, deploymentId, onSignedOut, onSaved }: { onSaved: (methods: SignInMethods["methods"]) => void; projectId: string; deploymentId: string; onSignedOut: () => void }) {
   const [methods, setMethods] = useState<SignInMethods | null>(null);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
@@ -224,8 +284,10 @@ function GoogleSignIn({ projectId, deploymentId, onSignedOut }: { projectId: str
   };
 
   const toggle = (next: boolean) => save(async () => {
-    setMethods(await saveSignInMethods(deploymentId, next));
-    setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. Other sign-in methods stay available.");
+    const saved = await saveSignInMethods(deploymentId, next);
+    setMethods(saved);
+    onSaved(saved.methods);
+    setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. Other sign-in methods are unchanged.");
   });
 
   let body: ReactNode;
@@ -236,7 +298,7 @@ function GoogleSignIn({ projectId, deploymentId, onSignedOut }: { projectId: str
     const on = methods.methods.includes("google");
     const setLabel = (set: boolean) => <Badge tone={set ? "success" : "neutral"}>{set ? "Set" : "Not set"}</Badge>;
     body = <>
-      {methods.notice && <p className="access-mail" role="status"><TriangleAlert size={15} /><span>{methods.notice}</span></p>}
+      {methods.notice && on && !ready && <p className="access-mail" role="status"><TriangleAlert size={15} /><span>{methods.notice}</span></p>}
       <ol className="access-steps">
         <li>
           <strong>Make a Google client for this app.</strong>
@@ -389,7 +451,7 @@ function InvitationList({ deploymentId, mailReady, mailReason, changed, onChange
   else body = (
     <div className="access-table-wrap">
       <table className="access-table">
-        <thead><tr><th scope="col">Email</th><th scope="col">State</th><th scope="col">Email sent</th><th scope="col">Link</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+        <thead><tr><th scope="col">Account</th><th scope="col">State</th><th scope="col">Email sent</th><th scope="col">Link</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {rows.map((invitation) => {
             const view = invitationView(invitation);
@@ -437,19 +499,73 @@ const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
   { value: "active", label: "Active" },
   { value: "pending", label: "Pending" }, { value: "suspended", label: "Suspended" }];
 
-function AccountList({ deploymentId, changed, onSignedOut, signIn, mailReady, onChanged }: {
-  deploymentId: string; changed: number; onSignedOut: () => void; signIn: SignInMethods | null;
-  mailReady: boolean; onChanged: () => void;
-}) {
-  const [dialog, setDialog] = useState<"create" | AppUser | null>(null);
+function sqlId(id: string) {
+  return `'${id.replaceAll("'", "''")}'`;
+}
+
+function accountNotice(user: AppUser, host?: string) {
+  if (user.state === "suspended") return "";
+  if (user.email && user.state === "active" && !user.verified) return "Email not verified";
+  if (user.passkeys?.length) {
+    if (host && !user.passkeys.some((key) => key.rp === host)) {
+      return user.email ? "Add a passkey for this address" : "Reset needed for this address";
+    }
+    return "";
+  }
+  if (user.email) return "";
+  if (user.enrollmentExpiresAt) return "Waiting for passkey";
+  return user.state === "active" ? "Reset needed" : "No active link";
+}
+
+function AccountList({ manage, deploymentId, changed, onSignedOut, personal, passkeyHost, isFormTemplate }: { manage: (user: AppUser | "create") => void; personal: boolean; passkeyHost?: string; isFormTemplate?: boolean; deploymentId: string; changed: number; onSignedOut: () => void }) {
   const [filter, setFilter] = useState<"" | AppUserState>("");
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
   const cursor = cursors[cursors.length - 1];
-  const read = useCallback(() => listAppUsers(deploymentId, {
-    limit: PAGE,
-...(cursor ? { cursor } : {}),...(filter ? { state: filter } : {}) }), [deploymentId, cursor, filter]);
-  const { list, pending: accountsPending, error, setError, reload } = useAccessList(read, onSignedOut, changed);
+  const read = useCallback(async () => {
+    const page = await listAppUsers(deploymentId, {
+      limit: PAGE, ...(cursor ? { cursor } : {}), ...(filter ? { state: filter } : {}),
+    });
+    const readers = new Set<string>();
+    let inboxError = "";
+    if (isFormTemplate && page.users.length) {
+      const ids = page.users.map(({ userId }) => sqlId(userId)).join(",");
+      try {
+        const db = new HostedDatabaseClient(deploymentId);
+        const result = await db.runSql(`SELECT user_id FROM admins WHERE user_id IN (${ids}) LIMIT ${PAGE}`);
+        for (const row of result.rows) readers.add(String(row.user_id));
+      } catch (cause) {
+        if (signedOut(cause)) throw cause;
+        inboxError = "Could not check who can read the inbox. " + message(cause);
+      }
+    }
+    return { ...page, readers, inboxError };
+  }, [deploymentId, cursor, filter, isFormTemplate]);
+  const [accountVersion, setAccountVersion] = useState(0);
+  const { list, pending: accountsPending, error, setError, reload } = useAccessList(read, onSignedOut, changed + accountVersion);
+  const [selectedId, setSelectedId] = useState("");
+  const [inbox, setInbox] = useState("");
   const rows = list?.users ?? null;
+  const refreshAccounts = useCallback(() => setAccountVersion((n) => n + 1), []);
+  const selected = rows?.find((user) => user.userId === selectedId);
+  const updateInbox = (user: AppUser, give: boolean) => confirm.ask({
+    title: give ? "Give this person access to the inbox?" : "Remove this person's inbox access?",
+    description: `${user.name} · ${user.userId} ${give ? "will be able to read all messages sent through this form." : "will lose access to the inbox. Their account and the messages will stay."}`,
+    action: give ? "Give inbox access" : "Remove inbox access",
+    run: async () => {
+      setInbox("");
+      if (give) {
+        const current = await listAppUsers(deploymentId, { userId: user.userId });
+        if (!current.users.some((u) => u.userId === user.userId && u.state === "active")) throw new Error("Choose an active account.");
+      }
+      const db = new HostedDatabaseClient(deploymentId);
+      const id = sqlId(user.userId);
+      await db.runSql(give ? `INSERT OR IGNORE INTO admins (user_id) VALUES (${id})` : `DELETE FROM admins WHERE user_id = ${id}`);
+      const result = await db.runSql(`SELECT user_id FROM admins WHERE user_id = ${id} LIMIT 1`);
+      reload();
+      if ((result.rows[0]?.user_id === user.userId) !== give) throw new Error("Could not confirm inbox access.");
+      setInbox(`Inbox access ${give ? "confirmed" : "removed"} for ${user.name} · ${user.userId}.`);
+    },
+  });
   const next = list?.nextCursor ?? null;
   const confirm = useConfirm(onSignedOut);
 
@@ -467,7 +583,7 @@ function AccountList({ deploymentId, changed, onSignedOut, signIn, mailReady, on
     const tab = window.open("", "_blank");
     try {
       const { url } = await enterAsAppUser(deploymentId, user.userId);
-      if (tab) tab.location.href = url;
+      if (tab) { tab.opener = null; tab.location.replace(url); }
       else window.location.assign(url);
     } catch (cause) {
       tab?.close();
@@ -480,42 +596,44 @@ function AccountList({ deploymentId, changed, onSignedOut, signIn, mailReady, on
     <Card className="access-card" role="group" aria-label="App accounts">
       <header className="access-card-head">
         <h3>App accounts</h3>
-        <div className="access-actions">
-          <Button size="sm" variant="ghost" aria-label="Refresh accounts" onClick={reload}><RefreshCw size={14} /></Button>
-          <Select aria-label="Show app accounts" value={filter} onChange={(event) => { setFilter(event.target.value as "" | AppUserState); setCursors([undefined]); }}>
+        {!personal && <Button onClick={() => manage("create")}>Create user</Button>}
+        <Select aria-label="Show app accounts" value={filter} onChange={(event) => { setFilter(event.target.value as "" | AppUserState); setCursors([undefined]); }}>
           {stateFilters.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </Select>
-          <Button variant="primary" disabled={!signIn} onClick={() => setDialog("create")}>Create user</Button>
-        </div>
+        </Select>
       </header>
-      <p className="access-note">Each account keeps the same ID, rows and files when its sign-in methods change.</p>
+      <p className="access-note">Use the ID below each name to distinguish accounts.{!personal && " Open as starts an audited support session. It cannot register a passkey."}</p>
+      {isFormTemplate && <p className="access-note">Choose an active account to read the form inbox. Receiving email notifications does not grant access.</p>}
+      {isFormTemplate && list?.inboxError && <p role="alert">{list.inboxError} <Button size="sm" onClick={reload}>Retry</Button></p>}
+      {inbox && <p role="status">{inbox}</p>}
       {error && <div className="access-error" role="alert">{error}</div>}
       {!rows || accountsPending ? <LoadingBlock label="Loading app accounts" rows={4} /> : rows.length === 0 ? (
-        <p className="access-note">{filter ? `No ${userStateView[filter].label.toLowerCase()} app accounts.` : "No app accounts yet."}</p>
+        <p className="access-note">{filter ? `No ${userStateView[filter].label.toLowerCase()} app accounts.` : "No app accounts yet. People appear here once they sign up or you invite them."}</p>
       ) : (
         <div className="access-table-wrap">
           <table className="access-table">
-            <thead><tr><th scope="col">Account</th><th scope="col">Passkeys</th><th scope="col">State</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Account</th><th scope="col">State</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {rows.map((user) => (
                 <tr key={user.userId}>
-                  <td className="access-email">{user.displayName ?? user.email}
-                    {user.displayName && <small className="access-user-id">{user.email ?? "No email"}</small>}
-                    <small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small>
+                  <td className="access-email">{user.name ?? user.email}<small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small></td>
+                  <td>
+                    <Badge tone={userStateView[user.state].tone} title={personal && user.state === "pending" ? "This person has not registered a passkey yet." : userStateView[user.state].sentence}>
+                      {userStateView[user.state].label}
+                    </Badge>{" "}
+                    <small>{accountNotice(user, passkeyHost)}</small>
                   </td>
-                  <td><Button size="sm" disabled={!signIn} onClick={() => setDialog(user)}
-                    aria-label={`Manage passkeys for ${user.displayName ?? user.email}`}>
-                    {user.credentials?.filter(key => !key.revoked).length ?? 0} · Manage
-                  </Button></td>
-                  <td><Badge tone={userStateView[user.state].tone} title={!user.email && user.state === "pending" ? "Waiting for passkey enrollment" : userStateView[user.state].sentence}>{userStateView[user.state].label}</Badge>{user.email && user.state !== "pending" && !user.verified && <small> Email not verified</small>}</td>
                   <td><small>{formatDate(user.createdAt)}</small></td>
                   <td className="access-row-actions">
-                    {user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.displayName ?? user.email}`} onClick={() => void enter(user)}>Open as</Button>}
+                    {isFormTemplate && list && !list.inboxError && (list.readers.has(user.userId)
+                      ? <Button size="sm" onClick={() => updateInbox(user, false)}>Remove inbox access</Button>
+                      : user.state === "active" && <Button size="sm" onClick={() => updateInbox(user, true)}>Give inbox access</Button>)}
+                    {user.email ? <Button size="sm" aria-label={`Manage passkeys for ${user.email}`} onClick={() => manage(user)}>Passkeys</Button> : <Button size="sm" onClick={() => setSelectedId(selectedId === user.userId ? "" : user.userId)}>Passkeys</Button>}
+                    {user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.email}`} onClick={() => void enter(user)}>Open as</Button>}
                     {user.state === "suspended"
-                      ? <Button size="sm" aria-label={`Resume ${user.displayName ?? user.email}`} onClick={() => void resume(user)}>Resume</Button>
-                      : <Button size="sm" variant="ghost" aria-label={`Suspend ${user.displayName ?? user.email}`} onClick={() => confirm.ask({
+                      ? <Button size="sm" aria-label={`Resume ${user.name ?? user.email}`} onClick={() => void resume(user)}>Resume</Button>
+                      : <Button size="sm" variant="ghost" aria-label={`Suspend ${user.name ?? user.email}`} onClick={() => confirm.ask({
                         title: "Suspend this app account?",
-                        description: `${user.displayName ?? user.email} is signed out now and cannot sign in until you resume the account. Its rows stay in the app.`,
+                        description: `${user.name ?? user.email} · ${user.userId} will be signed out and cannot sign in until you resume the account. Their data and roles stay.`,
                         action: "Suspend app account",
                         run: async () => { await suspendAppUser(deploymentId, user.userId); reload(); },
                       })}>Suspend</Button>}
@@ -533,9 +651,7 @@ function AccountList({ deploymentId, changed, onSignedOut, signIn, mailReady, on
           <Button size="sm" disabled={!next} onClick={() => next && setCursors((current) => [...current, next])}>Next</Button>
         </nav>
       )}
-      {dialog && signIn && <AccountPasskeyDialog deploymentId={deploymentId} signIn={signIn} mailReady={mailReady}
-        user={dialog === "create" ? undefined : rows?.find(row => row.userId === dialog.userId) ?? dialog}
-        onChanged={onChanged} onClose={() => { setDialog(null); reload(); }} />}
+      {selected && <PersonalEnrollment key={selected.userId} deploymentId={deploymentId} account={selected} onSignedOut={onSignedOut} onChanged={refreshAccounts} />}
       {confirm.dialog}
     </Card>
   );

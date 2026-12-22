@@ -1451,6 +1451,8 @@ test("browser builds, republishes, backs up and exports a persistent app", async
 
   const downloadEvent = page.waitForEvent("download");
   await fromMore(page, "Export");
+  await expect(page.getByRole("dialog")).toContainText("private rows and uploaded files");
+  await page.getByRole("button", { name: "Download app folder" }).click();
   const download = await downloadEvent;
   expect(download.suggestedFilename()).toMatch(/\.tar$/);
   await download.saveAs(testInfo.outputPath("app-folder.tar"));
@@ -1865,6 +1867,8 @@ test("public notes authenticate users and isolate private rows", async ({ page, 
   await app.screenshot({ path: testInfo.outputPath("authenticated-notes.png"), fullPage: true });
   const downloadEvent = page.waitForEvent("download");
   await fromMore(page, "Export");
+  await expect(page.getByRole("dialog")).toContainText("private rows and uploaded files");
+  await page.getByRole("button", { name: "Download app folder" }).click();
   const download = await downloadEvent;
   await download.saveAs(testInfo.outputPath("notes-app-folder.tar"));
 });

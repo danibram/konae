@@ -1,3 +1,4 @@
+import type { DeploymentVisibility } from "../deployments/manifest";
 import { ArrowUpRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { exactTime, relativeTime } from "../lib/relative-time";
@@ -6,10 +7,12 @@ import "./app-status.css";
 export type AppStatusProps = {
   url?: string | null;
   publishedAt?: number;
+  visibility?: DeploymentVisibility;
+  draftVisibility?: DeploymentVisibility;
   className?: string;
 };
 
-export function AppStatus({ url, publishedAt, className }: AppStatusProps) {
+export function AppStatus({ url, publishedAt, visibility, draftVisibility, className }: AppStatusProps) {
   const publishedTime = useRelativeTime(publishedAt);
   if (!url) {
     return <span className={["app-status", className].filter(Boolean).join(" ")} data-state="draft">
@@ -19,6 +22,10 @@ export function AppStatus({ url, publishedAt, className }: AppStatusProps) {
   const address = url.replace(/^https?:\/\//, "").replace(/\/$/, "");
   return <span className={["app-status", className].filter(Boolean).join(" ")} data-state="published">
     <span className="app-status-state">Published</span>
+    {visibility && <span className="app-status-access">
+      {visibility === "private" ? "Private" : "Public"}
+      {draftVisibility && visibility !== draftVisibility && <span> · {draftVisibility} on deploy</span>}
+    </span>}
     <a className="app-status-address" href={url} target="_blank" rel="noopener" title={`Open ${address} in a new tab`}>
       <span>{address}</span><ArrowUpRight size={12} aria-hidden="true" />
     </a>

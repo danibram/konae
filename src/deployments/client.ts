@@ -47,19 +47,23 @@ export async function setModule(projectId: string, name: string, state: Record<s
 }
 
 
-export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp, passkeys = false): Promise<PublishedRelease<DeploymentReceipt>> {
+export function usesAppAccounts(project: Pick<MiniAppProject, "modules" | "files">, visibility: DeploymentVisibility) {
+  return visibility === "private" || project.modules?.auth?.on === true || sourcesUseAuth(Object.values(project.files));
+}
+
+export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp): Promise<PublishedRelease<DeploymentReceipt>> {
+  const accounts = usesAppAccounts({ files: project.files, modules: initialModules ?? project.modules }, visibility);
+  const policy = accounts ? initialSignupPolicy : undefined;
   const moduleStates = initialModules ? defaultModuleStates(initialModules) : undefined;
   if (moduleStates?.auth) {
-    if (passkeys) moduleStates.auth.signInMethods = ["passkey"];
-    moduleStates.auth.signupPolicy = initialSignupPolicy ?? { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
-    if (visibility === "private" || initialSignupPolicy || sourcesUseAuth(Object.values(project.files ?? {}))) moduleStates.auth.on = true;
+    moduleStates.auth.signupPolicy = policy ?? moduleStates.auth.signupPolicy ?? { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
+    moduleStates.auth.on = accounts;
   }
   const methods = moduleStates?.auth?.signInMethods;
-  const initialSignInMethods: SignInMethod[] | undefined = passkeys ? ["passkey"]
-    : Array.isArray(methods) && methods.includes("passkey") ? methods : undefined;
+  const initialSignInMethods: SignInMethod[] | undefined = Array.isArray(methods) && methods.includes("passkey") ? methods : undefined;
   return publishProject<DeploymentReceipt>(client, {
     project,
-    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialSignInMethods, initialModules: moduleStates, observedSourcesRevision }),
+    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy: policy, initialSignInMethods, initialModules: moduleStates, observedSourcesRevision }),
     confirm: confirmSchema });
 }
 
@@ -70,12 +74,21 @@ export const signupModes = ["open", "invitation", "closed", "allowlist"] as cons
 export type SignupMode = (typeof signupModes)[number];
 export type SignupPolicy = { projectId: string; visibility: DeploymentVisibility; mode: SignupMode; allowlist: string[] };
 
-export async function readSignupPolicy(projectId: string) {
+export async function readPublishedAccess(projectId: string) {
   const read = await readModules(projectId);
-  const policy = read.modules.auth?.state.signupPolicy as { mode?: SignupMode; allowlist?: string[] } | null;
-  const inspected = await platformMcp.call<{ deployment: { manifest: { visibility: DeploymentVisibility } } | null }>("project_inspect", { projectId });
-  if (!inspected.deployment || !policy?.mode) throw new Error("Publish this project before reading its Signup Policy.");
-  return { projectId, visibility: inspected.deployment.manifest.visibility, mode: policy.mode, allowlist: policy.allowlist ?? [] };
+  const auth = read.modules.auth?.state;
+  const policy = auth?.signupPolicy as { mode?: SignupMode; allowlist?: string[] } | null;
+  const { deployment } = await platformMcp.call<{ deployment: DeploymentReceipt | null }>("project_inspect", { projectId });
+  if (!deployment) throw new Error("Publish this project before reading its Signup Policy.");
+  if (!auth || (auth.on && !policy?.mode)) throw new Error("Could not read the app's account settings.");
+  const methods: SignInMethod[] = (auth.signInMethods as SignInMethod[] | undefined) ?? ["password"];
+  return { deployment, enabled: auth.on, methods, mode: policy?.mode, allowlist: policy?.allowlist ?? [] };
+}
+
+export async function readSignupPolicy(projectId: string): Promise<SignupPolicy> {
+  const { deployment, mode, allowlist } = await readPublishedAccess(projectId);
+  if (!mode) throw new Error("Publish this project before reading its Signup Policy.");
+  return { projectId, visibility: deployment.manifest.visibility, mode, allowlist };
 }
 
 
@@ -143,6 +156,10 @@ export type AppUserState = "pending" | "active" | "suspended";
 export type AppUser = {
   userId: string;
   email: string | null;
+  name: string;
+  enrollmentId: string | null;
+  enrollmentExpiresAt: number | null;
+  passkeys: { id: string; rp: string; createdAt: number }[];
   displayName?: string;
   credentials?: { id: string; rp: string; created: number; used: number | null; revoked: number | null }[];
   state: AppUserState;
@@ -150,9 +167,9 @@ export type AppUser = {
   verifiedAt: number | null;
   createdAt: number;
 };
-export async function managePasskey(
+export async function requestAppPasskey(
   projectId: string,
-  action: "enroll" | "add" | "restart" | "reset" | "revoke",
+  action: "enroll" | "add" | "restart" | "reset" | "revoke" | "cancel",
   target: string,
   options: { key?: string; confirm?: string; password?: string } = {},
 ) {
@@ -165,6 +182,16 @@ export async function managePasskey(
   if (!result || typeof result !== "object") throw Error("Could not read the passkey response.");
   if (!response.ok) throw Error("error" in result ? String(result.error) : "Could not manage this account.");
   if (!("userId" in result) || typeof result.userId !== "string") throw Error("Missing account ID.");
+  return result as { userId: string; name: string; url: string; enrollmentId: string; expiresAt: number };
+}
+
+export async function managePasskey(
+  projectId: string,
+  action: "enroll" | "add" | "restart" | "reset" | "revoke",
+  target: string,
+  options: { key?: string; confirm?: string; password?: string } = {},
+) {
+  const result = await requestAppPasskey(projectId, action, target, options);
   let cursor: string | undefined;
   do {
     const page = await listAppUsers(projectId, { cursor, limit: 100 });
@@ -181,7 +208,7 @@ export async function managePasskey(
 
 export type AppUserPage = { users: AppUser[]; nextCursor: string | null };
 
-export function listAppUsers(deploymentId: string, options: { limit?: number; cursor?: string; state?: AppUserState } = {}) {
+export function listAppUsers(deploymentId: string, options: { limit?: number; cursor?: string; state?: AppUserState; userId?: string } = {}) {
   return platformMcp.call<AppUserPage>("app_users_list", { projectId: deploymentId, ...options });
 }
 

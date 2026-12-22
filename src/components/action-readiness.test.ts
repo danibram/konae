@@ -79,6 +79,13 @@ describe("who an action line names", () => {
       .toBe("A signed-in person can run it. The list stops at 5 rows.");
   });
 
+  test("actor bindings and schedules restrict even anonymous public actions", () => {
+    const action = { name: "tasks.list", kind: "query", access: "anonymous" as const, statement: "SELECT id FROM tasks WHERE assignee = ? LIMIT 2" };
+    expect(actionSentence({ ...action, bindings: [{ source: "actor" }] }, "public")).toBe("A signed-in person can run it. The list stops at 2 rows. It filters rows by the current user.");
+    expect(actionSentence({ ...action, access: "scheduled" }, "public")).toBe("Only a scheduled function can run it.");
+    expect(actionSentence({ ...action, kind: "mutation", schedule: { daily: "01:00" } }, "public")).toBe("Only the app's schedule runs it.");
+  });
+
   test("a guard says what it answers", () => {
     expect(actionSentence({ name: "tasks.toggle", kind: "mutation", access: "anonymous", statement: "UPDATE tasks SET done = 1 WHERE id = ?", guard: "That task is gone." }, "public"))
       .toBe('Anyone can run it. When no row changes it refuses with "That task is gone.".');
@@ -180,16 +187,16 @@ describe("an action's sentence says only what its statement proves", () => {
     expect(actionSentence(query("SELECT id FROM notes LIMIT ?1", [input]), "private")).toBe("A signed-in person can run it. It returns at most 1000 rows.");
   });
 
-  test("a top-level filter on the actor reads their own rows", () => {
+  test("a top-level actor filter describes the filter without promising ownership", () => {
     expect(actionSentence(query("SELECT id, title FROM notes WHERE user_id = ?1 ORDER BY id DESC LIMIT 50", [actor]), "private"))
-      .toBe("A signed-in person can run it. The list stops at 50 rows. It reads only their own rows.");
+      .toBe("A signed-in person can run it. The list stops at 50 rows. It filters rows by the current user.");
     expect(actionSentence(query("SELECT id FROM notes WHERE archived = 0 AND notes.owner = ?2 LIMIT 5", [input, actor]), "private"))
-      .toBe("A signed-in person can run it. The list stops at 5 rows. It reads only their own rows.");
+      .toBe("A signed-in person can run it. The list stops at 5 rows. It filters rows by the current user.");
   });
 
   test("a total counted over the actor's rows says both, and never 'their own account'", () => {
     const me = { ...query("SELECT count(*) AS admin FROM admins WHERE user_id = ?1", [actor]), name: "admins.me" };
-    expect(actionSentence(me, "private")).toBe("A signed-in person can run it. It returns one number. It reads only their own rows.");
+    expect(actionSentence(me, "private")).toBe("A signed-in person can run it. It returns one number. It filters rows by the current user.");
     expect(actionTitle(me.name)).toBe("Read admins for the signed-in person");
   });
 
@@ -239,10 +246,10 @@ describe("an action's sentence says only what its statement proves", () => {
     expect(actorFiltered("SELECT n.user_id, title FROM notes n WHERE n.user_id = ?1 LIMIT 5", [actor])).toBe(true);
   });
 
-  test("a change scoped to the actor changes their own rows; one that writes the actor claims nothing", () => {
+  test("only the filter on the current user appears in the mutation summary", () => {
     const mutation = (statement: string, bindings: Array<{ source: string }>) => ({ name: "notes.update", kind: "mutation", access: "authenticated" as const, statement, bindings });
     expect(actionSentence(mutation("UPDATE notes SET title = ?1 WHERE id = ?2 AND user_id = ?3", [input, input, actor]), "private"))
-      .toBe("A signed-in person can run it. It changes only their own rows.");
+      .toBe("A signed-in person can run it. It filters rows by the current user.");
     expect(actionSentence(mutation("UPDATE notes SET user_id = ?1 WHERE id = ?2", [actor, input]), "private")).toBe("A signed-in person can run it.");
     expect(actionSentence(mutation("INSERT INTO notes (user_id, title) VALUES (?1, ?2)", [actor, input]), "private")).toBe("A signed-in person can run it.");
   });
@@ -251,6 +258,6 @@ describe("an action's sentence says only what its statement proves", () => {
     const { actions } = deployReadiness(withActions({
       "notes.mine": { kind: "query", access: "authenticated", statement: "SELECT id FROM notes WHERE user_id = ?1 LIMIT 20", bindings: [{ source: "actor", field: "id" }] },
     }));
-    expect(actionSentence(actions[0], "private")).toBe("A signed-in person can run it. The list stops at 20 rows. It reads only their own rows.");
+    expect(actionSentence(actions[0], "private")).toBe("A signed-in person can run it. The list stops at 20 rows. It filters rows by the current user.");
   });
 });

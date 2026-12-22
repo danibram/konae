@@ -271,6 +271,8 @@ export class MiniAppRuntimeHost {
       case "auth.signOut":
         this.setPreviewActor(method === "auth.signIn" ? "alice" : "guest");
         return this.getRuntimeSession();
+      case "auth.managePasskeys":
+        throw new Error("The editor preview has no passkeys. Use the published app.");
       case "auth.signInWithGoogle":
         throw new Error("The editor preview has no Google sign-in.");
       case "files.upload":

@@ -254,14 +254,14 @@ test("a private account enrolls once and returns to a private page by discoverab
         await editor.goto(kernel.url + "/app/" + projectId);
         await editor.getByText("Access", { exact: true }).first().click();
         await editor.getByText("Users", { exact: true }).first().click();
-        await editor.getByRole("button", { name: "Manage passkeys for Dani" }).click();
+        await editor.getByRole("row", { name: /Dani/ }).getByRole("button", { name: "Passkeys" }).click();
         await editor.getByRole("button", { name: "Replace enrollment link" }).click();
-        const href = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
+        const href = await editor.getByRole("link", { name: "Open on this device" }).getAttribute("href");
         if (!href || !href.startsWith(new URL(receipt.url).origin + "/_konae/passkeys#enroll="))
           throw Error("Missing enrollment URL");
         expect(href === link.url).toBe(false);
         link = { userId: link.userId, url: href };
-        await editor.getByRole("button", { name: "Done", exact: true }).click();
+        await editor.getByRole("row", { name: /Dani/ }).getByRole("button", { name: "Passkeys" }).click();
       }
       const page = await browser.newPage();
       page.setDefaultTimeout(5000);
@@ -352,13 +352,15 @@ test("a private account enrolls once and returns to a private page by discoverab
       await click("Sign in with a passkey", "Private notes");
       async function recover() {
         if (!editor) return manage("reset", link.userId, "", password);
-        await editor.getByRole("button", { name: "Refresh accounts" }).click();
-        await editor.getByRole("button", { name: "Manage passkeys for Dani" }).click();
-        await editor.getByText("Reset access", { exact: true }).click();
-        await editor.locator('input[name="confirm"]').fill(link.userId);
-        await editor.locator('input[name="password"]').fill(password);
-        await editor.getByRole("button", { name: "Revoke all and issue link" }).click();
-        const href = await editor.getByRole("link", { name: /Create passkey on/ }).getAttribute("href");
+        await editor.reload();
+        await editor.getByText("Access", { exact: true }).first().click();
+        await editor.getByText("Users", { exact: true }).first().click();
+        await editor.getByRole("row", { name: /Dani/ }).getByRole("button", { name: "Passkeys" }).click();
+        await editor.getByText("Reset lost passkeys", { exact: true }).click();
+        await editor.getByLabel("Enter the ID of Dani").fill(link.userId);
+        await editor.getByLabel("Your Konae password").fill(password);
+        await editor.getByRole("button", { name: "Reset and issue link" }).click();
+        const href = await editor.getByRole("link", { name: "Open on this device" }).getAttribute("href");
         if (!href || href === link.url) throw Error("Expected a new recovery link");
         await editor.close();
         const [account] = await users();
@@ -938,6 +940,40 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
     } else {
       await set(["password", "passkey"]);
       link = (await manage("enroll", "Personal")).url;
+    }
+    if (visibility === "public") {
+      const customer = "other@keys.test";
+      const post = (route: string, data: object, as = "") => appFetch(kernel, address.host, "/_konae/" + route, {
+        method: "POST", headers: { origin: address.origin, cookie: as }, body: JSON.stringify(data),
+      });
+      expect((await post("passkeys", { purpose: "register", password }, other)).status).toBe(403);
+      expect((await post("auth/recover", { email: customer })).status).toBe(202);
+      let token: string | undefined;
+      for (let attempt = 0; attempt < 50 && !token; attempt++) {
+        await Bun.sleep(100);
+        const mail = (await kernel.mailbox()).find(item => item.to === customer);
+        if (mail) token = new URL(mail.link).hash.split("=")[1];
+      }
+      expect(token).toBeTruthy();
+      expect((await post("auth/reset", { password, token })).status).toBe(200);
+      const verified = await account(kernel, receipt.hostname, "login", customer);
+      const current = (await users()).find(item => item.email === customer)!;
+      const support = await owner.call<{ url: string }>("app_user_enter", { projectId, userId: current.userId });
+      const entered = await post("enter", { token: new URL(support.url).hash.slice(7) });
+      const supportCookie = entered.headers.get("set-cookie")!.split(";")[0];
+      expect((await post("passkeys", { purpose: "register", password }, supportCookie)).status).toBe(403);
+      expect((await post("passkeys", { purpose: "register", password: "incorrect" }, verified)).status).toBe(403);
+      const [cookieName, cookieValue] = verified.split("=");
+      await page.context().addCookies([{ name: cookieName, value: cookieValue, url: address.href }]);
+      await page.goto(address.origin + "/_konae/passkeys");
+      await page.getByLabel("Confirm your password").fill(password);
+      const self = await confirm("Add passkey");
+      expect(await self.call("auth_session", {})).toMatchObject({ userId: current.userId, name: customer });
+      expect(await access(self)).toEqual([]);
+      const registered = (await users()).find(item => item.email === customer)!.credentials[0];
+      expect(registered.revoked).toBeNull();
+      expect((await post("passkeys", { purpose: "remove", key: registered.id }, verified)).status).toBe(200);
+      expect((await users()).find(item => item.email === customer)!.credentials[0].revoked).toBeTruthy();
     }
     await page.goto(link);
     const personal = await confirm("Create passkey");

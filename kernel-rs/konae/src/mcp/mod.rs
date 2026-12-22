@@ -602,21 +602,21 @@ fn domain_tools() -> Vec<Value> {
     vec![
         tool(
             "domain_set",
-            "Serve a deployment from a hostname you control as well as its generated one. The first call returns a TXT record, _konae.<hostname>, and the token it must hold; add it at your DNS provider, point the hostname at this installation's proxy, and call domain_set again with the same hostname. The Kernel looks the record up itself and the alias serves once it holds the token. The proxy terminates TLS and must forward Host unchanged. Pass expected from domain_read to refuse a change made since that read. Requires publish.",
-            json!({"projectId":{"type":"string","minLength":1},"hostname":{"type":"string","minLength":1,"maxLength":260},"expected":{"type":["string","null"],"maxLength":260}}),
+            "Serve a deployment from a hostname you control as well as its generated one. The first call returns a TXT record, _konae.<hostname>, and the token it must hold; add it at your DNS provider, point the hostname at this installation's proxy, and call domain_set again with the same hostname. The Kernel looks the record up itself and the alias serves once it holds the token. The proxy terminates TLS and must forward Host unchanged. For a passkey app, verification keeps sign-in on the generated address. After testing HTTPS, call domain_set separately with passkeyHost custom to move sign-in. Only passkeys registered on the chosen hostname will work there. Choose generated to switch back before removal. Pass expected from domain_read to refuse a change made since that read. Requires publish.",
+            json!({"projectId":{"type":"string","minLength":1},"hostname":{"type":"string","minLength":1,"maxLength":260},"passkeyHost":{"type":"string","enum":["custom","generated"]},"expected":{"type":["string","null"],"maxLength":260}}),
             &["projectId", "hostname"],
             false,
         ),
         tool(
             "domain_clear",
-            "Stop serving a deployment from its custom domain. Pass expected from domain_read to refuse a change made since that read. The generated hostname keeps answering. Requires publish.",
+            "Stop serving a deployment from its custom domain. Pass expected from domain_read to refuse a change made since that read. Switch passkey sign-in to the generated hostname first with domain_set if the custom domain handles passkeys. Requires publish.",
             json!({"projectId":{"type":"string","minLength":1},"expected":{"type":["string","null"],"maxLength":260}}),
             &["projectId"],
             false,
         ),
         tool(
             "hostname_set",
-            "Move a deployment to another generated hostname, <name>.<app suffix>, that no other app on this installation holds or held. The names it held before answer with a permanent redirect to the new one and stay reserved for it. The new name is a new origin: app users sign in again there, and an app with Google sign-in needs the googleCallback the answer names registered in its Google client. Pass expected from project_inspect's deployment.hostname to refuse a change made since that read. Requires publish.",
+            "Move a deployment to another generated hostname, <name>.<app suffix>, that no other app on this installation holds or held. The names it held before answer with a permanent redirect to the new one and stay reserved for it. The new name is a new origin: users need new passkeys if their sign-in hostname changes, and an app with Google sign-in needs the googleCallback the answer names registered in its Google client. Pass expected from project_inspect's deployment.hostname to refuse a change made since that read. Requires publish.",
             json!({"projectId":{"type":"string","minLength":1},"name":{"type":"string","minLength":1,"maxLength":260},"expected":{"type":"string","minLength":1,"maxLength":260}}),
             &["projectId", "name"],
             false,
@@ -632,7 +632,7 @@ fn invitations_tools() -> Vec<Value> {
         tool(
             "app_users_list",
             "List a deployment's app accounts with their state and whether they verified their email, ordered by email or by account ID for passkey users. Pass nextCursor back as cursor for the next page.",
-            json!({"projectId": text, "limit": page, "cursor": text, "state": {"type": "string", "enum": ["pending", "active", "suspended"]}}),
+            json!({"projectId": text, "userId": text, "limit": page, "cursor": text, "state": {"type": "string", "enum": ["pending", "active", "suspended"]}}),
             &["projectId"],
             true,
         ),
@@ -1460,7 +1460,7 @@ fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
         "deploymentId": deployment.id,
         "methods": deployment.sign_in_methods,
         "offered": offered,
-        "passkeyOrigin": kernel::domain::app_url(state,deployment),
+        "passkeyOrigin": kernel::domain::passkey_url(state,deployment),
         "googleClient": {"clientIdSet": client.id, "clientSecretSet": client.secret},
         "redirectUris": super::google::redirect_uris(state, deployment),
     });

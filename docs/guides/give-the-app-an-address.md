@@ -76,6 +76,12 @@ notes.apps.example.com is under this installation's app suffix apps.example.com,
 
 The name belongs to the installation, and the app folder does not carry it. An export leaves it behind. An import on another installation gets a name under that installation's suffix by the same rule.
 
+## Choose the passkey address
+
+If passkeys are on, verifying a new custom domain keeps sign-in on the generated hostname. Check the custom address over HTTPS first. Under **App settings > Addresses**, choose **Use custom domain for passkeys** and confirm the move. With MCP, call `domain_set` again with the verified `hostname` and `passkeyHost: "custom"`. Read `domain_read` and check `passkeyOrigin`.
+
+Passkeys work only on the hostname where people registered them. [Plan how people will sign in](../reference/export-and-import.md#moving-passkeys) before switching. Select the generated address again before removing or replacing the domain.
+
 ## Custom domain details
 
 `--deployment <id>` names another Deployment than the folder's. The Deployment's ID is the `id` in `konae.json`, and `project_inspect` shows it too.

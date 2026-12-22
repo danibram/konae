@@ -151,7 +151,7 @@ describe("first publish signup policy", () => {
       if (name === "release_plan") return { planId: "p", schema: noChange };
       return {};
     });
-    await deployProject(starterProject, "private", artifact, askNever, initialSignupPolicy, undefined, undefined, undefined, passkeys);
+    await deployProject(starterProject, "private", artifact, askNever, initialSignupPolicy, undefined, passkeys ? { auth: { on: true, signInMethods: ["passkey"] } } : undefined);
     return payload;
   }
 

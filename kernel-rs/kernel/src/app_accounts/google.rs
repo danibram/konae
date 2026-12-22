@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(shown, vec![format!("http://{APP}{CALLBACK_PATH}")]);
         let (_, query) = fixture.start(APP).await;
         assert!(shown.contains(&query["redirect_uri"]));
-        let record = domain::Record { hostname: "practice.example.com".into(), token: "t".into(), verified: true, verified_at: Some(1), created_at: 1 };
+        let record = domain::Record { hostname: "practice.example.com".into(), token: "t".into(), passkeys_on_generated: false, verified: true, verified_at: Some(1), created_at: 1 };
         std::fs::create_dir_all(crate::layout::private(&fixture.root, &app.id)).unwrap();
         std::fs::write(crate::layout::private(&fixture.root, &app.id).join(domain::RECORD_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
         let shown = redirect_uris(&fixture.state, &app);

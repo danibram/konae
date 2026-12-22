@@ -105,12 +105,11 @@ $('#key-cancel').onclick = () => {
 async function refreshKeys() {
   if (!canUsePasskeys()) return;
   const who = activeOwnerId;
-  const {keys, firstKeyGrantsDashboard} = await keysRequest('list');
+  const {keys} = await keysRequest('list');
   if (!who || who !== activeOwnerId) return;
   clearCounts();
   $('#security').hidden = false;
   $('#add-key').disabled = keys.length >= 16;
-  $('#first-owner').hidden = !firstKeyGrantsDashboard;
   $('#installation').hidden = !keys.some(key => key.dashboard);
   $('#passkeys').replaceChildren();
   for (const key of keys) {

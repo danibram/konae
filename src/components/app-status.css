@@ -13,3 +13,5 @@
 .app-status-changes::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 button.app-status-changes { min-height: 24px; cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
 button.app-status-changes:hover { text-decoration-color: currentColor; }
+.app-status-access { flex: none; white-space: nowrap; }
+.app-status-access > span { color: var(--app-status-changes, var(--ds-warning)); }

@@ -7,6 +7,7 @@ import type { DatabaseAdminHost, MiniAppRuntimeHost, StoredFile } from "../runti
 import { actionsForDisplay, routeCallers } from "../kernel/actions";
 import { Button, Card, EmptyState as UiEmptyState, Field, Select, TabBar } from "./ui";
 import { DatabaseStudio } from "./DatabaseStudio";
+import { PreviewActorPicker } from "./PreviewActorPicker";
 import { AppUsersView, OpenAccessFields } from "./AppUsersView";
 import { IntegrationsView } from "./IntegrationsView";
 import { actionSentence, actionTitle, deployReadiness } from "./action-readiness";
@@ -31,7 +32,11 @@ type Props = {
   visibility?: "public" | "private";
   onSetVisibility?: (visibility: "public" | "private") => void;
   projectId?: string;
-  deployment?: { id: string; url: string };
+  appName: string;
+  ownerEmail?: string;
+  isFormTemplate: boolean;
+  deployment?: { id: string; url: string; visibility: "public" | "private" };
+  onTestAccounts?: () => void;
   authView?: AuthView;
   onAuthViewChange?: (view: AuthView) => void;
   inviteFocus?: number;
@@ -120,32 +125,40 @@ function AuthPanel(props: Props) {
           { id: "integrations", label: "Integrations", icon: <Plug size={13} aria-hidden="true" /> },
         ]}
       />
-      {view === "users" && <AppUsersView projectId={props.projectId} deploymentId={props.deployment?.id} visibility={props.visibility ?? "private"} openAccess={false} inviteFocus={props.inviteFocus} />}
+      {view === "users" && <AppUsersView
+        projectId={props.projectId} deploymentId={props.deployment?.id} deploymentUrl={props.deployment?.url}
+        visibility={props.deployment?.visibility ?? props.visibility ?? "private"}
+        appName={props.appName} ownerEmail={props.ownerEmail} isFormTemplate={props.isFormTemplate}
+        openAccess={false} inviteFocus={props.inviteFocus}
+      />}
       {view === "integrations" && props.projectId && <IntegrationsView projectId={props.projectId} deploymentId={props.deployment?.id} deploymentUrl={props.deployment?.url} actionsSource={props.actionsSource} />}
       {view === "rules" && <RulesView {...props} />}
     </section>
   );
 }
 
-function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibility = "private", onSetVisibility, deployment, accessUndeployed }: Props) {
-  const [actor, setActor] = useState(host.getPreviewActor());
+function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibility = "private", onSetVisibility, deployment, accessUndeployed, onTestAccounts }: Props) {
   const refusal = actionsSource ? deployReadiness({ files: { "actions.json": actionsSource } }).refusal : null;
-  const previewName = actor === "alice" ? "a signed-in person" : actor === "bob" ? "another signed-in person" : "someone who has not signed in";
   const actions = actionsForDisplay(actionsSource);
   return (
     <div className="access-view rules-view">
+      {deployment && <p className="access-note">The live app is {deployment.visibility}.{deployment.visibility !== visibility && ` It will become ${visibility} when you deploy.`}</p>}
       {deployment && accessUndeployed && <p className="access-note access-saved" role="status">Saved. It applies to the live app when you deploy.</p>}
       <Card className="access-card" role="group" aria-label="Who can open the app">
+        <h3>Page access on deploy</h3>
         <OpenAccessFields visibility={visibility} onSetVisibility={onSetVisibility} />
       </Card>
       <Card className="access-card" role="group" aria-label="Who can run each action">
-        <h3>Who can run each action</h3>
-        {visibility === "private" && actions.length > 0 && <p className="access-note">The app is private, so every action needs an app account.</p>}
+        <h3>Who can run each action on deploy</h3>
+        {actions.length > 0 && <p className="access-note">These rules say who can run an action. To see which rows it returns, add a test row as Alice and check what Bob can see. {onTestAccounts && <button type="button" className="link-button" onClick={onTestAccounts}>Test with two accounts</button>}</p>}
+        {visibility === "private" && actions.length > 0 && <p className="access-note">People need an app account to use this private app.</p>}
         {refusal && <p className="cap-error">actions.json does not parse, so no rule can be shown or changed here. {refusal}</p>}
         {actions.length > 0 && <ul className="rule-list">
           {actions.map((action) => {
             const title = actionTitle(action.name);
-            const editable = visibility === "public" && !(action.http && routeCallers(action.http, visibility));
+            const editable = visibility === "public" && action.access !== "scheduled" && !action.schedule
+              && !(action.http && routeCallers(action.http, visibility));
+            const needsAccount = action.bindings.some((binding) => binding.source === "actor");
             return <li key={action.name}>
               <div className="rule-text">
                 <strong>{title}</strong>
@@ -156,7 +169,7 @@ function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibilit
                 value={action.access === "anonymous" ? "anonymous" : "authenticated"}
                 onChange={(event) => onSetAccess?.(action.name, event.target.value === "anonymous" ? "anonymous" : "authenticated")}
               >
-                <option value="anonymous">Anyone</option>
+                <option value="anonymous">{needsAccount ? "The action still requires sign-in" : "Anyone"}</option>
                 <option value="authenticated">A signed-in person</option>
               </Select>}
             </li>;
@@ -166,12 +179,8 @@ function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibilit
       </Card>
       <Card className="access-card" role="group" aria-label="Preview as">
         <h3>Preview as</h3>
-        <Field label="Preview user" help={`The preview runs as ${previewName}. Each app keeps its own sessions. The app decides who a person is, and Konae stores the session.`}><Select value={actor} onChange={(event) => {
-          const next = event.target.value as "guest" | "alice" | "bob";
-          setActor(next);
-          host.setPreviewActor(next);
-          onFilesChanged();
-        }}><option value="guest">Signed out</option><option value="alice">Signed in as Alice</option><option value="bob">Signed in as Bob</option></Select></Field>
+        <PreviewActorPicker host={host} label="Preview user" onChange={onFilesChanged} />
+        <p className="access-note">Preview uses test accounts and skips the private sign-in page. Open the published address in a private browser window to check who can enter.</p>
       </Card>
     </div>
   );
