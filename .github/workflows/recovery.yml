@@ -1,6 +1,8 @@
 name: Installation recovery
 
 on:
+  push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: '17 3 * * 0'
@@ -21,6 +23,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   supervisor:
@@ -95,8 +101,38 @@ jobs:
           path: capacity-1000.json
           if-no-files-found: warn
 
-  recovery:
+  build:
     if: ${{ !inputs.thousand && !inputs.supervised }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [bins, kernel, backup, deno]
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo
+        with:
+          directory: ${{ matrix.target == 'deno' && 'kernel-rs/functions-runner' || 'kernel-rs' }}
+          variant: ${{ matrix.target }}
+          command: scripts/ci-build.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: recovery-build-${{ matrix.target }}
+          path: ${{ runner.temp }}/${{ matrix.target }}.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  recovery:
+    needs: build
+    if: github.event_name != 'push' && !inputs.thousand && !inputs.supervised
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [a, b, c, d, e]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -109,10 +145,20 @@ jobs:
       YEAR: ${{ github.event_name == 'schedule' || inputs.year }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: recovery-build-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/build
+      - name: Restore test executables and installation profiles
+        run: |
+          for target in bins kernel backup deno; do
+            tar -C kernel-rs -xf "$RUNNER_TEMP/build/$target.tar"
+          done
+          install -m 755 kernel-rs/functions-runner/target/release/konae-functions-runner "$CARGO_TARGET_DIR/release/"
       - name: Install the test dependencies
         shell: bash
         run: |
-          rustup toolchain install 1.91.0 --profile minimal
           mkdir -p "$RUNNER_TEMP/lab-bin" reports
           cd "$RUNNER_TEMP/lab-bin"
           server=RELEASE.2025-09-07T16-13-09Z
@@ -129,15 +175,16 @@ jobs:
           tar -xJf typst.tar.xz --strip-components=1 "$typst/typst"
           chmod +x minio mc typst
           echo "$PWD" >> "$GITHUB_PATH"
-      - name: Build both installation profiles
-        run: cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bins
       - name: Restart two published apps and verify sessions after a crash
+        if: matrix.shard == 'e'
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/durable-restart.py "$CARGO_TARGET_DIR/release/konae"
       - name: Resolve rejected uploads and lost replies without restarting the Kernel
+        if: matrix.shard == 'd'
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/durable-demand.py "$CARGO_TARGET_DIR/release/konae"
           python3 tests/smoke/with-minio.py python3 tests/smoke/durable-head-timing.py "$CARGO_TARGET_DIR/release/konae"
       - name: Refuse or interrupt a release and settings changes without closing the app
+        if: matrix.shard == 'a'
         run: |
           failed=0
           pids=()
@@ -148,38 +195,44 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           exit "$failed"
       - name: Download and upload only what changed since the last copy
+        if: matrix.shard == 'd'
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/unchanged-copies.py "$CARGO_TARGET_DIR/release/konae"
-          python3 tests/smoke/with-minio.py cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib \
-            confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause -- --ignored
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1 \
+            confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause --ignored
       - name: Migrate from synchronous S3, restart offline and migrate back
+        if: matrix.shard == 'a'
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/disk-async.py "$CARGO_TARGET_DIR/release/konae"
           python3 tests/smoke/with-minio.py python3 tests/smoke/disk-scopes.py "$CARGO_TARGET_DIR/release/konae"
       - name: Leave a due catalog snapshot to background maintenance
+        if: matrix.shard == 'b'
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/snapshot-startup.py "$CARGO_TARGET_DIR/release/konae"
       - name: Reopen an idle app and recover its file index without fetching uploads
+        if: matrix.shard == 'd'
         run: |
-          cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib installation::source_objects::tests::startup_
+          scripts/ci-test.sh kernel 2 installation::source_objects::tests::startup_
           python3 tests/smoke/with-minio.py python3 tests/smoke/idle-reopen.py "$CARGO_TARGET_DIR/release/konae"
       - name: Recover published assets and verify the storage budget
+        if: matrix.shard == 'e'
         run: |
           python3 ops/tests/storage-budget.py
           python3 tests/smoke/with-minio.py python3 tests/smoke/published-build.py "$CARGO_TARGET_DIR/release/konae"
       - name: Rehearse a signed app restore and resume an interrupted store swap
+        if: matrix.shard == 'c'
         run: >-
-          python3 tests/smoke/with-minio.py cargo test --release --locked
-          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
-          interrupted_restore_survives_disk_loss_and_replaces_latest_heads -- --ignored --test-threads=1
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
+          interrupted_restore_survives_disk_loss_and_replaces_latest_heads --ignored --test-threads=1
       - name: Restore one live app and keep a second app reading
+        if: matrix.shard == 'c'
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae"
           python3 tests/smoke/with-minio.py python3 tests/smoke/live-restore.py "$CARGO_TARGET_DIR/release/konae" --s3
       - name: Check SQLite scratch images, scheduler fairness and pending work after restart
-        working-directory: kernel-rs
+        if: matrix.shard == 'b'
         run: |
-          cargo test --release --locked -p konae-backup --features s3 --lib snapshot::tests::
-          cargo test --release --locked -p kernel --lib -- --test-threads=1 \
+          scripts/ci-test.sh backup 2 snapshot::tests::
+          scripts/ci-test.sh kernel 6 --test-threads=1 \
             dispatcher_gives_a_ready_app_a_turn_while_another_app_is_saturated \
             direct_upgrade_backfill_schedules_an_overdue_legacy_call \
             test_calls_are_captured_across_restart_and_replies_run_then_once \
@@ -187,23 +240,25 @@ jobs:
             a_restarted_smtp_worker_keeps_an_expired_inflight_notice_uncertain \
             an_unavailable_runner_still_uses_the_minute_once_across_a_restart
       - name: Restore 129 apps from separate v3 streams within the writer pause limit
+        if: matrix.shard == 'e'
         run: >-
-          python3 tests/smoke/with-minio.py cargo test --release --locked
-          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
           v3_split_streams_restore_required_apps_from_s3_when_the_combined_point_is_lost
-          -- --test-threads=1 --nocapture
+          --test-threads=1 --nocapture
       - name: Exercise warm admission and dormant catalogs up to 10000 routes
+        if: matrix.shard == 'a'
         run: >-
-          cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --
+          scripts/ci-test.sh kernel 20
           app_lifecycle::tests:: large_catalogs_resolve_routes_without_opening_sleeping_apps
           installation_rejections_carry_isolation_headers --nocapture --test-threads=1
       - name: Check confirmed group writes and read fencing on failed publication
+        if: matrix.shard == 'b'
         run: >-
-          python3 tests/smoke/with-minio.py cargo test --release --locked
-          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
           protected_actions_reply_after_publication_and_fence_reads_on_failure
-          -- --ignored --test-threads=1
+          --ignored --test-threads=1
       - name: Compare one writer, eight writers and a second app under load
+        if: matrix.shard == 'b'
         run: |
           dormant=1
           samples=75
@@ -211,6 +266,7 @@ jobs:
           python3 tests/smoke/with-minio.py --isolate-cpus python3 tests/smoke/operating-capacity.py \
             "$CARGO_TARGET_DIR/release/konae" --dormant "$dormant" --samples "$samples" --report reports/capacity.json
       - name: Keep reading and writing through clean handoffs
+        if: matrix.shard == 'c'
         run: |
           python3 ops/tests/verify-deployment.py
           python3 ops/tests/rollout.py
@@ -220,13 +276,16 @@ jobs:
           python3 tests/smoke/with-minio.py python3 tests/smoke/traffic-restart.py \
             "$CARGO_TARGET_DIR/release/konae" --cycles "$cycles" --report reports/traffic.json
       - name: Check publication probes, editor activation and rollback
+        if: matrix.shard == 'd'
         run: >-
           python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py
           "$CARGO_TARGET_DIR/release/konae" "$CARGO_TARGET_DIR/release/konae"
           --report reports/upgrade.json
       - name: Move a private file to a named S3 key and reopen it by ID
+        if: matrix.shard == 'c'
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/files-placement.py "$CARGO_TARGET_DIR/release/konae"
       - name: Copy a fresh S3 installation before publication and after recovery
+        if: matrix.shard == 'c'
         run: >-
           python3 tests/smoke/with-minio.py python3 scripts/s3-installation.integration.py
           --konae "$CARGO_TARGET_DIR/release/konae"
@@ -234,6 +293,7 @@ jobs:
           --report reports/s3-publication-import.json
           --s3-publication-import
       - name: Recover a publication interrupted after its app cut
+        if: matrix.shard == 'e'
         run: >-
           python3 tests/smoke/with-minio.py python3 scripts/s3-installation.integration.py
           --konae "$CARGO_TARGET_DIR/release/konae"
@@ -241,42 +301,45 @@ jobs:
           --report reports/s3-publication-recovery.json
           --s3-publication-recovery
       - name: Authorize an owner and publish with installation storage in S3
+        if: matrix.shard == 'c'
         run: >-
           python3 tests/smoke/with-minio.py node tests/smoke/owner-oauth-s3.mjs
           "$CARGO_TARGET_DIR/release/konae"
       - name: Route installation database operations in both S3 modes
+        if: matrix.shard == 'c'
         run: >-
-          python3 tests/smoke/with-minio.py cargo test --release --locked
-          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
-          installation_database_routes_by_path_and_waits_for_the_writer -- --ignored
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1
+          installation_database_routes_by_path_and_waits_for_the_writer --ignored
       - name: Recheck app identity after an interrupted S3 read
+        if: matrix.shard == 'e'
         run: >-
-          python3 tests/smoke/with-minio.py cargo test --release --locked
-          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
-          -- --ignored --test-threads=1
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 4
+          --ignored --test-threads=1
           identity_rechecks_after_interrupted_close_verification
           an_unconfirmed_attached_commit_returns_each_database_to_its_confirmed_history
           a_failed_app_reopens_only_while_this_kernel_owns_it
           an_abandoned_commit_reopens_as_an_ordinary_open
       - name: Exercise writes, timeouts and interrupted activation
-        working-directory: kernel-rs
+        if: matrix.shard == 'a'
         run: |
-          cargo test --release --locked -p konae-backup --features s3 --lib publication_after_a_short_write_or_failed_sync
-          cargo test --release --locked -p konae-backup --features s3 --lib database_log::
-          cargo test --release --locked -p kernel --lib copies::tests::activation
-          cargo test --release --locked -p kernel --lib -- \
+          scripts/ci-test.sh backup 1 publication_after_a_short_write_or_failed_sync
+          scripts/ci-test.sh backup 8 database_log::
+          scripts/ci-test.sh kernel 7 copies::tests::activation
+          scripts/ci-test.sh kernel 2 \
             common_cut_timeout_and_abort_reopen_admission_in_drain \
             abort_while_preparing_remote_files_leaves_admission_open
       - name: Recover confirmed SQLite WAL after a writer is killed
+        if: matrix.shard == 'b'
         run: >-
-          python3 tests/smoke/with-minio.py cargo test --release --locked
-          --manifest-path kernel-rs/Cargo.toml -p konae-backup --features s3 --test durable_sqlite
-          -- --ignored --test-threads=1
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh durable_sqlite 32
+          --ignored --test-threads=1
       - name: Prevalidate HTTP publication, account and private file rules
+        if: matrix.shard == 'b'
         run: >-
           python3 tests/smoke/app-recovery.py --binary "$CARGO_TARGET_DIR/release/konae"
           --publisher "$CARGO_TARGET_DIR/release/konae"
       - name: Recover a published app through both Kernel profiles
+        if: matrix.shard == 'a'
         shell: bash
         run: |
           for profile in kernel konae; do
@@ -287,24 +350,27 @@ jobs:
               --publisher "$CARGO_TARGET_DIR/release/konae" --recovery "${files[@]}"
           done
       - name: Resume without a restart after an interrupted upload or account email
+        if: matrix.shard == 'e'
         run: |
           for operation in upload email; do
             python3 tests/smoke/with-minio.py python3 tests/smoke/interrupted-publications.py \
               "$CARGO_TARGET_DIR/release/konae" "$operation"
           done
       - name: Recover a published app that writes through Functions
+        if: matrix.shard == 'b'
         run: |
-          cargo build --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
           python3 tests/smoke/with-minio.py python3 tests/smoke/app-recovery.py \
             --binary "$CARGO_TARGET_DIR/release/konae" --recovery \
             --functions-runner "$CARGO_TARGET_DIR/release/konae-functions-runner"
       - name: Recover Documents, File Intake and FTPS around the S3 head update
+        if: matrix.shard == 'd'
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/protected-modules.py \
             --binary "$CARGO_TARGET_DIR/release/konae" --typst "$RUNNER_TEMP/lab-bin/typst"
           python3 tests/smoke/with-minio.py python3 tests/smoke/protected-modules.py \
             --binary "$CARGO_TARGET_DIR/release/konae" --typst "$RUNNER_TEMP/lab-bin/typst" --s3-files
       - name: Restore each profile from directory and MinIO
+        if: matrix.shard == 'a'
         shell: bash
         run: |
           length=()
@@ -314,18 +380,33 @@ jobs:
               --binary "$CARGO_TARGET_DIR/release/$profile" --seed 44 --s3 "${length[@]}" --report "reports/$profile.json"
           done
       - name: Interrupt writers and collectors across a year of v3 points
-        if: env.YEAR == 'true'
+        if: matrix.shard == 'e' && env.YEAR == 'true'
         shell: bash
         run: |
-          worker=$(cargo test --release --locked --manifest-path kernel-rs/Cargo.toml -p konae-backup \
-            --features s3 --lib --no-run --message-format=json | python3 -c \
-            'import json,sys; rows=list(map(json.loads,sys.stdin)); print(next(r["executable"] for r in rows if r.get("executable") and r["profile"]["test"]))')
+          worker="$CARGO_TARGET_DIR/release/deps/backup-tests"
           python3 tests/smoke/with-minio.py python3 tests/smoke/block-retention.py \
             --worker "$worker" --mc "$(command -v mc)" --require-s3 --year --report reports/retention.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: recovery-${{ github.sha }}-${{ github.run_attempt }}
+          name: recovery-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: reports/*.json
           retention-days: 90
           if-no-files-found: warn
+
+  verdict:
+    if: always() && github.event_name != 'push'
+    needs: [build, recovery, supervisor, scale]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check every requested recovery job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          SUPERVISED: ${{ inputs.supervised }}
+          THOUSAND: ${{ inputs.thousand }}
+        run: |
+          if [[ "$SUPERVISED" == true ]]; then jq -e '.supervisor.result == "success"' <<< "$RESULTS"; fi
+          if [[ "$THOUSAND" == true ]]; then jq -e '.scale.result == "success"' <<< "$RESULTS"; fi
+          if [[ "$SUPERVISED" != true && "$THOUSAND" != true ]]; then
+            jq -e '.build.result == "success" and .recovery.result == "success"' <<< "$RESULTS"
+          fi

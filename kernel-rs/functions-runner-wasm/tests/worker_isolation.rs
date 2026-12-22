@@ -42,24 +42,57 @@ fn worker_with_limits(bundle: &Bundle, timeout: Duration, limits: WorkerLimits) 
     try_worker_with_limits(bundle, timeout, limits).unwrap_or_else(|error| panic!("{error:#}"))
 }
 
+fn compile(source: &Path, native: &Path) {
+    let portable = source.with_extension("wasm");
+    let reply = prepare(source, &portable);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let output = std::process::Command::new(RUNNER)
+        .arg("--compile-component")
+        .arg(native)
+        .stdin(fs::File::open(portable).unwrap())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn shared_component(source: &Path, native: &Path) {
+    use std::collections::HashMap;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::{LazyLock, Mutex};
+
+    static COMPONENTS: LazyLock<Mutex<HashMap<Vec<u8>, Vec<u8>>>> = LazyLock::new(Default::default);
+    let key = fs::read(source).unwrap();
+    let mut cache = COMPONENTS.lock().unwrap();
+    if let Some(bytes) = cache.get(&key) {
+        fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+            .open(native).unwrap().write_all(bytes).unwrap();
+    } else {
+        compile(source, native);
+        cache.insert(key, fs::read(native).unwrap());
+    }
+}
+
 fn try_worker_with_limits(
     bundle: &Bundle,
     timeout: Duration,
     limits: WorkerLimits,
 ) -> anyhow::Result<Worker> {
     {
-        let components = bundle.sources().map(|source| { let native = source.with_extension("cwasm");
-                if !native.exists() {
-                    let portable = source.with_extension("wasm");
-                    let reply = prepare(&source, &portable);
-                    assert_eq!(reply["status"], "ok", "{reply}");
-                    let output = std::process::Command::new(RUNNER)
-.arg("--compile-component").arg(&native).stdin(fs::File::open(portable).unwrap()).output().unwrap();
-                    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-                    use std::os::unix::fs::PermissionsExt;
-                    assert_eq!(fs::metadata(&native).unwrap().permissions().mode() & 0o777, 0o600);
+        use std::os::unix::fs::PermissionsExt;
+        let sources: Vec<_> = bundle.sources().collect();
+        let components = sources.iter().map(|source| {
+            let native = source.with_extension("cwasm");
+            if !native.exists() {
+                if sources.len() > 1 {
+                    shared_component(source, &native);
+                } else {
+                    compile(source, &native);
                 }
-                (function_name(&source), fs::File::open(native).unwrap()) }).collect();
+            }
+            assert_eq!(fs::metadata(&native).unwrap().permissions().mode() & 0o777, 0o600);
+            (function_name(source), fs::File::open(native).unwrap())
+        }).collect();
         let runner = starling_launcher(bundle);
         Worker::spawn_prepared_with_policy(
             &runner,
@@ -927,8 +960,7 @@ fn reply_chunks_fit_guest_memory_and_preserve_limits() {
     assert_eq!(
         framing.headers,
         vec![ ("content-length".into(), "1".into()), ("content-type".into(), "text/plain;charset=UTF-8".into()), ]);
-    let malformed_bundle = Bundle::new(&fs::read_to_string(bundle.path().join("orders.mjs")).unwrap());
-    let mut malformed_worker = worker_with_limits(&malformed_bundle, timeout, WorkerLimits::default());
+    let mut malformed_worker = worker_with_limits(&bundle, timeout, WorkerLimits::default());
     let malformed = invoke(&mut malformed_worker, input("/malformed", ""), timeout).unwrap_err();
     assert_eq!(konae_functions_executor::error_code(&malformed), "invalid_response");
     let mut oversized_worker = worker_with_limits(&bundle, timeout, WorkerLimits::default());
