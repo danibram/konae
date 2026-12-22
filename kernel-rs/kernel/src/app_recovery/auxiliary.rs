@@ -433,6 +433,30 @@ mod tests {
         reopen_after_another_claim(false).await
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated loopback S3"]
+    async fn an_abandoned_commit_reopens_as_an_ordinary_open() -> Result<()> {
+        let config = loopback_config()?;
+        let root = std::env::temp_dir().join(format!("konae-abandoned-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let _cleanup = TemporaryDirectory(root.clone());
+        let app = format!("app_{}", uuid::Uuid::new_v4().simple());
+        let path = crate::layout::database(&root, &app);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let seed = root.join("seed.sqlite");
+        Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")?;
+        let repository = config.app_repository(&root, &app)?;
+        let database = Database::create(repository.clone(), seed, path.clone()).await?;
+        let stores = AppRecovery::default();
+        stores.install_database(app.clone(), path, repository, database.clone())?;
+        drop(database.begin_external_commit().await?);
+        assert!(stores.verify_available(&app).await.is_err());
+        assert_eq!(stores.failed_apps().await, [app.as_str()]);
+        let _ = stores.abort_open(&app, true).await;
+        assert!(stores.ordinary_reopen(&app));
+        Ok(())
+    }
+
     async fn reopen_after_another_claim(same_volume: bool) -> Result<()> {
         let config = loopback_config()?;
         let root = std::env::temp_dir().join(format!("konae-owner-{}", uuid::Uuid::new_v4()));
@@ -467,6 +491,10 @@ mod tests {
         }).await?;
         assert!(stores.verify_available(&app).await.is_err());
         assert_eq!(stores.failed_apps().await.contains(&app), same_volume);
+        if same_volume {
+            let _ = stores.abort_open(&app, true).await;
+            assert!(stores.ordinary_reopen(&app));
+        }
         Ok(())
     }
 
