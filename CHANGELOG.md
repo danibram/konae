@@ -6,6 +6,26 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-22
+
+### Added
+
+- The deploy dialog shows who can open the app, who can join and which rows the starting template shares. In Preview, switch between a visitor and two test accounts before publishing.
+- For a private app, choose **Passkeys only** and **Create my account and enter**. Invite others by name with individual QR codes or one-use links. Each person registers a passkey on their own device. Links expire after ten minutes and can be cancelled separately.
+- Customers with verified email can add and remove passkeys at `/_konae/passkeys`. Apps can open that page with `miniapp.auth.managePasskeys()`. Customers keep their account ID, data and permissions. Visitors can still read public pages.
+- A public form can accept messages from anyone. The owner chooses which app accounts can read the inbox.
+- Konae Home serves Markdown to clients that request it, including a Markdown 404 with status 404. Responses vary by `Accept`. HTTP `Link` headers point to discovery files under `/.well-known/`, including the API, AI and agent skills catalogs. The MCP server card describes the service without opening the protected MCP endpoint.
+
+### Changed
+
+- When passkeys are on, verifying a new domain keeps sign-in at the generated address until the owner selects the custom domain. Existing domains keep their current setting. Users need a new passkey if the hostname changes.
+- Export and import now explain which accounts and credentials travel with an app. A replacement import keeps current passwords, verification, passkeys and suspensions for matching accounts and rejects a different email for the same ID.
+
+### Security
+
+- Adding the first owner passkey no longer grants access to installation totals. Existing grants remain in place. Operators can review and change them with `owner-dashboard-grant` and `owner-dashboard-revoke`.
+- Support sessions cannot manage a customer's passkeys. Self-service changes require a password or recent Google or passkey sign-in. Revoking a key ends the account's sessions. Retrying an interrupted revocation records it at the backup destination.
+
 ## [0.26.0] - 2026-12-22
 
 ### Added
