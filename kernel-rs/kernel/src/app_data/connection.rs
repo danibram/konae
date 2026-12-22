@@ -369,7 +369,7 @@ mod tests {
         Connection::open(&path).unwrap().execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1)").unwrap();
         assert_eq!(count(&path), 1);
         assert!(pool().by_path.contains_key(&path));
-        let timer = state.start_idle_closer(Duration::from_millis(15));
+        let timer = state.start_app_closer(Some(Duration::from_millis(15)));
         tokio::time::timeout(Duration::from_secs(2), async {
             while pool().by_path.contains_key(&path) {
                 tokio::time::sleep(Duration::from_millis(5)).await;

@@ -43,7 +43,7 @@ pub struct Running {
     #[cfg(unix)]
     _restore_listener: Option<tokio_util::sync::DropGuard>,
     _transfer_cleanup: Option<tokio_util::sync::DropGuard>,
-    _idle_closer: Option<tokio_util::sync::DropGuard>,
+    _app_closer: tokio_util::sync::DropGuard,
     _ftps: Option<crate::ftps::Runtime>,
     _smtp: Option<crate::file_intake::SmtpRuntime>,
 }
@@ -121,12 +121,12 @@ pub async fn start_locked(
         mail::spawn_worker(queue, state.copies.clone(), state.clone());
     }
     crate::modules::start_durable_work(&state);
-    let idle_closer = idle.map(|timeout| state.start_idle_closer(timeout));
+    let app_closer = state.start_app_closer(idle);
     Ok(Running {
         #[cfg(unix)]
         _restore_listener: copies::live::listen(&state)?,
         _transfer_cleanup: copies::disk::selected().then(|| crate::transfers::start_cleanup(&state)),
-        state, _lock: lock, copy_config, _idle_closer: idle_closer, _ftps: ftps, _smtp: smtp })
+        state, _lock: lock, copy_config, _app_closer: app_closer, _ftps: ftps, _smtp: smtp })
 }
 
 async fn prepare_published(runtime: &functions::runtime::Runtime, root: &Path, id: &str) -> Result<Option<functions::PreparedPin>> {

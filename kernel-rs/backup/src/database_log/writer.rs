@@ -84,6 +84,14 @@ impl ExternalState {
         self.set_availability(Availability::Cached { verified_until, scheduled: false });
     }
 
+    pub(super) fn begin_restore(&self) -> bool {
+        let Ok(mut current) = self.availability.lock() else { return false };
+        if let Availability::Cached { .. } = *current {
+            *current = Availability::Recovering { retry_at: tokio::time::Instant::now(), failures: 0 };
+        }
+        matches!(*current, Availability::Recovering { .. })
+    }
+
     fn set_ready(&self, deadline: tokio::time::Instant) {
         self.set_availability(Availability::Ready { deadline });
     }
@@ -917,7 +925,9 @@ impl Writer {
     fn require_ready(&self) -> Result<()> {
         ensure!(self.usable, "Durable database writer needs recovery.");
         if !self.external.ready() {
-            self.external.set_availability(Availability::Suspended);
+            if self.restore_deadline().is_none() {
+                self.external.set_availability(Availability::Suspended);
+            }
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
         ensure!(
