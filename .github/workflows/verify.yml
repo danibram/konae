@@ -1,0 +1,30 @@
+name: Stack margin (throwaway)
+on:
+  push:
+    branches: [check/stack]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { kib: [2048, 1024] }
+    env: { PYTHONDONTWRITEBYTECODE: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "bin-*", path: bin, merge-multiple: true, run-id: 50930559871, github-token: "${{ github.token }}" }
+      - run: bash tests/smoke/install-minio.sh "$RUNNER_TEMP/bin"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: |
+          chmod +x bin/*; new=$PWD/bin/konae-merged; old=$PWD/bin/konae-old; bytes=$((${{ matrix.kib }} * 1024))
+          grep -rl 16777216 tests/smoke | xargs sed -i "s/16777216/$bytes/g"
+          export RUST_MIN_STACK=$bytes; pids=(); names=()
+          go() { local n=$1; shift; (python3 tests/smoke/with-minio.py python3 "$@" > "$n.log" 2>&1; echo "RESULT ${{ matrix.kib }}KiB $n exit $? overflow $(grep -c overflowed "$n.log")" | tee "$n.res"); }
+          go upgrade tests/smoke/upgrade.py "$old" "$new" --report u.json & go disk tests/smoke/disk-async.py "$new" --previous "$old" --outage 20 & wait
+          go restore tests/smoke/live-restore.py "$new" & go restore-s3 tests/smoke/live-restore.py "$new" --s3 & wait
+          go demand tests/smoke/durable-demand.py "$new" & go scopes tests/smoke/disk-scopes.py "$new" & wait
+          for f in *.log; do grep -q 'exit 0' "${f%.log}.res" || { echo "=== $f"; tail -c 2500 "$f"; }; done
+          cat *.res; ! grep -v 'exit 0' *.res
