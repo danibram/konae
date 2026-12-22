@@ -243,6 +243,7 @@ fn six_distinct_components_stay_loaded_in_one_worker() {
     }
     worker.shutdown().unwrap();
     let diagnostics = worker.diagnostics();
+    eprintln!("{diagnostics}");
     assert_eq!(names.len(), diagnostics.matches("konae-functions-runner-wasm: loaded ").count(), "{diagnostics}");
 }
 

@@ -1,0 +1,24 @@
+name: Loaded components probe (throwaway)
+on:
+  push:
+    branches: [check/loaded]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { host: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 40
+    env:
+      KONAE_STARLING_TOOLS: ${{ github.workspace }}/../starling-tools
+      KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          rustup toolchain install 1.91.0 1.95.0 --profile minimal
+          npm install --prefix "$KONAE_STARLING_TOOLS" --no-audit --no-fund --save-exact @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0
+          RUSTUP_TOOLCHAIN=1.91.0 cargo build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml
+          uname -r; cat /sys/kernel/mm/transparent_hugepage/enabled
+          for i in 1 2 3; do RUSTUP_TOOLCHAIN=1.95.0 kernel-rs/functions-runner-wasm/linux-cargo.sh test --release --locked --test worker_isolation -- --test-threads=1 --nocapture six_distinct 2>&1 | grep -E 'PROBE|loaded |test result|panicked' || true; done

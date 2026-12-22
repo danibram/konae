@@ -253,6 +253,10 @@ impl PreparedComponents {
             {
                 self.loaded_lru.pop_front();
             }
+            let roll = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+            let pick = |k: &str| roll.lines().find(|l| l.starts_with(k)).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_owned()).unwrap_or_default();
+            eprintln!("PROBE used={} size={} budget={} kept={} rss_kb={} anon_kb={} cow={}", self.used_bytes() >> 20, descriptor.size >> 20,
+                self.component_budget >> 20, self.loaded_lru.len(), pick("Rss:"), pick("Anonymous:"), cfg!(wasmtime_open_file));
             ensure!(descriptor.file.metadata()?.len() == descriptor.size, "prepared component size changed");
             // SAFETY: The Kernel verifies each native artifact and only passes
             // read-only descriptors. Eviction unlinks files without rewriting them.
