@@ -14,7 +14,7 @@ def head_writes(gate, work):
     start = len(gate.observe())
     work()
     return list(dict.fromkeys(e["path"] for e in gate.observe()[start:]
-                                if any(name.lower() == "if-match" for name in e["headers"])))
+                              if any(name.lower() == "if-match" for name in e["headers"])))
 
 
 def main(binary, label):
@@ -88,5 +88,4 @@ def main(binary, label):
 
 
 if __name__ == "__main__":
-    for operation in sys.argv[2:] or ("upload", "email"):
-        main(Path(sys.argv[1]).resolve(), operation)
+    main(Path(sys.argv[1]).resolve(), sys.argv[2])
