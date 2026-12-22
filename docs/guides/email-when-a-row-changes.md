@@ -10,7 +10,7 @@ Add `notify` to a mutation, and the Kernel queues a notice whenever its statemen
 ## Steps
 
 1. **Pick the recipient.**
-    - `"owner"` sends to the app's contact email, `contactEmail` in `konae.json`. Set it in App settings or with `contact_email_set`. A first publish from Konae fills it with the owner's email.
+    - `"owner"` sends to the app's contact email, `contactEmail` in `konae.json`. Set it in **Settings > General** or with `contact_email_set`. A first publish from Konae fills it with the owner's email.
     - `"actor"` sends to the calling app user, once that account has proved its email with a verification, invitation or recovery link. [Email the caller](#email-the-caller) shows the block.
     - `{ "column": "<name>" }` sends one notice to each verified app user whose ID a changed row holds in that column.
 2. **Add `notify` to a mutation.** This one emails the contact email when someone joins a waitlist.

@@ -127,7 +127,7 @@ The app keeps its sign-in methods, addresses, secrets and existing API keys. Ses
 
 A schema change that loses data answers `{ imported: false, replace, schema }` and changes nothing. Once the owner agrees, call again with `schema.confirmation` as `confirmSchema`. Otherwise the answer is `{ imported: true, replace, backup, schema }`.
 
-`project_import` works while the app is in maintenance. In the editor, App settings has an Import section that reads the `.tar` that Export downloads.
+`project_import` works while the app is in maintenance. In the editor, **Settings > Move the app** has an Import section that reads the `.tar` that Export downloads.
 
 ## Export and pull with the CLI
 

@@ -198,7 +198,7 @@ App MCP is read-only and works per app user. The agent signs in as that user and
 
 ## Turn a piece on
 
-Server Actions use `actions` and app accounts use `auth`. Other pieces such as Files, Documents and App MCP have their own modules. In a local folder, set modules in `konae.json`. On a published app, use **App settings > Modules** or call `module_set` and read it back with `modules_read`. A cron declaration enables Functions and the Actions it needs at publish. FTP / FTPS has its own destination declaration and listener settings. [Manage app modules](./guides/manage-modules.md)
+Server Actions use `actions` and app accounts use `auth`. Other pieces such as Files, Documents and App MCP have their own modules. In a local folder, set modules in `konae.json`. On a published app, use **Settings > Features** or call `module_set` and read it back with `modules_read`. A cron declaration enables Functions and the Actions it needs at publish. FTP / FTPS has its own destination declaration and listener settings. [Manage app modules](./guides/manage-modules.md)
 
 Every piece on this page travels in the app folder. An export carries its declarations, its rows and its files, and another Kernel runs them the same way. Signing secrets and FTPS credentials stay behind, and API keys arrive revoked. The owner sets or issues them again on the new installation.
 

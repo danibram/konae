@@ -19,7 +19,7 @@ const icons: Record<Kind, ReactNode> = {
 const badges = { success: "Done", warning: "Check", danger: "Needs action", neutral: "Noted" } as const;
 
 const places: Record<Place, string> = {
-  integrations: "Open Access > Integrations", users: "Open Access > Users", capsule: "Open actions.json" };
+  connections: "Open Connections", users: "Open Users", capsule: "Open actions.json" };
 
 export function WhatHappenedView({ deployment, onOpen }: Props) {
   const [days, setDays] = useState(7);

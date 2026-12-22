@@ -107,7 +107,7 @@ import { Button, Dialog, Field, Input } from "./components/ui";
 
 <Dialog
   open={open}
-  title="App settings"
+  title="Export app"
   onClose={close}
   footer={<Button variant="primary" onClick={save}>Save changes</Button>}
 >
@@ -128,7 +128,7 @@ import { Button, Dialog, Field, Input } from "./components/ui";
 
 The project list, the deploy dialog, the build agent's message box and the Data panel use the shared buttons, inputs, selects, badges, cards, dialogs, empty states and loading blocks.
 
-Access > Users and Access > Integrations use cards, fields, selects, badges, buttons and confirmation dialogs from the same set. Their layout rules live in `src/components/app-access.css` and use only `--ds-*` tokens, so the system theme carries light and dark.
+Settings > Access > Users and Settings > Connections use cards, fields, selects, badges, buttons and confirmation dialogs from the same set. Their layout rules live in `src/components/app-access.css` and use only `--ds-*` tokens, so the system theme carries light and dark.
 
 The other panels keep their own layout selectors with token-based rules in `src/design-system.css`. New controls use the shared components.
 

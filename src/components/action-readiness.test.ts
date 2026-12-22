@@ -88,7 +88,7 @@ describe("who an action line names", () => {
 
   test("a guard says what it answers", () => {
     expect(actionSentence({ name: "tasks.toggle", kind: "mutation", access: "anonymous", statement: "UPDATE tasks SET done = 1 WHERE id = ?", guard: "That task is gone." }, "public"))
-      .toBe('Anyone can run it. When no row changes it refuses with "That task is gone.".');
+      .toBe('Anyone can run it. When no row changes it refuses with "That task is gone".');
   });
 });
 

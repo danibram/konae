@@ -19,7 +19,7 @@ export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: s
   const save = (next: string | null) => {
     if (busy) return;
     setNotice("");
-    const notObserved = "The contact email does not show the change yet. Reload the app settings and check it again.";
+    const notObserved = "The contact email does not show the change yet. Reload the editor and check it again.";
     return saveSetting(
       () => setContactEmail(deploymentId, next, state?.contactEmail ?? null),
       {

@@ -6,6 +6,23 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Rename an app in **Settings > General**. The live app takes the new name on the next deploy.
+- **Uploads** lists the files people added in the published app, with who uploaded each one, who can open it and its size. Agents read the same list with `project_files_list`. Uploader emails need the `manage_users` permission.
+- The [Find a setting](./docs/guides/find-a-setting.md) guide says where each app option is and when a change takes effect.
+
+### Changed
+
+- **Settings** is a workspace tab. It gathers the options that were in **App users**, **Modules** and the app settings dialog. Each section says whether a change applies now or on the next deploy.
+- Turning on a feature that needs another one names it and offers to turn on both. Results appear next to the control that caused them.
+- Links between docs pages work without JavaScript, and the home demo shows the domain where apps are served.
+
+### Fixed
+
+- Unsaved settings stay when you change section, tab or project. Leaving the page asks first.
+- **Deploy changes** is highlighted only when the draft differs from the live app.
+
 ## [0.27.0] - 2026-12-22
 
 ### Added

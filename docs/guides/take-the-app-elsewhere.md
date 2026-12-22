@@ -213,7 +213,7 @@ An export carries the custom hostname without its verification token, so the des
 
 ## Import on the destination
 
-**Into an app that already exists on another Konae.** In the editor, open App settings under **More** and choose the exported tar under **Import**. It backs up what it replaces first, never merges rows, and keeps the app's Signup Policy, address, secrets, sessions and API keys. Over MCP, `project_import` does the same with `replace` set to `sources`, `data` or `both`. On a bare `kernel`, stop it and run `kernel import <folder>`.
+**Into an app that already exists on another Konae.** In the editor, open **Settings > Move the app** and choose the exported tar under **Import**. It backs up what it replaces first, never merges rows, and keeps the app's Signup Policy, address, secrets, sessions and API keys. Over MCP, `project_import` does the same with `replace` set to `sources`, `data` or `both`. On a bare `kernel`, stop it and run `kernel import <folder>`.
 
 **Into a new app over MCP.**
 

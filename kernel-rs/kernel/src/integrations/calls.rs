@@ -2602,7 +2602,7 @@ mod tests {
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(saved.0, "failed");
-        assert_eq!(saved.1.as_deref(), Some("Module calls is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."));
+        assert_eq!(saved.1.as_deref(), Some("Module calls is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."));
         let _ = std::fs::remove_dir_all(&root);
     }
 

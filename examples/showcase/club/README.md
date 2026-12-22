@@ -78,7 +78,7 @@ The predicate holds on both Kernels. Nobody without the role changed a row.
 
 | Area | Request | Answer |
 | --- | --- | --- |
-| Signup Policy | A republish whose `konae.json` names Open on an app that is Invitation only | `konae publish` prints a warning that names the Users view and `module_set`, and changes nothing. A publish sets the policy only on the first release. |
+| Signup Policy | A republish whose `konae.json` names Open on an app that is Invitation only | `konae publish` prints a warning that names Settings > Access > Sign-in and `module_set`, and changes nothing. A publish sets the policy only on the first release. |
 | Signup Policy | `module_set` on `auth` with the publish token | The tool refuses because the token lacks `manage_users`. Changing an existing app's policy needs that permission, which the CLI's publish token lacks. |
 | Invitation only | `POST /_konae/auth/signup` from an uninvited address | 403 `{"error":"This app is not accepting new accounts for this email address."}` |
 | Private file | Ben's `files_read` of Ana's note | `File not found.` |

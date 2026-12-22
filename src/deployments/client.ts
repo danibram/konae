@@ -421,6 +421,15 @@ export function setMaintenance(deploymentId: string, on: boolean, expected: bool
 }
 
 
+export type PublishedFile = {
+  id: string; name: string; size: number; contentType: string | null; createdAt: number;
+  uploadedBy: string | null; uploadedByEmail: string | null;
+  visibility: "public" | "private" | "app-users" | "destination"; destination?: string;
+};
+export type PublishedFiles = { files: PublishedFile[]; nextCursor: string | null; total: number; totalBytes: number };
+export const listPublishedFiles = (deploymentId: string, cursor?: string) =>
+  platformMcp.call<PublishedFiles>("project_files_list", { projectId: deploymentId, ...(cursor ? { cursor } : {}) });
+
 export type ContactEmailState = { deploymentId: string; contactEmail: string | null; ownerNotices: string[] };
 
 export function readContactEmail(deploymentId: string) {

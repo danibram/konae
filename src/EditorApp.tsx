@@ -54,7 +54,7 @@ import { switcherProjects, type ProjectEntry } from "./components/project-list";
 import { suggestedChanges } from "./components/agent-suggestions";
 import "./components/workbench.css";
 import { AgentPanel } from "./components/AgentPanel";
-import type { AppSettingsSection } from "./components/AppSettingsDialog";
+import type { SettingsSection } from "./components/settings-sections";
 import { proposalPreviewProject, type ProposalPreview } from "./components/proposal-preview";
 import { AgentSettingsModal } from "./components/AgentSettingsModal";
 import { useAgentThread } from "./components/useAgentThread";
@@ -104,7 +104,7 @@ import { previewHostSource, ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTIC
 
 const WhatHappenedView = heldLazy(() => import("./components/WhatHappenedView").then((module) => module.WhatHappenedView));
 const CapabilityWorkspace = heldLazy(() => import("./components/CapabilityWorkspace").then((module) => module.CapabilityWorkspace));
-const AppSettingsDialog = heldLazy(() => import("./components/AppSettingsDialog").then((module) => module.AppSettingsDialog));
+const SettingsWorkspace = heldLazy(() => import("./components/SettingsWorkspace").then((module) => module.SettingsWorkspace));
 const DurableHistoryDialog = lazy(() => import("./components/DurableHistoryDialog").then((module) => ({ default: module.DurableHistoryDialog })));
 const LocalHistoryAttachmentDialog = lazy(() => import("./components/LocalHistoryAttachmentDialog").then((module) => ({ default: module.LocalHistoryAttachmentDialog })));
 
@@ -189,7 +189,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployment, setDeployment] = useState<DeploymentReceipt | null>(null);
   const [databaseChoice, setDatabaseTarget] = useState<"local" | "deployed" | null>(null);
-  const [authView, setAuthView] = useState<"rules" | "users" | "integrations">("rules");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [inviteFocus, setInviteFocus] = useState(0);
   const [confirmExport, setConfirmExport] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -208,8 +208,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [localAttachment, setLocalAttachment] = useState<unknown>(null);
   const [pendingDurableContinue, setPendingDurableContinue] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [appSettingsOpen, setAppSettingsOpen] = useState(false);
-  const [appSettingsSection, setAppSettingsSection] = useState<AppSettingsSection>("addresses");
   const [domainVersion, setDomainVersion] = useState(0);
   const [platformConfirmation, setPlatformConfirmation] = useState<PlatformConfirmation | null>(null);
   const resolvePlatformConfirmation = useRef<((approved: boolean) => void) | null>(null);
@@ -326,7 +324,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, [ownerSession.ownerId]);
 
   useEffect(() => {
-    setAppSettingsOpen(false);
+    setSettingsSection("general");
     setPlatformConfirmation(null);
     setExportAhead(false);
     return () => {
@@ -362,7 +360,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [proposalPreparation, setProposalPreparation] = useState<{ proposal: AgentProposal; error?: string } | null>(null);
   const [previewFrame, setPreviewFrame] = useState<HTMLIFrameElement | null>(null);
   useEffect(() => {
-    const preload = () => { for (const panel of [CapabilityWorkspace, WhatHappenedView, AppSettingsDialog]) panel.preload().catch(() => {}); };
+    const preload = () => { for (const panel of [CapabilityWorkspace, WhatHappenedView, SettingsWorkspace]) panel.preload().catch(() => {}); };
     if (typeof window.requestIdleCallback === "function") {
       const id = window.requestIdleCallback(preload, { timeout: 3000 });
       return () => window.cancelIdleCallback(id);
@@ -577,7 +575,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const timer = window.setTimeout(() => {
       void import("./components/WhatHappenedView");
       void import("./components/CapabilityWorkspace");
-      void import("./components/AppSettingsDialog");
+      void import("./components/SettingsWorkspace");
     }, 600);
     return () => window.clearTimeout(timer);
   }, [screen]);
@@ -779,7 +777,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const timer = window.setTimeout(() => {
       void import("./components/CapabilityWorkspace");
       void import("./components/WhatHappenedView");
-      void import("./components/AppSettingsDialog");
+      void import("./components/SettingsWorkspace");
     }, 800);
     return () => window.clearTimeout(timer);
   }, []);
@@ -1149,7 +1147,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 resolvePlatformConfirmation.current = resolve;
                 setDeployOpen(false);
                 setSettingsOpen(false);
-                setAppSettingsOpen(false);
                 setPlatformConfirmation(request);
               }),
               publish: async (projectId, callId) => {
@@ -2036,15 +2033,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const signInHref = platformAccessHref(window.location.pathname);
 
   const actionsRefusal = actionReadout(project.files["actions.json"] ?? emptyActionSource, project.manifest.visibility).refusal;
-  const quietDeploy = asCreated && agentThread.draft.trim() !== "";
+  const quietDeploy = sameAsLive === true || (asCreated && agentThread.draft.trim() !== "");
   const sections: { id: PanelId; label: string; icon: typeof Code2 }[] = [
     { id: "preview", label: "Preview", icon: Play },
     { id: "agent", label: "Describe", icon: Sparkles },
     { id: "code", label: "Files", icon: Code2 },
     { id: "data", label: "Data", icon: Database },
-    { id: "auth", label: "Access", icon: UserRound },
     { id: "files", label: "Uploads", icon: FolderOpen },
-    { id: "activity", label: "What happened", icon: Activity }];
+    { id: "activity", label: "What happened", icon: Activity },
+    { id: "settings", label: "Settings", icon: Settings2 }];
   const compactTool = shownSection === "preview" || shownSection === "agent" ? "code" : shownSection;
   const navItems: TabBarItem<PanelId>[] = sections
     .filter((section) => !(section.id === "agent" && wide))
@@ -2203,7 +2200,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <div className="code-panel">
           {activeFile === "actions.json" && <ActionReadout source={activeSource} visibility={project.manifest.visibility} onJump={openRefusal} />}
           {activeFile !== "actions.json" && actionsRefusal && <Alert tone="danger" className="code-refusal" title="actions.json is refused" action={<Button size="sm" onClick={openRefusal}>{refusedLabel(project.files["actions.json"] ?? "", actionsRefusal)}</Button>}>{actionsRefusal}</Alert>}
-          {contractOpen ? <ActionContractView state={actionContract} /> : activeEncoded ? <Alert className="code-not-text" title={`${activeFile} is not text`}>The editor saves its {formatBytes(sourceBytes(project, activeFile).length)} with the app as they are, and cannot change them. To replace it, export the app, put the new file in the folder's app/, and import the folder with Sources only, in App settings under Import.</Alert> : <SourceEditor
+          {contractOpen ? <ActionContractView state={actionContract} /> : activeEncoded ? <Alert className="code-not-text" title={`${activeFile} is not text`}>The editor saves its {formatBytes(sourceBytes(project, activeFile).length)} with the app as they are, and cannot change them. To replace it, export the app, put the new file in the folder's app/, and import the folder with Sources only, in Settings &gt; Move the app.</Alert> : <SourceEditor
             key={activeFile} path={activeFile} source={activeSource} lines={lines}
             editorRef={editorRef} positions={positions} compact={compact}
             visible={filesShowing && !(compact && explorerOpen)} onChange={updateFile}
@@ -2220,7 +2217,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       </div>
 ) };
 
-  const capabilityPanel = (id: "data" | "files" | "auth", label: string, icon: ReactNode): PanelRender => ({
+  const capabilityPanel = (id: "data" | "files", label: string, icon: ReactNode): PanelRender => ({
     id,
     title: label,
     icon,
@@ -2228,6 +2225,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <CapabilityWorkspace
           fallback={<LoadingBlock label="Loading this panel" rows={4} className="panel-loading" />}
           view={id === "data" ? "database" : id}
+          onSignedOut={refreshOwnerSession}
           host={hostRef.current}
           onEditSchema={() => { selectFile("schema.sql"); reveal("code"); }}
           onExportDatabase={() => void exportDatabase()}
@@ -2236,23 +2234,43 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           databaseTarget={databaseTarget}
           deployedLabel={activeDeployment?.url.replace(/^https?:\/\//, "")}
           onDatabaseTargetChange={setDatabaseTarget}
-          actionsSource={project.files["actions.json"]}
-          onSetAccess={setActionAccess}
-          visibility={project.manifest.visibility}
-          onSetVisibility={setVisibility}
           projectId={project.id}
-          appName={project.name}
-          ownerEmail={ownerSession.email ?? ownerSession.ownerId}
-          isFormTemplate={isFormTemplate}
           deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url, visibility: activeDeployment.manifest.visibility } : undefined}
-          onTestAccounts={() => runPreview({ show: true })}
-          authView={authView}
-          onAuthViewChange={setAuthView}
-          inviteFocus={inviteFocus}
-          accessUndeployed={accessNotDeployed(project, activeDeployment)}
-          onDeploy={showDeployDialog}
         />
 ) });
+
+  const openSettings = (section: SettingsSection) => { setSettingsSection(section); reveal("settings"); };
+  const renameProject = (name: string) => setProject((current) => ({ ...current, name, updatedAt: Date.now() }));
+  const settingsPanel: PanelRender = {
+    id: "settings",
+    title: "Settings",
+    icon: <Settings2 size={11} />,
+    body: visited.has("settings") && (
+        <SettingsWorkspace
+          key={project.id}
+          fallback={<LoadingBlock label="Loading this panel" rows={4} className="panel-loading" />}
+          project={project}
+          deployment={activeDeployment}
+          otherNames={projects.filter((item) => item.id !== project.id).map((item) => item.name)}
+          ownerEmail={ownerSession.email ?? ownerSession.ownerId ?? undefined}
+          isFormTemplate={isFormTemplate}
+          section={settingsSection}
+          onSection={setSettingsSection}
+          changes={domainVersion}
+          save={{ pending: !saved, error: saveError }}
+          accessUndeployed={accessNotDeployed(project, activeDeployment)}
+          inviteFocus={inviteFocus}
+          onRename={renameProject}
+          onSetVisibility={setVisibility}
+          onSetAccess={setActionAccess}
+          onSaveSearch={(source) => setProject((current) => ({ ...current, updatedAt: Date.now(), files: { ...current.files, "search.json": source } }))}
+          onTestAccounts={() => runPreview({ show: true })}
+          onDeploy={showDeployDialog}
+          onExport={() => activeDeployment ? setConfirmExport(true) : void exportProject()}
+          onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)}
+          onSignedOut={refreshOwnerSession}
+        />
+) };
 
   const activityPanel: PanelRender = {
     id: "activity",
@@ -2264,8 +2282,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url } : undefined}
           onOpen={(place) => {
             if (place === "capsule") { selectFile("actions.json"); reveal("code"); return; }
-            setAuthView(place);
-            reveal("auth");
+            openSettings(place);
           }}
         />
 ) };
@@ -2337,7 +2354,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     ...(compact && managedBuild.enabled ? [{ label: "Build console", icon: <Code2 size={14} />, onSelect: managedBuild.openConsole }] : []),
     ...(compact && activeDeployment ? [{ label: "Open the app", icon: <ExternalLink size={14} />, onSelect: () => { window.open(activeDeployment.url, "_blank", "noopener,noreferrer"); } }] : []),
     { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => activeDeployment ? setConfirmExport(true) : void exportProject() },
-    { label: "App settings", icon: <Settings2 size={14} />, onSelect: () => { setAppSettingsSection("addresses"); setAppSettingsOpen(true); } },
+    { label: "Settings", icon: <Settings2 size={14} />, onSelect: () => openSettings(settingsSection) },
     { label: ownerSession.state === "signed-in" ? "Owner account" : "Owner sign-in", icon: <UserRound size={14} />, onSelect: () => { window.location.href = signInHref; } },
     { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
   const crumbProjects = switcherProjects(projects, missing, deployments);
@@ -2415,13 +2432,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           </Alert>
         )}
         {agentThread.footer.kind === "validated" && agentThread.footer.owner && (
-          <Alert tone="warning" title="Apply works. Deploy waits for a secret" action={<Button size="sm" onClick={() => { setAuthView("integrations"); show("auth"); }}>Open Access &gt; Integrations</Button>}>
+          <Alert tone="warning" title="Apply works. Deploy waits for a secret" action={<Button size="sm" onClick={() => { setSettingsSection("connections"); show("settings"); }}>Open Connections</Button>}>
             {agentThread.footer.owner.message}{agentThread.footer.owner.detail && <span className="gate-refusal-detail">{agentThread.footer.owner.detail}</span>}
           </Alert>
         )}
       </div>
 
-      <WorkbenchLayout layout={displayedLayout} compact={compact} onLayoutChange={updateLayout} panels={[codePanel, capabilityPanel("data", "Data", <Database size={11} />), capabilityPanel("files", "Uploads", <FolderOpen size={11} />), capabilityPanel("auth", "Access", <UserRound size={11} />), activityPanel, previewPanel, ...(rail ? [] : [agentPanel])]} />
+      <WorkbenchLayout layout={displayedLayout} compact={compact} onLayoutChange={updateLayout} panels={[codePanel, capabilityPanel("data", "Data", <Database size={11} />), capabilityPanel("files", "Uploads", <FolderOpen size={11} />), settingsPanel, activityPanel, previewPanel, ...(rail ? [] : [agentPanel])]} />
 
       {rail && (
         <aside className="describe-rail" aria-labelledby="describe-rail-title">
@@ -2458,16 +2475,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         providers={PROVIDERS}
       />
 
-      {appSettingsOpen && <AppSettingsDialog fallback={<Dialog title="App settings" onClose={() => setAppSettingsOpen(false)}><div className="ui-dialog-body"><LoadingBlock label="Loading app settings" rows={3} /></div></Dialog>} key={`${project.id}-${domainVersion}`} projectId={project.id} projectName={project.name} section={appSettingsSection} onSectionChange={setAppSettingsSection} modules={project.modules} files={Object.keys(project.files)} search={{
-        schema: project.files["schema.sql"],
-        source: project.files["search.json"],
-        onSave: (source) => setProject((current) => ({
-          ...current,
-          updatedAt: Date.now(),
-          files: { ...current.files, "search.json": source },
-        })),
-      }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); setConfirmExport(true); }} />}
-
       {queryDialog && <QueryReviewDialog key={queryDialog.id} {...queryDialog} project={project.name} />}
       {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => settlePlatformConfirmation(false)} footer={<>
         <Button onClick={() => settlePlatformConfirmation(false)}>Cancel</Button>
@@ -2491,12 +2498,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         onClose={closeDeployDialog} onSignedOut={refreshOwnerSession} onReadback={showDeployDialog}
         onDeploy={(visibility, access) => void deploy(visibility, access)}
         onObserved={(live) => setDeployments((current) => ({ ...current, [project.id]: live }))}
-        onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }}
+        onOpenContactEmail={() => { setDeployOpen(false); openSettings("general"); }}
         onTestAccounts={() => { closeDeployDialog(); runPreview({ show: true }); }}
-        onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }}
+        onEditAuth={() => { setDeployOpen(false); openSettings("rules"); }}
         onOpenActions={() => { setDeployOpen(false); openRefusal(); }}
-        onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }}
-        onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }}
+        onOpenUsers={() => { setDeployOpen(false); setInviteFocus((count) => count + 1); openSettings("users"); }}
+        onOpenIntegrations={() => { setDeployOpen(false); openSettings("connections"); }}
       />}
       {schemaChange && <SchemaChangeDialog change={schemaChange.change} onAnswer={(confirmed) => { schemaChange.resolve(confirmed); setSchemaChange(null); }} />}
 

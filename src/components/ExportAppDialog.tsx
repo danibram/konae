@@ -7,7 +7,7 @@ export function ExportAppDialog({ name, onClose, onDownload }: { name: string; o
   </>}>
     <div className="ui-dialog-body">
       <p>The folder includes the app's code and rules. It can contain user accounts, private rows and uploaded files. Keep the download private.</p>
-      <p>To share the app, copy its address or invite people in Access &gt; Users. An invitation lets them use the app without giving them access to the editor.</p>
+      <p>To share the app, copy its address or invite people in Settings &gt; Access &gt; Users. An invitation lets them use the app without giving them access to the editor.</p>
     </div>
   </Dialog>;
 }

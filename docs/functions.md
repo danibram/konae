@@ -241,7 +241,7 @@ Call the Function from `konae dev` or a Deployment. The editor preview declines 
 
 ## Run a function on a cron schedule
 
-Declare the cron in the Capsule and publish the app. The same release enables Functions. If the cron target names Server Actions, the release enables Actions as well. In App settings under Modules, Functions lists the published cron jobs. Over MCP, call `modules_read` and read `modules.functions.current.crons`.
+Declare the cron in the Capsule and publish the app. The same release enables Functions. If the cron target names Server Actions, the release enables Actions as well. In **Settings > Features**, Server functions lists the published cron jobs. Over MCP, call `modules_read` and read `modules.functions.current.crons`.
 
 For one SQL mutation on a fixed interval, a `schedule` on the mutation needs no runner. [Run work on a timer](./what-konae-offers.md#run-work-on-a-timer-schedule-or-cron) compares the two.
 

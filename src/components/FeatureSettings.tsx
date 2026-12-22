@@ -1,185 +1,178 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { sdkContract, type SdkModuleOption } from "../sdk/contract";
-import { isModuleChanged, readModules, setModule, type ModuleRead } from "../deployments/client";
+import { useMemo, type ComponentProps, type ReactNode } from "react";
+import { sdkContract, type SdkModule, type SdkModuleOption } from "../sdk/contract";
+import { readModules, setModule, type ModuleRead } from "../deployments/client";
+import { listTitles, missingNeeds, moduleTitle, neededBy, type ModuleSwitchStates } from "./module-needs";
 import { SearchIndexSettings } from "./SearchIndexSettings";
-import { isSignedOutError } from "./owner-session";
-import { Badge, Button, Field, Input, LoadingBlock, Select, Switch } from "./ui";
+import { useSettingsDraft } from "./settings-drafts";
+import { settingsPath } from "./settings-sections";
+import { SettingResult } from "./SettingResult";
+import { Button, Field, Input, LoadingBlock, Select, Switch } from "./ui";
+import { useModuleWrite, type PublishedModules } from "./use-published-modules";
 
-type StateMap = Record<string, { on: boolean; [key: string]: unknown }>;
+type Props = {
+  projectId: string;
+  deploymentId?: string;
+  modules: PublishedModules;
+  files: string[];
+  search: ComponentProps<typeof SearchIndexSettings>;
+};
 
-export function ModulesSettings({ projectId, initial, files = [], search, onSignedOut }: { projectId: string | null; initial?: StateMap; files?: string[]; search?: React.ComponentProps<typeof SearchIndexSettings>; onSignedOut: () => void }) {
-  const [view, setView] = useState<ModuleRead | null>(null);
-  const [reading, setReading] = useState(Boolean(projectId));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
-  const errorRef = useRef<HTMLParagraphElement>(null);
+const features = sdkContract.modules.filter((module: SdkModule) => module.switch && module.settings === "features") as SdkModule[];
 
-  useEffect(() => {
-    if (error) errorRef.current?.focus();
-  }, [error]);
+export function FeatureSettings({ projectId, deploymentId, modules, files, search }: Props) {
+  const images = useMemo(() => files.filter((file) => file.startsWith("public/") && /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(file)).map((file) => file.slice("public/".length)), [files]);
 
-  const load = async () => {
-    if (!projectId) { setReading(false); return; }
-    setReading(true);
-    setError("");
-    try {
-      const next = await readModules(projectId);
-      setView(next);
-      setDrafts({});
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) onSignedOut();
-    } finally {
-      setReading(false);
-    }
-  };
+  if (!deploymentId) return <>
+    <p className="settings-note">The first deploy turns on the features the app's files use. After that you can change them here.</p>
+    <ul className="feature-list" aria-label="Features">
+      {features.map((module) => <li key={module.name} className="feature">
+        <header><div><h3>{module.title} <small className="feature-key">{module.name}</small></h3><p>{module.ownerSummary}</p></div></header>
+        {module.name === "search" && <SearchIndexSettings {...search} />}
+      </li>)}
+    </ul>
+  </>;
+  if (!modules.view) return modules.error
+    ? <div className="settings-error" role="alert">{modules.error} <Button size="sm" onClick={modules.reload}>Try again</Button></div>
+    : <LoadingBlock label="Reading features" rows={4} />;
 
-  useEffect(() => { void load(); }, [projectId]);
-
-  const entries = useMemo(() => sdkContract.modules.map((contract) => ({
-    contract,
-    live: view?.modules[contract.name],
-    initialState: initial?.[contract.name] ?? { on: contract.switch ? false : true, ...Object.fromEntries(contract.options.map((option) => [option.key, option.default])) },
-  })), [initial, view]);
-  const switchable = entries.filter(({ contract, live }) => live?.switch ?? contract.switch);
-  const fixed = entries.filter(({ contract, live }) => !(live?.switch ?? contract.switch));
-  const imageFiles = useMemo(() => files.filter((file) => file.startsWith("public/") && /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(file)).map((file) => file.slice("public/".length)), [files]);
-
-  const save = async (name: string, on: boolean | undefined, options: Record<string, unknown>) => {
-    if (!view || !projectId) return;
-    const contract = sdkContract.modules.find((item) => item.name === name)!;
-    const current = view.modules[name];
-    if (!current || busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      setView(await setModule(projectId, name, current.state, on, options));
-      setDrafts((value) => ({ ...value, [name]: {} }));
-      setNotice(`${contract.title} settings saved.`);
-    } catch (cause) {
-      if (isModuleChanged(cause)) {
-        try { setView(await readModules(projectId)); } catch { }
-      }
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) onSignedOut();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const change = (name: string, key: string, value: unknown) => {
-    setDrafts((current) => ({ ...current, [name]: { ...current[name], [key]: value } }));
-  };
-
-  return <section className="app-settings-section module-settings" aria-label="Modules" aria-busy={busy || reading}>
-    {reading && <LoadingBlock label="Reading module settings" rows={3} />}
-    {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
-    {!reading && error && view === null && <Button onClick={() => void load()}>Retry loading</Button>}
-    {!reading && switchable.map(({ contract, live, initialState }) => {
-      const state = live?.state ?? initialState;
-      const draft = drafts[contract.name] ?? {};
-      const values = { ...state, ...draft };
-      const changed = Object.keys(draft).length > 0;
-      const optionsDisabled = busy || reading || !(live?.switch ?? contract.switch);
-      const inputDisabled = optionsDisabled || !projectId;
-      return <article className="module-settings-card" key={contract.name}>
-        <header><div><h3>{contract.title}</h3><small className="module-settings-key">{contract.name}</small><p>{live?.summary ?? contract.summary}</p></div><Badge tone={state.on ? "success" : "neutral"}>{state.on ? "On" : "Off"}</Badge></header>
-        {(contract.options as readonly SdkModuleOption[]).map((option) => {
-          const value = values[option.key] ?? null;
-          const field = { label: option.label, help: live?.options.find((item) => item.key === option.key)?.help ?? option.help };
-          if (option.type === "signup-policy") {
-            const policy = isRecord(value) ? value : { mode: "closed", allowlist: [] };
-            const allowlist = Array.isArray(policy.allowlist) ? policy.allowlist.map(String) : [];
-            const updatePolicy = (next: Record<string, unknown>) => change(contract.name, option.key, next);
-            return <div key={option.key} className="module-option-group">
-              <Field {...field}>
-                <Select value={String(policy.mode ?? "closed")} onChange={(event) => updatePolicy({ mode: event.target.value, allowlist })} disabled={inputDisabled}>
-                  {(option.values ?? []).map((item) => <option key={item} value={item}>{option.valueLabels?.[item] ?? item}</option>)}
-                </Select>
-              </Field>
-              {policy.mode === "allowlist" && <fieldset className="module-option-list"><legend>Allowed emails and domains</legend>
-                {allowlist.map((entry, index) => <Field key={index} label={`Address ${index + 1}`}>
-                  <div className="module-option-list-row"><Input type="text" value={entry} onChange={(event) => updatePolicy({ mode: policy.mode, allowlist: allowlist.map((item, at) => at === index ? event.target.value : item) })} disabled={inputDisabled} /><Button size="sm" onClick={() => updatePolicy({ mode: policy.mode, allowlist: allowlist.filter((_, at) => at !== index) })} disabled={optionsDisabled}>Remove</Button></div>
-                </Field>)}
-                <Button size="sm" onClick={() => updatePolicy({ mode: policy.mode, allowlist: [...allowlist, ""] })} disabled={optionsDisabled}>Add address</Button>
-              </fieldset>}
-            </div>;
-          }
-          if (option.type === "sign-in-methods") {
-            const methods = Array.isArray(value) ? value.map(String) : ["password"];
-            return <Field key={option.key} {...field}>
-              <div>{!methods.includes("password") ? <span>Passkeys only. Manage accounts in Users.</span> : ["google", "passkey"].map((method) =>
-                <label key={method} className="module-option-choice"><input type="checkbox" checked={methods.includes(method)} onChange={(event) => change(contract.name, option.key, ["password", "google", "passkey"].filter((key) => key === method ? event.target.checked : methods.includes(key)))} disabled={inputDisabled} /> {option.valueLabels?.[method] ?? method}</label>
-              )}</div>
-            </Field>;
-          }
-          if (option.type === "boolean") return <Switch key={option.key} checked={value === true} onChange={(next) => change(contract.name, option.key, next)} label={option.label} disabled={inputDisabled} />;
-          if (option.type === "enum" || option.valuesFrom === "app-images") {
-            const isEnum = option.type === "enum";
-            const selected = String(value ?? "");
-            const choices = isEnum ? option.values ?? [] : imageFiles;
-            const options = !isEnum && value && !choices.includes(selected) ? [selected, ...choices] : choices;
-            return <Field key={option.key} {...field}>
-              <Select value={selected} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={inputDisabled}>
-                <option value="">{isEnum ? option.defaultLabel ?? "Use the default" : "No image"}</option>
-                {options.map((item) => <option key={item} value={item}>{isEnum ? option.valueLabels?.[item] ?? item : item}</option>)}
-              </Select>
-            </Field>;
-          }
-          return <Field key={option.key} {...field}>
-            <Input type={option.type === "number" ? "number" : "text"} value={String(value ?? "")} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={inputDisabled} />
-          </Field>;
-        })}
-        {statusByModule[contract.name]?.(live?.current)}
-        {contract.name === "search" && search && <SearchIndexSettings {...search} />}
-        {live && <div className="module-settings-actions">
-          <Button disabled={busy || reading || !changed} onClick={() => void save(contract.name, undefined, draft)}>Save changes</Button>
-          <Switch checked={state.on === true} onChange={(next) => void save(contract.name, next, draft)} label={`Turn ${contract.title} ${state.on ? "off" : "on"}`} disabled={busy || reading} />
-        </div>}
-      </article>;
-    })}
-    {!reading && fixed.length > 0 && <section className="module-settings-fixed" aria-label="Modules that are always on">
-      <h3>Always on</h3>
-      {fixed.map(({ contract, live }) => <article className="module-settings-fixed-item" key={contract.name}>
-        <div><h4>{contract.title}</h4><small className="module-settings-key">{contract.name}</small></div>
-        <p>{live?.summary ?? contract.summary}</p>
-      </article>)}
-    </section>}
-    {notice && <p role="status">{notice}</p>}
-    {!projectId && <p>Deploy applies the module settings and enables the capabilities declared by cron jobs.</p>}
-  </section>;
+  const states: ModuleSwitchStates = Object.fromEntries(Object.entries(modules.view.modules).map(([name, module]) => [name, module.state]));
+  return <ul className="feature-list" aria-label="Features">
+    {features.filter((module) => modules.view?.modules[module.name]?.switch).map((module) => <Feature
+      key={module.name} module={module} live={modules.view!.modules[module.name]} states={states} images={images}
+      projectId={projectId} deploymentId={deploymentId} modules={modules}
+    >{module.name === "search" && <SearchIndexSettings {...search} />}</Feature>)}
+  </ul>;
 }
 
-function SeoStatus({ current }: { current: unknown }): ReactNode {
-  if (!isRecord(current) || !isRecord(current.canonical) || typeof current.canonical.url !== "string" || typeof current.canonical.reason !== "string" || !Array.isArray(current.excluded)) return null;
-  const canonical = current.canonical;
-  const excluded = current.excluded.filter((page): page is { page: string; reason: string } => isRecord(page) && typeof page.page === "string" && typeof page.reason === "string");
-  return <section className="module-current" aria-label="Search listing current behavior">
-    <h4>What it does now</h4>
-    <p>Canonical address in use: <a href={canonical.url} target="_blank" rel="noreferrer">{canonical.url}</a></p>
-    <p>{canonical.reason}</p>
-    <p><a href={new URL("sitemap.xml", canonical.url.endsWith("/") ? canonical.url : `${canonical.url}/`).toString()} target="_blank" rel="noreferrer">Open sitemap</a></p>
-    <h4>Pages left out</h4>
-    {excluded.length ? <ul>{excluded.map((page) => <li key={page.page}>{page.page}: {page.reason}</li>)}</ul> : <p>No pages are left out.</p>}
-  </section>;
+type FeatureProps = {
+  module: SdkModule;
+  live: ModuleRead["modules"][string];
+  states: ModuleSwitchStates;
+  images: string[];
+  projectId: string;
+  deploymentId: string;
+  modules: PublishedModules;
+  children?: ReactNode;
+};
+
+function Feature({ module, live, states, images, projectId, deploymentId, modules, children }: FeatureProps) {
+  const [draft, setDraft] = useSettingsDraft<Record<string, unknown>>(projectId, "features", module.name);
+  const { error, notice, saving, disabled, run, clear } = useModuleWrite(modules, module.name);
+  const on = live.state.on === true;
+  const values: Record<string, unknown> = { ...live.state, ...draft };
+  const missing = on ? [] : missingNeeds(module.name, states);
+  const dependents = on ? neededBy(module.name, states) : [];
+  const locked = missing.length > 0 || dependents.length > 0;
+  const reasonId = `feature-${module.name}-reason`;
+
+  const turn = (names: string[], next: boolean) => run(async (accept) => {
+    let view = await readModules(deploymentId);
+    for (const name of names) {
+      if (view.modules[name].state.on === next) continue;
+      view = await setModule(deploymentId, name, view.modules[name].state, next);
+      accept(view);
+      if (view.modules[name].state.on !== next) throw new Error(`${moduleTitle(name)} is still ${next ? "off" : "on"}. Try again.`);
+    }
+    return `${listTitles(names)} ${names.length > 1 ? "are" : "is"} ${next ? "on" : "off"} in the live app.`;
+  });
+
+  const save = () => run(async (accept) => {
+    const view = await setModule(deploymentId, module.name, live.state, undefined, draft);
+    accept(view);
+    setDraft(undefined);
+    return "Saved. The live app uses it now.";
+  });
+
+  const change = (key: string, value: unknown) => {
+    const next = { ...draft, [key]: value };
+    for (const [name, wanted] of Object.entries(next)) if (wanted === (live.state[name] ?? null)) delete next[name];
+    setDraft(Object.keys(next).length ? next : undefined);
+    clear();
+  };
+
+  const options = module.options.length > 0 && <div className="feature-options">
+    {module.options.map((option) => <FeatureOption key={option.key} option={option} value={values[option.key] ?? null} images={images} disabled={disabled} onChange={(value) => change(option.key, value)} />)}
+    {draft && <div className="settings-actions">
+      <Button variant="primary" loading={saving} disabled={disabled} onClick={() => void save()}>Save changes</Button>
+      <Button disabled={disabled} onClick={() => setDraft(undefined)}>Discard</Button>
+      <span>Not saved yet</span>
+    </div>}
+  </div>;
+
+  return <li className="feature" id={`feature-${module.name}`} aria-label={module.title} aria-busy={saving || undefined}>
+    <header>
+      <div>
+        <h3>{module.title} <small className="feature-key">{module.name}</small></h3>
+        <p>{module.ownerSummary}</p>
+      </div>
+      <Switch label={module.title} state={on ? "On" : "Off"} checked={on} disabled={disabled || locked} describedBy={locked ? reasonId : undefined} onChange={(next) => void turn([module.name], next)} />
+    </header>
+    {missing.length > 0 && <div className="feature-needs">
+      <span id={reasonId}>Needs {listTitles(missing)}.</span>
+      <Button size="sm" loading={saving} disabled={disabled} onClick={() => void turn([...missing, module.name], true)}>Turn on with {listTitles(missing)}</Button>
+    </div>}
+    {dependents.length > 0 && <p id={reasonId} className="feature-needs">{listTitles(dependents)} {dependents.length > 1 ? "need" : "needs"} it, so it stays on.</p>}
+    <SettingResult error={error} notice={notice} />
+    {options && (on || draft ? options : <details><summary>Options</summary>{options}</details>)}
+    {on && statusByModule[module.name]?.(live.current)}
+    {children && (on ? children : <details><summary>Options</summary>{children}</details>)}
+  </li>;
+}
+
+function FeatureOption({ option, value, images, disabled, onChange }: { option: SdkModuleOption; value: unknown; images: string[]; disabled: boolean; onChange: (value: unknown) => void }) {
+  if (option.type === "boolean") return <Switch checked={value === true} label={option.label} disabled={disabled} onChange={onChange} />;
+  const field = { label: option.label, help: option.help };
+  if (option.type === "enum" || option.valuesFrom === "app-images") {
+    const isEnum = option.type === "enum";
+    const selected = String(value ?? "");
+    const choices = isEnum ? option.values ?? [] : images;
+    const listed = !isEnum && selected && !choices.includes(selected) ? [selected, ...choices] : choices;
+    const help = !isEnum && listed.length === 0 ? "Add an image under public/ in Files and deploy. Then choose it here." : option.help;
+    return <Field label={option.label} help={help}>
+      <Select value={selected} disabled={disabled} onChange={(event) => onChange(event.target.value || null)}>
+        <option value="">{isEnum ? option.defaultLabel ?? "Use the default" : "No image"}</option>
+        {listed.map((item) => <option key={item} value={item}>{isEnum ? option.valueLabels?.[item] ?? item : item}</option>)}
+      </Select>
+    </Field>;
+  }
+  return <Field {...field}>
+    <Input type={option.type === "number" ? "number" : "text"} value={String(value ?? "")} disabled={disabled} onChange={(event) => onChange(event.target.value || null)} />
+  </Field>;
 }
 
 function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function SeoStatus({ current }: { current: unknown }): ReactNode {
+  if (!isRecord(current) || !isRecord(current.canonical) || typeof current.canonical.url !== "string" || typeof current.canonical.reason !== "string" || !Array.isArray(current.excluded)) return null;
+  const canonical = current.canonical;
+  const excluded = current.excluded.filter((page): page is { page: string; reason: string } => isRecord(page) && typeof page.page === "string" && typeof page.reason === "string");
+  return <section className="feature-current" aria-label="Search listing current behavior">
+    <h4>What it does now</h4>
+    <p>Search engines see <a href={canonical.url} target="_blank" rel="noreferrer">{canonical.url}</a>. {canonical.reason}</p>
+    <p><a href={new URL("sitemap.xml", canonical.url.endsWith("/") ? canonical.url : `${canonical.url}/`).toString()} target="_blank" rel="noreferrer">Open sitemap</a></p>
+    {excluded.length > 0 && <>
+      <h4>Pages left out</h4>
+      <ul>{excluded.map((page) => <li key={page.page}>{page.page}: {page.reason}</li>)}</ul>
+    </>}
+  </section>;
+}
+
 function FunctionsStatus({ current }: { current: unknown }): ReactNode {
   if (!isRecord(current) || !Array.isArray(current.crons)) return null;
   const jobs = current.crons.filter((id): id is string => typeof id === "string");
-  return <section className="module-current" aria-label="Published cron jobs">
+  return <section className="feature-current" aria-label="Published cron jobs">
     <h4>Published cron jobs</h4>
     {jobs.length ? <ul>{jobs.map((id) => <li key={id}><code>{id}</code></li>)}</ul> : <p>No cron jobs in this release.</p>}
   </section>;
 }
 
+function HttpStatus(): ReactNode {
+  return <p className="settings-note">Its secrets and keys are in {settingsPath("connections")}.</p>;
+}
+
 const statusByModule: Record<string, (current: unknown) => ReactNode> = {
   seo: (current) => <SeoStatus current={current} />,
-  functions: (current) => <FunctionsStatus current={current} /> };
+  functions: (current) => <FunctionsStatus current={current} />,
+  http: () => <HttpStatus /> };

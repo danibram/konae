@@ -78,7 +78,7 @@ The name belongs to the installation, and the app folder does not carry it. An e
 
 ## Choose the passkey address
 
-If passkeys are on, verifying a new custom domain keeps sign-in on the generated hostname. Check the custom address over HTTPS first. Under **App settings > Addresses**, choose **Use custom domain for passkeys** and confirm the move. With MCP, call `domain_set` again with the verified `hostname` and `passkeyHost: "custom"`. Read `domain_read` and check `passkeyOrigin`.
+If passkeys are on, verifying a new custom domain keeps sign-in on the generated hostname. Check the custom address over HTTPS first. Under **Settings > Addresses**, choose **Use custom domain for passkeys** and confirm the move. With MCP, call `domain_set` again with the verified `hostname` and `passkeyHost: "custom"`. Read `domain_read` and check `passkeyOrigin`.
 
 Passkeys work only on the hostname where people registered them. [Plan how people will sign in](../reference/export-and-import.md#moving-passkeys) before switching. Select the generated address again before removing or replacing the domain.
 

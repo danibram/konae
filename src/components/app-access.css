@@ -83,3 +83,10 @@
 
 .personal-enrollment { display: grid; gap: var(--ds-space-3); min-width: 0; overflow-wrap: anywhere; }
 .personal-enrollment svg { max-width: 100%; height: auto; }
+
+.uploads-target { padding: var(--ds-space-3) 20px; border-bottom: 1px solid var(--ds-border); }
+.cap-workspace > .published-uploads { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; align-content: start; justify-items: start; gap: var(--ds-space-3); padding: 20px; }
+.published-uploads > .access-table-wrap, .published-uploads-head { width: 100%; }
+.published-uploads-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-3); }
+.published-uploads-head p { margin: 0; }
+.published-upload-name { max-width: 32ch; overflow-wrap: anywhere; }

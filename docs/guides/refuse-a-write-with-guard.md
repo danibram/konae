@@ -67,7 +67,7 @@ A guard is 1 to 200 characters on one line. It goes on a mutation only. A query 
 
 ## Give yourself a role
 
-The starter app keeps `member`, `admin` and `owner` in a `role` column of `profiles`. You give yourself the first `owner` row with `UPDATE profiles SET role = 'owner' WHERE user_id = '<account id>';`. The account ID shows in Access > Users or `app_users_list`. Run the statement in the editor's Data panel, or with `bun run konae -- sql --dir <folder> --prod "<statement>"` for a folder published with the CLI.
+The starter app keeps `member`, `admin` and `owner` in a `role` column of `profiles`. You give yourself the first `owner` row with `UPDATE profiles SET role = 'owner' WHERE user_id = '<account id>';`. The account ID shows in Settings > Access > Users or `app_users_list`. Run the statement in the editor's Data panel, or with `bun run konae -- sql --dir <folder> --prod "<statement>"` for a folder published with the CLI.
 
 ## Read next
 

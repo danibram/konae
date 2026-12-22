@@ -482,6 +482,32 @@ async fn a_file_without_an_uploader_cannot_be_changed_from_the_app(s3: bool) {
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
+on_both_stores!(the_owner_lists_every_upload_with_its_uploader_and_readers);
+async fn the_owner_lists_every_upload_with_its_uploader_and_readers(s3: bool) {
+    let root = std::env::temp_dir().join(format!("konae-file-owner-{}", Uuid::new_v4()));
+    let (state, visitor) = login_on(&root, "public", s3).await;
+    let mut deployment = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
+    let public_file = upload(&state, &alice, 2, Some("public")).await;
+    let private_file = upload(&state, &alice, 3, None).await;
+    let page = owner_files(&state, &deployment, 1, None, true).await.unwrap();
+    let rest = owner_files(&state, &deployment, 1, page["nextCursor"].as_str(), true).await.unwrap();
+    assert_eq!((page["total"].clone(), page["totalBytes"].clone(), rest["nextCursor"].clone()), (json!(2), json!(5), Value::Null));
+    let listed = [&page["files"][0], &rest["files"][0]];
+    for (id, visibility) in [(&public_file, "public"), (&private_file, "private")] {
+        let file = listed.iter().find(|file| file["id"] == json!(id)).unwrap();
+        assert_eq!((file["visibility"].clone(), file["uploadedByEmail"].clone()), (json!(visibility), json!("alice@example.test")));
+        assert!(file.get("sha256").is_none() && file.get("url").is_none());
+    }
+    let hidden = owner_files(&state, &deployment, 50, None, false).await.unwrap();
+    assert!(hidden["files"].as_array().unwrap().iter().all(|file| file["uploadedByEmail"].is_null() && file["uploadedBy"].is_string()));
+    deployment.modules.insert("files".into(), json!({"on": true, "fileAccess": "app-users"}));
+    let shared = owner_files(&state, &deployment, 50, None, false).await.unwrap();
+    assert!(shared["files"].as_array().unwrap().iter().all(|file| file["visibility"] == "app-users"));
+    assert!(owner_files(&state, &deployment, 50, Some("wrong"), false).await.is_err());
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
 on_both_stores!(a_visitor_is_asked_to_sign_in_on_a_private_app_and_told_not_found_on_a_public_one);
 /// A visitor of a private Deployment is asked to sign in before any file is
 /// looked up; on a public Deployment a file the visitor may not read
