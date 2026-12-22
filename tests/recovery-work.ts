@@ -10,7 +10,7 @@ type Access = "seed" | "observe" | "frozen";
 const installationDatabase = "konae.sqlite";
 
 function query<T>(file: string, readonly: boolean, run: (db: Database) => T) {
-  const db = new Database(file, readonly ? { readonly: true } : { readwrite: true });
+  const db = new Database(file, { readwrite: true });
   try {
     db.run("PRAGMA query_only=ON");
     return run(db);

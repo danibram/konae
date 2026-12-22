@@ -24,7 +24,7 @@ else if (new URL(s3Endpoint!).hostname !== "127.0.0.1" || Object.values(s3Env).s
 }
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--locked", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
+  const build = Bun.spawn(["cargo", "build", "--release", "--locked", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
   expect(await build.exited).toBe(0);
 }, 300_000);
 
