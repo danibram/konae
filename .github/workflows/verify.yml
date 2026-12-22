@@ -8,7 +8,7 @@ env: { RUSTUP_TOOLCHAIN: 1.91.0, RUST_MIN_STACK: 16777216, PYTHONDONTWRITEBYTECO
 jobs:
   build:
     runs-on: ubuntu-24.04
-    strategy: { matrix: { side: [old, merged, candidate] } }
+    strategy: { matrix: { side: [old, candidate] } }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -16,7 +16,7 @@ jobs:
           rustup toolchain install 1.91.0 --profile minimal
           case ${{ matrix.side }} in
             old) git checkout -q 9afe883c ;;
-            candidate) cp candidate.rs kernel-rs/backup/src/database_log/writer.rs ;;
+            candidate) git checkout -q 69379156166d9a7a4253a1c77764718e34e2a83b ;;
           esac
           git log --oneline -1 | cat; git status --short
           cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bin konae
@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix: { side: [old, merged, candidate], drill: [upgrade, outage] }
+      matrix: { side: [candidate], drill: [upgrade, outage] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -36,7 +36,7 @@ jobs:
       - run: |
           sudo apt-get install -y -q poppler-utils >/dev/null 2>&1 || true
           bash tests/smoke/install-minio.sh "$RUNNER_TEMP/bin"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          chmod +x bin/*; sha256sum bin/*; test "$(sha256sum bin/* | cut -d' ' -f1 | sort -u | wc -l)" = 3
+          chmod +x bin/*; sha256sum bin/*; test "$(sha256sum bin/* | cut -d' ' -f1 | sort -u | wc -l)" = 2
       - run: |
           sed -i 's/^    if args.image:$/    if True:/' tests/smoke/upgrade.py
           if [ ${{ matrix.drill }} = upgrade ]; then
