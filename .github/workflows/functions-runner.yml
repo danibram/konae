@@ -1,6 +1,8 @@
 name: Functions runner
 
 on:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - .github/workflows/functions-runner.yml
@@ -42,28 +44,32 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   functions-runner:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: 1.91.0
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust
-        run: rustup toolchain install 1.91.0 --profile minimal
-      - name: Test the runner and watchdog
-        run: cargo test --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
+      - uses: ./.github/actions/cargo
+        with:
+          directory: kernel-rs/functions-runner
+          variant: deno
+          command: cargo test --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
 
-  wasm-runner:
+  preparer:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       RUSTUP_TOOLCHAIN: 1.91.0
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust
-        run: rustup toolchain install 1.91.0 1.95.0 --profile minimal
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -72,17 +78,96 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/starling-tools" --no-audit --no-fund --save-exact \
             @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
             @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0
-      - name: Build preparation helper
+      - uses: ./.github/actions/cargo
+        env:
+          KONAE_STARLING_TOOLS: ${{ runner.temp }}/starling-tools
+        with:
+          directory: kernel-rs/functions-prepare
+          variant: preparer
+          command: |
+            cargo test --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml --no-run
+            cargo build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml
+      - name: Test and pack the preparation helper
+        if: github.event_name != 'push'
         env:
           KONAE_STARLING_TOOLS: ${{ runner.temp }}/starling-tools
         run: |
           cargo test --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml -- --test-threads=1
-          cargo build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml
-      - name: Test StarlingMonkey worker and watchdog
+          tar -cf "$RUNNER_TEMP/preparer.tar" -C kernel-rs functions-prepare/target/release/konae-functions-prepare
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: wasm-preparer
+          path: ${{ runner.temp }}/preparer.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  wasm-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo
+        with:
+          directory: kernel-rs/functions-runner-wasm
+          variant: wasm
+          command: scripts/ci-build.sh wasm
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: wasm-runner
+          path: ${{ runner.temp }}/wasm.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  wasm-worker:
+    needs: [preparer, wasm-build]
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - &download-wasm
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wasm-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/tools
+      - &extract-wasm
+        name: Restore Wasm executables
+        run: |
+          tar -C kernel-rs -xf "$RUNNER_TEMP/tools/preparer.tar"
+          tar -C kernel-rs -xf "$RUNNER_TEMP/tools/wasm.tar"
+      - name: Test StarlingMonkey workers and watchdog
         env:
-          KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
           RUSTUP_TOOLCHAIN: 1.95.0
-        run: kernel-rs/functions-runner-wasm/linux-cargo.sh test --release --locked -- --test-threads=1
+          KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
+        run: python3 scripts/ci-wasm.py ${{ matrix.shard }}
+
+  wasm-files:
+    needs: [preparer, wasm-build]
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.0
+    steps:
+      - uses: actions/checkout@v4
+      - *download-wasm
+      - *extract-wasm
+      - uses: ./.github/actions/cargo
+        with:
+          profile: debug
+          variant: kernel-tests
+          command: cargo build --locked --manifest-path kernel-rs/Cargo.toml -p konae
       - name: Run Files and Actions through export and import with StarlingMonkey
         env:
           KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
@@ -91,19 +176,19 @@ jobs:
           KONAE_TEST_FUNCTION_WORKER: ${{ github.workspace }}/kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm
           KONAE_FUNCTIONS_WASM_CACHE: ${{ runner.temp }}/functions-wasm-cache
           KONAE_FUNCTIONS_DEVELOPMENT: "1"
+        shell: bash
         run: |
           install -d -m 0700 "$KONAE_FUNCTIONS_WASM_CACHE"
           test -x "$KONAE_FUNCTIONS_RUNNER"
-          cargo build --locked --manifest-path kernel-rs/Cargo.toml -p konae
           cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib -- --ignored --test-threads=1 \
             functions_export_import_executes_the_published_bundle_with_imported_identity \
             startup_refuses_one_apps_functions_and_keeps_serving_without_its_cache_entry | tee "$RUNNER_TEMP/kernel-tests.txt"
           grep -q 'test result: ok. 2 passed' "$RUNNER_TEMP/kernel-tests.txt"
 
-  export-compose:
+  bundle:
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &linux
         include:
           - host: ubuntu-24.04
             arch: amd64
@@ -113,19 +198,95 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - name: Install editor dependencies
-        run: bun install --frozen-lockfile
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Build both packaged runners and the Wasm preparer
-        run: scripts/build-functions-runner.sh "${{ matrix.arch }}" "$RUNNER_TEMP/functions-packaged"
-      - name: Build images with the packaged binaries
-        id: images
+      - uses: docker/setup-buildx-action@v3
+      - name: Identify runner sources and base images
+        id: inputs
+        shell: bash
         run: |
-          docker buildx prune --all --force
-          scripts/build-functions-images.sh "$RUNNER_TEMP/functions-packaged" konae-export-ci
+          git ls-files -s -- Dockerfile.functions-runner .dockerignore scripts/build-functions-runner.sh kernel-rs/functions-* > "$RUNNER_TEMP/inputs"
+          awk '/^FROM (node|rust):/ {print $2}' Dockerfile.functions-runner | while read -r image; do
+            docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}' >> "$RUNNER_TEMP/inputs"
+          done
+          echo "hash=$(sha256sum "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: github.event_name != 'workflow_dispatch'
+        id: bundle
+        with:
+          lookup-only: ${{ github.event_name == 'push' }}
+          key: functions-v1-${{ matrix.arch }}-${{ steps.inputs.outputs.hash }}
+          path: ${{ runner.temp }}/bundle.tar
+      - name: Build and pack both runners and the Wasm preparer
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          scripts/build-functions-runner.sh "${{ matrix.arch }}" "$RUNNER_TEMP/functions-packaged"
+          cd "$RUNNER_TEMP/functions-packaged"
+          sha256sum konae-functions-* > SHA256SUMS
+          tar -cf "$RUNNER_TEMP/bundle.tar" SHA256SUMS konae-functions-*
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/bundle.tar
+          key: ${{ steps.bundle.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: ${{ runner.temp }}/bundle.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  images:
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [kernel, konae]
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: oven-sh/setup-bun@v2
+        if: github.event_name != 'push' && matrix.image == 'kernel'
+      - name: Install editor dependencies
+        if: github.event_name != 'push' && matrix.image == 'kernel'
+        run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: ${{ runner.temp }}
+      - name: Verify the runner bundle
+        if: github.event_name != 'push'
+        run: |
+          mkdir -p reports "$RUNNER_TEMP/functions-packaged"
+          cd "$RUNNER_TEMP/functions-packaged"
+          tar -xf "$RUNNER_TEMP/bundle.tar"
+          sha256sum --strict -c SHA256SUMS
+      - name: Build the image or seed its dependency layers
+        id: images
+        uses: actions/github-script@v7
+        env:
+          KONAE_IMAGE_CACHE: dependencies-${{ matrix.image }}-${{ matrix.arch }}
+          IMAGE: ${{ matrix.image }}
+        with:
+          script: |
+            const { IMAGE, KONAE_IMAGE_CACHE, RUNNER_TEMP } = process.env
+            if (context.eventName === 'push') {
+              const fs = require('fs')
+              const dockerfile = fs.readFileSync('Dockerfile.' + IMAGE, 'utf8')
+              const prefix = dockerfile.split('COPY kernel-rs/backup/src ')
+              if (prefix.length !== 2) throw Error('Cannot locate the dependency stage')
+              const cache = 'type=gha,scope=' + KONAE_IMAGE_CACHE
+              await exec.exec('docker', ['buildx', 'build', '--target', 'build', '--cache-from', cache,
+                '--cache-to', cache + ',mode=min', '-f', '-', '.'], { input: Buffer.from(prefix[0]) })
+            } else {
+              await exec.exec('scripts/build-functions-images.sh', [RUNNER_TEMP + '/functions-packaged', 'konae-export-ci', IMAGE])
+            }
       - name: Upgrade the last release and read candidate writes after rollback
+        if: github.event_name != 'push' && matrix.image == 'konae'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -139,33 +300,34 @@ jobs:
           mkdir -p reports
           bash tests/smoke/rehearse-images.sh reports/upgrade.json
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name != 'push' && matrix.image == 'konae'
         with:
           name: image-round-trip-${{ matrix.arch }}
           path: reports/upgrade.json
           if-no-files-found: warn
       - name: Run exported Wasm app under default Compose security profiles
+        if: github.event_name != 'push' && matrix.image == 'kernel'
         env:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
           KONAE_FUNCTIONS_PARITY_REPORT: reports/functions-parity-wasm.json
         run: scripts/test-exported-functions-compose.sh wasm
       - name: Run exported deno_core app with development polling
-        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name != 'push' && matrix.image == 'kernel' && steps.images.outcome == 'success' }}
         env:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
           KONAE_FUNCTIONS_PARITY_REPORT: reports/functions-parity-deno.json
         run: scripts/test-exported-functions-compose.sh deno
       - name: Measure packaged runners on native Linux
-        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name != 'push' && matrix.image == 'kernel' && steps.images.outcome == 'success' }}
         run: python3 spikes/functions-performance/linux.py --image konae-export-ci-kernel --out reports/functions-performance.json
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name != 'push' && matrix.image == 'kernel'
         with:
           name: functions-performance-${{ matrix.arch }}
           path: reports/functions-performance.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name != 'push' && matrix.image == 'kernel'
         with:
           name: functions-parity-${{ matrix.arch }}
           path: reports/functions-parity-*.json
@@ -174,42 +336,42 @@ jobs:
   strict-linux:
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+      matrix: *linux
+    runs-on: ${{ matrix.host }}
     timeout-minutes: 90
     env:
       RUSTUP_TOOLCHAIN: 1.91.0
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust
-        run: rustup toolchain install 1.91.0 --profile minimal
       - uses: oven-sh/setup-bun@v2
+        if: github.event_name != 'push'
       - name: Install editor dependencies
+        if: github.event_name != 'push'
         run: bun install --frozen-lockfile
-      - name: Build the runner for this Linux architecture
-        run: cargo build --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
-      - name: Build the Kernel test binary
-        id: kernel-tests
-        shell: bash
-        run: |
-          binary=$(
-            cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --no-run --message-format=json |
-              jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "kernel" and .target.kind == ["lib"] and .profile.test and .executable != null) | .executable]
-                | if length == 1 then .[0] else error("Expected one Kernel library test executable") end'
-          )
-          test -x "$binary"
-          printf 'binary=%s\n' "$binary" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/cargo
+        if: github.event_name != 'push' || matrix.arch == 'arm64'
+        with:
+          directory: kernel-rs/functions-runner
+          variant: deno
+          command: cargo build --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
+      - uses: ./.github/actions/cargo
+        with:
+          profile: debug
+          variant: kernel-tests
+          command: |
+            binary=$(
+              cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --no-run --message-format=json |
+                jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "kernel" and .target.kind == ["lib"] and .profile.test and .executable != null) | .executable]
+                  | if length == 1 then .[0] else error("Expected one Kernel library test executable") end'
+            )
+            test -x "$binary"
+            echo "$binary" > "$RUNNER_TEMP/kernel-test-path"
       - name: Run ignored real-worker tests under a delegated cgroup v2 scope
-        env:
-          TEST_BINARY: ${{ steps.kernel-tests.outputs.binary }}
+        if: github.event_name != 'push'
         run: |
           mkdir -p "$RUNNER_TEMP/functions-runner"
           install -m 755 kernel-rs/functions-runner/target/release/konae-functions-runner "$RUNNER_TEMP/functions-runner/konae-functions-runner"
+          TEST_BINARY=$(cat "$RUNNER_TEMP/kernel-test-path")
           test -x "$TEST_BINARY"
           uname -srmo
           sudo env KERNEL_UID="$(id -u)" KERNEL_GID="$(id -g)" TEST_BINARY="$TEST_BINARY" \
@@ -229,11 +391,14 @@ jobs:
               test -e "$cg/delegated/cgroup.kill"
               chown "$KERNEL_UID:$KERNEL_GID" "$cg/delegated" "$cg/delegated/cgroup.procs" "$cg/delegated/kernel-manager" "$cg/delegated/kernel-manager/cgroup.procs"
               run_tests() {
+                minimum=$1; shift
                 setpriv --reuid="$KERNEL_UID" --regid="$KERNEL_GID" --clear-groups --bounding-set=-all,+setuid,+setgid,+kill \
                   --inh-caps=+setuid,+setgid,+kill --ambient-caps=+setuid,+setgid,+kill --no-new-privs \
                   env HOME=/tmp KONAE_FUNCTIONS_RUNNER_KIND=deno KONAE_FUNCTIONS_UID=65534 KONAE_FUNCTIONS_GID=65534 \
                   KONAE_TEST_FUNCTION_WORKER="$RUNNER_BIN" KONAE_TEST_FUNCTION_CGROUP="$cg/delegated" \
-                  "$TEST_BINARY" "$@" --ignored --test-threads=1
+                  "$TEST_BINARY" "$@" --ignored --test-threads=1 > "$cglog" || { cat "$cglog"; return 1; }
+                cat "$cglog"
+                test "$(sed -n "s/^test result: ok. \([0-9]*\) passed;.*/\1/p" "$cglog")" -ge "$minimum"
               }
               diagnose() {
                 echo "::group::workers and cgroups left after the failure"
@@ -253,6 +418,17 @@ jobs:
                 echo "::endgroup::"
                 exit 1
               }
-              run_tests real_ || diagnose
-              run_tests functions_export_import_executes_the_published_bundle_with_imported_identity || diagnose
+              cglog=$(mktemp)
+              run_tests 5 real_ || diagnose
+              run_tests 1 functions_export_import_executes_the_published_bundle_with_imported_identity || diagnose
             '
+
+  verdict:
+    if: always() && github.event_name != 'push'
+    needs: [functions-runner, preparer, wasm-build, wasm-worker, wasm-files, bundle, images, strict-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check every Functions job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
