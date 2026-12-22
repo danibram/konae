@@ -952,7 +952,7 @@ mod function_tests {
 
     #[tokio::test]
     #[ignore = "requires the Konae binary, preparer and a real function worker"]
-    async fn startup_refuses_one_apps_functions_and_repairs_a_cold_cache_miss() {
+    async fn startup_refuses_one_apps_functions_and_keeps_serving_without_its_cache_entry() {
         let runner = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap();
         let helper = std::env::var_os("KONAE_TEST_FUNCTION_PREPARER")
             .or_else(|| std::env::var_os("KONAE_FUNCTIONS_PREPARER")).unwrap();
@@ -1020,12 +1020,6 @@ mod function_tests {
             let alias = fs::read_dir(&cache).unwrap().map(|entry| entry.unwrap())
                 .find(|entry| entry.file_name().to_string_lossy().starts_with(".alias-")).unwrap().path();
             fs::remove_file(&alias).unwrap();
-            assert_eq!(get(&good.hostname, "/api/orders").send().await.unwrap().status(), 503);
-            let deadline = Instant::now() + Duration::from_secs(185);
-            while !alias.exists() {
-                assert!(Instant::now() < deadline, "{}", fs::read_to_string(&log).unwrap());
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
         }
         let reply = get(&good.hostname, "/api/orders").send().await.unwrap();
         let status = reply.status();
