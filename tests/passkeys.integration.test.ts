@@ -668,15 +668,15 @@ test("cold start upgrades legacy identity stores and fences changes against emai
   });
   try {
     const { owner } = kernel;
-    const publish = async (id: string, mode: string) => {
+    const publish = async (id: string, mode: string, visibility = "private") => {
       await owner.call("project_create", { projectId: id, name: id });
       const files = { "index.html": "<!doctype html><main>Legacy app</main>" };
       return (
         await release(
           owner,
           {
-            project: { id, name: id, slug: id, manifest: { version: 1, visibility: "private" }, files },
-            visibility: "private",
+            project: { id, name: id, slug: id, manifest: { version: 1, visibility }, files },
+            visibility,
             initialSignupPolicy: { mode },
             artifact: { version: 1, entrypoint: "index.html", files },
           },
@@ -687,6 +687,7 @@ test("cold start upgrades legacy identity stores and fences changes against emai
     const legacy = await publish("legacy", "open");
     const empty = await publish("empty", "closed");
     const concurrent = await publish("concurrent", "closed");
+    const publicApp = await publish("publickeys", "closed", "public");
     const email = "existing@keys.test";
     const cookie = await account(kernel, legacy.hostname, "signup", email);
     const before = await runtime(kernel, legacy.hostname, cookie).call<{ userId: string }>("auth_session", {});
@@ -709,11 +710,16 @@ test("cold start upgrades legacy identity stores and fences changes against emai
     expect(await runtime(kernel, legacy.hostname, loggedIn).call("auth_session", {})).toMatchObject({
       userId: before.userId,
     });
-    await expect(change(legacy.id, keys)).rejects.toThrow("without accounts");
+    await expect(change(legacy.id, keys)).rejects.toThrow("Keep email and password enabled");
     expect((await read(legacy.id)).signInMethods).toEqual(["password"]);
+    await change(publicApp.id, keys);
+    expect((await read(publicApp.id)).signInMethods).toEqual(["passkey"]);
+    const host = new URL(publicApp.url).host;
+    expect(await (await appFetch(kernel, host, "/")).text()).toContain("Legacy app");
+    expect(await (await appFetch(kernel, host, "/_konae/login")).text()).toContain("Sign in with a passkey");
     await change(empty.id, keys);
     expect((await read(empty.id)).signInMethods).toEqual(["passkey"]);
-    const saveDraft = async (visibility: string) => {
+    const saveDraft = async (visibility: string, expectedRevision: number) => {
       const draft = {
         id: empty.id, name: empty.id, slug: empty.id, manifest: { version: 1, visibility },
         files: { "index.html": "<main>Draft</main>" }, directories: [], updatedAt: Date.now(),
@@ -721,23 +727,25 @@ test("cold start upgrades legacy identity stores and fences changes against emai
       const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(draft)), empty.id);
       try {
         return await owner.call("project_sources_save", {
-          projectId: empty.id, transferId: upload.transferId, expectedRevision: 1,
+          projectId: empty.id, transferId: upload.transferId, expectedRevision,
         });
       } finally {
         await owner.cancel(upload.transferId);
       }
     };
-    await expect(saveDraft("public")).rejects.toThrow("Use passkeys on a private app");
-    expect(await owner.call("project_inspect", { projectId: empty.id })).toMatchObject({ sourcesRevision: 1 });
+    expect(await saveDraft("public", 1)).toMatchObject({ revision: 2 });
     await kernel.stop();
-    const settingsPath = join(data, "apps", empty.id, "konae.json");
-    const settings: unknown = await Bun.file(settingsPath).json();
-    if (!settings || typeof settings !== "object" || !("visibility" in settings)) throw Error("Missing visibility");
-    expect(settings.visibility).toBe("private");
-    await writeFile(settingsPath, JSON.stringify({ ...settings, visibility: "public" }));
     await kernel.start();
     expect(await (await appFetch(kernel, new URL(empty.url).host, "/")).text()).toContain("Sign in with a passkey");
-    expect(await saveDraft("private")).toMatchObject({ revision: 2 });
+    const saved = await owner.call<{ transfer: Transfer }>("project_sources_read", { projectId: empty.id });
+    try {
+      expect(JSON.parse(new TextDecoder().decode(await owner.download(saved.transfer)))).toMatchObject({
+        manifest: { visibility: "public" },
+      });
+    } finally {
+      await owner.cancel(saved.transfer.transferId);
+    }
+    expect(await saveDraft("private", 2)).toMatchObject({ revision: 3 });
     await expect(change(empty.id, { signupPolicy: { mode: "open", allowlist: [] } })).rejects.toThrow("signup closed");
     expect((await read(empty.id)).signInMethods).toEqual(["passkey"]);
     const enroll = await fetch(kernel.url + "/_konae/owner/passkeys", {
@@ -767,7 +775,7 @@ test("cold start upgrades legacy identity stores and fences changes against emai
   }
 }, 60000);
 
-test("App accounts adds a passkey to the signed-in user and creates a separate account without email", async () => {
+test.each(["public", "private"] as const)("%s apps keep existing permissions when adding passkeys and support users without email", async visibility => {
   const data = await mkdtemp(join(tmpdir(), "konae-mixed-keys-"));
   const kernel = await startKernel({
     data, port: 24500 + Math.floor(Math.random() * 400),
@@ -779,10 +787,20 @@ test("App accounts adds a passkey to the signed-in user and creates a separate a
     const { owner } = kernel;
     const projectId = "mixedkeys";
     await owner.call("project_create", { projectId, name: "Mixed" });
-    const files = { "index.html": "<!doctype html><main>Private workspace</main>" };
+    const files = { "index.html": '<!doctype html><main>Workspace</main><a href="/_konae/login">Sign in</a>' };
+    const sources = {
+      ...files,
+      "schema.sql": "CREATE TABLE IF NOT EXISTS editors(user_id TEXT PRIMARY KEY);",
+      "actions.json": JSON.stringify({ version: 1, actions: {
+        "editor.access": {
+          kind: "query", access: "authenticated", statement: "SELECT user_id FROM editors WHERE user_id=?1 LIMIT 1",
+          bindings: [{ source: "actor", field: "id" }],
+        },
+      } }),
+    };
     const { receipt } = await release(owner, {
-      project: { id: projectId, name: "Mixed", slug: projectId, manifest: { version: 1, visibility: "private" }, files },
-      visibility: "private", initialSignupPolicy: { mode: "open" },
+      project: { id: projectId, name: "Mixed", slug: projectId, manifest: { version: 1, visibility }, files: sources },
+      visibility, initialSignupPolicy: { mode: "open" },
       artifact: { version: 1, entrypoint: "index.html", files },
     }, projectId);
     const email = "existing@keys.test";
@@ -791,12 +809,24 @@ test("App accounts adds a passkey to the signed-in user and creates a separate a
     const other = await account(kernel, receipt.hostname, "signup", "other@keys.test");
     const me = runtime(kernel, address.host, cookie);
     const { userId } = await me.call<{ userId: string }>("auth_session", {});
+    await owner.call("database_execute", {
+      projectId, operation: "sql", input: { sql: `INSERT INTO editors(user_id) VALUES('${userId}')` },
+    });
+    const access = (client: typeof me) => client.call("actions_invoke", { name: "editor.access", input: {} });
+    expect(await access(me)).toEqual([{ user_id: userId }]);
     type User = { userId: string; displayName?: string; email: string | null; state: string; credentials: { id: string; revoked: number | null }[] };
     const users = async () => (await owner.call<{ users: User[] }>("app_users_list", { projectId })).users;
     const methods = async () => (await owner.call<{ modules: { auth: { state: { signInMethods: string[] } } } }>("modules_read", { projectId })).modules.auth.state;
     const set = async (signInMethods: string[]) => owner.call("module_set", {
       projectId, module: "auth", expected: await methods(), options: { signInMethods },
     });
+    const mode = visibility === "public" ? "invitation" : "open";
+    if (mode === "invitation") {
+      await owner.call("module_set", {
+        projectId, module: "auth", expected: await methods(), options: { signupPolicy: { mode, allowlist: [] } },
+      });
+      expect(await methods()).toMatchObject({ signupPolicy: { mode } });
+    }
     const manage = async (action: string, target: string, key?: string) => {
       const response = await fetch(kernel.url + "/_konae/owner/passkeys", {
         method: "POST", headers: { origin: kernel.url, cookie: kernel.ownerCookie, "content-type": "application/json" },
@@ -828,7 +858,7 @@ test("App accounts adds a passkey to the signed-in user and creates a separate a
       await set(["password", "passkey"]);
       add = (await manage("add", userId)).url;
     }
-    expect(await methods()).toMatchObject({ signInMethods: ["password", "passkey"], signupPolicy: { mode: "open" } });
+    expect(await methods()).toMatchObject({ signInMethods: ["password", "passkey"], signupPolicy: { mode } });
     expect(await me.call("auth_session", {})).toMatchObject({ userId, name: email });
     await expect(manage("reset", userId)).rejects.toThrow("email recovery");
     const start = (as: string) => appFetch(kernel, address.host, "/_konae/passkeys", {
@@ -856,19 +886,30 @@ test("App accounts adds a passkey to the signed-in user and creates a separate a
     await page.context().addCookies([{ name, value, url: address.href }]);
     const confirm = async (button: string) => {
       await page.getByRole("button", { name: button, exact: true }).click();
-      await page.getByText("Private workspace", { exact: true }).waitFor();
+      await page.getByText("Workspace", { exact: true }).waitFor();
       const session = (await page.context().cookies(address.href)).find(item => item.name.endsWith("app_session"))!;
       return runtime(kernel, address.host, session.name + "=" + session.value);
     };
     await page.goto(add);
+    expect(await page.getByRole("link", { name: "Sign in to the app" }).getAttribute("href")).toBe("/_konae/login");
     const firstSession = await confirm("Add passkey");
     expect(await firstSession.call("auth_session", {})).toMatchObject({ userId, name: email });
     expect((await start(cookie)).status).toBe(403);
     await firstSession.call("auth_logout", {});
     await page.goto(address.href);
+    if (visibility === "public") {
+      await page.getByText("Workspace", { exact: true }).waitFor();
+      await expect(access(runtime(kernel, address.host))).rejects.toThrow("authentication-required");
+      await page.getByRole("link", { name: "Sign in" }).click();
+    }
     expect(await page.locator('input[name="email"]').count()).toBe(1);
     const byKey = await confirm("Sign in with a passkey");
     expect(await byKey.call("auth_session", {})).toMatchObject({ userId });
+    expect(await access(byKey)).toEqual([{ user_id: userId }]);
+    const byPassword = await account(kernel, receipt.hostname, "login", email);
+    expect(await access(runtime(kernel, address.host, byPassword))).toEqual([{ user_id: userId }]);
+    expect(await access(runtime(kernel, address.host, other))).toEqual([]);
+    await expect(set(["passkey"])).rejects.toThrow("Keep email and password enabled");
     const credential = (await users()).find(item => item.userId === userId)!.credentials[0];
     await expect(set(["password"])).rejects.toThrow("Keep passkeys enabled");
     await manage("revoke", userId, credential.id);
@@ -911,6 +952,7 @@ test("App accounts adds a passkey to the signed-in user and creates a separate a
     expect(await personal.call("auth_session", {})).toMatchObject({ userId: created.userId });
     const exported = await owner.call<{ manifest: PackageManifest; downloads: Record<string, Transfer>; folder: Transfer }>("project_export", { projectId });
     expect(exported.manifest.signInMethods).toEqual(["password", "passkey"]);
+    expect(exported.manifest.visibility).toBe(visibility);
     const moved = "mixedcopy";
     await owner.call("project_create", { projectId: moved, name: "Moved" });
     const components: Record<string, string> = {};
@@ -919,14 +961,16 @@ test("App accounts adds a passkey to the signed-in user and creates a separate a
         const bytes = await owner.download(exported.downloads[name]);
         components[name] = (await owner.upload(bytes, moved, name)).transferId;
       }
-      await release(owner, {
-        project: { id: moved, name: "Moved", slug: moved, manifest: { version: 1, visibility: "private" }, files },
-        visibility: "private", initialPackage: { manifest: exported.manifest, components },
+      const { receipt: movedReceipt } = await release(owner, {
+        project: { id: moved, name: "Moved", slug: moved, manifest: { version: 1, visibility }, files: sources },
+        visibility, initialPackage: { manifest: exported.manifest, components },
         artifact: { version: 1, entrypoint: "index.html", files },
       }, moved);
       const copy = await owner.call<{ users: User[] }>("app_users_list", { projectId: moved });
       expect(copy.users.find(item => item.userId === created.userId)).toMatchObject({ email: null, displayName: "Personal", state: "active" });
       expect(copy.users.find(item => item.userId === userId)?.credentials[0].revoked).toBeTruthy();
+      const movedCookie = await account(kernel, movedReceipt.hostname, "login", email);
+      expect(await access(runtime(kernel, movedReceipt.hostname, movedCookie))).toEqual([{ user_id: userId }]);
       if (editor) expect(copy.users.find(item => item.email === "invite@keys.test")?.displayName).toBe("Invited");
     } finally {
       for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(transfer.transferId);

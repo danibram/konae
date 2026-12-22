@@ -32,15 +32,15 @@ export function InitialBuildSettings({ project, onChange }: Props) {
     <details className="build-console-notices">
       <summary>First deployment settings</summary>
       <Field label="Who can open it">
-        <Select disabled={passkeys} value={manifest.visibility} onChange={(event) => changeVisibility(event.currentTarget.value === "public" ? "public" : "private")}>
+        <Select value={manifest.visibility} onChange={(event) => changeVisibility(event.currentTarget.value === "public" ? "public" : "private")}>
           <option value="private">People with an app account</option>
           <option value="public">Anyone with the link</option>
         </Select>
       </Field>
-      {manifest.visibility === "private" && <Switch label="Passkeys only with closed signup" checked={keysOnly} onChange={on => onChange({
+      <Switch label="Passkeys only with closed signup" checked={keysOnly} onChange={on => onChange({
         manifest, initialSettings: { ...initialSettings, signInMethods: on ? ["passkey"] : ["password"], signupPolicy: { mode: "closed", allowlist: [] },
           modules: { ...project.modules, ...initialSettings?.modules, auth: { on: true } } },
-      })} />}
+      })} />
       <Field label="Who can create an app account">
         <Select disabled={keysOnly} value={mode ?? ""} onChange={(event) => {
           const chosen = signupModes.find(item => item === event.currentTarget.value);

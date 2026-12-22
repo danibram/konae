@@ -237,7 +237,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       summary: "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
       options: [
         { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation", "closed"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only", closed: "Closed" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains." },
-        { key: "signInMethods", type: "sign-in-methods", values: ["password", "google", "passkey"], valueLabels: { passkey: "Passkeys", password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Private apps can add passkeys alongside password and Google sign-in. Using only passkeys closes signup." },
+        { key: "signInMethods", type: "sign-in-methods", values: ["password", "google", "passkey"], valueLabels: { passkey: "Passkeys", password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require closed signup." },
       ], permission: "manage_users", uses: ["private deployment", "app accounts or invitations", "authenticated actions", "actor bindings"],
       notes: [
         "Visibility decides who may open the app shell. It never grants data access on its own.",

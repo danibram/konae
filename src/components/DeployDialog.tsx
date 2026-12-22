@@ -88,7 +88,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
   const visibility = republish || managedBuild ? project.manifest.visibility : chosenVisibility;
   const [chosenMode, setChosenMode] = useState<SignupMode | null>(null);
   const [passkeys, setPasskeys] = useState(false);
-  const keysOnly = passkeys && visibility === "private" && !republish && !managedBuild;
+  const keysOnly = passkeys && !republish && !managedBuild;
   const signupMode = keysOnly ? "closed" : chosenMode ?? defaultSignupMode(visibility);
   const publishedPolicy = usePublishedPolicy(republish && !deployment ? current?.id : undefined);
   const signedOut = session.state === "signed-out";
@@ -176,7 +176,7 @@ export function DeployDialog({ managedBuild, project, deployment, publishing, aw
                           : signedOut ? "Sign in as the owner to read it." : `Could not read it: ${publishedPolicy.reason}`
                       : managedBuild ? "The reviewed build fixes the initial Signup Policy." : (
                         <>
-                          {visibility === "private" && <label><input type="checkbox" checked={keysOnly} onChange={event => setPasskeys(event.currentTarget.checked)} /> Passkeys only</label>}
+                          <label><input type="checkbox" checked={keysOnly} onChange={event => setPasskeys(event.currentTarget.checked)} /> Passkeys only</label>
                           <Select disabled={keysOnly} id={signupPolicyId} aria-describedby={`${signupPolicyId}-help`} value={signupMode} onChange={(event) => setChosenMode(event.target.value as SignupMode)}>
                             {firstPublishModes.map((mode) => <option key={mode} value={mode}>{signupModeCopy[mode].label}</option>)}
                           </Select>

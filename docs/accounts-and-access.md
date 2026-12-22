@@ -77,17 +77,19 @@ In local verification mode, Konae does not verify email addresses. Whoever signs
 
 ## Manage passkeys in App accounts
 
-Open **Access > Users > App accounts** on a published private app. Passkeys need the app's own HTTPS hostname. Turn off shared paths first. The editor preview cannot register a key.
+Open **Access > Users > App accounts** on a published app. Passkeys need the app's own HTTPS hostname. Turn off shared paths first. The editor preview cannot register a key.
 
 - Choose **Create user**, enter a display name and leave the email blank. Choose **Create user and register passkey**. Open the link yourself or send it privately to the intended user. Anyone with this first link can register a key for that account within ten minutes. The account stays pending until the person confirms on their device. **Replace enrollment link** cancels the previous link.
 - To create a user with email, enter the address and choose **Send invitation**. Once the person accepts, use **Manage** in their row to add a passkey. An app that only accepts passkeys asks you to enable email before sending an invitation.
 - For an existing account, choose **Manage > Add passkey**. The user signs in to the app in the same browser and opens the one-time link. A different account or an **Open as** session cannot register the key.
 
-The first passkey adds a sign-in button to the app. It keeps existing sign-in methods and signup rules. Two people can share a display name. Use the account ID for permissions, including the `actor.id` filter on private rows. The account keeps its ID and files whichever method the user chooses.
+On a public app, link to `/_konae/login` from the part that needs an account. Visitors can still open the app without signing in. Check permissions in Server Actions using the account ID. For example, a dictionary can let anyone study while only its editors can publish changes.
+
+The first passkey adds a button to the sign-in page. It keeps existing sign-in methods and signup rules. Two people can share a display name. Use the account ID for permissions, including the `actor.id` filter on private rows. The account keeps its ID and files whichever method the user chooses.
 
 ### Passkeys only
 
-Choose **Passkeys only** on the first private deployment to keep email and Google off. For an empty private app, choose closed signup and only passkeys in **App settings > Modules > Auth**. The Kernel refuses a switch that would lock out an email account or invalidate a pending invitation. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
+Choose **Passkeys only** on the first deployment to keep email and Google off. For an empty app, choose closed signup and only passkeys in **App settings > Modules > Auth**. The Kernel refuses a switch that would lock out an email account or invalidate a pending invitation. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
 
 ### Keep a second way in
 

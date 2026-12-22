@@ -104,7 +104,7 @@ The Kernel checks the copy as a release and brings the local `data/database.sqli
 
 **Which Kernel.** From a checkout, `dev` uses that checkout's Kernel binary and builds it with Cargo if absent. The compiled CLI downloads the Kernel release for its version and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary.
 
-**Local passkeys.** For a [private passkey app](./guides/manage-modules.md#choose-passkeys-for-a-private-app), `dev` prints the local enrollment command. Apps that allow password sign-in keep their email test flow. Start once to prepare the folder. Stop the server, run the printed command and restart with the same hostname and port. Open the returned link within ten minutes and confirm on your device.
+**Local passkeys.** For an [app with passkeys](./guides/manage-modules.md#choose-passkeys), `dev` prints the local enrollment command. Apps that allow password sign-in keep their email test flow. Start once to prepare the folder. Stop the server, run the printed command and restart with the same hostname and port. Open the returned link within ten minutes and confirm on your device.
 
 For a standalone Kernel, use the same data directory and origin as the server. Stop it before running these commands. Add `--app <app-id>` when the installation serves multiple apps.
 

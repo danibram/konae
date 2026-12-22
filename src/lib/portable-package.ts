@@ -52,7 +52,7 @@ export function checkPackageManifest(value: unknown): PackageManifest {
   }
   if (manifest.signInMethods !== undefined) {
     const refusal = checkModuleChange({
-      rule: "passkeys", module: "auth", value: manifest.visibility === "private",
+      rule: "passkeys", module: "auth", visibility: manifest.visibility,
       state: { on: manifest.modules?.auth?.on, signInMethods: manifest.signInMethods, signupPolicy: manifest.signupPolicy },
     });
     if (refusal) throw Error(refusal.message);

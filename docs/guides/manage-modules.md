@@ -28,9 +28,9 @@ After a successful change, read `modules_read` to confirm the new state. Then op
 
 Publishing a Capsule with a cron job enables Functions and the Actions its target needs. The module tab lists the published cron jobs. Read [Server functions](../functions.md#run-a-function-on-a-cron-schedule) for the cron setup.
 
-## Choose passkeys for a private app
+## Choose passkeys
 
-Use a private app with Auth on and a separate HTTPS hostname. Disable shared paths. In `konae.json`, keep `signInMethods` and `signupPolicy` at the top level.
+Public and private apps can use passkeys. Turn on Auth and use a separate HTTPS hostname. In a public app, link to `/_konae/login` where users need to sign in. Disable shared paths. In `konae.json`, keep `signInMethods` and `signupPolicy` at the top level.
 
 For a published app, read `modules_read` and pass the full `modules.auth.state` back as `expected` to `module_set` with `module: "auth"` and `on: true`. Choose the options that match the existing accounts.
 

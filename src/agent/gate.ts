@@ -113,7 +113,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       if (off) return failure({ stage: "actions", message: off.message, code: "module.off", hint: hintOf("module.off") }, ["sources"]);
     }
     const authState = modules?.auth;
-    const passkeys = checkModuleChange({ rule: "passkeys", module: "auth", state: authState, value: facts.visibility === "private" });
+    const passkeys = checkModuleChange({ rule: "passkeys", module: "auth", state: authState, visibility: facts.visibility });
     if (passkeys) return failure({ stage: "actions", message: passkeys.message, code: "module.requires", hint: hintOf("module.requires") }, ["sources"]);
     if (facts.visibility === "private" && authState && authState.on !== true) {
       const required = checkModuleChange({ rule: "private-auth", module: "auth", requiredState: authState });
