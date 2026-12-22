@@ -94,18 +94,17 @@ unsafe extern "C" fn confirm_wal_commit(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         blocking_runtime(runtime, async move {
             database.confirm_external_commit(frame_count, None).await }) }));
-    if !matches!(result, Ok(Ok(_))) && (context.databases.len() > 1 || name != "main") {
-        // A single head cannot prove the outcome of an attached transaction.
+    if !matches!(result, Ok(Ok(_))) {
+        // SQLite skips the remaining hooks, so no attached commit reaches S3.
         for member in context.databases.values() {
-            member.unavailable.store(true, Ordering::Release);
+            if !member.database.begin_restore() {
+                member.unavailable.store(true, Ordering::Release);
+            }
         }
     }
     match result {
         Ok(Ok(_)) => ffi::SQLITE_OK,
         Ok(Err(error)) => {
-            if !app.database.needs_restore() {
-                app.unavailable.store(true, Ordering::Release);
-            }
             eprintln!("Could not confirm SQLite commit for app {}: {error:#}", app.id);
             ffi::SQLITE_ERROR } Err(_) => { app.unavailable.store(true, Ordering::Release);
             eprintln!("SQLite commit confirmation panicked for app {}.", app.id);
@@ -731,6 +730,17 @@ impl AppRecovery {
 
     pub(crate) fn resident_apps(&self) -> Vec<String> {
         self.registry().protected.keys().filter(|id| storage::valid_app_identity(id)).cloned().collect()
+    }
+
+    /// Apps whose open databases refuse work until they are read from S3 again.
+    pub(crate) fn failed_apps(&self) -> Vec<String> {
+        let registry = self.registry();
+        let failed = |id: &str| registry.protected.get(id)
+            .is_some_and(|app| app.unavailable.load(Ordering::Acquire) || app.database.is_stopped());
+        registry.protected.keys()
+            .filter(|id| storage::valid_app_identity(id) && !registry.offline.contains_key(*id))
+            .filter(|id| failed(id) || registry.required(id, RequiredStores::All).any(|id| failed(id)))
+            .cloned().collect()
     }
 
     pub async fn uninstall_app(&self, app_id: &str) -> Result<()> {

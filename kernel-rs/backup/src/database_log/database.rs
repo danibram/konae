@@ -202,6 +202,11 @@ impl Database {
         matches!(self.external.availability(), super::writer::Availability::Recovering { .. })
     }
 
+    /// Refuses access until the local image matches the confirmed history again.
+    pub fn begin_restore(&self) -> bool {
+        self.external.begin_restore()
+    }
+
     pub async fn restore_confirmed(&self) -> Result<()> {
         if self.needs_restore() {
             self.run(async |writer| writer.restore_confirmed().await).await?;
