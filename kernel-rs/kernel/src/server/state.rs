@@ -60,7 +60,7 @@ impl AppState {
         use futures_util::{stream, StreamExt};
         let mut closing = stream::iter(self.app_recovery.resident_apps()).map(|app| async move {
             let closed = if self.app_recovery.ensure_available(&app).is_ok() {
-                self.release_resident_app(&app).await
+                self.release_resident_app(&app, false).await
             } else {
                 self.app_recovery.uninstall_app(&app).await
             };
@@ -108,16 +108,20 @@ impl AppState {
 
     /// One installation timer examines resident writers only. Dormant catalog
     /// entries never cause an app open, an SQLite query or an S3 request.
-    pub(crate) fn start_idle_closer(&self, idle: std::time::Duration) -> tokio_util::sync::DropGuard {
+    pub(crate) fn start_app_closer(&self, idle: Option<std::time::Duration>) -> tokio_util::sync::DropGuard {
         let stop = tokio_util::sync::CancellationToken::new();
         let state = self.clone();
         let guard = stop.clone().drop_guard();
         tokio::spawn(async move {
-            let period = idle.min(std::time::Duration::from_secs(5));
+            let longest = std::time::Duration::from_secs(5);
+            let period = idle.map_or(longest, |idle| idle.min(longest));
             loop {
                 tokio::select! {
                     _ = stop.cancelled() => return,
-                    _ = tokio::time::sleep(period) => state.close_idle_apps(idle).await,
+                    _ = tokio::time::sleep(period) => {
+                        state.close_failed_apps().await;
+                        if let Some(idle) = idle { state.close_idle_apps(idle).await; }
+                    }
                 }
             }
         });
@@ -132,9 +136,20 @@ impl AppState {
         self.close_idle_writers(idle).await;
     }
 
+    /// The next request reopens each app from its confirmed S3 history.
+    async fn close_failed_apps(&self) {
+        if !crate::installation::app_catalog::enabled(self) { return; }
+        let failed = self.app_recovery.failed_apps().await;
+        self.close_writers(failed, std::time::Duration::ZERO, true).await;
+    }
+
     pub(crate) async fn close_idle_writers(&self, idle: std::time::Duration) {
+        self.close_writers(self.app_recovery.resident_apps(), idle, false).await;
+    }
+
+    async fn close_writers(&self, apps: Vec<String>, idle: std::time::Duration, failed: bool) {
         use futures_util::{FutureExt, StreamExt, stream};
-        stream::iter(self.app_recovery.resident_apps()).for_each_concurrent(4, |app| async move {
+        stream::iter(apps).for_each_concurrent(4, |app| async move {
             let result = self.app_lifecycle.close_if_idle(&app, idle, || {
                 let state = self.clone();
                 let id = app.clone();
@@ -148,17 +163,18 @@ impl AppState {
                         eprintln!("Deferring idle close of app {id}: {error:#}");
                         return Ok(false);
                     }
-                    state.release_resident_app(&id).await?;
+                    state.release_resident_app(&id, failed).await?;
+                    if failed { eprintln!("Closed app {id} to reopen it from its confirmed S3 history."); }
                     Ok(true)
                 }
             }).await;
             if let Err(error) = result {
-                eprintln!("Could not close idle app {app}: {error:#}");
+                eprintln!("Could not close app {app}: {error:#}");
             }
         }).await;
     }
 
-    async fn release_resident_app(&self, app: &str) -> anyhow::Result<()> {
+    async fn release_resident_app(&self, app: &str, failed: bool) -> anyhow::Result<()> {
         for path in [
             crate::layout::database(&self.data_root, app),
             crate::layout::identity(&self.data_root, app),
@@ -168,6 +184,9 @@ impl AppState {
             crate::app_data::forget(&path);
         }
         self.functions.release_app(app).await;
+        if failed {
+            return self.app_recovery.abort_open(app, true).await;
+        }
         self.app_recovery.evict_app(app).await
     }
 
@@ -180,7 +199,7 @@ impl AppState {
         let id = app.to_owned();
         self.app_lifecycle.evict(app, || async move {
             drain_usage().await?;
-            state.release_resident_app(&id).await
+            state.release_resident_app(&id, false).await
         }).await
     }
 

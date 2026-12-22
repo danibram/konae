@@ -1868,6 +1868,50 @@ async fn installation_reads_cannot_extend_a_lease_or_follow_a_new_owner() -> Res
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn an_expired_installation_shares_a_head_check_and_cannot_write_after_a_takeover() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let fail_get = Arc::new(AtomicBool::new(false));
+    let failed_gets = Arc::new(AtomicU64::new(0));
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(config.interceptor(FailHeadCalls {
+        fail_put: Arc::new(AtomicBool::new(false)),
+        fail_get: fail_get.clone(),
+        failed_puts: Arc::new(AtomicU64::new(0)),
+        failed_gets: failed_gets.clone(),
+    }).build());
+    let bucket = format!("{bucket}-{}", Uuid::new_v4().simple());
+    client.create_bucket().bucket(&bucket).send().await?;
+    let repo = Repository::new(
+        client, bucket, "installation",
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(4),
+    )?.for_installation(Duration::from_secs(2))?;
+    let db = Database::create(repo.clone(), seed_path, root.0.join("first.sqlite")).await?;
+    tokio::time::sleep(Duration::from_millis(4300)).await;
+    db.verify_reader().await?;
+
+    fail_get.store(true, Ordering::Release);
+    for _ in 0..10 {
+        db.verify_reader().await?;
+    }
+    assert_eq!(failed_gets.load(Ordering::Relaxed), 0);
+    fail_get.store(false, Ordering::Release);
+
+    let mut replacement = repo.claim_at_startup().await?;
+    db.verify_reader().await?;
+    assert!(db.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES(1)", [])?;
+        Ok(())
+    }).await.is_err());
+    repo.verify_lease(&mut replacement).await?;
+    assert_eq!(replacement.sequence(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn a_failed_publication_cannot_restore_over_a_successor() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");

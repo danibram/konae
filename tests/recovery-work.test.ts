@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, constants } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +23,7 @@ test("the observer reads committed revocations still in the WAL", () => {
     mkdirSync(data, { recursive: true });
     const identity = path.join(data, "identity.sqlite");
     copyFileSync(source, identity);
-    const main = new Database(pathToFileURL(identity).href + "?immutable=1", { readonly: true });
+    const main = new Database(pathToFileURL(identity).href + "?immutable=1", constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
     try {
       expect(main.query("SELECT name FROM api_keys").values()).toEqual([["kept"]]);
     } finally { main.close(); }
