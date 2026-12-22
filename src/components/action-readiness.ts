@@ -1,4 +1,4 @@
-import { actionsForDisplay, emptyActionSource, parseServerActionSource, routeCallers, type HttpBinding, type RouteCaller } from "../kernel/actions";
+import { actionsForDisplay, emptyActionSource, parseServerActionSource, routeCallers, type HttpBinding, type RouteCaller, type ScheduleDeclaration } from "../kernel/actions";
 import { releaseRefusal, type ReleaseFacts } from "../agent/release-check";
 import { ownerFixes } from "../kernel/refusal";
 import { locateTopLevelLimit, unboundedQueryReason } from "../lib/query-bound";
@@ -8,7 +8,7 @@ import type { RuntimeActionAccess } from "../deployments/manifest";
 
 export type DescribedAction = {
   name: string; kind: string; access: RuntimeActionAccess; statement?: string; http?: HttpBinding; guard?: string;
-  bindings?: ReadonlyArray<{ source: string }>;
+  bindings?: ReadonlyArray<{ source: string }>; schedule?: ScheduleDeclaration;
 };
 type Visibility = "public" | "private";
 
@@ -48,15 +48,19 @@ export function namedSecrets(source: string | undefined): Map<string, { actions:
 export function actionSentence(action: DescribedAction, visibility: Visibility): string {
   const only = action.http ? routeCallers(action.http, visibility) : null;
   const route = action.http ? `${action.http.method} ${action.http.path}` : "";
+  if (action.access === "scheduled") return "Only a scheduled function can run it.";
+  if (action.schedule && !action.http) return "Only the app's schedule runs it.";
+  const access = action.bindings?.some((binding) => binding.source === "actor") ? "authenticated" : action.access;
   const who = only
     ? `Only its route, ${route}, runs it, for ${callerWords(only)}.`
-    : `${actionWho(action.access, visibility)} can run it.${action.http ? ` It also answers on ${route}.` : ""}`;
+    : `${actionWho(access, visibility)} can run it.${action.http ? ` It also answers on ${route}.` : ""}`;
   const guard = action.guard ? ` When no row changes it refuses with "${action.guard}"` : "";
   if (action.kind === "signal") return `${who} It records a Signal and writes no row.`;
   if (action.kind === "call") return `${who} The app sends the request it describes and writes no row itself.`;
-  const own = action.statement !== undefined && actorFiltered(action.statement, action.bindings ?? []);
-  if (action.kind !== "query") return `${who}${own ? " It changes only their own rows." : ""}${guard ? `${guard}.` : ""}`;
-  return `${who} ${queryRows(action.statement)}${own ? " It reads only their own rows." : ""}`;
+  const actorFilter = action.statement !== undefined && actorFiltered(action.statement, action.bindings ?? []);
+  const filter = actorFilter ? " It filters rows by the current user." : "";
+  if (action.kind !== "query") return `${who}${filter}${guard ? `${guard}.` : ""}`;
+  return `${who} ${queryRows(action.statement)}${filter}`;
 }
 
 function queryRows(statement: string | undefined): string {

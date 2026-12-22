@@ -80,8 +80,10 @@ In local verification mode, Konae does not verify email addresses. Whoever signs
 Open **Access > Users > App accounts** on a published app. Passkeys need the app's own HTTPS hostname. Turn off shared paths first. The editor preview cannot register a key.
 
 - Choose **Create user**, enter a display name and leave the email blank. Choose **Create user and register passkey**. Open the link yourself or send it privately to the intended user. Anyone with this first link can register a key for that account within ten minutes. The account stays pending until the person confirms on their device. **Replace enrollment link** cancels the previous link.
-- To create a user with email, enter the address and choose **Send invitation**. Once the person accepts, use **Manage** in their row to add a passkey. An app that only accepts passkeys asks you to enable email before sending an invitation.
-- For an existing account, choose **Manage > Add passkey**. The user signs in to the app in the same browser and opens the one-time link. A different account or an **Open as** session cannot register the key.
+- To create a user with email, enter the address and choose **Send invitation**. Once the person accepts, use **Passkeys** in their row to add a passkey. An app that only accepts passkeys asks you to enable email before sending an invitation.
+- For an existing account, choose **Passkeys > Add passkey**. The user signs in to the app in the same browser and opens the one-time link. A different account or an **Open as** session cannot register the key.
+
+A customer with a verified email can also open `/_konae/passkeys` or call `miniapp.auth.managePasskeys()` without an owner link. Confirm the app password or sign in again with Google or a passkey. On installations that skip email verification, use password recovery to prove the email first. Removing a key ends all sessions for that account.
 
 On a public app, link to `/_konae/login` from the part that needs an account. Visitors can still open the app without signing in. Check permissions in Server Actions using the account ID. For example, a dictionary can let anyone study while only its editors can publish changes.
 
@@ -89,13 +91,15 @@ The first passkey adds a button to the sign-in page. It keeps existing sign-in m
 
 ### Passkeys only
 
+For a family app, select **Private** and **Passkeys only**. After deployment, choose **Create my account and enter** to make your own app account. This leaves your editor login separate. In **Access > Users**, enter a display name and choose **Invite without email**. Each person scans their own QR code or opens their link and confirms on their device. **Invite another person** keeps previous links active. To withdraw one, open **Passkeys** beside that account and choose **Cancel link**.
+
 Choose **Passkeys only** on the first deployment to keep email and Google off. For an empty app, choose closed signup and only passkeys in **App settings > Modules > Auth**. The Kernel refuses a switch that would lock out an email account or invalidate a pending invitation. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
 
 ### Keep a second way in
 
-Open `/_konae/passkeys` on the app host. **Add another passkey** first asks for an existing one, then asks where to store the new one. In **App accounts > Manage**, **Revoke** ends that account's sessions and cancels outstanding enrollment links. Revoking the last usable passkey locks an account without email.
+Open `/_konae/passkeys` on the app host. **Add another passkey** first asks for an existing one, then asks where to store the new one. In **App accounts > Passkeys**, **Revoke** ends that account's sessions and cancels outstanding enrollment links. Revoking the last usable passkey locks an account without email.
 
-For a lost device or a [new hostname](./reference/export-and-import.md#moving-passkeys), email users can sign in with their other method and register a replacement. For an account without email, choose **Reset access**, enter the account ID and confirm your Konae password. With Clerk, sign in again first. This lets the owner take over the account. It revokes all old passkeys and issues a new enrollment link for the same ID, rows and files. A suspended account stays locked. Delegated credentials cannot request a link.
+For a lost device or a [new hostname](./reference/export-and-import.md#moving-passkeys), email users can sign in with their other method and register a replacement. For an account without email, choose **Reset lost passkeys**, enter the account ID and confirm your Konae password. With Clerk, sign in again first. This lets the owner take over the account. It revokes all old passkeys and issues a new enrollment link for the same ID, rows and files. A suspended account stays locked. Delegated credentials cannot request a link.
 
 ## Sign in with Google
 

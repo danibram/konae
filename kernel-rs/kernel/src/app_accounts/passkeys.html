@@ -8,12 +8,21 @@
   :root { color-scheme: light dark; font: 1rem/1.5 system-ui }
   main { max-width: 24rem; margin: 15vh auto; padding: 1.5rem }
   button { font: inherit; background: #2154be; color: white; border: 0; border-radius: .6rem; padding: .8rem 1.3rem; cursor: pointer }
+  input { display: block; font: inherit; margin: .5rem 0 1rem; padding: .5rem; max-width: 90% }
+  li { margin: 1rem 0; overflow-wrap: anywhere }
   button:disabled { opacity: .6 }
 </style>
 <main>
   <small id="host"></small>
   <h1>App access</h1>
   <p id="help"></p>
+  <section id="account" hidden>
+    <h2 id="account-name"></h2>
+    <label id="password-label" hidden>Confirm your password<input id="password" type="password" autocomplete="current-password"></label>
+    <ul id="keys"></ul>
+    <button id="register" type="button">Add passkey</button>
+    <p><a href="/_konae/login">Sign in again</a></p>
+  </section>
   <button id="passkey" type="button">Sign in with a passkey</button>
   <p id="passkey-error" role="alert"></p>
 </main>

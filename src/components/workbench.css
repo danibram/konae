@@ -418,3 +418,11 @@ body:has(.workshop.is-compact) { min-height: 100dvh; }
 .is-compact[data-code-strip] .explorer-create { width: 100%; grid-template-columns: minmax(0, 1fr) auto auto; padding: 4px; align-content: start; }
 .is-compact[data-code-strip] .explorer-create label { position: absolute; clip-path: inset(50%); }
 .is-compact[data-code-strip] .explorer-create input { grid-column: auto; }
+.preview-caption { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.preview-caption > span { flex: 1 1 250px; }
+.preview-actor-picker { display: inline-flex; align-items: center; gap: 8px; color: var(--ds-text); font: 500 13px/1.4 var(--ds-font); white-space: nowrap; }
+.preview-actor-picker select { width: auto; }
+@media (max-width: 700px) {
+  .workshop.is-compact .topbar-status:has(.app-status-access) .app-status-state { font-size: 0; gap: 0; }
+  .workshop.is-compact .topbar-status .app-status-access { font-size: 11px; }
+}

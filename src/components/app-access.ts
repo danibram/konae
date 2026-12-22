@@ -1,4 +1,6 @@
-import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, SignupMode } from "../deployments/client";
+import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, SignInMethod, SignupMode, SignupPolicy } from "../deployments/client";
+import { usesAppAccounts } from "../deployments/client";
+import type { CandidateProject } from "../deployments/source-digest-identity";
 import type { DeploymentVisibility } from "../deployments/manifest";
 import { actionsForDisplay } from "../kernel/actions";
 import { bodyFromFields } from "../kernel/route-declaration";
@@ -21,8 +23,49 @@ export function defaultSignupMode(visibility: DeploymentVisibility): SignupMode 
   return visibility === "private" ? "invitation" : "open";
 }
 
+export type InitialAccess = {
+  signupPolicy: Pick<SignupPolicy, "mode" | "allowlist">;
+  signInMethods: SignInMethod[];
+};
+
+export type AccountChoice = "email" | "optional" | "personal";
+
+export function firstPublishAccess(project: CandidateProject, visibility: DeploymentVisibility, options: { mode?: SignupMode; choice?: AccountChoice; managed?: boolean } = {}): InitialAccess | undefined {
+  const { mode, choice, managed } = options;
+  const settings = project.initialSettings;
+  const modules = { ...project.modules, ...settings?.modules };
+  const auth = modules.auth;
+  const policy = settings?.signupPolicy ?? (auth?.signupPolicy as InitialAccess["signupPolicy"] | undefined);
+  const methods: SignInMethod[] = settings?.signInMethods ?? (auth?.signInMethods as SignInMethod[] | undefined) ?? ["password"];
+  if (!settings?.signupPolicy && !usesAppAccounts({ files: project.files, modules }, visibility)) return;
+  if (choice === "personal") {
+    if (visibility !== "private") throw new Error("Passkeys alone require a private app.");
+    return { signupPolicy: { mode: "closed", allowlist: [] }, signInMethods: ["passkey"] };
+  }
+  const closedByDefault = visibility === "private" && (managed || accountChoice(methods) === "personal");
+  const signupMode = mode ?? policy?.mode ?? (closedByDefault ? "closed" : defaultSignupMode(visibility));
+  const signInMethods: SignInMethod[] = choice === undefined ? methods : ["password"];
+  if (choice && methods.includes("google")) signInMethods.push("google");
+  if (choice === "optional") signInMethods.push("passkey");
+  return {
+    signupPolicy: { mode: signupMode, allowlist: signupMode === "allowlist" ? policy?.allowlist ?? [] : [] },
+    signInMethods,
+  };
+}
+
+export function accountChoice(methods: SignInMethod[]): AccountChoice {
+  return methods.includes("passkey") ? methods.includes("password") ? "optional" : "personal" : "email";
+}
+
+export function accessEffect(visibility: DeploymentVisibility, mode: SignupMode, personal: boolean) {
+  if (personal) return "Only people you enroll can enter. Each person confirms a passkey on their device. No email or password is required.";
+  if (visibility === "private" && mode === "open") return "Anyone can create an app account and then open this private app.";
+  if (visibility === "public" && mode === "invitation") return "Anyone can open the page. Only people you invite by email can create an app account.";
+  return signupModeCopy[mode].sentence;
+}
+
 export const visibilityCopy: Record<DeploymentVisibility, { label: string; sentence: string }> = {
-  public: { label: "Public", sentence: "Anyone with the link opens the app; actions marked Anyone run without an app account." },
+  public: { label: "Public", sentence: "Anyone with the link can open the app and run actions marked Anyone without an app account." },
   private: { label: "Private", sentence: "A person needs an active app account before the app loads." } };
 
 export function republishAccessNote(current: { visibility: DeploymentVisibility; mode?: SignupMode }, next: DeploymentVisibility): string {
@@ -30,9 +73,9 @@ export function republishAccessNote(current: { visibility: DeploymentVisibility;
     return "This publish makes the app private, so Open signup becomes Closed. Invite people or change the policy in Access > Users afterwards.";
   }
   if (current.visibility !== next) {
-    return `This publish makes the app ${next}. Who can create an app account stays as it is; change it in Access > Users.`;
+    return `This publish makes the app ${next}. Signup stays the same. Change it in Access > Users.`;
   }
-  return "Publishing again keeps who can create an app account; change it in Access > Users. Who can open the app is set in Access > Rules.";
+  return "Publishing again keeps the current signup rules. Change them in Access > Users. Who can open the app is set in Access > Rules.";
 }
 
 export const MAX_INVITATION_BATCH = 50;

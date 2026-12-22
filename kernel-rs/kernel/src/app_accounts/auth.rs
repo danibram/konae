@@ -741,6 +741,9 @@ impl AuthService {
                     }
                 }
             };
+            if self.scope.starts_with("deployment:") {
+                super::passkeys::confirm(transaction, &outcome.session.token)?;
+            }
             Ok(outcome)
         })
     }
@@ -931,7 +934,8 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
     let current: bool = connection
         .query_row(
             "SELECT (SELECT COUNT(*) FROM pragma_table_info('app_users') WHERE name IN ('state', 'verified_at', 'display_name')) = 3
-               AND (?2 = 0 OR EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys'))
+               AND (?2 = 0 OR (EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys')
+                   AND EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name='confirmed_at')))
                AND EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name = 'entered_by')
                AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_meta')
                AND (?1 IS NULL OR EXISTS(SELECT 1 FROM account_meta WHERE key = 'verification' AND value = ?1))",
@@ -954,7 +958,10 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
         ("verified_at", "INTEGER"),
         ("display_name", "TEXT"),
     ])?;
-    if app { super::passkeys::migrate(&transaction)?; }
+    if app {
+        crate::ensure_table_columns(&transaction, "app_sessions", &[("confirmed_at", "INTEGER")])?;
+        super::passkeys::migrate(&transaction)?;
+    }
     transaction
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS account_challenges (

@@ -30,7 +30,7 @@ const actions = {
       notify: {
         to: "owner",
         subject: "New message from {input.name}",
-        body: "{input.name} ({input.email}) wrote:\n{input.message}\nSign in to the app to read every message.",
+        body: "{input.name} ({input.email}) wrote:\n{input.message}\nAn inbox administrator can read messages in the app.",
       },
     },
     "messages.list": queryWithActor("SELECT id, name, email, body, received_at FROM messages WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100"),
@@ -38,7 +38,7 @@ const actions = {
 
 const html = templatePage({
   title: "Write to us",
-  purpose: "A public form. Anyone can send a message; the owner gets an email and reads them here.",
+  purpose: "A public form. Anyone can send a message. Choose which accounts can read the inbox.",
   eyebrow: "Get in touch",
   signInLabel: "Staff sign in",
   showSignIn: true,

@@ -6,6 +6,7 @@
   "examples": [
     "const session = await miniapp.auth.session();",
     "await miniapp.auth.signIn();",
+    "miniapp.auth.managePasskeys()",
     "miniapp.auth.signInWithGoogle();",
     "await miniapp.auth.signOut();",
     "const rows = await miniapp.actions.call(\"tasks.list\");",
@@ -71,24 +72,35 @@
         {
           "call": "miniapp.auth.session",
           "signature": "miniapp.auth.session()",
-          "summary": "Read the signed-in Runtime Actor, or the anonymous state so the app can show a sign-in button.",
+          "summary": "Read the Runtime Actor or anonymous state.",
           "signedOut": true,
           "tools": [
             "auth_session"
           ],
           "args": [],
-          "returns": "{ userId, name, role }. Signed in, name is the account email and role is \"member\". Signed out, { userId: \"anonymous\", name: \"Anonymous\", role: \"anonymous\" }",
+          "returns": "{ userId, name, role }. Signed in, name is the account email or personal display name and role is \"member\". Signed out, { userId: \"anonymous\", name: \"Anonymous\", role: \"anonymous\" }",
           "errors": [],
           "limits": []
         },
         {
           "call": "miniapp.auth.signIn",
           "signature": "miniapp.auth.signIn()",
-          "summary": "Send the visitor to the Deployment's login page at /_konae/login, under the page's base path.",
+          "summary": "Open /_konae/login under the page's base path.",
           "signedOut": true,
           "tools": [],
           "args": [],
           "returns": "nothing; the page navigates away",
+          "errors": [],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.managePasskeys",
+          "signature": "miniapp.auth.managePasskeys()",
+          "summary": "Open /_konae/passkeys. Key changes require sign-in.",
+          "signedOut": true,
+          "tools": [],
+          "args": [],
+          "returns": "nothing, the page navigates away",
           "errors": [],
           "limits": []
         },

@@ -45,6 +45,8 @@ The `auth` module's `signInMethods` option defaults to `["password"]`. An app ca
 
 `modules_read` reports the selected address in `auth.current.passkeyOrigin`. The app uses that exact hostname as the WebAuthn relying party ID. Use HTTPS or a separate development host under `.localhost`. The Kernel checks the request origin, browser transaction, signed response and account state. A challenge lasts three minutes.
 
+A verified email user can add or remove a key in their own session after confirming their password or signing in with Google or a passkey within five minutes. Support sessions cannot do this.
+
 Only the owner's editor session can issue a ten-minute [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps. Only accounts without email support an owner reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
 
 ### The app's Google client
@@ -101,7 +103,7 @@ These tools take a `projectId` and need `manage_users` and the project grant. Ea
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `app_users_list` | `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, state, verified, verifiedAt, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Passkey accounts sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
+| `app_users_list` | `userId`, `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, name, passkeys, enrollmentId, enrollmentExpiresAt, state, verified, verifiedAt, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Passkey accounts sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
 | `app_user_suspend`, `app_user_resume` | `userId` | `{ userId, email, state }`. Suspension ends sessions and open links and keeps the ID, password and rows. For email accounts, resume returns `active` if the account ever verified, otherwise `pending`. |
 | `app_user_enter` | `userId` | `{ userId, email, url, expiresAt }`. `url` is `/_konae/enter#entry=<token>` on the app's host and signs the browser that opens it in as that active account, once, within two minutes. Needs the owner's own browser session. The audit row names the account, and Usage and Signals do not count the session. |
 | `app_invitations_create` | `emails` (1 to 50), `idempotencyKey` (8 to 128 characters) | `{ policy, results: [...] }`, one per distinct address: `invited` with `invitationId`, `expiresAt`, `acceptable` and `delivery`; `already-invited` with the pending `invitationId`; `already-member`; `suspended`; or `invalid-email`. |

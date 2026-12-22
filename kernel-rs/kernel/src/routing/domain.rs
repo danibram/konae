@@ -16,6 +16,8 @@ pub struct Record {
     pub hostname: String,
     pub token: String,
     pub verified: bool,
+    #[serde(default)]
+    pub passkeys_on_generated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_at: Option<u64>,
     pub created_at: u64,
@@ -24,7 +26,7 @@ pub struct Record {
 
 impl Record {
     fn pending(hostname: String, token: String) -> Self {
-        Self { hostname, token, verified: false, verified_at: None, created_at: now_ms() }
+        Self { hostname, token, verified: false, passkeys_on_generated: true, verified_at: None, created_at: now_ms() }
     }
 
     fn txt_name(&self) -> String {
@@ -163,6 +165,19 @@ pub fn app_url(state: &AppState, deployment: &Deployment) -> String {
         None => deployment.url.clone(),
     }
 }
+
+pub fn passkey_url(state: &AppState, deployment: &Deployment) -> String {
+    match read_record(state, &deployment.id).filter(|r| r.verified && !r.passkeys_on_generated) {
+        Some(record) => deployment_url(&state.public_origin, &record.hostname),
+        None => deployment.url.clone(),
+    }
+}
+
+fn routes_passkeys(deployment: &Deployment, record: &Record) -> bool {
+    record.verified && !record.passkeys_on_generated && deployment.sign_in_methods.contains(&SignInMethod::Passkey)
+}
+
+const MOVE_FIRST: &str = "This domain handles passkey sign-in. Switch passkeys to the generated address before removing or replacing it.";
 
 async fn ensure_free(state: &AppState, id: &str, hostname: &str) -> Result<()> {
     let holder = RECORDS.with_index(state, |index| index.get(hostname).filter(|(holder, verified)| *verified && holder != id).map(|(holder, _)| holder.clone()));
@@ -303,6 +318,10 @@ fn view(state: &AppState, deployment: &Deployment, record: Option<&Record>, dns:
         "record": {"type": "TXT", "name": name, "value": record.token},
         "verifiedAt": record.verified_at,
     });
+    if deployment.sign_in_methods.contains(&SignInMethod::Passkey) {
+        value["passkeyHost"] = json!(if routes_passkeys(deployment, record) { "custom" } else { "generated" });
+        value["passkeyOrigin"] = json!(passkey_url(state, deployment));
+    }
     if record.verified {
         value["next"] = json!("The alias serves. Your proxy must terminate TLS for it and forward Host unchanged.");
     } else {
@@ -326,8 +345,27 @@ async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str,
             value["rules"] = json!({"suffix": rules.suffix, "installationHosts": rules.installation_hosts});
             Ok(value) } "domain_clear" => { let _domains = database_lock(state, "domains").await;
             let previous = read_record(state, &deployment.id);
+            ensure!(!previous.as_ref().is_some_and(|r| routes_passkeys(deployment, r)), MOVE_FIRST);
             RECORDS.write(state, &deployment.id, None).await?;
             Ok(json!({"deploymentId": deployment.id, "cleared": previous.map(|record| record.hostname), "status": "none", "generatedUrl": deployment.url}))
+        }
+        "domain_set" if a.get("passkeyHost").is_some() => {
+            ensure!(deployment.sign_in_methods.contains(&SignInMethod::Passkey), "Enable passkeys before choosing their address.");
+            let generated = match a["passkeyHost"].as_str() {
+                Some("generated") => true,
+                Some("custom") => false,
+                _ => bail!("Choose generated or custom for passkeyHost."),
+            };
+            let _identity = AppLock::Identity.acquire(state, &deployment.id, true).await;
+            let _domains = database_lock(state, "domains").await;
+            let mut record = read_record(state, &deployment.id)
+                .filter(|r| r.verified && Some(r.hostname.as_str()) == a["hostname"].as_str())
+                .context("Verify the custom domain first. Check traffic and HTTPS before moving sign-in.")?;
+            let url = if generated { deployment.url.clone() } else { deployment_url(&state.public_origin, &record.hostname) };
+            ensure!(crate::app_accounts::passkeys::origin(&url).is_ok(), "Passkeys require the app's own HTTPS address or a localhost subdomain.");
+            record.passkeys_on_generated = generated;
+            RECORDS.write(state, &deployment.id, Some(&record)).await?;
+            Ok(view(state, deployment, Some(&record), None))
         }
         "domain_set" => set(state, deployment, a["hostname"].as_str().unwrap_or_default(), resolver()).await,
         _ => bail!("Unknown tool."),
@@ -343,6 +381,7 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
         if let Some(record) = existing.as_ref().filter(|record| record.hostname == hostname && record.verified) {
             return Ok(view(state, &deployment, Some(record), None));
         }
+        ensure!(!existing.as_ref().is_some_and(|r| routes_passkeys(deployment, r)), MOVE_FIRST);
         let token = existing.as_ref().map(|record| record.token.clone()).unwrap_or_else(new_token);
         let (record, fresh) = match existing {
             Some(record) if record.hostname == hostname => (record, false),
@@ -391,6 +430,8 @@ impl<'a> TxtProof<'a> {
             bail!("The custom domain of this Deployment changed during the check. Call domain_set again.");
         };
         if !current.verified {
+            current.passkeys_on_generated = deployment_by_id(state, id).await
+                .is_none_or(|app| app.sign_in_methods.contains(&SignInMethod::Passkey));
             current.verified = true;
             current.verified_at = Some(now_ms());
             RECORDS.write(state, id, Some(&current)).await?;
@@ -514,6 +555,36 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_str(name).unwrap());
         headers
+    }
+
+    #[tokio::test]
+    async fn passkey_origin_moves_only_after_the_owner_selects_a_verified_host() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-passkey-host-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(crate::layout::apps(&root)).await?;
+        let state = test_state(&root);
+        let mut app = publish(&state, "family").await;
+        app.sign_in_methods = vec![SignInMethod::Passkey];
+        state.deployments.write().await.insert(app.hostname.clone(), app.clone());
+        let records = zone(&[]);
+        let server = fake_resolver(records.clone()).await;
+        let host = "family.example.org";
+        let pending = set(&state, &app, host, Ok(server)).await?;
+        let choose = json!({"hostname":host,"passkeyHost":"custom"});
+        assert!(admin_call(&state, &app, "domain_set", &choose).await.is_err());
+        records.lock().unwrap().insert("_konae.family.example.org".into(), vec![pending["record"]["value"].as_str().unwrap().to_owned()]);
+        let active = set(&state, &app, host, Ok(server)).await?;
+        assert_eq!(active["status"], "active");
+        assert_eq!(active["passkeyOrigin"], app.url);
+        assert_eq!(passkey_url(&state, &app), app.url);
+        let selected = admin_call(&state, &app, "domain_set", &choose).await?;
+        assert_eq!(selected["passkeyOrigin"], "https://family.example.org");
+        assert!(admin_call(&state, &app, "domain_clear", &json!({})).await.is_err());
+        assert!(set(&state, &app, "different.example.org", Ok(server)).await.is_err());
+        admin_call(&state, &app, "domain_set", &json!({"hostname":host,"passkeyHost":"generated"})).await?;
+        admin_call(&state, &app, "domain_clear", &json!({})).await?;
+        assert_eq!(passkey_url(&state, &app), app.url);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 
     #[tokio::test]

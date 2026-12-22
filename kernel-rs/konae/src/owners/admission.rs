@@ -112,9 +112,6 @@ pub(crate) fn admit(
 ) -> impl FnOnce(&Connection, Option<&str>) -> std::result::Result<(), AuthError> + Send + 'static {
     move |connection, creator| {
         install(connection)?;
-        if let Some(owner) = creator {
-            passkeys::remember_first_owner(connection, owner)?;
-        }
         match &admission {
             Admission::Code(hash) => {
                 let now = now_seconds();

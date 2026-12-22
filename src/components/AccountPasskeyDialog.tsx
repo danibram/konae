@@ -11,7 +11,7 @@ import { Button, Dialog, Field, Input } from "./ui";
 
 type Props = {
   deploymentId: string;
-  signIn: SignInMethods;
+  signIn: Pick<SignInMethods, "methods">;
   mailReady: boolean;
   user?: AppUser;
   onChanged: () => void;

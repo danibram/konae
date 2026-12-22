@@ -248,8 +248,9 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
     let (inviter, target) = (inviter.to_owned(), deployment.clone());
     match name {
         "app_users_list" => {
+            let account = a["userId"].as_str().map(str::to_owned);
             let filter = a["state"].as_str().map(str::to_owned);
-            off(move || Ok(auth.read(|db| list_users(db, filter.as_deref(), cursor.as_deref(), limit))?)).await
+            off(move || Ok(auth.read(|db| list_users(db, account.as_deref(), filter.as_deref(), cursor.as_deref(), limit))?)).await
         }
         "app_invitations_list" => off(move || Ok(auth.read(|db| list_invitations(db, cursor.as_deref(), limit))?)).await,
         "app_user_suspend" | "app_user_resume" => {
@@ -606,15 +607,16 @@ fn set_suspended(
 
 fn list_users(
     db: &Connection,
+    account: Option<&str>,
     state: Option<&str>,
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value, AuthError> {
     let sql = "SELECT id, email, state, verified_at, created_at,
              coalesce(display_name,(SELECT name FROM app_account_names WHERE user_id=app_users.id)) FROM app_users
-             WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
+             WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
              ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3";
-    let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1], |row| {
+    let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1, account], |row| {
         let verified_at: Option<i64> = row.get(3)?;
         Ok(json!({
             "userId": row.get::<_, String>(0)?,
@@ -637,10 +639,16 @@ fn list_users(
         })
     });
     for user in &mut users {
-        user["credentials"] = Value::Array(super::passkeys::list(
-            db,
-            user["userId"].as_str().unwrap_or_default(),
-        )?);
+        let id = user["userId"].as_str().unwrap_or_default();
+        let credentials = super::passkeys::list(db, id)?;
+        let link = db.query_row("SELECT hash,expires FROM passkey_links WHERE user_id=?1 AND expires>?2",
+            params![id, auth::now_seconds()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).optional()?;
+        user["enrollmentId"] = json!(link.as_ref().map(|(hash, _)| auth::hash_token(hash)));
+        user["enrollmentExpiresAt"] = json!(link.map(|(_, expires)| expires));
+        user["name"] = user["displayName"].as_str().map_or_else(|| user["email"].clone(), |name| json!(name));
+        user["passkeys"] = Value::Array(credentials.iter().filter(|k| k["revoked"].is_null())
+            .map(|k| json!({"id":k["id"], "rp":k["rp"], "createdAt":k["created"]})).collect());
+        user["credentials"] = Value::Array(credentials);
     }
     Ok(json!({"users": users, "nextCursor": next.flatten()}))
 }

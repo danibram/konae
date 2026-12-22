@@ -69,14 +69,15 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
   const inputRef = useRef<HTMLInputElement>(null);
   const { state: view, setState: setView, name: hostname, setName: setHostname, signedOut, reportSignedOut: signedOutOfDomain,
     busy, pending: loading, error, errorRef, save, setError, retry, notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
-    useAddressSetting<"hostname", DomainView, { kind: "replace" | "remove"; hostname: string }>(deploymentId, readDomain, "hostname", onSignedOut);
+    useAddressSetting<"hostname", DomainView, { kind: "replace" | "remove" | "passkeys"; hostname: string }>(deploymentId, readDomain, "hostname", onSignedOut);
   useEffect(() => { if (inputError) inputRef.current?.focus(); }, [inputError]);
 
-  const perform = (operation: "set" | "remove", nextHostname: string) => {
+  const perform = (operation: "set" | "remove" | "passkeys", nextHostname: string) => {
     if (!deploymentId || busy) return;
     setNotice("");
     const notObserved = "The domain does not show the change yet. Reload the app settings and check it again.";
     return save(async () => {
+      if (operation === "passkeys") return setDomain(deploymentId, nextHostname, nextHostname, view?.passkeyHost === "custom" ? "generated" : "custom");
       if (operation === "set") return setDomain(deploymentId, nextHostname, view?.hostname ?? null);
       await clearDomain(deploymentId, view?.hostname ?? null);
       return null;
@@ -89,6 +90,11 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
       },
       confirm(observed, written) {
         if (observed.hostname !== (written?.hostname ?? null)) throw new Error(notObserved);
+        if (operation === "passkeys") {
+          if (!observed.passkeyOrigin || observed.passkeyHost !== written?.passkeyHost || observed.passkeyHost === view?.passkeyHost) throw new Error(notObserved);
+          setNotice(`Passkey sign-in now uses ${observed.passkeyOrigin}. Check access under Users.`);
+          return;
+        }
         setNotice(operation === "remove"
           ? "Domain removed. The generated address still works."
           : observed.status === "active"
@@ -106,6 +112,10 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
       return;
     }
     setInputError("");
+    if (view.passkeyHost === "custom" && view.hostname !== checked.hostname) {
+      setInputError("Switch passkey sign-in to the generated address before replacing this domain.");
+      return;
+    }
     if (view.hostname && view.hostname !== checked.hostname) {
       setError("");
       setConfirmation({ kind: "replace", hostname: checked.hostname });
@@ -126,7 +136,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
         {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
         {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
         {!loading && view && <>
-          <p>Passkeys work only on the hostname where you registered them. Changing the app hostname or verifying a new domain can lock users out. Use Access &gt; Users to register a new passkey. Accounts without email may need a reset.</p>
+          <p className="domain-notice">Passkeys work only on the hostname where people registered them. Before changing it, plan to issue recovery links for personal accounts. Email users can sign in again and add a new passkey.</p>
           <section className="domain-step" aria-label="Generated address">
             <h4>Generated address</h4>
             <a className="domain-address" href={view.generatedUrl} target="_blank" rel="noreferrer">{view.generatedUrl}<ExternalLink size={14} /></a>
@@ -159,14 +169,27 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
               <TrafficInstructions view={view} />
               <p className="domain-portability">Moving this app to another machine issues a new TXT token. Verify it at the destination before switching traffic.</p>
               {view.status === "active" && view.url && <a className="domain-address" href={view.url} target="_blank" rel="noreferrer">Open domain<ExternalLink size={14} /></a>}
-              <Button variant="danger" disabled={busy || signedOut} onClick={() => { setError(""); setConfirmation({ kind: "remove", hostname: view.hostname! }); }}>Remove domain</Button>
+              {view.passkeyHost && <>
+                <p>Passkey sign-in and new enrollment links use {view.passkeyOrigin}. Verifying a domain does not move sign-in.</p>
+                {view.status === "active" && <Button disabled={busy || signedOut} onClick={() => {
+                  setError("");
+                  setConfirmation({ kind: "passkeys", hostname: view.hostname! });
+                }}>Use {view.passkeyHost === "custom" ? "generated address" : "custom domain"} for passkeys</Button>}
+                {view.passkeyHost === "custom" && <p>Switch sign-in to the generated address before removing or replacing this domain.</p>}
+              </>}
+              <Button variant="danger" disabled={busy || signedOut || view.passkeyHost === "custom"} onClick={() => { setError(""); setConfirmation({ kind: "remove", hostname: view.hostname! }); }}>Remove domain</Button>
             </>}
             {confirmation && <section className="domain-confirm" aria-label="Confirm domain change" tabIndex={-1} ref={confirmationRef}>
-              <h4>{confirmation.kind === "remove" ? "Remove this domain?" : "Replace the current domain?"}</h4>
-              <p>{confirmation.kind === "remove" ? `${confirmation.hostname} will stop serving this app.` : `${view.hostname} will stop serving this app when you switch to ${confirmation.hostname}, even if the new TXT is still pending.`} The generated address keeps working.</p>
+              {confirmation.kind === "passkeys" ? <>
+                <h4>Move passkey sign-in to {view.passkeyHost === "custom" ? view.generatedUrl : view.url}?</h4>
+                <p>Check that the new address works over HTTPS first. Only passkeys registered there will work. People without one will need a reset from Users or an email sign-in. Replace pending links after the move.</p>
+              </> : <>
+                <h4>{confirmation.kind === "remove" ? "Remove this domain?" : "Replace the current domain?"}</h4>
+                <p>{confirmation.kind === "remove" ? `${confirmation.hostname} will stop serving this app.` : `${view.hostname} will stop serving this app when you switch to ${confirmation.hostname}, even if the new TXT is still pending.`} People can open the generated address.</p>
+              </>}
               <div className="domain-actions">
                 <Button onClick={() => setConfirmation(null)} disabled={busy}>Cancel change</Button>
-                <Button variant="danger" loading={busy} onClick={() => void perform(confirmation.kind === "remove" ? "remove" : "set", confirmation.hostname)}>{confirmation.kind === "remove" ? "Confirm removal" : "Replace domain"}</Button>
+                <Button variant="danger" loading={busy} onClick={() => void perform(confirmation.kind === "replace" ? "set" : confirmation.kind, confirmation.hostname)}>{confirmation.kind === "passkeys" ? "Move passkey sign-in" : confirmation.kind === "remove" ? "Confirm removal" : "Replace domain"}</Button>
               </div>
             </section>}
           </section>
@@ -255,7 +278,7 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
     {notice && <p className="domain-notice" role="status">{notice}</p>}
     {confirming && <section className="domain-confirm" aria-label="Confirm address change" tabIndex={-1} ref={confirmationRef}>
       <h4>Move this app to {wanted}?</h4>
-      <p>{`${url} will redirect to the new address, and no other app can take it. People signed in to the app sign in again there. If the app offers Google sign-in, add the new address's callback to its Google client. A service that calls the app's HTTP routes needs the new address.`}</p>
+      <p>{`${url} will redirect to the new address, and no other app can take it. People signed in to the app sign in again there. Passkeys registered on the old address will not work on the new one. Personal accounts will need a reset. If the app offers Google sign-in, add the new address's callback to its Google client. A service that calls the app's HTTP routes needs the new address.`}</p>
       <div className="domain-actions">
         <Button onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
         <Button variant="primary" loading={busy} onClick={() => void move()}>Move address</Button>

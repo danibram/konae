@@ -744,11 +744,9 @@ Use the editor's configured HTTPS hostname or `http://localhost` with the config
 
 The **Installation** panel shows four totals. It counts native owner accounts in all states, projects including drafts, published apps including sleeping apps, and their main databases. It excludes account, Usage and secret stores from the database count. The panel reveals no names, addresses, project details or app data.
 
-The first native owner gets access automatically when they register their first passkey. From **Owner account**, choose **Installation > View counts** and confirm with that key. No command or restart is needed. The page clears the totals after ten minutes.
+The operator grants access to a specific passkey. Konae keeps existing grants during an upgrade. Registering a key gives no new access to installation counts, even for the first owner. To see the totals, choose **Owner account > Installation > View counts** and confirm with an approved key. The page clears the totals after ten minutes.
 
-On upgrade, Konae selects the earliest native owner by creation time, breaking ties by insertion order. If that owner already has passkeys, Konae checks their earliest key. It keeps existing grants and respects recorded revocations. It never gives the default to a later owner. The automatic grant happens once. After revocation, key removal or recovery, adding another key does not restore access.
-
-To approve an additional key or another owner, ask the owner to confirm the reference shown under the chosen passkey. Stop Konae and run the server binary with the same installation settings and `KONAE_DATA_DIR`. Replace the sample email and reference with that owner's values.
+To approve a key, ask the owner to confirm the reference shown under the chosen passkey. Stop Konae and run the server binary with the same installation settings and `KONAE_DATA_DIR`. Replace the sample email and reference with that owner's values.
 
 ```sh
 konae owner-dashboard-grant owner@example.com 12345678-1234-4123-8123-123456789abc

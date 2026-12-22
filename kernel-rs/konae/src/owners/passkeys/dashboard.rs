@@ -1,85 +1,5 @@
 use super::*;
 
-const FIRST_OWNER: &str = "dashboard.first_owner";
-const GRANTED: &str = "dashboard.default_used";
-
-pub(crate) fn remember_first_owner(db: &Connection, owner: &str) -> rusqlite::Result<()> {
-    db.execute(
-        "INSERT OR IGNORE INTO account_meta(key,value) VALUES(?1,?2)",
-        params![FIRST_OWNER, owner],
-    )?;
-    Ok(())
-}
-
-pub(super) fn pending(db: &Connection, owner: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM account_meta WHERE key=?1 AND value=?2)
-         AND NOT EXISTS(SELECT 1 FROM account_meta WHERE key=?3)",
-        params![FIRST_OWNER, owner, GRANTED],
-        |row| row.get(0),
-    )
-}
-
-pub(super) fn assign_default(
-    tx: &rusqlite::Transaction<'_>,
-    owner: &str,
-    key: &str,
-) -> rusqlite::Result<()> {
-    if !pending(tx, owner)? {
-        return Ok(());
-    }
-    tx.execute(
-        "INSERT INTO account_meta(key,value) VALUES(?1,'1')",
-        [GRANTED],
-    )?;
-    let changed = tx.execute(
-        "UPDATE owner_passkeys SET dashboard=1 WHERE id=?1 AND owner=?2
-         AND EXISTS(SELECT 1 FROM app_users WHERE id=?2 AND state='active')
-         AND NOT EXISTS(SELECT 1 FROM owner_passkeys WHERE owner=?2 AND dashboard=1)
-         AND NOT EXISTS(SELECT 1 FROM audit WHERE tool='owner_dashboard_revoke' AND target=?1 AND ok=1)",
-        params![key,owner])?;
-    if changed == 1 {
-        tx.execute("INSERT INTO audit(at,actor,tool,target,ok) VALUES(?1,'installation','owner_dashboard_grant',?2,1)",
-                   params![now_ms(),key])?;
-    }
-    Ok(())
-}
-
-pub(super) fn upgrade(db: &Connection) -> rusqlite::Result<()> {
-    if !exact_table_exists(db, "account_meta")? {
-        return Ok(());
-    }
-    let tx = db.unchecked_transaction()?;
-    let known = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM account_meta WHERE key=?1)",
-        [FIRST_OWNER],
-        |r| r.get::<_, bool>(0),
-    )?;
-    if !known {
-        let first = tx
-            .query_row(
-                "SELECT id FROM app_users ORDER BY created_at,rowid LIMIT 1",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(owner) = first {
-            remember_first_owner(&tx, &owner)?;
-            let key = tx
-                .query_row(
-                    "SELECT id FROM owner_passkeys WHERE owner=?1 ORDER BY created,rowid LIMIT 1",
-                    [&owner],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?;
-            if let Some(key) = key {
-                assign_default(&tx, &owner, &key)?;
-            }
-        }
-    }
-    tx.commit()
-}
-
 pub(crate) fn operator_command() -> Result<bool> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let grant = match args.first().map(String::as_str) {
@@ -169,7 +89,7 @@ mod tests {
     use kernel::accounts::tests::{PASSWORD, fixture};
 
     #[test]
-    fn upgrade_grants_only_the_first_owners_earliest_key_once() -> Result<()> {
+    fn upgrade_preserves_only_explicit_grants() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, created_at INTEGER, state TEXT, email TEXT);
             CREATE TABLE account_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -177,7 +97,7 @@ mod tests {
             INSERT INTO app_users VALUES('z',1,'active','first@test.local'),('a',1,'active','next@test.local');
             CREATE TABLE owner_passkeys(id TEXT PRIMARY KEY,owner TEXT,rp TEXT,dashboard INTEGER DEFAULT 0,created INTEGER);
             INSERT INTO owner_passkeys(id,owner,created) VALUES('other','a',1),('primary','z',2),('backup','z',3);")?;
-        upgrade(&db)?;
+        super::super::install(&db)?;
         let approved = |db: &Connection| {
             db.query_row(
                 "SELECT group_concat(id) FROM owner_passkeys WHERE dashboard=1",
@@ -185,28 +105,28 @@ mod tests {
                 |r| r.get::<_, Option<String>>(0),
             )
         };
+        assert_eq!(approved(&db)?, None);
+        set_grant(&mut db, "first@test.local", "primary", true)?;
+        super::super::install(&db)?;
         assert_eq!(approved(&db)?.as_deref(), Some("primary"));
         set_grant(&mut db, "first@test.local", "primary", false)?;
-        upgrade(&db)?;
+        super::super::install(&db)?;
         assert_eq!(approved(&db)?, None);
-        assert!(!pending(&db, "z")?);
         db.execute("DELETE FROM account_meta", [])?;
-        upgrade(&db)?;
+        super::super::install(&db)?;
         assert_eq!(approved(&db)?, None);
         Ok(())
     }
 
     #[tokio::test]
-    async fn enrollment_order_does_not_change_which_owner_gets_the_default() -> Result<()> {
+    async fn enrollment_grants_neither_owner_installation_access() -> Result<()> {
         let fixture = fixture(Verification::Local, false);
         let state = Konae::for_test(fixture.state.clone());
         let service = creator_store(&state)?;
         let first = service.signup("first@keys.test", PASSWORD)?.user.user_id;
         let next = service.signup("next@keys.test", PASSWORD)?.user.user_id;
         let mut db = database::open(&fixture.root)?;
-        upgrade(&db)?;
-        assert!(pending(&db, &first)?);
-        assert!(!pending(&db, &next)?);
+        super::super::install(&db)?;
         for (i, owner) in [&next, &first, &first].into_iter().enumerate() {
             let tx = db.transaction()?;
             let key = format!("key-{i}");
@@ -215,18 +135,16 @@ mod tests {
                        VALUES(?1,?2,'localhost','laptop',?3,'{}',0)",
                 params![key, owner, vec![i as u8]],
             )?;
-            assign_default(&tx, owner, &key)?;
             tx.commit()?;
         }
         assert_eq!(
             db.query_row(
                 "SELECT group_concat(id) FROM owner_passkeys WHERE dashboard=1",
                 [],
-                |row| row.get::<_, String>(0)
+                |row| row.get::<_, Option<String>>(0)
             )?,
-            "key-1"
+            None
         );
-        assert!(!pending(&db, &first)?);
         Ok(())
     }
 

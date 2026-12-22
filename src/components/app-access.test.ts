@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { templateAccess, formRules } from "./template-access";
+import { applyTemplate } from "../lib/templates";
+import { plainListProject, cloneStarter } from "../lib/starter";
 import { signupModes } from "../deployments/client";
 import googleCases from "../../kernel-rs/kernel/src/google-client-cases.json";
 import { ownerFixes } from "../kernel/refusal";
 import { McpError } from "../mcp/client";
 import {
-  apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, defaultSignupMode, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
+  accountChoice, accessEffect, firstPublishAccess, apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, defaultSignupMode, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
   mailReadiness, parseEmailBatch, republishAccessNote, routeActions, routeCurl, secretProblem, secretUsage, signupModeCopy,
   userStateView, visibilityCopy, selfInviteOutcome } from "./app-access";
 
@@ -247,4 +250,58 @@ describe("selfInviteOutcome", () => {
   test("a read-back that misses the invitation does not claim it went out", () => {
     expect(selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "queued" }, undefined, email).sent).toBe(false);
   });
+});
+
+describe("first deployment access", () => {
+  const page = { ...cloneStarter(), files: { "index.html": "<p>Public hours</p>" }, modules: { auth: { on: false } } };
+  const clients = { ...page, files: { "index.html": "<p>Service</p>", "app.js": "await miniapp.auth.session();" } };
+
+  test("a public page needs no signup policy, even after choosing a private method", () => {
+    expect(firstPublishAccess(page, "public")).toBeUndefined();
+    expect(firstPublishAccess(page, "private")).toEqual({ signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["password"] });
+    expect(firstPublishAccess(page, "public", { mode: "open" })).toBeUndefined();
+    expect(firstPublishAccess({ ...page, modules: { auth: { on: true } } }, "public")?.signupPolicy.mode).toBe("open");
+  });
+
+  test("personal enrollment closes signup, disables password and stays private", () => {
+    expect(firstPublishAccess(clients, "private", { mode: "open", choice: "personal" })).toEqual({ signupPolicy: { mode: "closed", allowlist: [] }, signInMethods: ["passkey"] });
+    expect(() => firstPublishAccess(clients, "public", { mode: "open", choice: "personal" })).toThrow("private");
+    expect(accountChoice(["passkey"])).toBe("personal");
+    expect(accessEffect("private", "closed", true)).toContain("enroll");
+    expect(accessEffect("private", "open", false)).toContain("Anyone can create");
+  });
+
+  test("a public app with accounts keeps its invitations and existing sign-in methods", () => {
+    const google = { ...clients, modules: { auth: { on: true, signInMethods: ["password", "google"] } } };
+    expect(firstPublishAccess(google, "public", { mode: "invitation", choice: "optional" })).toEqual({ signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["password", "google", "passkey"] });
+    expect(firstPublishAccess(google, "public")?.signInMethods).toEqual(["password", "google"]);
+    expect(accountChoice(["password", "passkey"])).toBe("optional");
+    expect(accessEffect("public", "invitation", false)).toContain("Anyone can open");
+  });
+
+  test("a reviewed private build keeps the Kernel default unless the candidate sets signup", () => {
+    expect(firstPublishAccess(clients, "private", { managed: true })?.signupPolicy.mode).toBe("closed");
+    const reviewed = { ...clients, initialSettings: { signupPolicy: { mode: "open" as const } } };
+    expect(firstPublishAccess(reviewed, "private", { managed: true })?.signupPolicy.mode).toBe("open");
+  });
+
+  test("custom signup policies survive a first publish", () => {
+    const policy = { mode: "allowlist" as const, allowlist: ["@example.com"] };
+    expect(firstPublishAccess({ ...clients, initialSettings: { signupPolicy: policy } }, "private")?.signupPolicy).toEqual(policy);
+    expect(firstPublishAccess({ ...clients, modules: { auth: { on: true, signupPolicy: policy } } }, "public")?.signupPolicy).toEqual(policy);
+  });
+});
+
+
+test("the editor stops describing the starting template after its row rules change", () => {
+  const notes = applyTemplate(cloneStarter(), "notes");
+  const form = applyTemplate(cloneStarter(), "form");
+  expect(templateAccess(plainListProject(cloneStarter()).files, "private")).toContain("shares");
+  expect(templateAccess(cloneStarter().files, "public")).toContain("Anyone");
+  expect(templateAccess(notes.files, "private")).toContain("only their own");
+  expect(templateAccess(form.files, "public")).toContain("inbox");
+  expect(templateAccess({ ...notes.files, "actions.json": "{}" }, "private")).toBeUndefined();
+  expect(formRules(form.files)).toBe(true);
+  expect(formRules({ ...form.files, "schema.sql": "" })).toBe(false);
+  expect(formRules({ ...form.files, "actions.json": "{}" })).toBe(false);
 });

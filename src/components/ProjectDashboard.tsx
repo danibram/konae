@@ -15,7 +15,8 @@ import { changesNotDeployed, releasedAt } from "../deployments/deployed-changes"
 import { useSourceDigests } from "../deployments/source-digest";
 import { groupProjects, listOrder, nameFromDescription, projectEntries, uniqueName, type ProjectEntry, type ProjectSort } from "./project-list";
 import { exactTime } from "../lib/relative-time";
-import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates/catalog";
+import { ExportAppDialog } from "./ExportAppDialog";
+import { templateChoices, type TemplateId } from "../lib/templates/catalog";
 import { message as errorText } from "./access-requests";
 import "./project-list.css";
 
@@ -43,6 +44,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
   const [deleting, setDeleting] = useState<ProjectEntry | null>(null);
   const [creating, setCreating] = useState<{ template: TemplateId | null } | null>(null);
   const [savingProject, setSavingProject] = useState(false);
+  const [exportTarget, setExportTarget] = useState<ProjectEntry | null>(null);
   const [exporting, setExporting] = useState("");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toast = (message: string, tone: ToastItem["tone"] = "success") => {
@@ -67,7 +69,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
   };
   const copyAddress = (url: string) => {
     void navigator.clipboard?.writeText(url)
-      .then(() => toast("Address copied"))
+      .then(() => toast("Address copied. The app still checks who can enter."))
       .catch(() => toast("Could not copy. Select the address on the card instead.", "danger"));
   };
   const exportApp = async (entry: ProjectEntry) => {
@@ -122,8 +124,8 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
               description="Say what you need in plain words, and Konae makes an app that runs."
               action={<div className="project-list-empty-actions">
                 <Button variant="primary" disabled={savingProject} onClick={() => setCreating({ template: null })}><Plus size={15} aria-hidden="true" /> Describe your first app</Button>
-                <p>Or start from a template</p>
-                <div>{templateChoices.filter((choice) => choice.id !== defaultTemplate).slice(0, 3).map((choice) => <Button key={choice.id} size="sm" disabled={savingProject} onClick={() => setCreating({ template: choice.id })}>{choice.name}</Button>)}</div>
+                <p>Or try a template without connecting an AI model</p>
+                <div>{templateChoices.filter((choice) => ["tasks", "notes", "form"].includes(choice.id)).map((choice) => <Button key={choice.id} size="sm" disabled={savingProject} onClick={() => setCreating({ template: choice.id })}>{choice.name}</Button>)}</div>
               </div>}
             />
             : <>
@@ -148,10 +150,11 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
                     key={entry.id}
                     owner={ownerSession.ownerId}
                     entry={entry}
+                    draftVisibility={projects.find((item) => item.id === entry.id)?.manifest.visibility}
                     onOpen={(door) => open(entry, door)}
                     onCopy={copyAddress}
                     onDelete={() => setDeleting(entry)}
-                    onExport={entry.sourceError ? undefined : () => void exportApp(entry)}
+                    onExport={entry.sourceError ? undefined : () => entry.deployment ? setExportTarget(entry) : void exportApp(entry)}
                     exporting={exporting === entry.id}
                     undeployed={undeployed(entry)}
                   />)}
@@ -167,9 +170,10 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
         onClose={() => setDeleting(null)}
         onDelete={onDeleteProject}
         onDeleted={(name) => { toast(`${name} deleted`); focusAfterDelete(deleting); }}
-        onExport={deleting.sourceError ? undefined : () => void exportApp(deleting)}
+        onExport={deleting.sourceError ? undefined : () => setExportTarget(deleting)}
         exporting={exporting === deleting.id}
       />}
+      {exportTarget && <ExportAppDialog name={exportTarget.name} onClose={() => setExportTarget(null)} onDownload={() => void exportApp(exportTarget)} />}
       {creating && <NewProjectDialog
         initialTemplate={creating.template}
         modelConnected={modelConnected}
@@ -186,9 +190,10 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
   );
 }
 
-function ProjectCard({ owner, entry, onOpen, onCopy, onDelete, onExport, exporting = false, undeployed = false }: {
+function ProjectCard({ owner, entry, draftVisibility, onOpen, onCopy, onDelete, onExport, exporting = false, undeployed = false }: {
   owner: string;
   entry: ProjectEntry;
+  draftVisibility?: MiniAppProject["manifest"]["visibility"];
   undeployed?: boolean;
   onOpen: (door: "preview" | "agent" | "code") => void;
   onCopy: (url: string) => void;
@@ -219,7 +224,7 @@ function ProjectCard({ owner, entry, onOpen, onCopy, onDelete, onExport, exporti
       ? <p className="project-card-purpose">{entry.purpose}</p>
       : !entry.sourceError && <p className="project-card-purpose is-quiet">No description yet.</p>}
     {entry.sourceError && <p className="project-card-purpose is-quiet">The app source folder is missing or unreadable.</p>}
-    <AppStatus className="project-card-status" url={deployment?.url} publishedAt={deployment ? releasedAt(deployment) : undefined} />
+    <AppStatus className="project-card-status" visibility={deployment?.manifest.visibility} draftVisibility={draftVisibility} url={deployment?.url} publishedAt={deployment ? releasedAt(deployment) : undefined} />
     <p className="project-card-meta">
       {entry.editedAt !== undefined && <time dateTime={new Date(entry.editedAt).toISOString()} title={exactTime(entry.editedAt)}>Edited {editedTime}</time>}
       {undeployed && <UndeployedMarker />}
@@ -257,7 +262,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
     if (template === null) { setShowTemplates(true); describe.current?.focus(); return; }
     onCreate(finalName || "Untitled app", template, described || undefined, design, motif);
   };
-  const modelNote = template === null ? ""
+  const modelNote = !described ? "Templates run without an AI model. Connect one in Describe to ask for changes."
     : chosen ? `No model is connected, so the app starts from the ${chosen.name} template. What you ${described ? "wrote" : "write"} waits in Describe until you connect one.`
       : `No model is connected, so the app starts as a private list${described ? " with what you wrote at the top" : ""}. ${described ? "Your words also wait" : "What you write waits"} in Describe until you connect one.`;
   return <Dialog
@@ -283,6 +288,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
           maxLength={2000}
         />
       </Field>
+      {template === "scratch" && <p className="new-project-model">The starting list is private. Everyone with an app account can see and check off everyone else's tasks.</p>}
       {modelConnected === false && modelNote && <p className="new-project-model" role="note">{modelNote}</p>}
       <div className="icon-name">
       <button className="motif-trigger" type="button" aria-label="Choose project icon" title="Choose project icon" aria-expanded={showMotifs} onClick={() => setShowMotifs(!showMotifs)}>
@@ -304,7 +310,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
           <label className={template === "scratch" ? "is-selected" : undefined}>
             <input type="radio" name="project-template" value="scratch" checked={template === "scratch"} onChange={() => setPicked("scratch")} />
             <strong>No template</strong>
-            <small>A plain list titled with the project name, with what you wrote at the top. Private.</small>
+            <small>A private list. Anyone with an app account can see and check off all tasks.</small>
           </label>
           {templateChoices.map((choice) => (
             <label key={choice.id} className={template === choice.id ? "is-selected" : undefined}>

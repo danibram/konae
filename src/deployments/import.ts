@@ -11,7 +11,7 @@ export type ImportBackup = { id: string; label: string; createdAt: number; sizeB
 
 export type ImportResult =
   | { imported: false; replace: ImportReplace; schema: SchemaChange }
-  | { imported: true; replace: ImportReplace; backup: ImportBackup; schema: SchemaChange; deployment?: { id: string; url: string } };
+  | { imported: true; passkeyNotice?: string; replace: ImportReplace; backup: ImportBackup; schema: SchemaChange; deployment?: { id: string; url: string } };
 
 export async function importFolder(input: {
   folder: ImportedFolder;

@@ -12,7 +12,7 @@ use webauthn_rs::prelude::{
 };
 
 mod dashboard;
-pub(crate) use dashboard::{operator_command, remember_first_owner};
+pub(crate) use dashboard::operator_command;
 
 const TTL: u64 = 120;
 const MAX_PENDING: usize = 1024;
@@ -74,8 +74,7 @@ pub(crate) fn install(db: &Connection) -> rusqlite::Result<()> {
         credential BLOB UNIQUE NOT NULL, passkey TEXT NOT NULL, created INTEGER NOT NULL,
         dashboard INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS owner_passkeys_owner ON owner_passkeys(owner,rp);",
-    )?;
-    dashboard::upgrade(db)
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -207,9 +206,8 @@ fn perform(state: &Konae, headers: &HeaderMap, origin: &str, action: Action) -> 
                     }))
                 },
             )?;
-            let first = dashboard::pending(&db, &user.user_id)?;
             db.verify_read()?;
-            Ok(Json(json!({"keys":keys,"firstKeyGrantsDashboard":first})).into_response())
+            Ok(Json(json!({"keys":keys})).into_response())
         }
         Action::Register { password, name } => {
             let user = owner()?;
@@ -268,7 +266,6 @@ fn perform(state: &Konae, headers: &HeaderMap, origin: &str, action: Action) -> 
             ensure!(tx.execute("INSERT OR IGNORE INTO owner_passkeys(id,owner,rp,name,credential,passkey,created)
                 SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE (SELECT COUNT(*) FROM owner_passkeys WHERE owner=?2 AND rp=?3) < ?8",
                 params![id,owner,rp,name,credential,serde_json::to_string(&key)?,auth::now_seconds(),MAX_KEYS])? == 1, "Duplicate or too many keys");
-            dashboard::assign_default(&tx, &owner, &id)?;
             mcp::record_audit_on(&tx, &owner, "owner_passkey_add", Some(&id), None, true)?;
             tx.commit()?;
             Ok(Json(json!({"id":id})).into_response())

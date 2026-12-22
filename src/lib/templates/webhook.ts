@@ -40,7 +40,7 @@ const actions = {
 
 const html = templatePage({
   title: "Issue feed",
-  purpose: "A webhook receiver. GitHub sends signed issue events to /hooks/github; the owner reads them here.",
+  purpose: "A webhook receiver. GitHub sends signed issue events to /hooks/github. App administrators can read them.",
   eyebrow: "Webhook",
   signInLabel: "Staff sign in",
   showSignIn: true,

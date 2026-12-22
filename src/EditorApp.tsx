@@ -37,6 +37,9 @@ import type { AgentProposal, AgentSessionConfig } from "./agent/contracts";
 import type { KonaeAgentHandle, KonaeAgentOptions, PlatformConfirmation, PublishOutcome } from "./agent/harness";
 import { createAgentKeyStore } from "./agent/key-store";
 import { Alert, Button, Dialog, IconButton, LoadingBlock, Menu, TabBar, ToastRegion, type MenuItem, type TabBarItem, type ToastItem } from "./components/ui";
+import { ExportAppDialog } from "./components/ExportAppDialog";
+import { PreviewActorPicker } from "./components/PreviewActorPicker";
+import type { InitialAccess } from "./components/app-access";
 import { PreviewBuildNotice } from "./components/PreviewBuildNotice";
 import { AppStatus, UndeployedMarker } from "./components/AppStatus";
 import { accessNotDeployed, ownerStorage, releasedAt, sameAsDeployed } from "./deployments/deployed-changes";
@@ -75,7 +78,7 @@ import { usePreviewProblems } from "./components/usePreviewProblems";
 import type { Motif } from "./components/project-motif";
 import { ProjectDashboard } from "./components/ProjectDashboard";
 import { NotFound } from "./components/NotFound";
-import { deployProject, HostedDatabaseClient, readModuleStates, type DeploymentReceipt, type SignupMode } from "./deployments/client";
+import { deployProject, HostedDatabaseClient, readModuleStates, type DeploymentReceipt } from "./deployments/client";
 import { McpError, observeAgentCall, platformMcp, type AgentExecution } from "./mcp/client";
 import { checkFunctionCandidate } from "./mcp/function-candidate";
 import type { DurableEffectReceipt } from "./agent/durable-storage";
@@ -83,6 +86,7 @@ import { readReleaseFacts } from "./deployments/release-facts";
 import type { DeploymentVisibility, RuntimeActionAccess } from "./deployments/manifest";
 import { emptyActionSource, parseServerActionSource } from "./kernel/actions";
 import { parseRoute, pushRoute } from "./lib/routing";
+import { formRules } from "./components/template-access";
 import { defaultTemplate, type TemplateId } from "./lib/templates";
 import { cloneStarter } from "./lib/starter";
 import type { MiniAppProject } from "./lib/types";
@@ -187,6 +191,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [databaseChoice, setDatabaseTarget] = useState<"local" | "deployed" | null>(null);
   const [authView, setAuthView] = useState<"rules" | "users" | "integrations">("rules");
   const [inviteFocus, setInviteFocus] = useState(0);
+  const [confirmExport, setConfirmExport] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [deployError, setDeployError] = useState("");
@@ -375,6 +380,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, [createdDigest, currentDigest, activeDeployment, workspaceStorage, project.id]);
   const sameAsLive = sameAsDeployed(project, activeDeployment, sourceDigest);
   const undeployed = sameAsLive === false;
+  const isFormTemplate = sameAsLive === true && formRules(project.files);
   const deployedDatabase = useMemo(() => activeDeployment ? new HostedDatabaseClient(activeDeployment.id) : undefined, [activeDeployment]);
   const databaseTarget = deployedDatabase ? databaseChoice ?? "deployed" : "local";
   const liveRows = useLiveRowCount(deployedDatabase, shownSection === "preview" || shownSection === "code");
@@ -1749,7 +1755,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return pending.message;
   }
 
-  const deploy = async (visibility: DeploymentVisibility, signupMode?: SignupMode, passkeys = false) => {
+  const deploy = async (visibility: DeploymentVisibility, access?: InitialAccess) => {
     if (publishing || pendingPublications.current.has(project.id)) return;
     const request = agentPublishRequest.current;
     const sharedAgent = durableRecoveryStaging && durableRecoveryRef.current ? agentRef.current : null;
@@ -1814,10 +1820,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           });
         }
         const deployment = deploymentsRef.current[project.id];
-        const buildProject = deployment ? { ...project, modules: await readModuleStates(deployment.id) } : project;
-        const artifact = await buildProjectInBrowser(buildProject);
-        const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
-        return deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient, passkeys);
+        const initialModules = deployment ? undefined : access
+          ? { ...project.modules, auth: { ...project.modules?.auth, ...access, on: true } }
+          : project.modules;
+        const modules = deployment ? await readModuleStates(deployment.id) : initialModules;
+        const artifact = await buildProjectInBrowser({ ...project, manifest: { ...project.manifest, visibility }, modules });
+        return deployProject(project, visibility, artifact, confirmSchema, deployment ? undefined : access?.signupPolicy, observedSourcesRevision, initialModules, fencedClient);
       };
       const { plan, receipt, sourcesRevision } = await publish().catch((error: unknown) => {
         if (!(error instanceof ReleaseOutcomeUnknown)) throw error;
@@ -2233,7 +2241,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           visibility={project.manifest.visibility}
           onSetVisibility={setVisibility}
           projectId={project.id}
-          deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url } : undefined}
+          appName={project.name}
+          ownerEmail={ownerSession.email ?? ownerSession.ownerId}
+          isFormTemplate={isFormTemplate}
+          deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url, visibility: activeDeployment.manifest.visibility } : undefined}
+          onTestAccounts={() => runPreview({ show: true })}
           authView={authView}
           onAuthViewChange={setAuthView}
           inviteFocus={inviteFocus}
@@ -2272,11 +2284,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     icon: <Play size={12} />,
     body: (
       <div className="preview-panel-body">
-        {activePreviewProject && <p className="preview-caption">
-          {activeDeployment
+        {activePreviewProject && <div className="preview-caption">
+          <PreviewActorPicker host={activeRuntimeHost} label="Test as" onChange={() => setPreviewEpoch((value) => value + 1)} />
+          <span>{activeDeployment
             ? <>This preview uses test rows. The live app has {liveRows === null ? "its own rows" : `${liveRows} row${liveRows === 1 ? "" : "s"}`}. <button type="button" className="link-button" onClick={() => { setDatabaseTarget("deployed"); show("data"); }}>See live rows</button></>
             : <>This preview uses test rows. Deploy to give the app its own address and rows.</>}
-        </p>}
+          {" "}Preview skips private sign-in. Check the published address in a private window.</span>
+        </div>}
         {buildFailure && <PreviewBuildNotice
           reason={buildFailure.reason}
           detail={buildFailure.detail}
@@ -2318,15 +2332,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const agentPanel: PanelRender = {
     id: "agent", title: "Describe", icon: <Sparkles size={12} />, body: agentBody };
   const describedRefusal = agentThread.footer.kind === "blocked" && !(rail || shownSection === "agent");
-  const openDeploy = () => {
-    showDeployDialog();
-    if (activeDeployment && !pendingPublications.current.has(project.id)) void platformMcp.call<{ deployment: DeploymentReceipt | null }>("project_inspect", { projectId: project.id })
-      .then((inspected) => { if (inspected.deployment) setDeployments((current) => ({ ...current, [project.id]: inspected.deployment! })); }, () => {});
-  };
+  const openDeploy = showDeployDialog;
   const moreItems: MenuItem[] = [
     ...(compact && managedBuild.enabled ? [{ label: "Build console", icon: <Code2 size={14} />, onSelect: managedBuild.openConsole }] : []),
     ...(compact && activeDeployment ? [{ label: "Open the app", icon: <ExternalLink size={14} />, onSelect: () => { window.open(activeDeployment.url, "_blank", "noopener,noreferrer"); } }] : []),
-    { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => void exportProject() },
+    { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => activeDeployment ? setConfirmExport(true) : void exportProject() },
     { label: "App settings", icon: <Settings2 size={14} />, onSelect: () => { setAppSettingsSection("addresses"); setAppSettingsOpen(true); } },
     { label: ownerSession.state === "signed-in" ? "Owner account" : "Owner sign-in", icon: <UserRound size={14} />, onSelect: () => { window.location.href = signInHref; } },
     { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
@@ -2352,7 +2362,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             onProjects={goToProjects}
             onOpen={(id) => projects.some((item) => item.id === id) ? openProject(id) : openEditorRoute(id)}
           />
-          <AppStatus className="topbar-status" url={activeDeployment?.url} publishedAt={activeDeployment ? releasedAt(activeDeployment) : undefined} />
+          <AppStatus className="topbar-status" visibility={activeDeployment?.manifest.visibility} draftVisibility={project.manifest.visibility} url={activeDeployment?.url} publishedAt={activeDeployment ? releasedAt(activeDeployment) : undefined} />
           {undeployed && <UndeployedMarker className="topbar-changes" onDeploy={openDeploy} />}
         </div>
 
@@ -2456,7 +2466,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           updatedAt: Date.now(),
           files: { ...current.files, "search.json": source },
         })),
-      }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); void exportProject(); }} />}
+      }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); setConfirmExport(true); }} />}
 
       {queryDialog && <QueryReviewDialog key={queryDialog.id} {...queryDialog} project={project.name} />}
       {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => settlePlatformConfirmation(false)} footer={<>
@@ -2468,10 +2478,26 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         initialSettings={activeDeployment ? undefined : <InitialBuildSettings project={project} onChange={(selection) => {
           setProject(current => ({ ...current, ...selection, updatedAt: Date.now() }));
         }} />} />}
-      {deployOpen && <DeployDialog managedBuild={managedBuild.managed ? {
-        artifactDigest: managedBuild.reviewed?.artifactDigest,
-        onOpenBuilds: () => { setDeployOpen(false); managedBuild.openConsole(); },
-      } : undefined} project={project} deployment={deployment} unchanged={sameAsLive} ownerEmail={ownerSession.email} publishing={publishing} awaitingReadback={pendingPublications.current.has(project.id)} error={deployError} errorCode={deployErrorCode} session={ownerSession} signInHref={signInHref} onClose={closeDeployDialog} current={activeDeployment} onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }} onDeploy={(visibility, signupMode, passkeys) => void deploy(visibility, signupMode, passkeys)} onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }} onOpenActions={() => { setDeployOpen(false); openRefusal(); }} onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }} onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }} />}
+      {confirmExport && <ExportAppDialog name={project.name} onClose={() => setConfirmExport(false)} onDownload={() => void exportProject()} />}
+      {deployOpen && <DeployDialog
+        project={project} deployment={deployment} current={activeDeployment} unchanged={sameAsLive}
+        isFormTemplate={isFormTemplate} ownerEmail={ownerSession.email} session={ownerSession} signInHref={signInHref}
+        managedBuild={managedBuild.managed ? {
+          artifactDigest: managedBuild.reviewed?.artifactDigest,
+          onOpenBuilds: () => { setDeployOpen(false); managedBuild.openConsole(); },
+        } : undefined}
+        publishing={publishing} awaitingReadback={pendingPublications.current.has(project.id)}
+        error={deployError} errorCode={deployErrorCode}
+        onClose={closeDeployDialog} onSignedOut={refreshOwnerSession} onReadback={showDeployDialog}
+        onDeploy={(visibility, access) => void deploy(visibility, access)}
+        onObserved={(live) => setDeployments((current) => ({ ...current, [project.id]: live }))}
+        onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }}
+        onTestAccounts={() => { closeDeployDialog(); runPreview({ show: true }); }}
+        onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }}
+        onOpenActions={() => { setDeployOpen(false); openRefusal(); }}
+        onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }}
+        onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }}
+      />}
       {schemaChange && <SchemaChangeDialog change={schemaChange.change} onAnswer={(confirmed) => { schemaChange.resolve(confirmed); setSchemaChange(null); }} />}
 
       <Dialog

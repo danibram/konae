@@ -28,6 +28,7 @@ const previewSdk = String.raw`
     auth: {
       session: () => request('auth.session'),
       signIn: () => request('auth.signIn'),
+      managePasskeys: () => request('auth.managePasskeys'),
       signInWithGoogle: () => request('auth.signInWithGoogle'),
       signOut: () => request('auth.signOut')
     },

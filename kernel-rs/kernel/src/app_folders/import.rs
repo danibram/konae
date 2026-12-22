@@ -881,6 +881,28 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     let live_fence = crate::app_recovery::open_read_only(live)?;
     let live_has_keys = crate::table_exists(&live_fence, "api_keys")?;
     connection.execute("ATTACH DATABASE ?1 AS live", [live.to_string_lossy().as_ref()])?;
+    let mismatch: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.app_users incoming JOIN live.app_users current USING (id)
+                       WHERE incoming.email IS NOT current.email COLLATE NOCASE)",
+        [], |row| row.get(0),
+    )?;
+    anyhow::ensure!(!mismatch, "An account ID belongs to a different email in this app. Check the source of the import.");
+    connection.execute(
+        "UPDATE main.app_users AS incoming SET
+           password_hash=current.password_hash, verified_at=current.verified_at,
+           state=CASE WHEN incoming.state='suspended' THEN 'suspended' ELSE current.state END
+         FROM live.app_users AS current WHERE current.id=incoming.id", [],
+    )?;
+    connection.execute("DELETE FROM main.passkeys WHERE user_id IN (SELECT id FROM live.app_users)", [])?;
+    if crate::table_exists(&live_fence, "passkeys")? {
+        connection.execute_batch(
+            "UPDATE main.app_users AS incoming SET handle=current.handle,display_name=current.display_name
+             FROM live.app_users AS current WHERE current.id=incoming.id AND current.email IS NULL;
+             INSERT INTO main.passkeys(id,user_id,rp,credential,created,used,revoked)
+             SELECT id,user_id,rp,credential,created,used,revoked FROM live.passkeys
+             WHERE user_id IN (SELECT id FROM main.app_users);",
+        )?;
+    }
     crate::passkeys::carry_restrictions(&connection, &live_fence)?;
     let skip_live_keys = if crate::table_exists(&live_fence, "passkeys")? {
         " AND user_id NOT IN (SELECT user_id FROM live.passkeys)"
@@ -1323,6 +1345,38 @@ mod tests {
             )?;
             assert!(safe);
         }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn older_imports_keep_current_proof_and_reject_reassigned_ids() -> Result<()> {
+        let root = temp_root("import-account-proof");
+        std::fs::create_dir_all(&root)?;
+        let live = root.join("live.sqlite");
+        let incoming = root.join("incoming.sqlite");
+        for path in [&live, &incoming] {
+            AuthService::open_in(path, &crate::auth::deployment_scope("shop"), crate::auth::Verification::Required)?;
+            Connection::open(path)?.execute_batch(
+                "INSERT INTO app_users (id,email,password_hash,state,created_at)
+                 VALUES ('u','ana@example.test','old','pending',0);
+                 INSERT INTO passkeys VALUES ('k','u','shop.example','{}',1,NULL,NULL);"
+            )?;
+        }
+        Connection::open(&live)?.execute_batch(
+            "UPDATE app_users SET password_hash='current', verified_at=123, state='active';
+             DROP TABLE passkeys;"
+        )?;
+        carry_access(&incoming, &live)?;
+        let db = Connection::open(&incoming)?;
+        let after: (String,String,i64,i64) = db.query_row(
+            "SELECT state,password_hash,verified_at,(SELECT count(*) FROM passkeys) FROM app_users",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        )?;
+        assert_eq!(after, ("active".into(),"current".into(),123,0));
+        db.execute("UPDATE app_users SET email='someone-else@example.test'", [])?;
+        drop(db);
+        assert!(carry_access(&incoming, &live).unwrap_err().to_string().contains("different email"));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

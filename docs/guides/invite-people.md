@@ -77,7 +77,7 @@ The editor preview sends no email, so try invitations on one of these or on a De
 
 ## Your own app account
 
-Your owner account does not sign you in to the app. Sign up, or accept an invitation, with your email like anyone else. When the app keeps roles in its own table, give yourself one with SQL. The `members` template's first owner is this statement, with your account ID from Access > Users or `app_users_list`:
+Your owner account does not sign you in to the app. For an app without email, [create your own app account and invite people by QR code](../accounts-and-access.md#passkeys-only). For an email account, sign up, or accept an invitation, with your email like anyone else. When the app keeps roles in its own table, give yourself one with SQL. The `members` template's first owner is this statement, with your account ID from Access > Users or `app_users_list`:
 
 ```sql
 UPDATE profiles SET role = 'owner' WHERE user_id = '<account id>';
