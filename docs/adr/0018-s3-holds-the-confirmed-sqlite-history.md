@@ -34,6 +34,8 @@ A check on every read would add network round trips to each query. The verificat
 
 An ordinary single-store publication under `KONAE_STORAGE_*` can recover in the same process. The worker denies access until the transaction guard exits. A failed immutable upload leaves the previous confirmed prefix intact. A failed head PUT leaves two possible outcomes. The worker checks for its exact proposal or the previous head with the original ETag. In the latter case a conditional replacement competes against a late PUT. The worker remembers both revisions until it observes a winner. It never uses startup takeover to resolve a publication.
 
+A publication that carries files changes the app folder as well as SQLite. If S3 does not confirm it, the Kernel closes the app. The next request reopens the folder and the databases from the confirmed history.
+
 The worker reconstructs the authenticated snapshot and WAL in a temporary file. Under exclusive access it copies the pages through SQLite, resets the WAL and verifies ownership again. Idle SQLite connections retain their inode. The local schema cookie can change during the copy. A clean close authenticates the resulting local bytes separately from the remote history. The worker never replays SQL. A conflicting head, abandoned transaction, uncertain attached commit or ambiguous change to the app cut stays fenced.
 
 See the [database lifecycle and remaining work](../plans/durable-database.md).
