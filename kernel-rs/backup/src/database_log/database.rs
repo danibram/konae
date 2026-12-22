@@ -198,6 +198,29 @@ impl Database {
         !self.requests.is_closed() && self.external.ready()
     }
 
+    pub fn needs_restore(&self) -> bool {
+        matches!(self.external.availability(), super::writer::Availability::Recovering { .. })
+    }
+
+    /// Refuses access until the local image matches the confirmed history again.
+    pub fn begin_restore(&self) -> bool {
+        self.external.begin_restore()
+    }
+
+    /// False once another writer has claimed this database. A lost reply can hide this
+    /// writer's own claim, so a head that names the same volume also counts.
+    pub async fn owns_head(&self) -> Result<bool> {
+        self.run(async |writer| writer.owns_head().await).await
+    }
+
+    pub async fn restore_confirmed(&self) -> Result<()> {
+        if self.needs_restore() {
+            self.run(async |writer| writer.restore_confirmed().await).await?;
+        }
+        anyhow::ensure!(self.is_ready_for_read(), "Database cannot resume serving.");
+        Ok(())
+    }
+
     pub fn needs_app_revalidation(&self) -> bool {
         self.is_ready_for_read() && matches!(
             self.external.availability(),
@@ -492,6 +515,7 @@ fn stagger_offset(label: &str, interval: Duration) -> Duration {
 
 async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: Duration) {
     let keeps_lease_warm = writer.keeps_lease_warm();
+    let catalog = !keeps_lease_warm && writer.store_label() == "installation";
     let start = tokio::time::Instant::now() + stagger_offset(writer.store_label(), interval);
     let mut heartbeat = tokio::time::interval_at(start, interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -505,14 +529,30 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 None => std::future::pending().await,
             }
         };
+        let restore = writer.restore_deadline();
         tokio::select! {
             biased;
+            _ = async {
+                if let Some(deadline) = restore {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if restore.is_some() => {
+                if let Err(error) = writer.restore_confirmed().await {
+                    eprintln!("Could not restore confirmed database {}: {error:#}", writer.store_label());
+                }
+            }
             _ = retry_sleep => {
                 if !run_maintenance(&mut writer, &mut retry_at, &mut failures, interval).await {
                     break;
                 }
             }
-            _ = heartbeat.tick(), if keeps_lease_warm => {
+            _ = heartbeat.tick(), if keeps_lease_warm || catalog => {
+                if catalog {
+                    if let Err(error) = writer.rotate_if_due().await {
+                        eprintln!("Could not rotate installation snapshot: {error:#}");
+                    }
+                    continue;
+                }
                 if retry_at.is_some() {
                     continue;
                 }

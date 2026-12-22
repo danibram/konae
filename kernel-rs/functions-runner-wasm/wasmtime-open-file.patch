@@ -1,0 +1,19 @@
+--- a/src/runtime/component/component.rs
++++ b/src/runtime/component/component.rs
+@@ -273,6 +273,16 @@
+         Component::from_parts(engine, code, None)
+     }
+
++    /// Like [`Component::deserialize_file`] for an already open file.
++    ///
++    /// # Safety
++    /// The caller must uphold the same requirements as [`Component::deserialize_file`].
++    #[cfg(feature = "std")]
++    pub unsafe fn deserialize_open_file(engine: &Engine, file: std::fs::File) -> Result<Component> {
++        let code = engine.load_code_file(file, ObjectKind::Component)?;
++        Component::from_parts(engine, code, None)
++    }
++
+     /// Returns the type of this component as a [`types::Component`].
+     ///
+     /// This method enables runtime introspection of the type of a component

@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, constants } from "bun:sqlite";
 import { expect } from "bun:test";
 import { copyFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ type Access = "seed" | "observe" | "frozen";
 const installationDatabase = "konae.sqlite";
 
 function query<T>(file: string, readonly: boolean, run: (db: Database) => T) {
-  const db = new Database(file, readonly ? { readonly: true } : { readwrite: true });
+  const db = new Database(file, constants.SQLITE_OPEN_URI | (readonly ? constants.SQLITE_OPEN_READONLY : constants.SQLITE_OPEN_READWRITE));
   try {
     db.run("PRAGMA query_only=ON");
     return run(db);

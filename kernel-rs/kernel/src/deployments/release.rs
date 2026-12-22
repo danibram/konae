@@ -330,6 +330,19 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             Some(Publication::prepare(&state.data_root, &id, reference.clone(), reference, project, receipt.clone())?)
         } else {
             None };
+        if copies::disk::selected() {
+            let folder = crate::layout::folder(&state.data_root, &id);
+            tokio::task::spawn_blocking(move || {
+                for name in ["app", "dist", "server", crate::layout::SETTINGS_FILE, ".konae/deployment.json"] {
+                    let path = folder.join(name);
+                    if path.try_exists()? { copies::sync_tree(&path)?; }
+                }
+                std::fs::File::open(folder.join(".konae"))?.sync_all()?;
+                std::fs::File::open(&folder)?.sync_all()?;
+                std::fs::File::open(folder.parent().unwrap())?.sync_all()?;
+                Ok::<_, anyhow::Error>(())
+            }).await??;
+        }
         let mut wakes = Vec::new();
         if storage && input.initial_package.is_some() {
             for resource in crate::installation::app_wakes::QUEUES {

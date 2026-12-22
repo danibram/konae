@@ -2,6 +2,7 @@
 name = "konae-functions-runner-wasm"
 version = "0.0.0"
 edition = "2024"
+rust-version = "1.95"
 publish = false
 
 [workspace]
@@ -12,7 +13,7 @@ konae-functions-executor = { path = "../functions-executor", features = ["webcry
 serde_json = "1"
 sha2 = "0.10.9"
 libc = "0.2"
-wasmtime = { version = "=38.0.4", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
 
 [dev-dependencies]
 tempfile = "3"

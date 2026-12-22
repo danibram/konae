@@ -280,6 +280,14 @@ _Avoid_: email health
 A historical recovery point for the installation. A [signed split v3 copy](docs/adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) can also restore one app on that installation. An [export](docs/adr/0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) moves an app to another installation.
 _Avoid_: backup (one app's snapshot before an import or on request), replica, mirror
 
+**Disk Replica**:
+The encrypted points that `disk-async` storage sends to S3 in the background while the disk confirms writes. It can lag behind the disk (ADR-0025).
+_Avoid_: copy (it has its own schedule and retention), mirror
+
+**Writer Authority**:
+The directory outside the data volume that names the one volume allowed to write in `disk-async` storage and keeps the ordered revocations (ADR-0025).
+_Avoid_: lock, lease (the S3 head's deadline in synchronous storage)
+
 **Revocation Record**:
 Every suspension of an account and revocation of an API key, written to each copy target before the tool answers, so a restore cannot bring back what was revoked since (ADR-0021).
 _Avoid_: audit log

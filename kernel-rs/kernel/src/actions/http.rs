@@ -92,7 +92,7 @@ async fn run_action(
             None => {
                 return ActionReply {
                     result: Err(ActionFailure::Missing("Deployment not found.".into())),
-                    database_read: false,
+                    data_and_identity_only: false,
                 };
             }
         },

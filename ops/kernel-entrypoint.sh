@@ -3,7 +3,7 @@ set -eu
 case "${0##*/}" in
   konae-entrypoint|konae-entrypoint.sh)
     data="${KONAE_DATA_DIR:-/data}"
-    set -- /usr/local/bin/konae
+    set -- /usr/local/bin/konae "$@"
     ;;
   *)
     data="${KONAE_DATA_DIR:-/kernel}"

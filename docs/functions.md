@@ -492,7 +492,11 @@ The Kernel returns a refusal if Functions are off, a dependency module is off, t
 
 ## For people who change Konae
 
-From a Konae checkout, use its CLI script and Kernel binary as a pair. Build the Kernel from that checkout before running these commands. Follow the [Wasm runner job](../.github/workflows/functions-runner.yml) to install the pinned preparation tools and build the preparer. Build the runner with `cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml`.
+From a Konae checkout, use its CLI script and Kernel binary as a pair. Build the Kernel from that checkout before running these commands. Follow the [Wasm runner job](../.github/workflows/functions-runner.yml) to install the pinned preparation tools and build the preparer. The Wasm runner needs Rust 1.95.
+
+On Linux, run `kernel-rs/functions-runner-wasm/linux-cargo.sh build --release --locked` from the repository root. This is the build in the release image. The script needs GNU patch, tar and sha256sum. It checks the pinned Wasmtime archive, applies the [open file patch](../kernel-rs/functions-runner-wasm/wasmtime-open-file.patch) in a temporary directory and builds against that copy. When Linux supports `PAGEMAP_SCAN`, the worker maps the initial memory from the Kernel's read-only file descriptor and copies only the pages a request writes. The Kernel process that compiles the component and the worker that loads it need the same access to `PAGEMAP_SCAN`. If they differ, Wasmtime refuses the component and the request returns 502 with code `worker_execution_failed`.
+
+On macOS, run `cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml`. This build uses stock Wasmtime and copies the initial memory for each request. Both builds create a new Store and instance per request. They have different native cache keys.
 
 ```sh
 KONAE_REPO=/path/to/konae

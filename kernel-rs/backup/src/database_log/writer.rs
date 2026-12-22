@@ -46,6 +46,7 @@ pub(super) enum Availability {
     Cached { verified_until: tokio::time::Instant, scheduled: bool },
     #[default]
     Suspended,
+    Recovering { retry_at: tokio::time::Instant, failures: u32 },
     Stopped,
 }
 
@@ -81,6 +82,23 @@ impl ExternalState {
 
     pub(super) fn set_cached(&self, verified_until: tokio::time::Instant) {
         self.set_availability(Availability::Cached { verified_until, scheduled: false });
+    }
+
+    /// A head check proves the S3 history, so it cannot end a pending restore of the local image.
+    fn extend_cached(&self, verified_until: tokio::time::Instant) {
+        if let Ok(mut current) = self.availability.lock() {
+            if let Availability::Cached { .. } = *current {
+                *current = Availability::Cached { verified_until, scheduled: false };
+            }
+        }
+    }
+
+    pub(super) fn begin_restore(&self) -> bool {
+        let Ok(mut current) = self.availability.lock() else { return false };
+        if let Availability::Cached { .. } = *current {
+            *current = Availability::Recovering { retry_at: tokio::time::Instant::now(), failures: 0 };
+        }
+        matches!(*current, Availability::Recovering { .. })
     }
 
     fn set_ready(&self, deadline: tokio::time::Instant) {
@@ -136,7 +154,7 @@ impl ExternalState {
     }
 
     pub(super) fn is_stopped(&self) -> bool {
-        matches!(self.availability(), Availability::Stopped)
+        self.uncertain.load(Ordering::Acquire) || matches!(self.availability(), Availability::Stopped)
     }
 
     pub(super) fn record_skipped(&self) {
@@ -243,12 +261,12 @@ impl Writer {
     ) -> Result<Self> {
         ensure!(lease.recovered(), "Durable database recovery is incomplete.");
         ensure!(
-            !lease.is_read_only() || repository.app_read_window().is_some(),
+            !lease.is_read_only() || (repository.read_window().is_some() && !repository.installation_store()),
             "Read-only recovery can open a lazy writer only for app storage."
         );
         let started = tokio::time::Instant::now();
         repository.verify_lease(&mut lease).await?;
-        if let Some(window) = repository.app_read_window() {
+        if let Some(window) = repository.read_window() {
             external.set_cached(started + window);
         } else {
             let deadline = lease.deadline().context("Recovered lease has no deadline.")?;
@@ -295,7 +313,7 @@ impl Writer {
     }
 
     pub(super) fn keeps_lease_warm(&self) -> bool {
-        self.repository.app_read_window().is_none()
+        self.repository.read_window().is_none()
     }
 
     pub(super) async fn close(&mut self, cache: bool) -> Result<Option<super::ClosedImage>> {
@@ -444,6 +462,10 @@ impl Writer {
     pub fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.require_ready()?;
         ensure!(self.keeps_lease_warm() || self.external.fresh(), "Durable database image needs revalidation.");
+        self.read_local(work)
+    }
+
+    fn read_local<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         ensure!(
             !self.external.active.load(Ordering::Acquire),
             "Cannot read while an external SQLite transaction is guarded.");
@@ -457,7 +479,7 @@ impl Writer {
         work: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         self.verify_read_head().await?;
-        let value = self.read(work)?;
+        let value = self.read_local(work)?;
         self.verify_read_head().await?;
         Ok(value)
     }
@@ -485,12 +507,12 @@ impl Writer {
 
     async fn check_remote_head(&mut self) -> Result<()> {
         self.external.record_verified();
-        if let Some(window) = self.repository.app_read_window() {
+        if let Some(window) = self.repository.read_window() {
             let started = tokio::time::Instant::now();
             let result = self.repository.revalidate_image(&mut self.lease).await;
             self.after_lease_check(result)?;
-            self.external.set_cached(started + window);
-            return Ok(());
+            self.external.extend_cached(started + window);
+            return self.require_ready();
         }
         let result = self.repository.verify_lease(&mut self.lease).await;
         self.after_lease_check(result)?;
@@ -577,9 +599,9 @@ impl Writer {
         };
         transaction.commit()?;
         let frames = COMMITTED_FRAMES.replace(0);
-        self.capture_and_publish(frames, app_cut).await?;
-        self.usable = true;
-        guard.disarm();
+        let ordinary = app_cut.is_none();
+        let result = self.capture_and_publish(frames, app_cut).await;
+        self.finish_publication(guard, ordinary, result)?;
         Ok(value)
     }
 
@@ -588,28 +610,108 @@ impl Writer {
         frames: u32,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
-        self.require_external_commit().await?;
-        let guard = self.begin_unusable();
-        let sequence = self.capture_and_publish(frames, app_cut).await?;
-        self.usable = true;
-        guard.disarm();
-        self.sync_deadline();
-        Ok(sequence)
+        let ordinary = app_cut.is_none();
+        let guard = self.guard_committed(ordinary).await?;
+        let result = self.capture_and_publish(frames, app_cut).await;
+        self.finish_publication(guard, ordinary, result)
     }
 
     pub(super) async fn confirm_external_commits(&mut self, frames: &[u32]) -> Result<u64> {
-        self.require_external_commit().await?;
         if frames.is_empty() {
+            self.require_external_commit().await?;
             return Ok(self.sequence());
         }
-
-        let guard = self.begin_unusable();
+        let guard = self.guard_committed(true).await?;
         let result = self.publish_external_commits(frames).await;
+        self.finish_publication(guard, true, result)
+    }
+
+    async fn guard_committed(&mut self, ordinary: bool) -> Result<LeaseGuard> {
+        let admitted = self.require_external_commit().await;
+        let guard = self.begin_unusable();
+        if let Err(failure) = admitted {
+            let active = self.external.active.load(Ordering::Acquire);
+            return self.finish_publication(guard, ordinary && active, Err(failure));
+        }
+        Ok(guard)
+    }
+
+    fn finish_publication<T>(&mut self, guard: LeaseGuard, ordinary: bool, result: Result<T>) -> Result<T> {
         if result.is_ok() {
             self.usable = true;
             guard.disarm();
+        } else if ordinary && !self.keeps_lease_warm() && self.lease.can_restore() {
+            self.external.set_availability(Availability::Recovering {
+                retry_at: tokio::time::Instant::now() + Duration::from_secs(2),
+                failures: 0,
+            });
+            guard.disarm();
         }
         result
+    }
+
+    pub(super) async fn owns_head(&self) -> Result<bool> {
+        self.repository.is_owner(&self.lease).await
+    }
+
+    pub(super) fn restore_deadline(&self) -> Option<tokio::time::Instant> {
+        match self.external.availability() {
+            Availability::Recovering { retry_at, .. } => Some(retry_at),
+            _ => None,
+        }
+    }
+
+    pub(super) async fn restore_confirmed(&mut self) -> Result<()> {
+        let Availability::Recovering { retry_at, failures } = self.external.availability() else {
+            return self.require_ready();
+        };
+        ensure!(failures == 0 || tokio::time::Instant::now() >= retry_at, "Waiting to retry database recovery.");
+        // Never wait on a connection that needs this worker to finish its transaction.
+        let result = match self.external.access.clone().try_write_owned() {
+            Ok(_access) if self.external.uncertain.load(Ordering::Acquire) => {
+                self.stop();
+                anyhow::bail!("Cannot restore an abandoned SQLite transaction.");
+            }
+            Ok(_access) if !self.external.active.load(Ordering::Acquire) => self.restore_locked().await,
+            _ => Err(anyhow::anyhow!("SQLite transaction still active.")),
+        };
+        if result.is_err() {
+            if !self.lease.can_restore() {
+                self.stop();
+            } else {
+                let delay = Duration::from_secs(1 << failures.min(4));
+                self.external.set_availability(Availability::Recovering {
+                    retry_at: tokio::time::Instant::now() + delay,
+                    failures: failures.saturating_add(1),
+                });
+            }
+        }
+        result
+    }
+
+    async fn restore_locked(&mut self) -> Result<()> {
+        self.repository.resolve_publication(&mut self.lease).await?;
+        let image = TemporaryFile(self.path.with_extension(format!("restore-{}", uuid::Uuid::new_v4())));
+        self.repository.recover(&mut self.lease, &image.0).await?;
+        // Copy through SQLite so idle readers keep the same inode and see the
+        // restored pages on their next transaction. No reader holds a snapshot.
+        let source = Connection::open_with_flags(&image.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let target = self.connection.as_mut().context("Durable SQLite connection is closed.")?;
+        {
+            use rusqlite::backup::{Backup, StepResult};
+            let backup = Backup::new(&source, target)?;
+            ensure!(matches!(backup.step(-1)?, StepResult::Done), "SQLite restore was busy.");
+        }
+        let busy: u32 = target.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        ensure!(busy == 0, "SQLite refused to reset the restored WAL.");
+        COMMITTED_FRAMES.set(0);
+        self.wal = None;
+        let started = tokio::time::Instant::now();
+        self.repository.verify_lease(&mut self.lease).await?;
+        self.usable = true;
+        let window = self.repository.read_window().context("Missing recovery window.")?;
+        self.external.set_cached(started + window);
+        Ok(())
     }
 
     async fn require_external_commit(&mut self) -> Result<()> {
@@ -667,6 +769,15 @@ impl Writer {
         self.repository.require_writer(&self.lease)?;
         self.sync_deadline();
         Ok(sequence)
+    }
+
+    pub(super) async fn rotate_if_due(&mut self) -> Result<()> {
+        if self.usable && self.snapshot_due()?
+            && let Ok(_access) = self.external.access.clone().try_write_owned()
+        {
+            self.snapshot_locked(None).await?;
+        }
+        Ok(())
     }
 
     pub async fn maintain(&mut self) -> Result<()> {
@@ -729,8 +840,16 @@ impl Writer {
         let path = self.path.with_extension(format!("snapshot-{}", uuid::Uuid::new_v4()));
         let image = TemporaryFile(path);
         SqliteSnapshot::pin(&self.path)?.materialize(&image.0, || Ok(()))?;
+        let ordinary = app_cut.is_none();
         let result = self.repository.checkpoint_with_app_cut(&mut self.lease, &image.0, app_cut).await;
-        self.after_lease(result)?;
+        if result.is_err() && !self.lease.is_reclaimable() && self.lease.can_restore() {
+            let guard = self.begin_unusable();
+            self.finish_publication(guard, ordinary, result)?;
+        } else if self.lease.is_reclaimable() {
+            self.after_lease_check(result)?;
+        } else {
+            self.after_lease(result)?;
+        }
 
         let guard = self.begin_unusable();
         let busy: u32 = self
@@ -798,7 +917,7 @@ impl Writer {
         self.verify_read_head().await?;
         if !self.keeps_lease_warm() {
             self.maintain_lease().await?;
-            if self.snapshot_due()? {
+            if !self.repository.installation_store() && self.snapshot_due()? {
                 self.snapshot_locked(None).await?;
             }
         }
@@ -819,7 +938,9 @@ impl Writer {
     fn require_ready(&self) -> Result<()> {
         ensure!(self.usable, "Durable database writer needs recovery.");
         if !self.external.ready() {
-            self.external.set_availability(Availability::Suspended);
+            if self.restore_deadline().is_none() {
+                self.external.set_availability(Availability::Suspended);
+            }
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
         ensure!(
@@ -862,6 +983,21 @@ fn validate_closed_image(path: &Path) -> Result<()> {
 mod refresh_tests {
     use super::*;
     use tokio::time::Instant;
+
+    #[test]
+    fn a_head_check_cannot_end_a_pending_restore() {
+        let state = ExternalState::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        state.set_cached(deadline);
+        assert!(state.begin_restore());
+        state.extend_cached(deadline);
+        assert!(!state.ready() && matches!(state.availability(), Availability::Recovering { .. }));
+        state.set_cached(deadline);
+        state.extend_cached(deadline + Duration::from_secs(5));
+        assert!(state.ready() && !state.is_stopped());
+        state.uncertain.store(true, Ordering::Release);
+        assert!(state.is_stopped());
+    }
 
     #[test]
     fn only_a_hot_cached_image_can_refresh_once_before_expiry() {

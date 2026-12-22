@@ -19,6 +19,8 @@ Standard output contains the binary name, version, catalogue version and counts 
 
 In an installation using `KONAE_STORAGE_*`, the Kernel classifies `.s3-sqlite-cache-v1/` as a disposable tree. It can contain sensitive SQLite images. A successful inventory does not verify their contents or the remote heads. A sleeping app can legitimately have no SQLite images in its working folder.
 
+In [disk-async mode](../disk-async.md), the inventory covers the data volume. The authority directory is outside it, so protect and check that directory separately.
+
 ### The policy matrix
 
 `--policy` prints the matrix for the binary even when the volume is unavailable. Each row gives the scope, component name, writer, required or optional presence, capture rule, restore treatment and test group.

@@ -33,6 +33,13 @@ pub fn valid_app_identity(id: &str) -> bool {
 
 impl StorageConfig {
     pub fn from_env() -> Result<Option<Self>> {
+        if crate::copies::disk::enabled()? {
+            return Ok(None);
+        }
+        Self::connection()
+    }
+
+    pub(crate) fn connection() -> Result<Option<Self>> {
         Self::parse(&|name| std::env::var(name).ok())
     }
 
@@ -116,6 +123,7 @@ pub(super) fn open_repository(
 }
 
 pub fn validate_admission(root: &Path, config: Option<&StorageConfig>) -> Result<()> {
+    crate::copies::disk::admit(root)?;
     if let Some(config) = config {
         ensure!(
             super::config::enrolled_app(root)?.is_none() || conversion_completed(root, config)? ,
@@ -242,7 +250,10 @@ async fn start_configured_installation(
     claim: HeadClaim,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
-    let repository = config.repository(INSTALLATION_ID)?;
+    let mut repository = config.repository(INSTALLATION_ID)?;
+    if claim == HeadClaim::Startup {
+        repository = repository.for_installation(app_read_window(&|name| std::env::var(name).ok())?)?;
+    }
     let temporary = TemporaryDirectory::create(root, ".s3-installation-")?;
     let staging = &temporary.0;
     let destination = root.join("konae.sqlite");

@@ -168,6 +168,9 @@ pub(crate) struct RuntimeAppCheck(pub(crate) String);
 pub(crate) struct DatabaseReadResponse;
 
 #[derive(Clone, Copy)]
+pub(crate) struct DataAndIdentityResponse;
+
+#[derive(Clone, Copy)]
 pub(super) struct DrillTiming {
     pub started: std::time::Instant,
     pub admitted: std::time::Instant,
@@ -191,6 +194,66 @@ impl DrillReply {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FailedRequest {
+    navigation: bool,
+    spanish: bool,
+    google: bool,
+    safe_read: bool,
+}
+
+impl FailedRequest {
+    fn from_request(request: &Request) -> Self {
+        let google = request.uri().path() == "/_konae/auth/google/callback";
+        let navigation = request.method() == Method::GET
+            && header_text(request.headers(), header::ACCEPT).is_some_and(|accept| accept.contains("text/html"));
+        Self {
+            navigation,
+            spanish: header_text(request.headers(), header::ACCEPT_LANGUAGE)
+                .is_some_and(|language| language.starts_with("es")),
+            google,
+            safe_read: !google && matches!(*request.method(), Method::GET | Method::HEAD),
+        }
+    }
+
+    fn respond(self, failure: &anyhow::Error) -> Response {
+        let reference = uuid::Uuid::new_v4().simple().to_string();
+        let reference = &reference[..12];
+        eprintln!("Konae availability incident {reference}: {failure}");
+        let message = match (self.spanish, self.google, self.safe_read) {
+            (true, true, _) => "No se pudo completar el acceso. Vuelve a la aplicación e inicia sesión de nuevo con Google.",
+            (true, _, true) => "No se pudo abrir la aplicación. Vuelve a intentarlo en unos segundos.",
+            (true, _, _) => "No se pudo confirmar la operación. Comprueba si se guardaron los cambios antes de repetirla.",
+            (_, true, _) => "Sign-in failed. Return to the app and start Google sign-in again.",
+            (_, _, true) => "The app is temporarily unavailable. Try again in a few seconds.",
+            _ => "The result is unknown. Check whether your changes were saved before trying again.",
+        };
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        let mut response = if self.navigation {
+            let (lang, title, back) = if self.spanish {
+                ("es", "Acceso interrumpido", "Volver a la aplicación")
+            } else {
+                ("en", "Connection interrupted", "Return to the app")
+            };
+            let page = format!(r#"<!doctype html><html lang="{lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><main><h1>{title}</h1><p>{message}</p><p><a href="/">{back}</a></p><small>Ref. {reference}</small></main></html>"#);
+            (status, axum::response::Html(page)).into_response()
+        } else {
+            (status, Json(json!({"error":message, "incident":reference}))).into_response()
+        };
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_SECURITY_POLICY, security::PLATFORM_POLICY.parse().unwrap());
+        headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+        if self.safe_read {
+            headers.insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
+        }
+        response
+    }
+}
+
+pub(super) fn unconfirmed(failure: &anyhow::Error) -> Response {
+    FailedRequest { navigation: false, spanish: false, google: false, safe_read: false }.respond(failure)
+}
+
 async fn logical_request(State(state): State<AppState>, mut request: Request, next: axum::middleware::Next) -> Response {
     static DRILL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         std::env::var("KONAE_TEST_TIMING").as_deref() == Ok("1")
@@ -198,9 +261,10 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
     });
     let started = (*DRILL).then(std::time::Instant::now);
     let installation = crate::app_recovery::storage::INSTALLATION_ID;
+    let failed = FailedRequest::from_request(&request);
     let host = request.headers().get(header::HOST).cloned();
     let available = async {
-        state.app_recovery.verify_available(installation).await?;
+        state.app_recovery.verify_request(installation, crate::app_recovery::RequiredStores::All).await?;
         let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
         request.extensions_mut().insert(operation);
         if let Some(started) = started {
@@ -219,7 +283,7 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
         Err(failure) => {
             let mut request_host = HeaderMap::new();
             if let Some(host) = host { request_host.insert(header::HOST, host); }
-            let mut response = security::platform_error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+            let mut response = failed.respond(&failure);
             security::isolate_response(response.headers_mut(), security::hsts(&state, &request_host), true);
             response
         }
@@ -227,6 +291,7 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
 }
 
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
+    let failed = FailedRequest::from_request(&request);
     let deployment = crate::deployment_for(&state, request.headers()).await;
     let app_id = deployment.as_ref().map(|app| app.id.as_str()).filter(|id| state.app_recovery.protects(id));
     if let Some(app) = &deployment
@@ -240,13 +305,19 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
     let app_handle = if let Some(app_id) = app_id {
         match state.open_app(app_id).await {
             Ok(handle) => handle,
-            Err(failure) => return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()),
+            Err(failure) => return failed.respond(&failure),
         }
     } else { None };
+    let matched = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
+    let runtime = matched == Some("/_konae/mcp") && request.method() == Method::POST;
+    use crate::app_recovery::RequiredStores;
+    let basic_route = matches!(matched, Some("/" | "/_konae/login")) && request.method() == Method::GET
+        || matched == Some("/_konae/auth/login") && request.method() == Method::POST;
+    let scope = if runtime || basic_route { RequiredStores::DataAndIdentity } else { RequiredStores::All };
     if let Some(app_id) = app_id
-        && let Err(failure) = state.app_recovery.ensure_available(app_id)
+        && let Err(failure) = state.app_recovery.admit_request(app_id, scope).await
     {
-        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+        return failed.respond(&failure);
     }
     // A cold open can replace the cached deployment with the authenticated cut.
     // Never dispatch Functions with a route or permissions from the old copy.
@@ -257,11 +328,9 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
         }
     } else { None };
     let deployment = refreshed.as_ref().or(deployment.as_ref());
-    let matched = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
-    let runtime = matched == Some("/_konae/mcp") && request.method() == Method::POST;
     let mut request = if matched == Some("/{*path}") && let Some(deployment) = deployment {
         match functions::http::dispatch(&state, deployment, request).await {
-            Ok(response) => return verify_response(&state, app_id, response).await,
+            Ok(response) => return verify_response(&state, app_id, response, failed).await,
             Err(request) => request,
         }
     } else {
@@ -269,8 +338,13 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
     if let Some(app_id) = app_id {
         if runtime {
             request.extensions_mut().insert(RuntimeAppCheck(app_id.to_owned()));
+        } else if basic_route {
+            if let Err(failure) = state.app_recovery.verify_runtime_response(app_id).await {
+                return failed.respond(&failure);
+            }
+            request.extensions_mut().insert(DataAndIdentityResponse);
         } else if let Err(failure) = state.app_recovery.verify_available(app_id).await {
-            return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+            return failed.respond(&failure);
         }
     }
     serve_non_function(&state, request, next, app_id, app_handle.clone()).await
@@ -283,6 +357,8 @@ async fn serve_non_function(
     app_id: Option<&str>,
     app_handle: Option<crate::app_lifecycle::AppHandle>,
 ) -> Response {
+    let failed = FailedRequest::from_request(&request);
+    let basic_route = request.extensions().get::<DataAndIdentityResponse>().is_some();
     let operation = request.extensions().get::<Operation>().cloned();
     let cancellation = app_id.map(|_| CancellationToken::new());
     let _cancel_on_drop = cancellation.clone().map(CancellationToken::drop_guard);
@@ -297,17 +373,22 @@ async fn serve_non_function(
             (operation, _) => {
                 let _operation = operation;
                 next.run(request).await } } });
-    let response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-    verify_response(state, app_id, response).await
+    let mut response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    if basic_route {
+        response.extensions_mut().insert(DataAndIdentityResponse);
+    }
+    verify_response(state, app_id, response, failed).await
 }
 
-async fn verify_response(state: &AppState, app_id: Option<&str>, response: Response) -> Response {
+async fn verify_response(state: &AppState, app_id: Option<&str>, response: Response, failed: FailedRequest) -> Response {
     if let Some(app_id) = app_id {
-        let verified = if response.extensions().get::<DatabaseReadResponse>().is_some() {
+        let verified = if response.extensions().get::<DataAndIdentityResponse>().is_some() {
+            state.app_recovery.verify_runtime_response(app_id).await
+        } else if response.extensions().get::<DatabaseReadResponse>().is_some() {
             state.app_recovery.verify_read_response(app_id).await
         } else {
             state.app_recovery.verify_available(app_id).await };
-        if let Err(failure) = verified { return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()); }
+        if let Err(failure) = verified { return failed.respond(&failure); }
     }
     response
 }
@@ -316,6 +397,7 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let reads = konae_backup::database_log::lease_read_counts();
     Json(json!({"ok": true, "kernel": "konae-rust", "version": 1,
         "copies": state.copies.health(),
+        "diskReplica": crate::copies::disk::health(&state.data_root),
         "files": {"store": state.files.store.kind(), "quotaBytes": state.files.limits.quota_bytes,
             "maxFileBytes": state.files.limits.max_file_bytes},
         "mail": state.accounts.queue.as_ref().map(|queue| queue.health()),
@@ -345,6 +427,26 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn availability_errors_hide_storage_details_and_never_replay_sign_in_or_writes() {
+        for (path, method, accept, retry, text) in [
+            ("/dashboard", "GET", "text/html", true, "abrir la aplicación"),
+            ("/_konae/auth/google/callback?code=private", "GET", "text/html", false, "de nuevo con Google"),
+            ("/_konae/mcp", "POST", "application/json", false, "antes de repetirla"),
+        ] {
+            let request = Request::builder().method(method).uri(path)
+                .header(header::ACCEPT, accept).header(header::ACCEPT_LANGUAGE, "es-ES")
+                .body(axum::body::Body::empty()).unwrap();
+            let response = FailedRequest::from_request(&request).respond(&anyhow::anyhow!("aux-private-identity"));
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers().contains_key(header::RETRY_AFTER), retry);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let body = std::str::from_utf8(&body).unwrap();
+            assert!(body.contains(text) && !body.contains("private"));
+        }
+    }
 
     #[tokio::test]
     async fn installation_rejections_carry_isolation_headers_before_and_after_a_handler() {

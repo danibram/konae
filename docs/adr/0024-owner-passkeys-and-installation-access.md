@@ -29,7 +29,7 @@ Keep the ordinary project list and all ownership checks unchanged. The Installat
 
 Each grant belongs to one passkey. Opening Installation requires a fresh proof with that key. A password reset or a newly added passkey alone cannot recover this privilege. The operator can authorize a replacement from the server even when nobody can open the view.
 
-Konae checks the grant on every request. Each proof permits one read. The page clears the result after ten minutes. An OAuth token, agent credential or app session cannot exercise the role. The standalone Kernel, app manifest and app folder stay unchanged. An [app export](0008-an-app-leaves-by-export-and-returns-by-import.md) carries neither owner passkeys nor installation grants.
+Konae checks the grant on every request. Each proof permits one read. The page clears the result after ten minutes. An OAuth token, agent credential or app session cannot exercise the role. The standalone Kernel, app manifest and app folder stay unchanged. An [app export](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) carries neither owner passkeys nor installation grants.
 
 ## Why limit the first release to reads?
 

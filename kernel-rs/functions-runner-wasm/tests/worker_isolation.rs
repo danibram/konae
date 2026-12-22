@@ -244,6 +244,25 @@ fn six_distinct_components_share_one_worker() {
 }
 
 #[test]
+fn four_distinct_components_stay_loaded_in_one_worker() {
+    let names = [ "orders", "customers", "inventory", "shipments", ];
+    let sources = names.map(|name| format!("export function handle() {{ return new Response('{name}'); }}"));
+    let entries: Vec<_> = names.into_iter().zip(sources.iter().map(String::as_str)).collect();
+    let bundle = Bundle::with_sources(&entries);
+    let mut worker = worker(&bundle, Duration::from_secs(2));
+    let pid = worker.pid().unwrap();
+    for name in names.into_iter().chain(names) {
+        let output = invoke_function(&mut worker, name, input("/", "alice"), Duration::from_secs(2)).unwrap();
+        assert_eq!(200, output.status);
+        assert_eq!(name, output.body);
+        assert_eq!(Some(pid), worker.pid());
+    }
+    worker.shutdown().unwrap();
+    let diagnostics = worker.diagnostics();
+    assert_eq!(names.len(), diagnostics.matches("konae-functions-runner-wasm: loaded ").count(), "{diagnostics}");
+}
+
+#[test]
 fn alternating_functions_stay_loaded_in_one_worker() {
     let bundle = Bundle::with_sources(fixtures::NAMED_BUNDLES);
     let mut worker = worker(&bundle, Duration::from_secs(2));
@@ -301,6 +320,73 @@ fn globals_and_context_capabilities_do_not_cross_requests() {
         let body: Value = serde_json::from_str(&output.body).unwrap();
         assert_eq!(body, json!({ "count": 1, "actor": actor, "actionCall": "function", "hasData": false, "hasGenericCall": false }));
         assert_eq!(worker.pid(), Some(pid));
+    }
+}
+
+#[test]
+fn fresh_instances_restore_sparse_and_dense_pages_after_a_handler_error() {
+    restore_pages(4);
+}
+
+// Wasmtime may skip the copy-on-write image for a sparse buffer this large.
+#[test]
+fn fresh_instances_restore_a_buffer_larger_than_the_resident_limit() {
+    restore_pages(12);
+}
+
+fn restore_pages(mebibytes: usize) {
+    let source = r#"
+        const bytes = new Uint8Array(MEBIBYTES * 1024 * 1024);
+        const stride = 4096;
+        for (let i = 0; i < bytes.length; i += stride * 17) bytes[i] = 37;
+        export function handle(request, context) {
+          for (let i = 0; i < bytes.length; i += stride) {
+            const expected = i % (stride * 17) === 0 ? 37 : 0;
+            if (bytes[i] !== expected || bytes[i + stride / 2] !== 0 || bytes[i + stride - 1] !== 0) {
+              throw new Error('stale page');
+            }
+          }
+          if (context.actor.userId === 'sparse') {
+            for (let i = 0; i < bytes.length; i += stride * 5) bytes[i + stride / 2] = 81;
+            throw new Error('after sparse writes');
+          }
+          if (context.actor.userId === 'dense') {
+            bytes.fill(99);
+            throw new Error('after fill');
+          }
+          for (let i = 0; i < bytes.length; i += stride * 3) bytes[i + stride - 1] = 91;
+          return new Response(context.actor.userId);
+        }
+        "#;
+    let bundle = Bundle::new(&source.replace("MEBIBYTES", &mebibytes.to_string()));
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    fs::remove_file(bundle.path().join("orders.cwasm")).unwrap();
+    let pid = worker.pid().unwrap();
+    for actor in ["alice", "sparse", "bob", "dense", "sparse", "carol"] {
+        let reply = invoke(&mut worker, input("/", actor), timeout);
+        if matches!(actor, "dense" | "sparse") {
+            let expected = if actor == "dense" { "after fill" } else { "after sparse writes" };
+            let error = reply.unwrap_err();
+            assert_eq!(
+                konae_functions_executor::error_code(&error),
+                "handler_error"
+            );
+            assert!(
+                konae_functions_executor::error_detail(&error)
+                    .unwrap()
+                    .contains(expected)
+            );
+        } else {
+            assert_eq!(reply.unwrap().body, actor);
+        }
+        assert_eq!(worker.pid(), Some(pid));
+    }
+    #[cfg(all(target_os = "linux", wasmtime_open_file))]
+    if mebibytes == 4 {
+        let maps = fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+        let mapped = maps.lines().any(|line| line.contains(".cwasm") && line.contains(" rw-p "));
+        assert_eq!(mapped, wasmtime::PoolingAllocationConfig::is_pagemap_scan_available(), "{maps}");
     }
 }
 

@@ -203,12 +203,32 @@ fn run_mutation_transaction(
             recovered_slot: Some((receipt.at, receipt.number)),
         });
     }
+    #[cfg(all(feature = "testing", target_os = "linux"))]
+    let cut = std::env::var("KONAE_TEST_POWER_CUT").ok().filter(|phase|
+        matches!(phase.as_str(), "before" | "after")
+        && params.first() == Some(&SqlValue::Text(format!("power-cut-{phase}"))));
     let ran = run_mutation_effects_on_connection(&transaction, &internal_access, action, params, notify_context)?;
     if let Some(slot) = slot {
         with_kernel_effect_access(&internal_access, || slot.record(&transaction, &ran))?;
     }
+    #[cfg(all(feature = "testing", target_os = "linux"))]
+    if cut.as_deref() == Some("before") {
+        transaction.cache_flush()?;
+        pause_for_power_cut("before")?;
+    }
     transaction.commit()?;
+    #[cfg(all(feature = "testing", target_os = "linux"))]
+    if cut.as_deref() == Some("after") {
+        pause_for_power_cut("after")?;
+    }
     Ok(ran)
+}
+
+#[cfg(all(feature = "testing", target_os = "linux"))]
+fn pause_for_power_cut(phase: &str) -> Result<()> {
+    eprintln!("KONAE_POWER_CUT {phase} commit");
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    anyhow::bail!("Power test controller did not stop the VM.")
 }
 
 pub fn run_mutation_on_connection(

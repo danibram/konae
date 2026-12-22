@@ -228,11 +228,14 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     let call = read_call(request).await?;
     let method = call["method"].as_str().unwrap();
     let deferred_app = deferred.as_ref().map(|check| check.0.as_str());
-    if let Some(app_id) = deferred_app
-        && !(method == "tools/call" && call["params"]["name"] == "actions_invoke")
-        && let Err(failure) = state.app_recovery.verify_available(app_id).await
-    {
-        return Err(error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
+    let tool = (method == "tools/call").then(|| call["params"]["name"].as_str()).flatten();
+    let session = matches!(tool, Some("auth_session" | "auth_logout"));
+    if let Some(app_id) = deferred_app && tool != Some("actions_invoke") {
+        use crate::app_recovery::RequiredStores;
+        let scope = if session { RequiredStores::DataAndIdentity } else { RequiredStores::All };
+        if let Err(failure) = state.app_recovery.verify_request(app_id, scope).await {
+            return Err(super::http::unconfirmed(&failure));
+        }
     }
     if account_only
         && !(["initialize", "ping"].contains(&method)
@@ -242,7 +245,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     {
         return Err(app_unauthorized(&state, &headers));
     }
-    let mut read_response = false;
+    let mut limited_response = session;
     let mut session_cookie: Option<HeaderValue> = None;
     let (id, name) = match dispatch(&call, env!("CARGO_PKG_VERSION"), INSTRUCTIONS, || &tools) {
         McpDispatch::Tool { id, name } => (id, name),
@@ -303,8 +306,8 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
             arguments["name"].as_str().unwrap().to_owned(), headers.clone(),
             arguments.get("input").cloned().unwrap_or(json!({})), deferred_app,
         ).await;
-        let (result, read) = runtime_action_result(response);
-        read_response = read;
+        let (result, data_and_identity_only) = runtime_action_result(response);
+        limited_response = data_and_identity_only;
         result
     } else if published_action_tool {
         match actor.cloned() {
@@ -326,8 +329,8 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
             request, routed, authenticated, answered: std::time::Instant::now(),
         });
     }
-    if read_response {
-        response.extensions_mut().insert(super::http::DatabaseReadResponse);
+    if limited_response {
+        response.extensions_mut().insert(super::http::DataAndIdentityResponse);
     }
     if clear_cookie {
         response.headers_mut().insert(header::SET_COOKIE, crate::cleared_app_cookie(&state, &app, &headers));
@@ -601,8 +604,8 @@ async fn runtime_action(
 }
 
 fn runtime_action_result(reply: crate::actions::ActionReply) -> (Result<Value>, bool) {
-    let read = reply.database_read && !reply.result.as_ref().is_err_and(|failure| failure.is_busy());
-    (reply.result.map_err(crate::actions::ActionFailure::into_tool_error), read)
+    let limited = reply.data_and_identity_only && !reply.result.as_ref().is_err_and(|failure| failure.is_busy());
+    (reply.result.map_err(crate::actions::ActionFailure::into_tool_error), limited)
 }
 
 

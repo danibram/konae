@@ -133,6 +133,14 @@ jobs:
         run: cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bins
       - name: Restart two published apps and verify sessions after a crash
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/durable-restart.py "$CARGO_TARGET_DIR/release/konae"
+      - name: Resolve rejected uploads and lost replies without restarting the Kernel
+        run: |
+          python3 tests/smoke/with-minio.py python3 tests/smoke/durable-demand.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-minio.py python3 tests/smoke/durable-head-timing.py "$CARGO_TARGET_DIR/release/konae"
+      - name: Migrate from synchronous S3, restart offline and migrate back
+        run: |
+          python3 tests/smoke/with-minio.py python3 tests/smoke/disk-async.py "$CARGO_TARGET_DIR/release/konae"
+          python3 tests/smoke/with-minio.py python3 tests/smoke/disk-scopes.py "$CARGO_TARGET_DIR/release/konae"
       - name: Leave a due catalog snapshot to background maintenance
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/snapshot-startup.py "$CARGO_TARGET_DIR/release/konae"
       - name: Reopen an idle app and recover its file index without fetching uploads
@@ -258,6 +266,12 @@ jobs:
             python3 tests/smoke/with-minio.py python3 tests/smoke/app-recovery.py \
               --binary "$CARGO_TARGET_DIR/release/$profile" \
               --publisher "$CARGO_TARGET_DIR/release/konae" --recovery "${files[@]}"
+          done
+      - name: Resume without a restart after an interrupted upload or account email
+        run: |
+          for operation in upload email; do
+            python3 tests/smoke/with-minio.py python3 tests/smoke/interrupted-publications.py \
+              "$CARGO_TARGET_DIR/release/konae" "$operation"
           done
       - name: Recover a published app that writes through Functions
         run: |
