@@ -641,6 +641,10 @@ impl Writer {
         result
     }
 
+    pub(super) async fn owns_head(&self) -> Result<bool> {
+        self.repository.is_owner(&self.lease).await
+    }
+
     pub(super) fn restore_deadline(&self) -> Option<tokio::time::Instant> {
         match self.external.availability() {
             Availability::Recovering { retry_at, .. } => Some(retry_at),

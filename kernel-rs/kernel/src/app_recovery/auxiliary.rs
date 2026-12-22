@@ -422,8 +422,34 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated loopback S3"]
-    async fn an_unconfirmed_attached_commit_keeps_both_writers_closed() -> Result<()> {
+    async fn an_unconfirmed_attached_commit_returns_each_database_to_its_confirmed_history() -> Result<()> {
         interrupt_database(Some(Kind::Identity), Scenario::Attached).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated loopback S3"]
+    async fn a_failed_app_reopens_only_while_this_kernel_owns_it() -> Result<()> {
+        let config = loopback_config()?;
+        let root = std::env::temp_dir().join(format!("konae-owner-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let _cleanup = TemporaryDirectory(root.clone());
+        let app = format!("app_{}", uuid::Uuid::new_v4().simple());
+        let path = crate::layout::database(&root, &app);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let seed = root.join("seed.sqlite");
+        Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")?;
+        let repository = konae_backup::database_log::Repository::new(
+            crate::file_store::s3_client(&config.s3), config.s3.bucket.clone(), &app, config.key.clone(), Duration::from_secs(30),
+        )?;
+        let database = Database::create(repository.clone(), seed, path.clone()).await?;
+        let stores = AppRecovery::default();
+        stores.install_database(app.clone(), path, repository.clone(), database)?;
+        assert!(stores.failed_apps().await.is_empty());
+        stores.registry().protected[&app].unavailable.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(stores.failed_apps().await, [app]);
+        repository.claim_at_startup().await?;
+        assert!(stores.failed_apps().await.is_empty());
+        Ok(())
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -479,11 +505,16 @@ mod tests {
             ).is_err());
             drop(writer);
             block.store(false, Ordering::Release);
-            tokio::time::sleep(Duration::from_millis(2200)).await;
-            assert!(stores.admit_request(&app, crate::app_recovery::RequiredStores::All).await.is_err());
             assert!(crate::app_recovery::open_read_only(&main).is_err());
             assert!(read().is_err());
-            return stores.verify_available(&sibling).await;
+            stores.verify_available(&sibling).await?;
+            stores.admit_request(&app, crate::app_recovery::RequiredStores::All).await?;
+            for (database, rows) in [(&main, 1), (&destination, 0)] {
+                let reader = crate::app_recovery::open_read_only(database)?;
+                let count: i64 = reader.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
+                assert_eq!(reader.verified_read(count)?, rows, "{}", database.display());
+            }
+            return Ok(());
         }
         let writer = crate::app_recovery::open_read_write(&destination)?;
         if !matches!(scenario, Scenario::ExpiredRead) {

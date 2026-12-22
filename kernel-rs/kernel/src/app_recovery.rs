@@ -95,7 +95,7 @@ unsafe extern "C" fn confirm_wal_commit(
         blocking_runtime(runtime, async move {
             database.confirm_external_commit(frame_count, None).await }) }));
     if !matches!(result, Ok(Ok(_))) {
-        // SQLite skips the remaining hooks, so no attached commit reaches S3.
+        // SQLite skips the remaining hooks, so any member can hold an unconfirmed commit.
         for member in context.databases.values() {
             if !member.database.begin_restore() {
                 member.unavailable.store(true, Ordering::Release);
@@ -732,15 +732,27 @@ impl AppRecovery {
         self.registry().protected.keys().filter(|id| storage::valid_app_identity(id)).cloned().collect()
     }
 
-    /// Apps whose open databases refuse work until they are read from S3 again.
-    pub(crate) fn failed_apps(&self) -> Vec<String> {
-        let registry = self.registry();
-        let failed = |id: &str| registry.protected.get(id)
-            .is_some_and(|app| app.unavailable.load(Ordering::Acquire) || app.database.is_stopped());
-        registry.protected.keys()
-            .filter(|id| storage::valid_app_identity(id) && !registry.offline.contains_key(*id))
-            .filter(|id| failed(id) || registry.required(id, RequiredStores::All).any(|id| failed(id)))
-            .cloned().collect()
+    /// Apps that stopped after a storage failure while this Kernel still owns every database.
+    pub(crate) async fn failed_apps(&self) -> Vec<String> {
+        let failed = |app: &Arc<ProtectedApp>| app.unavailable.load(Ordering::Acquire) || app.database.is_stopped();
+        let apps = {
+            let registry = self.registry();
+            registry.protected.keys()
+                .filter(|id| storage::valid_app_identity(id) && !registry.offline.contains_key(*id))
+                .map(|id| (id.clone(), std::iter::once(id).chain(registry.required(id, RequiredStores::All))
+                    .filter_map(|id| registry.protected.get(id).cloned()).collect::<Vec<_>>()))
+                .filter(|(_, databases)| databases.iter().any(failed))
+                .collect::<Vec<_>>()
+        };
+        let mut recoverable = Vec::new();
+        for (id, databases) in apps {
+            let mut owned = true;
+            for app in databases.iter().filter(|app| failed(app)) {
+                owned &= app.database.owns_head().await.unwrap_or(false);
+            }
+            if owned { recoverable.push(id); }
+        }
+        recoverable
     }
 
     pub async fn uninstall_app(&self, app_id: &str) -> Result<()> {

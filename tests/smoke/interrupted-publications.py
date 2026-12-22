@@ -12,12 +12,12 @@ from support.s3 import S3Gate
 
 def head_writes(gate, work):
     start = len(gate.observe())
-    result = work()
-    return result, list(dict.fromkeys(e["path"] for e in gate.observe()[start:]
+    work()
+    return list(dict.fromkeys(e["path"] for e in gate.observe()[start:]
                                 if any(name.lower() == "if-match" for name in e["headers"])))
 
 
-def main(binary, selected):
+def main(binary, label):
     host, other, email = fixtures.SLEEPER, fixtures.HOST, app.ACCOUNTS[1]
     with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         env = fixtures.storage(Path(tmp), gate.endpoint)
@@ -73,20 +73,20 @@ def main(binary, selected):
                 except OSError:
                     return False
 
-            cases = {"upload": lambda: upload("first.txt"), "email": reset_password}
-            for label in selected or cases:
-                _, heads = head_writes(gate, cases[label])
-                for lose_reply in (False, True):
-                    for number, head in enumerate(heads):
-                        accepted = interrupt(head, cases[label], lose_reply)
-                        start = time.monotonic()
-                        installation.wait(resumes, f"{label} {number} needs a restart", 45)
-                        upload("after.txt")
-                        _, session = app.app_login(port, host, email)
-                        assert serving() and server.poll() is None
-                        print(label, number, "lost reply" if lose_reply else "rejected", "accepted" if accepted else "refused",
-                              "resumed in", round(time.monotonic() - start, 1), "seconds", flush=True)
+            work = {"upload": lambda: upload("first.txt"), "email": reset_password}[label]
+            heads = head_writes(gate, work)
+            for lose_reply in (False, True):
+                for number, head in enumerate(heads):
+                    accepted = interrupt(head, work, lose_reply)
+                    start = time.monotonic()
+                    installation.wait(resumes, f"{label} {number} needs a restart", 45)
+                    upload("after.txt")
+                    _, session = app.app_login(port, host, email)
+                    assert serving() and server.poll() is None
+                    print(label, number, "lost reply" if lose_reply else "rejected", "accepted" if accepted else "refused",
+                          "resumed in", round(time.monotonic() - start, 1), "seconds", flush=True)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), sys.argv[2:])
+    for operation in sys.argv[2:] or ("upload", "email"):
+        main(Path(sys.argv[1]).resolve(), operation)

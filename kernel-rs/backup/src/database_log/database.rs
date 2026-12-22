@@ -207,6 +207,11 @@ impl Database {
         self.external.begin_restore()
     }
 
+    /// False once another writer has claimed this database.
+    pub async fn owns_head(&self) -> Result<bool> {
+        self.run(async |writer| writer.owns_head().await).await
+    }
+
     pub async fn restore_confirmed(&self) -> Result<()> {
         if self.needs_restore() {
             self.run(async |writer| writer.restore_confirmed().await).await?;
