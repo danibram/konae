@@ -14,6 +14,7 @@ type ModuleCase = {
   rule: string;
   module: string;
   state?: unknown;
+  visibility?: "public" | "private";
   expected?: unknown;
   switch?: boolean;
   known?: boolean;
@@ -72,9 +73,9 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
     const auth = input.state;
     const methods = auth.signInMethods;
     const policy = "signupPolicy" in auth ? auth.signupPolicy : null;
-    const closed = policy == null || typeof policy === "object" && "mode" in policy && policy.mode === "closed";
-    if (Array.isArray(methods) && methods.includes("passkey") && !(validSignInMethods(methods) && input.value === true && "on" in auth && auth.on === true && (methods.includes("password") || closed))) {
-      return { code: "module.requires", message: "Use passkeys on a private app with Auth on. Keep signup closed when passkeys are the only method." };
+    const closed = policy == null ? input.visibility === "private" : typeof policy === "object" && "mode" in policy && policy.mode === "closed";
+    if (Array.isArray(methods) && methods.includes("passkey") && !(validSignInMethods(methods) && "on" in auth && auth.on === true && (methods.includes("password") || closed))) {
+      return { code: "module.requires", message: "Turn on Auth to use passkeys. Keep signup closed when passkeys are the only method." };
     }
   }
   if (input.rule === "private-auth" && input.requiredState?.on !== true) {

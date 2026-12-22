@@ -89,7 +89,7 @@ export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibil
         <>
           {policyError && <p role="alert">{policyError}</p>}
           <AccountList key={deploymentId} deploymentId={deploymentId} changed={changed} onSignedOut={onSignedOut}
-            signIn={methods} privateApp={visibility === "private"} mailReady={readiness.ready} onChanged={onChanged} />
+            signIn={methods} mailReady={readiness.ready} onChanged={onChanged} />
           {!keysOnly && <>
           {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
           <InviteForm deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} />
@@ -437,12 +437,11 @@ const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
   { value: "active", label: "Active" },
   { value: "pending", label: "Pending" }, { value: "suspended", label: "Suspended" }];
 
-function AccountList({ deploymentId, changed, onSignedOut, signIn, privateApp, mailReady, onChanged }: {
+function AccountList({ deploymentId, changed, onSignedOut, signIn, mailReady, onChanged }: {
   deploymentId: string; changed: number; onSignedOut: () => void; signIn: SignInMethods | null;
-  privateApp: boolean; mailReady: boolean; onChanged: () => void;
+  mailReady: boolean; onChanged: () => void;
 }) {
   const [dialog, setDialog] = useState<"create" | AppUser | null>(null);
-  const passkeys = privateApp || signIn?.methods.includes("passkey");
   const [filter, setFilter] = useState<"" | AppUserState>("");
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
   const cursor = cursors[cursors.length - 1];
@@ -486,7 +485,7 @@ function AccountList({ deploymentId, changed, onSignedOut, signIn, privateApp, m
           <Select aria-label="Show app accounts" value={filter} onChange={(event) => { setFilter(event.target.value as "" | AppUserState); setCursors([undefined]); }}>
           {stateFilters.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </Select>
-          {passkeys && <Button variant="primary" disabled={!signIn} onClick={() => setDialog("create")}>Create user</Button>}
+          <Button variant="primary" disabled={!signIn} onClick={() => setDialog("create")}>Create user</Button>
         </div>
       </header>
       <p className="access-note">Each account keeps the same ID, rows and files when its sign-in methods change.</p>
@@ -496,7 +495,7 @@ function AccountList({ deploymentId, changed, onSignedOut, signIn, privateApp, m
       ) : (
         <div className="access-table-wrap">
           <table className="access-table">
-            <thead><tr><th scope="col">{passkeys ? "Account" : "Email"}</th>{passkeys && <th scope="col">Passkeys</th>}<th scope="col">State</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Account</th><th scope="col">Passkeys</th><th scope="col">State</th><th scope="col">Since</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {rows.map((user) => (
                 <tr key={user.userId}>
@@ -504,10 +503,10 @@ function AccountList({ deploymentId, changed, onSignedOut, signIn, privateApp, m
                     {user.displayName && <small className="access-user-id">{user.email ?? "No email"}</small>}
                     <small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small>
                   </td>
-                  {passkeys && <td><Button size="sm" disabled={!signIn} onClick={() => setDialog(user)}
+                  <td><Button size="sm" disabled={!signIn} onClick={() => setDialog(user)}
                     aria-label={`Manage passkeys for ${user.displayName ?? user.email}`}>
                     {user.credentials?.filter(key => !key.revoked).length ?? 0} · Manage
-                  </Button></td>}
+                  </Button></td>
                   <td><Badge tone={userStateView[user.state].tone} title={!user.email && user.state === "pending" ? "Waiting for passkey enrollment" : userStateView[user.state].sentence}>{userStateView[user.state].label}</Badge>{user.email && user.state !== "pending" && !user.verified && <small> Email not verified</small>}</td>
                   <td><small>{formatDate(user.createdAt)}</small></td>
                   <td className="access-row-actions">

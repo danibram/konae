@@ -167,7 +167,6 @@ fn validate_release_inner(
     if let Some(methods) = methods {
         crate::app_accounts::policy::check_methods(
             methods,
-            input.visibility == "private",
             crate::modules::is_on(&candidate_modules, "auth"),
             &policy.cloned().unwrap_or_else(|| SignupPolicy::initial(&input.visibility)),
         )?;
