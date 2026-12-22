@@ -12,6 +12,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - An S3 copy compares the ETags of files it checked before instead of downloading them. Once a week a copy downloads and checks everything again. `lastFullCheckAt` in the copy health shows when.
 - A change to a database uploads its new segments and any new snapshot. It used to upload the app files and older segments of that database again under new names.
 
+### Fixed
+
+- When S3 fails while an app saves to two of its databases, the next request restores both. Before, the app could refuse requests for about a second.
+
 ### Upgrade
 
 - Konae 0.25.1 and earlier cannot restore an installation copy made by this version if it holds apps with S3 history. This version restores older copies. Keep the new binary for a restore after you upgrade.
