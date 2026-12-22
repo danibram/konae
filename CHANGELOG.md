@@ -17,7 +17,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - With synchronous S3 storage, the Kernel renews writer leases on demand. Set `KONAE_STORAGE_REVALIDATE_SECONDS` to control how long reads can reuse a verified database head. The default is five seconds.
 - Failed copies retry per destination after one minute, then five minutes, then every fifteen minutes. A shorter copy interval caps these delays.
 - StarlingMonkey Functions spend less time creating and clearing the instance for each request on Linux. The worker maps the prepared memory from a read-only file and copies only the pages a request writes. Each request still gets a new instance. Kernels without `PAGEMAP_SCAN` keep copying the whole initial memory.
-- On Linux, a worker decides which Functions to keep loaded from the memory it uses. It counted whole file sizes before, so an app that alternated six Functions on amd64 could load one again on most requests.
+- On Linux, a worker decides which Functions to keep loaded from the memory it uses. It counted whole file sizes before, so an app that alternated six Functions on amd64 could load one again on most requests. How many fit in the 256 MiB limit depends on the kernel. Six stayed loaded on one amd64 test machine and five on Linux 7.0.
 - Preparing a Function can take up to 30 seconds instead of 10, so a small or busy server can finish it.
 - Usage reuses its SQLite statements within a batch and deletes old Function timings by range, which takes less Kernel CPU per request.
 
