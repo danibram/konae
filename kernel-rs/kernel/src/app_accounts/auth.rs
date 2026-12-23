@@ -647,9 +647,9 @@ impl AuthService {
             transaction
                 .execute(
                     "UPDATE app_users SET state = CASE
-                       WHEN verified_at IS NOT NULL OR ?2 THEN 'active' ELSE 'pending' END
+                       WHEN verified_at IS NOT NULL OR (?2 AND password_hash <> ?3) THEN 'active' ELSE 'pending' END
                      WHERE id = ?1",
-                    params![user_id, self.verification == Verification::Local],
+                    params![user_id, self.verification == Verification::Local, NO_PASSWORD],
                 )?;
             let state: String = transaction
                 .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))?;
@@ -1521,6 +1521,9 @@ mod tests {
         auth.request_signup("unverified@example.test").unwrap();
         auth.suspend("unverified@example.test").unwrap();
         assert_eq!(auth.resume("unverified@example.test").unwrap().1, "pending");
+        let local = app.scoped(&deployment_scope("app-one"), Verification::Local);
+        local.suspend("unverified@example.test").unwrap();
+        assert_eq!(local.resume("unverified@example.test").unwrap().1, "pending", "an invited person without a password has not joined");
     }
 
     #[test]

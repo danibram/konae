@@ -185,7 +185,11 @@
         try { return await call('auth_session'); }
         catch (error) { if (error.status === 401) return { userId: 'anonymous', name: 'Anonymous', role: 'anonymous' }; throw error; }
       },
-      signIn: async () => { await call('auth_session'); location.assign(base + '/_konae/login'); },
+      signIn: async () => {
+        try { await call('auth_session'); }
+        catch (error) { if (error.status !== 401) throw error; }
+        location.assign(base + '/_konae/login');
+      },
       managePasskeys: () => { location.assign(base + '/_konae/passkeys'); },
       signInWithGoogle: () => { location.assign(base + '/_konae/auth/google/start'); },
       signOut: async () => {
