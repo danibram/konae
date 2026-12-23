@@ -38,8 +38,19 @@ pub struct ReturnQuery {
 }
 
 impl ReturnQuery {
-    pub fn path(&self) -> String {
-        self.return_to.as_deref().and_then(app_page).unwrap_or_else(|| "/".into())
+    #[cfg(test)]
+    pub fn for_test(return_to: &str) -> Self {
+        Self { return_to: Some(return_to.into()) }
+    }
+
+    pub fn path(&self, state: &AppState, headers: &HeaderMap) -> String {
+        // The home shares its origin with every path address, so `/p/` names another app there.
+        let home = crate::path::on_path_host(state, headers) && crate::path::prefix(headers).is_none();
+        self.page().filter(|page| !home || !page.starts_with("/p/")).unwrap_or_else(|| "/".into())
+    }
+
+    fn page(&self) -> Option<String> {
+        self.return_to.as_deref().and_then(app_page)
     }
 }
 
@@ -262,12 +273,12 @@ mod return_tests {
 
     #[test]
     fn a_sign_in_returns_only_to_a_page_of_the_app() {
-        let path = |raw: &str| ReturnQuery { return_to: Some(raw.into()) }.path();
+        let path = |raw: &str| ReturnQuery::for_test(raw).page().unwrap_or_else(|| "/".into());
         for page in ["/", "/nota.html?id=12", "/nota.html?id=12#fin", "/a/b?next=//other.example"] {
             assert_eq!(path(page), page);
         }
         assert_eq!(path("/caf\u{e9}"), "/caf%C3%A9");
-        assert_eq!(ReturnQuery::default().path(), "/");
+        assert_eq!(ReturnQuery::default().page(), None);
         let long = format!("/{}", "a".repeat(2048));
         for refused in [
             "", "nota.html", "https://other.example/", "//other.example", "/\\other.example", "/.//other.example", "/a/..//other.example",
