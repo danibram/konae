@@ -25,7 +25,13 @@ pub async fn login_page(
     }
     match require_page_session(&state, &deployment, &headers).await {
         Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, back.path(&state, &headers))]).into_response(),
-        Err(response) => response,
+        Err(response) => {
+            use crate::app_accounts::screens;
+            let page = back.path(&state, &headers);
+            if screens::asked_by_sign_in(&page) { return response; }
+            let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("returnTo", &page).finish();
+            screens::replaced(&state, &deployment, screens::SIGN_IN, &format!("?{query}")).await.unwrap_or(response)
+        }
     }
 }
 

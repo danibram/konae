@@ -71,7 +71,30 @@ Agents send `"visibility": "private"` in `module_set` on `auth` and read it back
 
 ## Where people land after they sign in
 
-A private app shows Konae's sign-in page at the address the person opened, and returns them to it with any method. A link to `/_konae/login` can name a page of the app, as in `/_konae/login?returnTo=%2Fnotes.html`. An address outside the app opens the front page instead. Links sent by email always open the front page, because anyone can ask for a recovery email to somebody else's address.
+A private app shows Konae's sign-in page at the address the person opened, and returns them to it with any method. A link to `/_konae/login` can name a page of the app, as in `/_konae/login?returnTo=%2Fnotes.html`. An address outside the app opens the front page instead. The part after `#` stays in the browser. Google drops it, so only a client route such as `#/notes/12` survives a Google sign-in. Links sent by email always open the front page, because anyone can ask for a recovery email to somebody else's address.
+
+## Draw your own access pages
+
+A public app shows Konae's pages for signing in, accepting an invitation and choosing a password. To use the app's design, add any of these files to its sources:
+
+| File | Replaces |
+| --- | --- |
+| `pages/auth/sign-in.html` | The sign-in and signup page |
+| `pages/auth/invitation.html` | The page an invitation link opens |
+| `pages/auth/password.html` | The page that asks for a recovery link, confirms an email and sets a new password |
+
+The page calls `miniapp.auth`, and Konae keeps the accounts, the sessions and the rules:
+
+```js
+const offered = await miniapp.auth.options(); // show only the methods the owner turned on
+
+async function enter(email, password) {
+  await miniapp.auth.signInWithPassword({ email, password });
+  miniapp.auth.continue(); // back to the page the person asked for
+}
+```
+
+Links in emails keep working when you add or remove a page. A private app always shows Konae's pages, because nothing of the app loads before a person signs in. [The SDK reference](./sdk.md#app-accounts-auth) lists each call and what it can refuse.
 
 ## How long people stay signed in
 

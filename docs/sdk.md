@@ -8,9 +8,18 @@ To expose named Actions to an MCP client, see [MCP tools for app users](mcp-app-
 
 ```js
 const session = await miniapp.auth.session();                                  // { userId, name, role }; role is "anonymous" when signed out
+const offered = await miniapp.auth.options();                                  // { password: true, google: false, passkey: true, signup: "open", ... }
 await miniapp.auth.signIn();                                                   // published login page, preview selects Alice
+const session = await miniapp.auth.signInWithPassword({ email, password });
+const session = await miniapp.auth.signInWithPasskey();
 miniapp.auth.managePasskeys()                                                  // Add or remove a passkey for this account
 miniapp.auth.signInWithGoogle();                                               // Continue with Google
+const result = await miniapp.auth.signUp({ email, password });                 // { status: "link-sent", message } where Konae verifies email
+const session = await miniapp.auth.signUpWithPasskey({ name });
+const { message } = await miniapp.auth.requestPasswordReset({ email });
+const link = await miniapp.auth.readLink();                                    // { purpose: "invitation", email, app, status }
+await miniapp.auth.completeLink({ password });
+miniapp.auth.continue();                                                       // after signInWithPassword on the app's sign-in page
 await miniapp.auth.signOut();                                                  // revoke this app session
 const rows = await miniapp.actions.call("tasks.list");                         // array of row objects
 await miniapp.actions.call("tasks.create", { title });                         // { changes, lastInsertId }
@@ -58,6 +67,8 @@ Owner control: the owner can change this module with module_set. Permission: `ma
 - The Deployment's Signup Policy decides who may create an account: Open, Invitation only or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation and offers every method the app has, passkeys included. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.
 - The owner may add Continue with Google to the sign-in page in Settings &gt; Access &gt; Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.
 
+Declared with `sign-in.html, invitation.html, password.html` in `pages/auth/`. A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continue. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink.
+
 ### miniapp.auth.session()
 
 Read the Runtime Actor or anonymous state.
@@ -70,17 +81,76 @@ Returns { userId, name, role }. Signed in, name is the account email or personal
 
 Editor preview: Returns Alice or Bob, the preview's test accounts, with role "member", or the anonymous state.
 
-### miniapp.auth.signIn()
+### miniapp.auth.options()
 
-Open /_konae/login under the page's base path.
+Read which sign-in methods and which signup the app offers at this address. Draw only those in a form of your own, so it follows the owner's settings without a release.
 
 Signed-out visitors on a public Deployment: allowed.
 
 Runtime MCP tools: none.
 
+Returns { password, google, passkey, signup, passkeySignup, verifiesEmail }. signup is "open", "allowlist" or "invitation"; the others are booleans. With verifiesEmail, signUp needs only the email.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `Authentication is not enabled for this app.` | the auth module is off | Kernel | Never refuses |
+
+Editor preview: Answers email and password with Open signup, whatever the published app offers.
+
+### miniapp.auth.signIn({ returnTo }?)
+
+Open the sign-in page, then return here or to returnTo.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `returnTo` | `string` | No | A path inside the app, such as "/orders.html?id=12". An address on another origin or under /_konae opens the front page. This page by default. |
+
 Returns nothing; the page navigates away.
 
 Editor preview: Signs in as Alice without leaving the page and returns her session.
+
+### miniapp.auth.signInWithPassword({ email, password })
+
+Sign in from a form of the app. The page stays where it is.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `email` | `string` | Yes | The account's email address. |
+| `password` | `string` | Yes | What the person typed. |
+
+Returns the session as session() does: { userId, name, role: "member" }.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `Email or password is incorrect.` | no active account has that email and password | Kernel | Never refuses |
+| `Too many sign-in attempts. Try again later.` | the Deployment, the client or the email reached its limit (429) | Kernel | Never refuses |
+
+Editor preview: Signs in as Alice whatever the email and password.
+
+### miniapp.auth.signInWithPasskey()
+
+Ask the device for a passkey of this app and sign in. Call it from a click.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+Returns the session as session() does: { userId, name, role: "member" }.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `No passkey confirmed. Try again.` | the person closed the device prompt or it timed out | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `Passkey verification failed. Try again or ask the owner for a new link.` | the app does not offer passkeys at this address, or the passkey does not belong to an active account (403) | Kernel | Never refuses |
+
+Editor preview: Refuses with "The editor preview has no passkeys. Use the published app."
 
 ### miniapp.auth.managePasskeys()
 
@@ -94,13 +164,17 @@ Returns nothing, the page navigates away.
 
 Editor preview: The editor preview has no passkeys. Use the published app.
 
-### miniapp.auth.signInWithGoogle()
+### miniapp.auth.signInWithGoogle({ returnTo }?)
 
-Send the visitor to Google through /_konae/auth/google/start. It is a navigation, so connect-src does not apply; Google returns the person to the app signed in, or to a page that says why not.
+Navigate to Google, so connect-src does not apply. The person returns here or to returnTo, or sees why not.
 
 Signed-out visitors on a public Deployment: allowed.
 
 Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `returnTo` | `string` | No | A path inside the app, such as "/orders.html?id=12". An address on another origin or under /_konae opens the front page. This page by default. |
 
 Returns nothing; the page navigates away.
 
@@ -115,6 +189,123 @@ Limits:
 - Shares the sign-in rate limit of the Deployment.
 
 Editor preview: Refuses with "The editor preview has no Google sign-in." Try it on a published Deployment.
+
+### miniapp.auth.signUp({ email, password })
+
+Create an account from a form of the app. Where Konae verifies email, it sends a link and the person chooses the password there.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `email` | `string` | Yes | The account's email address. |
+| `password` | `string` | No | At least 8 characters. Not used when options() says verifiesEmail. |
+
+Returns { status: "signed-in", session } or { status: "link-sent", message }. Show message as it is: it does not reveal whether the email already has an account.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `This app is not accepting new accounts for this email address.` | the Signup Policy does not admit the email | Kernel | Never refuses |
+| `Password must contain 8 to 1024 bytes.` | the password is too short or too long | Kernel | Never refuses |
+| `Too many sign-in attempts. Try again later.` | the Deployment, the client or the email reached its limit (429) | Kernel | Never refuses |
+
+Editor preview: Signs in as Alice and creates no account.
+
+### miniapp.auth.signUpWithPasskey({ name })
+
+Create an account with a name and a passkey, without email. Offer it when options() says passkeySignup.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | Yes | The display name, up to 100 characters. |
+
+Returns the session as session() does: { userId, name, role: "member" }.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `This app does not let people create an account with only a passkey.` | the owner has not turned it on | Kernel | `The editor preview has no passkeys. Use the published app.` |
+| `No passkey confirmed. Try again.` | the person closed the device prompt or it timed out | SDK | `The editor preview has no passkeys. Use the published app.` |
+| `Passkey verification failed. Try again or ask the owner for a new link.` | the app does not offer passkeys at this address, or the passkey does not belong to an active account (403) | Kernel | Never refuses |
+
+Editor preview: Refuses with "The editor preview has no passkeys. Use the published app."
+
+### miniapp.auth.requestPasswordReset({ email })
+
+Email a link to choose a new password. The answer is the same whether or not the account exists.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `email` | `string` | Yes | The account's email address. |
+
+Returns { status: "link-sent", message }.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `Too many sign-in attempts. Try again later.` | the Deployment, the client or the email reached its limit (429) | Kernel | Never refuses |
+
+Editor preview: Sends nothing and says so in message.
+
+### miniapp.auth.readLink()
+
+Read the emailed link that opened the app's invitation or password page, and take its token out of the address bar. The link stays usable until completeLink.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+Returns null without a link, { purpose: "verification" }, { purpose: "recovery" }, or { purpose: "invitation", email, app, status }, where status is "new-account", "existing-account" (offer signIn instead) or "signup-closed".
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `This link is invalid, expired or already used.` | the link was used, replaced, revoked or is too old (410) | Kernel | Never refuses |
+
+Editor preview: Returns null.
+
+### miniapp.auth.completeLink({ method?, password? })
+
+Use the emailed link: accept the invitation, confirm the email or choose the new password. An invitation also takes method "passkey" or "google".
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `method` | `"password" \| "passkey" \| "google"` | No | "password" by default. The other two work only for an invitation. |
+| `password` | `string` | No | The password the person chooses, at least 8 characters. Required with method "password". |
+
+Returns the session as session() does; with "google", nothing, because the page navigates away.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `This page needs the link from the email.` | no emailed link opened the page | SDK | Never refuses |
+| `This link needs a password.` | a verification or recovery link gets another method | SDK | Never refuses |
+| `Name the method password, passkey or google.` | method is anything else | SDK | Never refuses |
+| `This link is invalid, expired or already used.` | the link was used, replaced, revoked or is too old (410) | Kernel | Never refuses |
+
+Editor preview: Refuses with "The editor preview has no email links. Use the published app."
+
+### miniapp.auth.continue()
+
+Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+Returns nothing; the page navigates away.
+
+Editor preview: Does nothing.
 
 ### miniapp.auth.signOut()
 

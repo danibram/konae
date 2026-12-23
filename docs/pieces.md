@@ -26,6 +26,7 @@ Pick the smallest piece that does the job. Prefer a declaration inside the Capsu
 | Keep a legacy FTPS intake binding | An existing installation credential bound to a published File intake source | A new app destination |
 | Every signed-in user reads every uploaded file | `files.fileAccess` set to `app-users` | Each upload as public |
 | Who may create an app account | Signup Policy and invitations | A homemade users table that bypasses Runtime Actor |
+| The app's own sign-in page | miniapp.auth and pages/auth/ | fetch to /_konae/auth |
 | An administrator inside the app | A role column in the app's own table, checked in SQL | An owner account inside the app |
 | Turn an app capability on or set its options | `modules_read` and `module_set`, then read it back with `modules_read` | A separate tool or a setting in the Capsule |
 | Be listed in search | Turn on `seo` with `module_set`, after `modules_read` | Assume a public app is listed |

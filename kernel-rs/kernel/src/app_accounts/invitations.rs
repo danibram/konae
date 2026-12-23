@@ -163,6 +163,7 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     };
+    if let Some(own) = super::screens::replaced(&state, &deployment, super::screens::INVITATION, "").await { return own; }
     let password = !super::policy::passkeys_only(&deployment);
     let passkey = super::passkeys::selected_origin(&state, &deployment, &headers).is_some();
     let methods = [

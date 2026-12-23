@@ -18,6 +18,7 @@ const PIECES = `| Need | Use | Not |
 | Uploaded files | \`miniapp.files\` | Large bytes in a SQLite column |
 | Every signed-in user reads every uploaded file | \`files.fileAccess\` set to \`app-users\` | Each upload as public |
 | Who may create an app account | Signup Policy and invitations | A homemade users table that bypasses Runtime Actor |
+| The app's own sign-in page | miniapp.auth and pages/auth/ | fetch to /_konae/auth |
 | An administrator inside the app | A role column in the app's own table, checked in SQL | An owner account inside the app |`;
 
 const MODULES = sdkContract.modules.map((module) => `- ${module.name}.${!module.switch ? " Always on." : module.options.length ? ` Options: ${module.options.map((option) => `${option.label} (${option.key})`).join(", ")}.` : ""} Permission: ${module.permission}. Build agent rule: ${module.agentRule}.`).join("\n");

@@ -501,10 +501,10 @@ async fn signup_app_unverified(
 }
 
 async fn app_account_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if deployment_for(&state, &headers).await.is_none() {
+    let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
-    }
-    html_page(APP_ACCOUNT_PAGE)
+    };
+    super::screens::replaced(&state, &deployment, super::screens::PASSWORD, "").await.unwrap_or_else(|| html_page(APP_ACCOUNT_PAGE))
 }
 
 async fn app_verify(State(state): State<AppState>, request: Request) -> Response {
