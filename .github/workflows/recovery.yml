@@ -339,7 +339,7 @@ jobs:
       - name: Recover confirmed SQLite WAL after a writer is killed
         if: matrix.shard == 'b'
         run: >-
-          python3 tests/smoke/with-minio.py scripts/ci-test.sh durable_sqlite 32
+          python3 tests/smoke/with-minio.py scripts/ci-test.sh durable_sqlite 33
           --ignored --test-threads=1
       - name: Prevalidate HTTP publication, account and private file rules
         if: matrix.shard == 'b'
