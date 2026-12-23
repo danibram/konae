@@ -1,3 +1,4 @@
+import { hashForPlace, placeFromHash, type EditorDoor } from "./lib/editor-place";
 import type { DesignChoice } from "./lib/templates/design";
 import { previewSearchSource } from "./kernel/search-index";
 import {
@@ -49,12 +50,14 @@ import { InitialBuildSettings } from "./components/InitialBuildSettings";
 import type { CandidateProject } from "./deployments/source-digest-identity";
 import { freezeEditorCandidate, useProjectBuilds } from "./components/useProjectBuilds";
 import { buildAgentClient, observeBuildEffect } from "./mcp/build-agent-client";
+import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
+import type { FirstAccessChoice } from "./components/app-access";
 import { ProjectCrumb } from "./components/ProjectCrumb";
 import { switcherProjects, type ProjectEntry } from "./components/project-list";
 import { suggestedChanges } from "./components/agent-suggestions";
 import "./components/workbench.css";
 import { AgentPanel } from "./components/AgentPanel";
-import type { AppSettingsSection } from "./components/AppSettingsDialog";
+import type { SettingsSection } from "./components/settings-sections";
 import { proposalPreviewProject, type ProposalPreview } from "./components/proposal-preview";
 import { AgentSettingsModal } from "./components/AgentSettingsModal";
 import { useAgentThread } from "./components/useAgentThread";
@@ -79,7 +82,7 @@ import type { Motif } from "./components/project-motif";
 import { ProjectDashboard } from "./components/ProjectDashboard";
 import { NotFound } from "./components/NotFound";
 import { deployProject, HostedDatabaseClient, readModuleStates, type DeploymentReceipt } from "./deployments/client";
-import { McpError, observeAgentCall, platformMcp, type AgentExecution } from "./mcp/client";
+import { isUnanswered, McpError, observeAgentCall, platformMcp, type AgentExecution } from "./mcp/client";
 import { checkFunctionCandidate } from "./mcp/function-candidate";
 import type { DurableEffectReceipt } from "./agent/durable-storage";
 import { readReleaseFacts } from "./deployments/release-facts";
@@ -95,8 +98,9 @@ import { formatBytes } from "./lib/usage";
 import { createDirectory, createFile, normalizeProjectPath, pathContains, protectedProjectPaths, removePath, renamedPath } from "./lib/project-files";
 import { actionReadout, refusedSpot } from "./components/action-readiness";
 import { message as errorText } from "./components/access-requests";
-import { loadWorkspaceState, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
-import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
+import { loadWorkspaceState, freeSlug, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
+import { isRevisionConflict, ProjectSources, sameProjectSourceFiles, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
+import { forgetSettingsDrafts, hasSettingsDrafts } from "./components/settings-drafts";
 import { createPreviewDocument } from "./runtime/preview";
 import { buildPreviewProject, buildProjectInBrowser, previewBuildReason } from "./runtime/browser-build";
 import { useRuntimeBridge } from "./runtime/useRuntimeBridge";
@@ -104,11 +108,12 @@ import { previewHostSource, ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTIC
 
 const WhatHappenedView = heldLazy(() => import("./components/WhatHappenedView").then((module) => module.WhatHappenedView));
 const CapabilityWorkspace = heldLazy(() => import("./components/CapabilityWorkspace").then((module) => module.CapabilityWorkspace));
-const AppSettingsDialog = heldLazy(() => import("./components/AppSettingsDialog").then((module) => module.AppSettingsDialog));
+const SettingsWorkspace = heldLazy(() => import("./components/SettingsWorkspace").then((module) => module.SettingsWorkspace));
 const DurableHistoryDialog = lazy(() => import("./components/DurableHistoryDialog").then((module) => ({ default: module.DurableHistoryDialog })));
 const LocalHistoryAttachmentDialog = lazy(() => import("./components/LocalHistoryAttachmentDialog").then((module) => ({ default: module.LocalHistoryAttachmentDialog })));
 
 type EditorFile = string;
+type SaveFailure = { text: string; unanswered: boolean };
 type StagedRecoveryReview = { checkpointId: string; reason: string; files: Array<{ path: string; base?: string; candidate?: string }> };
 
 function stagedCheckpointDiff(base: SourceFiles, scratch: SourceFiles) {
@@ -189,7 +194,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployment, setDeployment] = useState<DeploymentReceipt | null>(null);
   const [databaseChoice, setDatabaseTarget] = useState<"local" | "deployed" | null>(null);
-  const [authView, setAuthView] = useState<"rules" | "users" | "integrations">("rules");
+  const [firstAccessChoice, setFirstAccessChoice] = useState<{ key: string; value: FirstAccessChoice } | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => placeFromHash(window.location.hash)?.section ?? "general");
   const [inviteFocus, setInviteFocus] = useState(0);
   const [confirmExport, setConfirmExport] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -198,8 +205,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [deployErrorCode, setDeployErrorCode] = useState<string | undefined>();
   const [schemaChange, setSchemaChange] = useState<{ change: SchemaChange; resolve: (confirmed: boolean) => void } | null>(null);
   const [saved, setSaved] = useState(true);
-  const [saveError, setSaveError] = useState("");
-  const [sourceConflict, setSourceConflict] = useState(false);
+  const [storageError, setStorageError] = useState("");
+  const [saveFailures, setSaveFailures] = useState<Readonly<Record<string, SaveFailure>>>({});
+  const [conflictedProject, setConflictedProject] = useState("");
   const [operationError, setOperationError] = useState("");
   const [staleRecoveryReview, setStaleRecoveryReview] = useState<StagedRecoveryReview | null>(null);
   const [restoredProposalReview, setRestoredProposalReview] = useState<{ sourceRevision: number; files: Array<{ path: string; base?: string; candidate?: string }>; provenance: { parentConversationId: string; parentCheckpointId: string; parentSequence: number } } | null>(null);
@@ -208,8 +216,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const [localAttachment, setLocalAttachment] = useState<unknown>(null);
   const [pendingDurableContinue, setPendingDurableContinue] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [appSettingsOpen, setAppSettingsOpen] = useState(false);
-  const [appSettingsSection, setAppSettingsSection] = useState<AppSettingsSection>("addresses");
   const [domainVersion, setDomainVersion] = useState(0);
   const [platformConfirmation, setPlatformConfirmation] = useState<PlatformConfirmation | null>(null);
   const resolvePlatformConfirmation = useRef<((approved: boolean) => void) | null>(null);
@@ -255,7 +261,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     serverSnapshots.current.set(saved.id, snapshot);
   }
 
-  const conflictedRevision = useRef<number | null>(null);
+  const conflictedRevision = useRef<{ projectId: string; revision: number } | null>(null);
   const previewBuildVersion = useRef(0);
   const workspaceGeneration = useRef(0);
   const projectSelectionVersion = useRef(0);
@@ -263,8 +269,21 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const retryLoadController = useRef<AbortController | null>(null);
   const routeRef = useRef(route);
   const pendingSaves = useRef(0);
-  const failedSave = useRef(false);
-  const failedProjects = useRef(new Set<string>());
+  const failedProjects = useRef<string[]>([]);
+  failedProjects.current = Object.keys(saveFailures);
+  const noteSave = (projectId: string, failure?: SaveFailure) => setSaveFailures((current) => {
+    if (!failure && !(projectId in current)) return current;
+    const { [projectId]: _, ...others } = current;
+    return failure ? { ...others, [projectId]: failure } : others;
+  });
+  const sourceConflict = conflictedProject === project.id;
+  const saveFailure = saveFailures[project.id] ?? Object.values(saveFailures).find((failure) => failure.unanswered);
+  const saveError = saveFailure?.text ?? storageError;
+  const unsavedDraft = () => {
+    const { id } = projectRef.current;
+    const saved = serverSnapshots.current.get(id);
+    return routeRef.current.screen === "editor" && sources.isLoaded(id) && saved !== undefined && saved !== JSON.stringify(projectRef.current);
+  };
   const [saveAttempt, setSaveAttempt] = useState(0);
   workspaceRef.current = { projects, project, deployments, publishing };
 
@@ -274,10 +293,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, []);
 
   useEffect(() => {
-    const saveWorkspaceOnPageExit = () => {
+    const saveWorkspaceOnPageExit = (event: Event) => {
       const current = workspaceRef.current;
+      const mayStay = event.type === "beforeunload" && (pendingSaves.current > 0 || failedProjects.current.length > 0 || unsavedDraft() || hasSettingsDrafts());
+      if (mayStay) event.preventDefault();
       try { persistWorkspace(projectsWithCurrentDraft(current), current.project.id, current.deployments, workspaceStorage); } catch {}
-      sources.cancelAll();
+      if (!mayStay) sources.cancelAll();
     };
     window.addEventListener("pagehide", saveWorkspaceOnPageExit);
     window.addEventListener("beforeunload", saveWorkspaceOnPageExit);
@@ -306,7 +327,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     try { localStorage.setItem("konae:describe-rail", open ? "open" : "closed"); } catch {}
     requestAnimationFrame(() => document.getElementById(open ? "describe-rail-fold" : "describe-rail-open")?.focus());
   };
-  const [stage, setStage] = useState<PanelId>("preview");
+  const [stage, setStage] = useState<PanelId>(() => placeFromHash(window.location.hash)?.panel ?? "preview");
   const [codeShare, setCodeShare] = useState(() => Number(localStorage.getItem("konae:code-share")) || 50);
   const [visited, setVisited] = useState<ReadonlySet<PanelId>>(() => new Set<PanelId>(["preview", "agent"]));
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -326,7 +347,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, [ownerSession.ownerId]);
 
   useEffect(() => {
-    setAppSettingsOpen(false);
     setPlatformConfirmation(null);
     setExportAhead(false);
     return () => {
@@ -358,11 +378,19 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
     setStage(panel);
   };
+  const visit = (panel: PanelId, section: SettingsSection = settingsSection) => {
+    const hash = hashForPlace(panel, section);
+    if (panel !== "explorer" && hash !== window.location.hash && !(panel === "agent" && wide)) {
+      window.history.pushState({}, "", `${window.location.pathname}${window.location.search}${hash}`);
+    }
+    setSettingsSection(section);
+    show(panel);
+  };
   const [proposalPreview, setProposalPreview] = useState<ProposalPreview | null>(null);
   const [proposalPreparation, setProposalPreparation] = useState<{ proposal: AgentProposal; error?: string } | null>(null);
   const [previewFrame, setPreviewFrame] = useState<HTMLIFrameElement | null>(null);
   useEffect(() => {
-    const preload = () => { for (const panel of [CapabilityWorkspace, WhatHappenedView, AppSettingsDialog]) panel.preload().catch(() => {}); };
+    const preload = () => { for (const panel of [CapabilityWorkspace, WhatHappenedView, SettingsWorkspace]) panel.preload().catch(() => {}); };
     if (typeof window.requestIdleCallback === "function") {
       const id = window.requestIdleCallback(preload, { timeout: 3000 });
       return () => window.cancelIdleCallback(id);
@@ -405,7 +433,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       try {
         persistWorkspace(projects, project.id, deployments, workspaceStorage);
       } catch (error) {
-        setSaveError(errorText(error));
+        setStorageError(errorText(error));
       }
     }, 350);
     return () => window.clearTimeout(timeout);
@@ -424,14 +452,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         synchronized.current.set(item.id, snapshot);
         pendingSaves.current++;
         setSaved(false);
-        void sources.save(item).then(() => { serverSnapshots.current.set(item.id, snapshot); }).catch((error) => {
+        void sources.save(item).then(() => { serverSnapshots.current.set(item.id, snapshot); noteSave(item.id); }).catch((error) => {
           if (error instanceof SaveSupersededError) return;
-          failedSave.current = true;
-          failedProjects.current.add(item.id);
-          setSaveError(errorText(error));
+          noteSave(item.id, { text: errorText(error), unanswered: isUnanswered(error) });
+          if (isRevisionConflict(error) && projectRef.current.id === item.id) setConflictedProject(item.id);
         }).finally(() => {
           pendingSaves.current--;
-          if (pendingSaves.current === 0 && !failedSave.current) setSaved(true);
+          if (pendingSaves.current === 0) setSaved(true);
         });
       }
     }, 500);
@@ -446,20 +473,18 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const installReloadedSources = (loaded: MiniAppProject, compiled: Awaited<ReturnType<typeof compilePreviewSnapshot>>) => {
     recordSavedSnapshot(loaded);
-    failedProjects.current.delete(loaded.id);
-    failedSave.current = failedProjects.current.size > 0;
-    setSaveError("");
+    noteSave(loaded.id);
     setProject(loaded);
     setProjects((current) => current.map((item) => item.id === loaded.id ? loaded : item));
     if (compiled) installPreviewFrame(compiled);
-    setSourceConflict(false);
+    setConflictedProject("");
     conflictedRevision.current = null;
   };
 
-  const showReloadConflict = (revision: number, draftChanged = false) => {
-    conflictedRevision.current = revision;
-    setSourceConflict(true);
-    if (draftChanged) setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
+  const showReloadConflict = (projectId: string, revision: number, draftChanged = false) => {
+    conflictedRevision.current = { projectId, revision };
+    setConflictedProject(projectId);
+    if (draftChanged) noteSave(projectId, { text: "This draft changed while saved sources were loading. Keep this draft or reload saved sources again.", unanswered: false });
   };
 
   type ReloadStep = "read" | "compile" | "verify";
@@ -498,31 +523,36 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   };
 
   useEffect(() => {
-    if (!activeDeployment || route.screen !== "editor" || !sources.isLoaded(project.id)) return;
+    if (route.screen !== "editor" || !sources.isLoaded(project.id)) return;
     let active = true;
     const check = async () => {
+      const busy = () => pendingSaves.current > 0 || workspaceRef.current.publishing || sources.awaitsAnswer(project.id);
+      if (document.hidden || busy()) return;
       try {
         const revision = await sources.inspectRevision(project.id);
-        if (!active || revision === sources.revision(project.id) || conflictedRevision.current === revision) return;
+        const known = conflictedRevision.current;
+        if (!active || busy() || revision === sources.revision(project.id) || known?.projectId === project.id && known.revision === revision) return;
         const clean = JSON.stringify(projectRef.current) === serverSnapshots.current.get(project.id);
         if (!clean) {
-          showReloadConflict(revision);
+          showReloadConflict(project.id, revision);
           return;
         }
         const baseline = JSON.stringify(projectRef.current);
         const selected = () => active && projectRef.current.id === project.id;
         await reloadSavedSources(project.id, {
           current: () => selected() && JSON.stringify(projectRef.current) === baseline,
-          onDraftChange: (revision, step) => { if (selected()) showReloadConflict(revision, step === "verify"); },
+          onDraftChange: (revision, step) => { if (selected()) showReloadConflict(project.id, revision, step === "verify"); },
         });
       } catch (error) {
         if (active && isSignedOutError(error)) refreshOwnerSession();
       }
     };
     const timer = window.setInterval(() => { void check(); }, 2500);
+    const returned = () => { void check(); };
+    document.addEventListener("visibilitychange", returned);
     void check();
-    return () => { active = false; window.clearInterval(timer); };
-  }, [activeDeployment?.id, project.id, refreshOwnerSession, route.screen, sources]);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", returned); };
+  }, [project.id, refreshOwnerSession, route.screen, sources]);
 
   const reloadConflictingSources = async () => {
     const id = project.id;
@@ -534,21 +564,32 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       await reloadSavedSources(id, {
         current: (step) => (step !== "verify" || sameGeneration()) && selected() && JSON.stringify(projectRef.current) === baseline,
         onDraftChange: (revision, step) => {
-          if (step === "compile" || selected() && (step === "read" || sameGeneration())) showReloadConflict(revision, true);
-        }, onRevisionChange: () => setSourceConflict(true), cancelOnFailure: true });
+          if (step === "compile" || selected() && (step === "read" || sameGeneration())) showReloadConflict(id, revision, true);
+        }, onRevisionChange: () => setConflictedProject(id), cancelOnFailure: true });
     } catch (error) {
-      setSaveError(`Could not reload saved sources: ${errorText(error)}`);
+      noteSave(id, { text: `Could not reload saved sources: ${errorText(error)}`, unanswered: false });
     }
   };
 
   const retrySave = () => {
     if (pendingSaves.current) return;
-    for (const id of failedProjects.current) { sources.retry(id); synchronized.current.delete(id); }
-    failedProjects.current.clear();
-    failedSave.current = false;
-    setSaveError("");
+    for (const id of failedProjects.current) {
+      if (id === conflictedProject) continue;
+      sources.retry(id);
+      synchronized.current.delete(id);
+      noteSave(id);
+    }
+    setStorageError("");
     setSaveAttempt((value) => value + 1);
   };
+
+  const awaitsKonae = Object.values(saveFailures).some((failure) => failure.unanswered);
+  useEffect(() => {
+    if (!awaitsKonae) return;
+    window.addEventListener("online", retrySave);
+    const timer = window.setInterval(retrySave, 10_000);
+    return () => { window.removeEventListener("online", retrySave); window.clearInterval(timer); };
+  }, [awaitsKonae, saveAttempt, conflictedProject]);
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
@@ -565,7 +606,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         return;
       }
       const target = action.kind === "describe" ? (shownSection === "agent" ? "preview" : "agent") : action.panel;
-      show(target);
+      visit(target);
       if (!(target === "agent" && rail)) requestAnimationFrame(() => focusPanelTab(target));
     };
     window.addEventListener("keydown", shortcut);
@@ -577,7 +618,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const timer = window.setTimeout(() => {
       void import("./components/WhatHappenedView");
       void import("./components/CapabilityWorkspace");
-      void import("./components/AppSettingsDialog");
+      void import("./components/SettingsWorkspace");
     }, 600);
     return () => window.clearTimeout(timer);
   }, [screen]);
@@ -650,7 +691,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const current = projectRef.current;
       const tree = { files: current.files, directories: current.directories, encodings: current.encodings };
       const next = kind === "rename" ? renamePath(tree, selectedPath, path)
-        : kind === "file" ? createFile(tree, path) : createDirectory(tree, path);
+        : kind === "file" ? createFile(tree, path, normalizeProjectPath(path) === "actions.json" ? emptyActionSource : "") : createDirectory(tree, path);
       const destination = normalizeProjectPath(path) ?? (kind === "rename" ? selectedPath : "");
       setProject({ ...current, ...next, updatedAt: Date.now() });
       if (kind === "file") selectFile(destination);
@@ -749,12 +790,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const runPreview = ({ show: reveal = false }: { show?: boolean } = {}) => {
     const snapshot = project;
-    if (reveal && compact) show("preview");
+    if (reveal && compact) visit("preview");
     void compilePreviewSnapshot(snapshot)
       .then((compiled) => {
         if (!compiled || !draftStillMatches(snapshot)) return;
         installPreviewFrame(compiled);
-        if (reveal && !compact && shownSection !== "code") show("preview");
+        if (reveal && !compact && shownSection !== "code") visit("preview");
       });
   };
 
@@ -779,7 +820,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const timer = window.setTimeout(() => {
       void import("./components/CapabilityWorkspace");
       void import("./components/WhatHappenedView");
-      void import("./components/AppSettingsDialog");
+      void import("./components/SettingsWorkspace");
     }, 800);
     return () => window.clearTimeout(timer);
   }, []);
@@ -1149,7 +1190,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 resolvePlatformConfirmation.current = resolve;
                 setDeployOpen(false);
                 setSettingsOpen(false);
-                setAppSettingsOpen(false);
                 setPlatformConfirmation(request);
               }),
               publish: async (projectId, callId) => {
@@ -1327,7 +1367,18 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   useEffect(() => () => agentRef.current?.dispose(), []);
 
   useEffect(() => {
-    const follow = () => { invalidateProjectSelection(); setRoute(parseRoute(window.location.pathname)); };
+    const follow = () => {
+      const next = parseRoute(window.location.pathname);
+      const here = routeRef.current;
+      if (next.screen === "editor" && here.screen === "editor" && next.projectId === here.projectId) {
+        const place = placeFromHash(window.location.hash);
+        if (place?.section) setSettingsSection(place.section);
+        show(place?.panel ?? "preview");
+        return;
+      }
+      invalidateProjectSelection();
+      setRoute(next);
+    };
     window.addEventListener("popstate", follow);
     return () => window.removeEventListener("popstate", follow);
   }, []);
@@ -1365,12 +1416,19 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
     if (seenProject.current === route.projectId) return;
     seenProject.current = route.projectId;
-    const target = arrival.current;
+    const linked = placeFromHash(window.location.hash);
+    const target = linked?.panel ?? arrival.current;
+    setSettingsSection(linked?.section ?? "general");
     arrival.current = "preview";
     setStage("preview");
     show(target);
     if (compact && target === "agent") requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById("agent-start")?.focus()));
   }, [route]);
+
+  useEffect(() => {
+    if (route.screen !== "editor") return;
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${hashForPlace(stage, settingsSection)}`);
+  }, [route, stage, settingsSection]);
 
   const installRecoverySources = (id: string, revision: number, saved: MiniAppProject) => {
     sources.markPublished(id, revision, saved);
@@ -1870,7 +1928,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           if (projectRef.current.id === project.id) setDeployment(live);
           if (currentRelease.sourcesRevision !== confirmedSourcesRevision || !matchesDeploymentReceipt(record, live)) {
             pendingPublications.current.delete(project.id);
-            if (projectRef.current.id === project.id) setSourceConflict(true);
+            if (projectRef.current.id === project.id) setConflictedProject(project.id);
             return;
           }
           if (reconcileSharedSources) {
@@ -1945,10 +2003,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     });
   };
 
-  const openProject = (projectId: string, entry: "preview" | "agent" | "code" = "preview") => {
+  const openProject = (projectId: string, entry: EditorDoor = "preview") => {
     const next = projects.find((item) => item.id === projectId);
     if (!next) { if (missing.some((item) => item.id === projectId)) openEditorRoute(projectId); return; }
-    arrival.current = entry === "code" ? "code" : entry === "agent" ? "agent" : "preview";
+    arrival.current = entry;
     if (!sources.hasSources(projectId) || sources.isLoaded(projectId)) {
       setProject(next);
       resetProjectControls(entry === "code" ? "app.js" : "index.html");
@@ -1974,8 +2032,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
   };
 
-  const deleteProject = async (item: ProjectEntry, name: string) => {
+  const deleteProject = async (item: Pick<ProjectEntry, "id" | "sourceError">, name: string) => {
     await sources.deleteProject(item.id, name);
+    forgetSettingsDrafts(item.id);
     if (item.sourceError) {
       setMissing((current) => current.filter((entry) => entry.id !== item.id));
     } else {
@@ -2036,15 +2095,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const signInHref = platformAccessHref(window.location.pathname);
 
   const actionsRefusal = actionReadout(project.files["actions.json"] ?? emptyActionSource, project.manifest.visibility).refusal;
-  const quietDeploy = asCreated && agentThread.draft.trim() !== "";
+  const quietDeploy = sameAsLive === true || (asCreated && agentThread.draft.trim() !== "");
   const sections: { id: PanelId; label: string; icon: typeof Code2 }[] = [
     { id: "preview", label: "Preview", icon: Play },
     { id: "agent", label: "Describe", icon: Sparkles },
     { id: "code", label: "Files", icon: Code2 },
     { id: "data", label: "Data", icon: Database },
-    { id: "auth", label: "Access", icon: UserRound },
     { id: "files", label: "Uploads", icon: FolderOpen },
-    { id: "activity", label: "What happened", icon: Activity }];
+    { id: "activity", label: "What happened", icon: Activity },
+    { id: "settings", label: "Settings", icon: Settings2 }];
   const compactTool = shownSection === "preview" || shownSection === "agent" ? "code" : shownSection;
   const navItems: TabBarItem<PanelId>[] = sections
     .filter((section) => !(section.id === "agent" && wide))
@@ -2063,9 +2122,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const reveal = show;
 
   const openRefusal = () => {
-    const source = projectRef.current.files["actions.json"] ?? emptyActionSource;
+    const current = projectRef.current;
+    const source = current.files["actions.json"] ?? emptyActionSource;
+    if (current.files["actions.json"] === undefined) setProject({ ...current, ...createFile(current, "actions.json", emptyActionSource), updatedAt: Date.now() });
     const spot = refusedSpot(source, actionReadout(source, projectRef.current.manifest.visibility).refusal);
     selectFile("actions.json");
+    visit("code");
     reveal("code");
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const editor = editorRef.current;
@@ -2108,6 +2170,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const bi = fileLead.indexOf(b);
     return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi) || a.localeCompare(b);
   });
+  const fixedFile = protectedProjectPaths.has(selectedPath) ? `Every app has ${selectedPath}, so it cannot be renamed or deleted` : undefined;
   const canEditSelection = Boolean(selectedPath) && !protectedProjectPaths.has(selectedPath) && selectedPath !== ACTION_CONTRACT_MARKDOWN;
 
   const search = compact && !treeEdit ? fileSearch.trim().toLowerCase() : "";
@@ -2126,8 +2189,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         {compact && <strong>Project files</strong>}
         <button id="explorer-new-file" aria-label="New file" title="New file" onClick={() => startNewEntry("file")}><FilePlus2 size={12} /></button>
         <button aria-label="New folder" title="New folder" onClick={() => startNewEntry("folder")}><FolderPlus size={12} /></button>
-        <button aria-label="Rename selected path" title="Rename selected path" disabled={!canEditSelection} onClick={startRename}><Pencil size={12} /></button>
-        <button aria-label="Delete selected path" title="Delete selected path" disabled={!canEditSelection} onClick={() => setPendingDelete(selectedPath)}><Trash2 size={12} /></button>
+        <button aria-label="Rename selected path" title={fixedFile ?? "Rename selected path"} disabled={!canEditSelection} onClick={startRename}><Pencil size={12} /></button>
+        <button aria-label="Delete selected path" title={fixedFile ?? "Delete selected path"} disabled={!canEditSelection} onClick={() => setPendingDelete(selectedPath)}><Trash2 size={12} /></button>
       </div>
       {treeEdit && <div className="explorer-create" key={treeInput}>
         <label htmlFor={treeInput}>{renaming ? `New path for ${selectedPath}` : treeEdit.kind === "file" ? "File path" : "Folder path"}</label>
@@ -2203,14 +2266,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <div className="code-panel">
           {activeFile === "actions.json" && <ActionReadout source={activeSource} visibility={project.manifest.visibility} onJump={openRefusal} />}
           {activeFile !== "actions.json" && actionsRefusal && <Alert tone="danger" className="code-refusal" title="actions.json is refused" action={<Button size="sm" onClick={openRefusal}>{refusedLabel(project.files["actions.json"] ?? "", actionsRefusal)}</Button>}>{actionsRefusal}</Alert>}
-          {contractOpen ? <ActionContractView state={actionContract} /> : activeEncoded ? <Alert className="code-not-text" title={`${activeFile} is not text`}>The editor saves its {formatBytes(sourceBytes(project, activeFile).length)} with the app as they are, and cannot change them. To replace it, export the app, put the new file in the folder's app/, and import the folder with Sources only, in App settings under Import.</Alert> : <SourceEditor
+          {contractOpen ? <ActionContractView state={actionContract} /> : activeEncoded ? <Alert className="code-not-text" title={`${activeFile} is not text`}>The editor saves its {formatBytes(sourceBytes(project, activeFile).length)} with the app as they are, and cannot change them. To replace it, export the app, put the new file in the folder's app/, and import the folder with Sources only, in Settings &gt; Move the app.</Alert> : <SourceEditor
             key={activeFile} path={activeFile} source={activeSource} lines={lines}
             editorRef={editorRef} positions={positions} compact={compact}
             visible={filesShowing && !(compact && explorerOpen)} onChange={updateFile}
           />}
           {(compact && buildFailure || runtimeProblems > 0 || schemaProblem) && (
             <footer className="editor-status">
-              {compact && buildFailure && <button type="button" className="link-button" onClick={() => show("preview")}>View preview build issue</button>}
+              {compact && buildFailure && <button type="button" className="link-button" onClick={() => visit("preview")}>View preview build issue</button>}
               {(runtimeProblems > 0 || schemaProblem) && <span className={schemaProblem ? "is-failing" : ""} title={schemaProblem?.message}>
                 <Wifi size={12} /> {schemaProblem ? "schema.sql failed" : `${runtimeProblems} preview error${runtimeProblems === 1 ? "" : "s"}`}
               </span>}
@@ -2220,7 +2283,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       </div>
 ) };
 
-  const capabilityPanel = (id: "data" | "files" | "auth", label: string, icon: ReactNode): PanelRender => ({
+  const capabilityPanel = (id: "data" | "files", label: string, icon: ReactNode): PanelRender => ({
     id,
     title: label,
     icon,
@@ -2228,31 +2291,67 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <CapabilityWorkspace
           fallback={<LoadingBlock label="Loading this panel" rows={4} className="panel-loading" />}
           view={id === "data" ? "database" : id}
+          onSignedOut={refreshOwnerSession}
           host={hostRef.current}
-          onEditSchema={() => { selectFile("schema.sql"); reveal("code"); }}
+          onEditSchema={() => { selectFile("schema.sql"); visit("code"); reveal("code"); }}
           onExportDatabase={() => void exportDatabase()}
           onFilesChanged={() => runPreview()}
           deployedDatabase={deployedDatabase}
           databaseTarget={databaseTarget}
           deployedLabel={activeDeployment?.url.replace(/^https?:\/\//, "")}
+          maintenance={activeDeployment?.maintenance}
           onDatabaseTargetChange={setDatabaseTarget}
-          actionsSource={project.files["actions.json"]}
-          onSetAccess={setActionAccess}
-          visibility={project.manifest.visibility}
-          onSetVisibility={setVisibility}
           projectId={project.id}
-          appName={project.name}
-          ownerEmail={ownerSession.email ?? ownerSession.ownerId}
-          isFormTemplate={isFormTemplate}
           deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url, visibility: activeDeployment.manifest.visibility } : undefined}
-          onTestAccounts={() => runPreview({ show: true })}
-          authView={authView}
-          onAuthViewChange={setAuthView}
-          inviteFocus={inviteFocus}
-          accessUndeployed={accessNotDeployed(project, activeDeployment)}
-          onDeploy={showDeployDialog}
         />
 ) });
+
+  const testAsAlice = () => {
+    activeRuntimeHost.setPreviewActor("alice");
+    visit("preview");
+    runPreview({ show: true });
+    toast("You are Alice in the preview. Add something, then choose Bob under Test as and check what Bob sees.", "info");
+  };
+  const openSettings = (section: SettingsSection) => { visit("settings", section); reveal("settings"); };
+  const renameProject = (name: string) => setProject((current) => ({
+    ...current, name, updatedAt: Date.now(),
+    ...(activeDeployment ? {} : { slug: freeSlug(name, projects.filter((item) => item.id !== current.id)) }),
+  }));
+  const firstAccessKey = `${project.id}/${project.manifest.visibility}`;
+  const firstAccess = firstAccessChoice?.key === firstAccessKey ? firstAccessChoice.value : { visibility: project.manifest.visibility };
+  const settingsPanel: PanelRender = {
+    id: "settings",
+    title: "Settings",
+    icon: <Settings2 size={11} />,
+    body: visited.has("settings") && (
+        <SettingsWorkspace
+          key={project.id}
+          fallback={<LoadingBlock label="Loading this panel" rows={4} className="panel-loading" />}
+          project={project}
+          deployment={activeDeployment}
+          otherNames={projects.filter((item) => item.id !== project.id).map((item) => item.name)}
+          ownerEmail={ownerSession.email ?? ownerSession.ownerId ?? undefined}
+          isFormTemplate={isFormTemplate}
+          section={settingsSection}
+          onSection={openSettings}
+          changes={domainVersion}
+          save={{ pending: !saved || Boolean(saveFailure), error: saveError }}
+          accessUndeployed={accessNotDeployed(project, activeDeployment)}
+          inviteFocus={inviteFocus}
+          firstAccess={firstAccess}
+          onDelete={() => setDeleteOpen(true)}
+          onMaintenance={(on) => setDeployments((current) => current[project.id] && Boolean(current[project.id]!.maintenance) !== on ? { ...current, [project.id]: { ...current[project.id]!, maintenance: on } } : current)}
+          onRename={renameProject}
+          onSetVisibility={setVisibility}
+          onSetAccess={setActionAccess}
+          onSaveSearch={(source) => setProject((current) => ({ ...current, updatedAt: Date.now(), files: { ...current.files, "search.json": source } }))}
+          onTestAccounts={testAsAlice}
+          onDeploy={showDeployDialog}
+          onExport={() => activeDeployment ? setConfirmExport(true) : void exportProject()}
+          onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)}
+          onSignedOut={refreshOwnerSession}
+        />
+) };
 
   const activityPanel: PanelRender = {
     id: "activity",
@@ -2264,8 +2363,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url } : undefined}
           onOpen={(place) => {
             if (place === "capsule") { selectFile("actions.json"); reveal("code"); return; }
-            setAuthView(place);
-            reveal("auth");
+            openSettings(place);
           }}
         />
 ) };
@@ -2287,7 +2385,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         {activePreviewProject && <div className="preview-caption">
           <PreviewActorPicker host={activeRuntimeHost} label="Test as" onChange={() => setPreviewEpoch((value) => value + 1)} />
           <span>{activeDeployment
-            ? <>This preview uses test rows. The live app has {liveRows === null ? "its own rows" : `${liveRows} row${liveRows === 1 ? "" : "s"}`}. <button type="button" className="link-button" onClick={() => { setDatabaseTarget("deployed"); show("data"); }}>See live rows</button></>
+            ? <>This preview uses test rows. The live app has {liveRows === null ? "its own rows" : `${liveRows} row${liveRows === 1 ? "" : "s"}`}. <button type="button" className="link-button" onClick={() => { setDatabaseTarget("deployed"); visit("data"); }}>See live rows</button></>
             : <>This preview uses test rows. Deploy to give the app its own address and rows.</>}
           {" "}Preview skips private sign-in. Check the published address in a private window.</span>
         </div>}
@@ -2337,9 +2435,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     ...(compact && managedBuild.enabled ? [{ label: "Build console", icon: <Code2 size={14} />, onSelect: managedBuild.openConsole }] : []),
     ...(compact && activeDeployment ? [{ label: "Open the app", icon: <ExternalLink size={14} />, onSelect: () => { window.open(activeDeployment.url, "_blank", "noopener,noreferrer"); } }] : []),
     { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => activeDeployment ? setConfirmExport(true) : void exportProject() },
-    { label: "App settings", icon: <Settings2 size={14} />, onSelect: () => { setAppSettingsSection("addresses"); setAppSettingsOpen(true); } },
+    { label: "Settings", icon: <Settings2 size={14} />, onSelect: () => openSettings(settingsSection) },
     { label: ownerSession.state === "signed-in" ? "Owner account" : "Owner sign-in", icon: <UserRound size={14} />, onSelect: () => { window.location.href = signInHref; } },
-    { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
+    { label: "Start over from the example…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
   const crumbProjects = switcherProjects(projects, missing, deployments);
 
   return (
@@ -2360,23 +2458,24 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             current={{ id: project.id, name: project.name }}
             projects={crumbProjects}
             onProjects={goToProjects}
+            onRename={() => openSettings("general")}
             onOpen={(id) => projects.some((item) => item.id === id) ? openProject(id) : openEditorRoute(id)}
           />
-          <AppStatus className="topbar-status" visibility={activeDeployment?.manifest.visibility} draftVisibility={project.manifest.visibility} url={activeDeployment?.url} publishedAt={activeDeployment ? releasedAt(activeDeployment) : undefined} />
+          <AppStatus className="topbar-status" visibility={activeDeployment?.manifest.visibility} draftVisibility={project.manifest.visibility} url={activeDeployment?.url} publishedAt={activeDeployment ? releasedAt(activeDeployment) : undefined} maintenance={activeDeployment?.maintenance} onMaintenance={() => openSettings("general")} />
           {undeployed && <UndeployedMarker className="topbar-changes" onDeploy={openDeploy} />}
         </div>
 
         <div className="topbar-activity">
           {exporting && <span className="save-state" role="status"><RefreshCw size={12} className="spin" /> Exporting</span>}
-          {!saved && <span
+          {(!saved || saveFailure) && <span
             className={`save-state ${saveError ? "is-failed" : ""}`}
             title={saveError || undefined}
             role={saveError ? "alert" : "status"}
           >
             {saveError ? <CircleAlert size={12} /> : <RefreshCw size={12} className="spin" />}
-            {saveError ? "Not saved" : "Saving"}
+            {saveError ? saveFailure?.unanswered ? "Not saved. No answer from Konae, trying again." : "Not saved" : "Saving"}
           </span>}
-          {saveError && <Button onClick={retrySave} disabled={pendingSaves.current > 0}>Retry save</Button>}
+          {saveError && !sourceConflict && <Button onClick={retrySave} disabled={pendingSaves.current > 0}>Retry save</Button>}
         </div>
         <div className="top-actions">
           {!compact && managedBuild.enabled && <Button onClick={managedBuild.openConsole}>Build console</Button>}
@@ -2391,12 +2490,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           label="Sections"
           items={navItems}
           value={shownSection}
-          onChange={(id) => show(id)}
+          onChange={(id) => visit(id)}
           end={<>
             {!compact && (shownSection === "preview" || shownSection === "code") && previewTools}
             {compact
               ? <Menu label="Tools" align="end" triggerClassName="tools-button" trigger={<><FolderTree size={14} aria-hidden="true" /> Tools</>} items={[
-                ...sections.filter((section) => section.id !== "preview" && section.id !== "agent").map((section) => ({ label: section.label, current: shownSection === section.id, onSelect: () => show(section.id) })),
+                ...sections.filter((section) => section.id !== "preview" && section.id !== "agent").map((section) => ({ label: section.label, current: shownSection === section.id, onSelect: () => visit(section.id) })),
                 { label: "Usage", onSelect: () => { window.location.href = usageHref; } },
               ]} />
               : <a className="usage-link" href={usageHref}><BarChart3 size={14} aria-hidden="true" /> Usage</a>}
@@ -2407,21 +2506,21 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       <div className="stage-notices" role="region" aria-label="Workspace notices" tabIndex={0}>
         {workspaceNotice && <Alert tone="danger" action={<Button size="sm" onClick={() => onWorkspaceNotice("")}>Dismiss</Button>}>{workspaceNotice}</Alert>}
         {operationError && <Alert tone="danger" action={<Button size="sm" onClick={() => setOperationError("")}>Dismiss</Button>}>{operationError}</Alert>}
-        {sourceConflict && <Alert tone="warning" action={<Button size="sm" onClick={() => void reloadConflictingSources()}>Reload saved sources</Button>}>This app changed on another machine. Your draft is still here. Reload the saved sources to continue.</Alert>}
+        {sourceConflict && <Alert tone="warning" action={<Button size="sm" onClick={() => void reloadConflictingSources()}>Load the saved version</Button>}>This app changed in another tab or through another tool, so your changes here are not saved. Loading the saved version replaces them. Copy what you need first.</Alert>}
         {exportAhead && <Alert tone="warning" title="The export runs your last deploy" action={<Button size="sm" onClick={() => setExportAhead(false)}>Dismiss</Button>}>The folder holds your saved files. An app started from it runs your last deploy. Deploy changes, then export again, to make them match.</Alert>}
         {describedRefusal && agentThread.footer.kind === "blocked" && (
-          <Alert tone="danger" title="A check refused the proposed change" action={<Button size="sm" onClick={() => show("agent")}>Open Describe</Button>}>
+          <Alert tone="danger" title="A check refused the proposed change" action={<Button size="sm" onClick={() => visit("agent")}>Open Describe</Button>}>
             {agentThread.footer.message}{agentThread.footer.detail && <span className="gate-refusal-detail">{agentThread.footer.detail}</span>}
           </Alert>
         )}
         {agentThread.footer.kind === "validated" && agentThread.footer.owner && (
-          <Alert tone="warning" title="Apply works. Deploy waits for a secret" action={<Button size="sm" onClick={() => { setAuthView("integrations"); show("auth"); }}>Open Access &gt; Integrations</Button>}>
+          <Alert tone="warning" title="Apply works. Deploy waits for a secret" action={<Button size="sm" onClick={() => visit("settings", "connections")}>Open Connections</Button>}>
             {agentThread.footer.owner.message}{agentThread.footer.owner.detail && <span className="gate-refusal-detail">{agentThread.footer.owner.detail}</span>}
           </Alert>
         )}
       </div>
 
-      <WorkbenchLayout layout={displayedLayout} compact={compact} onLayoutChange={updateLayout} panels={[codePanel, capabilityPanel("data", "Data", <Database size={11} />), capabilityPanel("files", "Uploads", <FolderOpen size={11} />), capabilityPanel("auth", "Access", <UserRound size={11} />), activityPanel, previewPanel, ...(rail ? [] : [agentPanel])]} />
+      <WorkbenchLayout layout={displayedLayout} compact={compact} onLayoutChange={updateLayout} panels={[codePanel, capabilityPanel("data", "Data", <Database size={11} />), capabilityPanel("files", "Uploads", <FolderOpen size={11} />), settingsPanel, activityPanel, previewPanel, ...(rail ? [] : [agentPanel])]} />
 
       {rail && (
         <aside className="describe-rail" aria-labelledby="describe-rail-title">
@@ -2458,16 +2557,6 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         providers={PROVIDERS}
       />
 
-      {appSettingsOpen && <AppSettingsDialog fallback={<Dialog title="App settings" onClose={() => setAppSettingsOpen(false)}><div className="ui-dialog-body"><LoadingBlock label="Loading app settings" rows={3} /></div></Dialog>} key={`${project.id}-${domainVersion}`} projectId={project.id} projectName={project.name} section={appSettingsSection} onSectionChange={setAppSettingsSection} modules={project.modules} files={Object.keys(project.files)} search={{
-        schema: project.files["schema.sql"],
-        source: project.files["search.json"],
-        onSave: (source) => setProject((current) => ({
-          ...current,
-          updatedAt: Date.now(),
-          files: { ...current.files, "search.json": source },
-        })),
-      }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); setConfirmExport(true); }} />}
-
       {queryDialog && <QueryReviewDialog key={queryDialog.id} {...queryDialog} project={project.name} />}
       {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => settlePlatformConfirmation(false)} footer={<>
         <Button onClick={() => settlePlatformConfirmation(false)}>Cancel</Button>
@@ -2478,8 +2567,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         initialSettings={activeDeployment ? undefined : <InitialBuildSettings project={project} onChange={(selection) => {
           setProject(current => ({ ...current, ...selection, updatedAt: Date.now() }));
         }} />} />}
+      {deleteOpen && <DeleteProjectDialog project={project} published={Boolean(activeDeployment)}
+        onClose={() => setDeleteOpen(false)}
+        onDelete={(name) => deleteProject({ id: project.id }, name)}
+        onDeleted={goToProjects}
+        onExport={() => { setDeleteOpen(false); setConfirmExport(true); }} exporting={exporting} />}
       {confirmExport && <ExportAppDialog name={project.name} onClose={() => setConfirmExport(false)} onDownload={() => void exportProject()} />}
       {deployOpen && <DeployDialog
+        access={firstAccess} onAccess={(value) => setFirstAccessChoice({ key: firstAccessKey, value })}
         project={project} deployment={deployment} current={activeDeployment} unchanged={sameAsLive}
         isFormTemplate={isFormTemplate} ownerEmail={ownerSession.email} session={ownerSession} signInHref={signInHref}
         managedBuild={managedBuild.managed ? {
@@ -2491,19 +2586,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         onClose={closeDeployDialog} onSignedOut={refreshOwnerSession} onReadback={showDeployDialog}
         onDeploy={(visibility, access) => void deploy(visibility, access)}
         onObserved={(live) => setDeployments((current) => ({ ...current, [project.id]: live }))}
-        onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }}
-        onTestAccounts={() => { closeDeployDialog(); runPreview({ show: true }); }}
-        onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }}
+        onOpenContactEmail={() => { setDeployOpen(false); openSettings("general"); }}
+        onTestAccounts={() => { closeDeployDialog(); testAsAlice(); }}
+        onEditAuth={() => { setDeployOpen(false); openSettings("rules"); }}
         onOpenActions={() => { setDeployOpen(false); openRefusal(); }}
-        onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }}
-        onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }}
+        onOpenSettings={(section) => { setDeployOpen(false); openSettings(section); }}
+        onOpenUsers={() => { setDeployOpen(false); setInviteFocus((count) => count + 1); openSettings("users"); }}
+        onOpenIntegrations={() => { setDeployOpen(false); openSettings("connections"); }}
       />}
       {schemaChange && <SchemaChangeDialog change={schemaChange.change} onAnswer={(confirmed) => { schemaChange.resolve(confirmed); setSchemaChange(null); }} />}
 
       <Dialog
         open={resetOpen}
         title={`Start ${project.name} over?`}
-        description={`Every file of ${project.name} goes back to the first example app, and the test rows and uploads in this browser are deleted. The published app keeps its files, rows and accounts.`}
+        description={`Every file of ${project.name} is replaced by the Shared list example, whatever the app started from, and the test rows and uploads in this browser are deleted. ${project.name} keeps its name and who can open it.${activeDeployment ? " The published app keeps its files, rows and accounts until you deploy." : ""}`}
         onClose={() => setResetOpen(false)}
         footer={<>
           <Button onClick={() => setResetOpen(false)}>Cancel</Button>
@@ -2627,16 +2723,6 @@ function downloadBlob(blob: Blob, filename: string) {
   anchor.download = filename;
   anchor.click();
   URL.revokeObjectURL(url);
-}
-
-function sameProjectSourceFiles(expected: MiniAppProject, observed: MiniAppProject) {
-  const sorted = (value: Record<string, unknown> | undefined) => JSON.stringify(Object.entries(value ?? {}).sort(([left], [right]) => left.localeCompare(right)));
-  return expected.id === observed.id
-    && expected.name === observed.name
-    && expected.slug === observed.slug
-    && sorted(expected.files) === sorted(observed.files)
-    && sorted(expected.encodings) === sorted(observed.encodings)
-    && JSON.stringify([...(expected.directories ?? [])].sort()) === JSON.stringify([...(observed.directories ?? [])].sort());
 }
 
 function fileMetaFor(file: string): { label: string; icon: typeof FileText; language: string } {

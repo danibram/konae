@@ -19,7 +19,7 @@ const icons: Record<Kind, ReactNode> = {
 const badges = { success: "Done", warning: "Check", danger: "Needs action", neutral: "Noted" } as const;
 
 const places: Record<Place, string> = {
-  integrations: "Open Access > Integrations", users: "Open Access > Users", capsule: "Open actions.json" };
+  connections: "Open Connections", users: "Open Users", capsule: "Open actions.json" };
 
 export function WhatHappenedView({ deployment, onOpen }: Props) {
   const [days, setDays] = useState(7);
@@ -71,7 +71,7 @@ export function WhatHappenedView({ deployment, onOpen }: Props) {
         <header className="happened-head">
           <div>
             <h2>What happened</h2>
-            <p>Emails, calls to other services, scheduled runs, requests from other services and Signals of <a href={deployment.url} target="_blank" rel="noreferrer">{deployment.url.replace(/^https?:\/\//, "")}</a>, newest first.</p>
+            <p>Emails its actions send, calls to other services, scheduled runs, requests from other services and Signals of <a href={deployment.url} target="_blank" rel="noreferrer">{deployment.url.replace(/^https?:\/\//, "")}</a>, newest first. Invitations are in Settings &gt; Access &gt; Users.</p>
           </div>
           <div className="happened-controls">
             <Select aria-label="Period" value={days} onChange={(event) => setDays(Number(event.target.value))}>

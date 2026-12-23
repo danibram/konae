@@ -166,7 +166,7 @@ A published app runs under the Kernel's Content Security Policy ([the architectu
 
 `signupPolicy` in `konae.json` names who may create an app account on the first release. `init` writes it beside the module state, and private templates turn auth on. Public apps default to Open and private apps default to Closed when they have no policy.
 
-Later releases keep the installed policy. The CLI warns when the folder's policy differs, then publishes without changing it. Change the policy in the editor's Users view, or call `module_set` on auth with a credential that holds `manage_users`.
+Later releases keep the installed policy. The CLI warns when the folder's policy differs, then publishes without changing it. Change the policy in the editor's **Settings > Access > Sign-in**, or call `module_set` on auth with a credential that holds `manage_users`.
 
 ### The schema change
 
@@ -297,7 +297,7 @@ A refusal passes only when the contract lists the message and the backend answer
 
 A first publish from Konae takes the folder's address. When the folder names none, Konae fills in the owner's email if it knows it. An owner who signs in through Clerk has none in Konae and sets it. Later publishes keep the Deployment's address and warn when the folder names another one.
 
-`contact_email_set { projectId, email }` sets it, or clears it with `email: null`, and needs `publish`. App settings in the editor has the same field.
+`contact_email_set { projectId, email }` sets it, or clears it with `email: null`, and needs `publish`. **Settings > General** in the editor has the same field.
 
 `contact_email_read { projectId }` answers `{ deploymentId, contactEmail, ownerNotices }`, where `ownerNotices` names the actions that send to it. With `contactEmail` null and `ownerNotices` listed, those notices are not sent. Usage counts each as `owner-has-no-email`.
 
@@ -320,7 +320,7 @@ Owner tools that would change the app answer with the same message. These keep w
 - `database_execute` with `inspect`, `browse` or `list-backups`;
 - `maintenance_set`.
 
-`maintenance_set { projectId, on }` needs `publish`. App settings in the editor has the same switch.
+`maintenance_set { projectId, on }` needs `publish`. **Settings > General** in the editor has the same switch.
 
 `maintenance_read { projectId }` answers `{ maintenance, since, unreadable, installation }`. `installation` names a hold on the whole installation after a restore. Taking the app out of maintenance does not lift that hold.
 

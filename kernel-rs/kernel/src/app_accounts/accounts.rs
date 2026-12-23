@@ -562,7 +562,7 @@ const APP_ACCOUNT_PAGE: &str = crate::own_page::inline_stylesheet!(
     r#"<link rel="icon" href="data:,">
 <main><h1 id="title">Reset your password</h1><p id="note">Enter the email of your account. If it can use this app, we send a link to choose a new password.</p>
 <form id="recover"><label>Email <input name="email" type="email" required autocomplete="email"></label><button>Send link</button></form>
-<form id="answer" hidden><label>New password <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button id="confirm">Confirm</button></form>
+<form id="answer" hidden><label>New password, at least 8 characters <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button id="confirm">Confirm</button></form>
 <p id="error" role="alert"></p><p><a id="login" href="/_konae/login">Back to sign in</a></p></main>
 <script>
 const match=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=match?'/p/'+match[1]:'';const at=path=>prefix+path;document.querySelector('#login').href=at('/_konae/login');

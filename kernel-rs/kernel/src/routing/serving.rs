@@ -16,7 +16,7 @@ pub async fn serve_root(State(state): State<AppState>, headers: HeaderMap) -> Re
 
 pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
+        return artifact::no_app(&headers);
     };
     if !modules::is_on(&deployment.modules, "auth") {
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
@@ -56,12 +56,12 @@ pub(crate) async fn serve_key_with_routes(
 ) -> Response {
     let selected_id = match deployment_for(&state, &headers).await {
         Some(deployment) => deployment.id,
-        None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
+        None => return artifact::no_app(&headers),
     };
     let _serving = crate::AppLock::Serving.acquire(&state, &selected_id, false).await;
     let deployment = match deployment_for(&state, &headers).await {
         Some(value) if value.id == selected_id => value,
-        _ => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
+        _ => return artifact::no_app(&headers),
     };
     let publication_headers = crate::security::PublicationHeaders::from_deployment(&state, &deployment);
     let discovery = if path == "index.html" && !is_private(&deployment)
@@ -288,7 +288,7 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
             true,
         ),
         SignupMode::Allowlist => (
-            "Only invited email addresses can create an account.",
+            "Only email addresses on this app's list can create an account.",
             true,
         ),
         SignupMode::Invitation => (

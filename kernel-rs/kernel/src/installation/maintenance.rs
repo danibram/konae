@@ -158,7 +158,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
         .headers()
 .get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
     if matches!(*request.method(), Method::GET | Method::HEAD) && (!path.starts_with("/_konae/") || wants_page) {
-        maintenance_page(&deployment.project_name, &message)
+        maintenance_page(&deployment.project_name, if message == MESSAGE { "It will be back soon. Try again in a few minutes." } else { &message })
     } else {
         refusal(&message)
     }

@@ -1,51 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { HostedDatabaseClient, enableAccountMethod, saveSignInMethods, createAppInvitations, deployProject, listAppUsers, readSignupPolicy, resendAppInvitation, saveSignupPolicy } from "./client";
+import { HostedDatabaseClient, enableAccountMethod, createAppInvitations, deployProject, listAppUsers, resendAppInvitation } from "./client";
 import { checksum, decodeBase64, encodeBase64 } from "../mcp/client";
 import { starterProject } from "../lib/starter";
 
 const originalFetch = globalThis.fetch;
 
 afterEach(() => { globalThis.fetch = originalFetch; });
-
-describe("signup policy", () => {
-  test("reads and saves the policy through the owner MCP tools", async () => {
-    const calls: { name: string; args: Record<string, unknown> }[] = [];
-    let policy = { mode: "open", allowlist: [] as string[] };
-    let authState: Record<string, unknown> = { on: true, signupPolicy: policy, signInMethods: ["password"] };
-    let publishedVisibility: "public" | "private" = "private";
-    let draftVisibility: "public" | "private" = "public";
-    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const request = JSON.parse(String(init?.body));
-      if (request.method.startsWith("notifications/")) return new Response(null, { status: 202 });
-      if (request.method === "initialize") return Response.json({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-11-25" } });
-      const { name, arguments: args } = request.params;
-      calls.push({ name, args });
-      let value: unknown;
-      if (name === "modules_read") value = { modules: { auth: { state: authState, current: { offered: ["password"], googleClient: { clientIdSet: false, clientSecretSet: false }, redirectUris: [] } } } };
-      if (name === "module_set") {
-        policy = args.options.signupPolicy;
-        authState = { ...authState, ...args.options };
-        value = { projectId: args.projectId, module: "auth", state: authState };
-      }
-      if (name === "project_inspect") value = { project: { id: args.projectId, manifest: { visibility: draftVisibility } }, deployment: { id: args.projectId, manifest: { visibility: publishedVisibility } } };
-      return Response.json({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { result: value }, content: [], isError: false } });
-    }) as typeof fetch;
-    expect(await readSignupPolicy("deploy/a")).toMatchObject({ mode: "open", visibility: "private" });
-    publishedVisibility = "public";
-    draftVisibility = "private";
-    expect(await readSignupPolicy("deploy/a")).toMatchObject({ mode: "open", visibility: "public" });
-    expect(await saveSignupPolicy("deploy/a", "allowlist", ["@example.com"])).toMatchObject({ mode: "allowlist", allowlist: ["@example.com"] });
-    expect(calls).toEqual([
-      { name: "modules_read", args: { projectId: "deploy/a" } },
-      { name: "project_inspect", args: { projectId: "deploy/a" } },
-      { name: "modules_read", args: { projectId: "deploy/a" } },
-      { name: "project_inspect", args: { projectId: "deploy/a" } },
-      { name: "modules_read", args: { projectId: "deploy/a" } },
-      { name: "module_set", args: { projectId: "deploy/a", module: "auth", options: { signupPolicy: { mode: "allowlist", allowlist: ["@example.com"] } }, expected: { on: true, signupPolicy: { mode: "open", allowlist: [] }, signInMethods: ["password"] } } },
-      { name: "modules_read", args: { projectId: "deploy/a" } },
-      { name: "modules_read", args: { projectId: "deploy/a" } }, { name: "project_inspect", args: { projectId: "deploy/a" } }]);
-  });
-});
 
 const noChange = { statements: [], losses: [], confirmation: null };
 const askNever = async () => { throw Error("asked about a change that loses nothing"); };
@@ -122,7 +82,7 @@ function fakeKernel(answer: (name: string, args: Record<string, unknown>) => unk
   return calls;
 }
 
-test("adding passkeys and changing Google keep the other methods and signup policy", async () => {
+test("adding passkeys keeps the other methods and signup policy", async () => {
   let state = { on: true, signInMethods: ["password", "google"], signupPolicy: { mode: "invitation" } };
   const calls = fakeKernel((name, args) => {
     if (name === "module_set") {
@@ -135,8 +95,6 @@ test("adding passkeys and changing Google keep the other methods and signup poli
   expect(state.signInMethods).toEqual(["password", "google", "passkey"]);
   await enableAccountMethod("app", "passkey");
   expect(calls.filter(c => c.name === "module_set")).toHaveLength(1);
-  expect((await saveSignInMethods("app", false)).methods).toEqual(["password", "passkey"]);
-  expect((await saveSignInMethods("app", true)).methods).toEqual(["password", "google", "passkey"]);
   expect(state.signupPolicy.mode).toBe("invitation");
 });
 

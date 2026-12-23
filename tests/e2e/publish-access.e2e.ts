@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "playwright/test";
-import { createProject, fromMore, mcpClientFor, showSection, signInApp, signupOwner, waitForKernelSave } from "./helpers";
+import { createProject, mcpClientFor, openSettings, showSection, signInApp, signupOwner, waitForKernelSave } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   const client = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
@@ -78,14 +78,22 @@ test("a public app accepts visitors while customers need an invitation and can a
   await visitor.goto(url!);
   await expect(visitor.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "Invite people" }).click();
-  const users = page.getByRole("region", { name: "App users" });
-  await users.getByRole("button", { name: "Disable optional passkeys" }).click();
-  await expect(users.getByRole("button", { name: "Allow optional passkeys" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "App users" }).getByLabel("Email addresses")).toBeFocused();
+  const signIn = await openSettings(page, "Sign-in");
+  await expect(signIn.getByLabel("Who can create an app account")).toHaveValue("invitation");
+  const passkeys = signIn.getByRole("switch", { name: "Passkeys", exact: true });
+  await passkeys.click();
+  await expect(passkeys).toHaveAttribute("aria-checked", "false");
   expect(await liveAccounts(page)).toMatchObject({ signupPolicy: { mode: "invitation" }, signInMethods: ["password"] });
-  await users.getByRole("button", { name: "Allow optional passkeys" }).click();
-  await expect(users.getByRole("button", { name: "Disable optional passkeys" })).toBeVisible();
+  await passkeys.click();
+  await expect(passkeys).toHaveAttribute("aria-checked", "true");
   expect(await liveAccounts(page)).toMatchObject({ signupPolicy: { mode: "invitation" }, signInMethods: ["password", "passkey"] });
-  await page.getByRole("tab", { name: "Rules" }).click();
+  await signIn.getByLabel("Who can create an app account").selectOption("allowlist");
+  await signIn.getByLabel("Allowed emails and domains").fill("Ana@Example.com, ana@example.com\n@Example.org");
+  await signIn.getByRole("button", { name: "Save changes" }).click();
+  await expect(signIn.getByText("Saved. The live app uses it now.")).toBeVisible();
+  expect(await liveAccounts(page)).toMatchObject({ signupPolicy: { mode: "allowlist", allowlist: ["ana@example.com", "@example.org"] } });
+  await openSettings(page, "Rules");
   await page.getByRole("combobox", { name: "Who can open the app", exact: true }).selectOption("private");
   const status = page.getByRole("banner").locator(".app-status-access");
   await expect(status).toHaveText("Public · private on deploy");
@@ -129,12 +137,12 @@ test("a public page without sign-in deploys without enabling app accounts", asyn
     } else await route.continue();
   });
   await deployDialog(page);
-  await expect(dialog.getByRole("button", { name: "Deploy changes", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: /^Deploy (changes|again)$/ })).toBeDisabled();
   const retry = dialog.getByRole("button", { name: "Check again" });
   await expect(retry).toBeVisible();
   unreadable = false;
   await retry.click();
-  await expect(dialog.getByRole("button", { name: "Deploy changes", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: /^Deploy (changes|again)$/ })).toBeEnabled();
   await expect(dialog).toContainText("App accounts are off.");
 });
 
@@ -264,12 +272,12 @@ test("a verified domain needs a separate decision to move passkey sign-in", asyn
     await route.fulfill({ json: { jsonrpc: "2.0", id: route.request().postDataJSON().id,
       result: { structuredContent: { result }, content: [] } } });
   });
-  await fromMore(page, "App settings");
-  await dialog.getByRole("button", { name: "Use custom domain for passkeys" }).click();
-  await expect(dialog).toContainText("Only passkeys registered there will work.");
+  const addresses = await openSettings(page, "Addresses");
+  await addresses.getByRole("button", { name: "Use custom domain for passkeys" }).click();
+  await expect(addresses).toContainText("Only passkeys registered there will work.");
   expect(selected).toBe("generated");
-  await dialog.getByRole("button", { name: "Move passkey sign-in" }).click();
-  await expect(dialog).toContainText("Passkey sign-in now uses https://family.example.org");
-  await expect(dialog.getByRole("button", { name: "Remove domain" })).toBeDisabled();
+  await addresses.getByRole("button", { name: "Move passkey sign-in" }).click();
+  await expect(addresses).toContainText("Passkey sign-in now uses https://family.example.org");
+  await expect(addresses.getByRole("button", { name: "Remove domain" })).toBeDisabled();
   expect(calls.slice(-2)).toEqual(["domain_set", "domain_read"]);
 });

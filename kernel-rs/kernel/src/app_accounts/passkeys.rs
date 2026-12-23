@@ -435,7 +435,9 @@ pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap
         return Redirect::temporary(url.as_str()).into_response();
     }
     accounts::html_page(
-        include_str!("passkeys.html").replace("{{script}}", include_str!("passkeys.js")),
+        include_str!("passkeys.html")
+            .replace("{{script}}", include_str!("passkeys.js"))
+            .replace("{{app}}", &crate::own_page::escape(&app.project_name)),
     )
 }
 

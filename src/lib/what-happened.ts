@@ -3,7 +3,7 @@ import { hintOf, type RefusalCode } from "../kernel/refusal";
 import { usageRange, type UsageSummary } from "./usage";
 
 export type Actor = "owner" | "capsule" | "operator" | "service" | "person" | "wait";
-export type Place = "integrations" | "users" | "capsule";
+export type Place = "connections" | "users" | "capsule";
 export type Tone = "success" | "warning" | "danger" | "neutral";
 export type Fix = { who: Actor; what: string; where?: Place };
 export type Outcome = { tone: Tone; words: string; fix?: Fix };
@@ -72,7 +72,7 @@ export const callFailures: Record<string, Outcome> = {
   "app-not-found": { tone: "danger", words: "No app of this installation answers at that address.", fix: { who: "capsule", what: `The other app may be unpublished or renamed. ${actionsJson}`, where: "capsule" } },
   "app-gone": { tone: "neutral", words: "This app was removed before the call was sent." },
   "action-gone": { tone: "neutral", words: "A later publish removed the call action before it was sent." },
-  "secret-unset": { tone: "danger", words: "The call signs with a secret that has no value.", fix: { who: "owner", what: hintOf("call.secret-unset" satisfies RefusalCode).remedy, where: "integrations" } },
+  "secret-unset": { tone: "danger", words: "The call signs with a secret that has no value.", fix: { who: "owner", what: hintOf("call.secret-unset" satisfies RefusalCode).remedy, where: "connections" } },
   "secret-unavailable": { tone: "danger", words: "The Kernel could not read the call's secret.", fix: { who: "operator", what: "Check the Kernel log. The call retries." } },
   "answer-too-large": { tone: "danger", words: "The service answered with more than the Kernel reads.", fix: { who: "service", what: "Ask the service for a smaller answer." } },
   "invalid-header": { tone: "danger", words: "A header value could not be sent.", fix: { who: "capsule", what: "Check the Idempotency-Key value the action sends.", where: "capsule" } },
@@ -118,7 +118,7 @@ export function callOutcome(call: Call): Outcome {
   }
   const status = call.status ?? 0;
   const fix: Fix = status === 401 || status === 403
-    ? { who: "owner", what: "The service refused the credentials. Check the secret the call signs or sends with.", where: "integrations" }
+    ? { who: "owner", what: "The service refused the credentials. Check the secret the call signs or sends with.", where: "connections" }
     : status >= 500 || status === 429 || status === 408
       ? { who: "service", what: "The service failed or asked to slow down on every try. Check it, then trigger the action again." }
       : { who: "capsule", what: "The service refused what the call sent. Check the url and the body in actions.json against what the service expects.", where: "capsule" };

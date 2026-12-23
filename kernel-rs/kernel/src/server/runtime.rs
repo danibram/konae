@@ -1065,7 +1065,7 @@ mod tests {
                 "initialModules":{"actions":{"on":true},"http":{"on":false},"calls":{"on":false}}
             })).unwrap();
             let error = super::validate_release(&state, &input, None).await.unwrap_err();
-            assert_eq!(error.to_string(), format!("Module {module} is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."));
+            assert_eq!(error.to_string(), format!("Module {module} is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run."));
         }
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1083,7 +1083,7 @@ mod tests {
             "initialModules":{"actions":{"on":false},"files":{"on":false},"http":{"on":false},"calls":{"on":false}}
         })).unwrap();
         let error = super::validate_release(&state, &input, None).await.unwrap_err();
-        assert_eq!(error.to_string(), "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.");
+        assert_eq!(error.to_string(), "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.");
         let _ = std::fs::remove_dir_all(root);
     }
 

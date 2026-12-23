@@ -148,7 +148,10 @@
 @media (max-width: 560px) {
   .workshop.is-compact .topbar-place { gap: 5px; }
   .workshop.is-compact .project-crumb .ui-menu-list { max-width: calc(100vw - 64px); overflow-wrap: anywhere; }
-  .workshop.is-compact .topbar:has(.is-failed) { flex-wrap: wrap; }
+  .workshop.is-compact .topbar:has(.is-failed) { flex-wrap: wrap; height: auto; }
+  .workshop.is-compact .topbar:has(.is-failed) .brand { height: 48px; }
+  .workshop.is-compact .topbar-activity .is-failed { flex: 0 1 auto; min-width: 0; }
+  .workshop.is-compact .topbar-activity .ui-button { flex: none; width: auto; }
   .workshop.is-compact .topbar-activity:has(.is-failed) {
     order: 1;
     flex: 0 0 100%;
@@ -171,7 +174,7 @@
   .workshop.is-compact .topbar .project-crumb-current { padding-inline: 2px; }
   .workshop.is-compact .topbar .project-icon { margin-right: 1px; }
 }
-@media (max-width: 374px) {
+@media (max-width: 420px) {
   .workshop.is-compact .section-bar .ui-tablist [role=tab] { padding-inline: 7px; }
   .workshop.is-compact .section-bar .ui-tablist [role=tab] > svg { display: none; }
 }
@@ -187,7 +190,7 @@
 .workshop .group-page .ui-empty-icon { box-shadow: none; }
 .workshop .group-page a:not(.ui-button) { color: inherit; text-underline-offset: 3px; }
 .workshop .ui-toasts { top: auto; right: 20px; bottom: 20px; left: auto; }
-.workshop.has-rail .ui-toasts { top: 104px; bottom: auto; width: min(340px, calc(100vw - 40px)); }
+.workshop.has-rail .ui-toasts { right: auto; bottom: 60px; left: 20px; width: min(340px, calc(100vw - 40px)); }
 .workshop.is-compact .ui-toasts { top: auto; bottom: 20px; left: 20px; right: 20px; width: auto; }
 
 .workshop .group-tabs:has(.file-switch) .group-tabs-spacer { display: none; }
@@ -425,4 +428,7 @@ body:has(.workshop.is-compact) { min-height: 100dvh; }
 @media (max-width: 700px) {
   .workshop.is-compact .topbar-status:has(.app-status-access) .app-status-state { font-size: 0; gap: 0; }
   .workshop.is-compact .topbar-status .app-status-access { font-size: 11px; }
+  .workshop.is-compact .topbar-status[data-state="maintenance"] .app-status-state { font-size: 11px; gap: 5px; }
+  .workshop.is-compact .topbar-status[data-state="maintenance"] .app-status-access { display: none; }
 }
+.workshop .workbench:has(.ui-dialog-backdrop) { z-index: 45; }

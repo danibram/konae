@@ -6,6 +6,62 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Rename an app in **Settings > General**. The live app takes the new name on the next deploy.
+- **Uploads** lists the files people added in the published app, with who uploaded each one, who can open it and its size. Agents read the same list with `project_files_list`. Uploader emails need the `manage_users` permission.
+- The [App settings](./docs/guides/find-a-setting.md) guide says where each app option is and when a change takes effect.
+
+### Changed
+
+- **Settings** is a workspace tab. It gathers the options that were in **App users**, **Modules** and the app settings dialog. Each section says whether a change applies now or on the next deploy.
+- Turning on a feature that needs another one names it and offers to turn on both. Results appear next to the control that caused them.
+- **Settings > General** also pauses and deletes the app. The editor and the project list show when an app is in maintenance.
+- The browser's address names the open tab and Settings section, so a reload returns to it.
+- An import from the editor asks before it replaces the live app, and says when the folder comes from another app.
+- **Start over** keeps who can open the app and names the example it puts in place.
+- The browser's Back button returns to the previous tab or Settings section of the app.
+- **Settings > Connections** takes the key of a service your app calls as well as the secret of one that calls it. Agents already had both through `secret_set`.
+- **Test with two accounts** opens the preview as Alice and says what to do next.
+- A visitor sees a page instead of JSON where no app exists, and a plain sentence while an app is in maintenance. Programs still get JSON.
+- `project_inspect` says when the app is in maintenance, as `projects_list` does.
+- `modules_read` says in `seo.current.listed` whether search engines can list the app, and the editor explains why a private app is not listed.
+- A one-time API key or FTPS password stays on screen until you confirm that you copied it.
+- **Settings > Access > Sign-in** says why passkeys have to stay on. The owner can no longer change passkeys while the app is in maintenance, like the other account changes.
+- **Settings > Features** says what **Who can open uploaded files** does to public files before you change it.
+- The deploy dialog and the live rows say when the app is in maintenance and refuses changes.
+- The sign-in page of an app with an allowlist says that only listed addresses can join, and a passkeys-only app shows its own name there.
+- The File gallery example has a **Sign out** button.
+- The deploy dialog names a feature that the draft uses and the live app has off, with a link to turn it on. It also names the actions a page calls and `actions.json` does not declare.
+- An app in maintenance can be deleted, in the editor and with `project_delete`.
+- An error in the JSON of `actions.json` has a button that goes to its line.
+- Invitation and password pages say that a password needs at least 8 characters.
+- The app you get before you connect a model no longer shows your request as its subtitle.
+- Links between docs pages work without JavaScript, and the home demo shows the domain where apps are served.
+
+### Fixed
+
+- **What happened** no longer shows a database error in an app that never called another service.
+- An app open in two tabs says when the other tab changed it, before its first deploy too, and offers to load the saved version.
+- Inserting a row names the fields that are missing, and a number column refuses text.
+- Saving who can create an account no longer reports a failure after it succeeds.
+- A renamed app can be deleted by its new name. Renaming an app before its first deploy also changes the address it gets and its name in Usage.
+- The first deploy keeps the access choices made in its dialog when you close and reopen it.
+- Creating a user without an email says that it turns passkeys on for the app.
+- A switch keeps keyboard focus after it changes. Dialogs opened from Settings block the page behind them.
+- Refusals to turn a feature off use the names shown in the editor and say what to change first.
+- Unsaved settings stay when you change section, tab or project. Leaving the page asks first.
+- **Deploy changes** is highlighted only when the draft differs from the live app.
+- While `konae dev` runs, `konae test schedule`, `konae test reply` and the test account invitation work again. The Kernel refused them because it was in use.
+- `miniapp.auth.signIn()` opens the sign-in page of a private app after someone signs out. It used to stop with an error.
+- Creating a user with an email, and resending an invitation, show the link when the installation sends no email. A resend that fails says so.
+- On an installation that sends no email, resuming a suspended person who never accepted an invitation leaves the account pending.
+- A deleted `schema.sql` or `actions.json` can be created again.
+- Edits made while Konae does not answer are saved when it answers again, and closing the page before that asks first. A save whose answer was lost is no longer reported as a change from another tab.
+- A double click no longer closes the dialog it opened, creates a project and opens another one, or discards what you typed in a dialog.
+- Keyboard focus stays in place after you save, send, move, revoke, suspend or restore, and screen readers announce the result.
+- Docs search finds pages that hold the main words of a query, in any order.
+
 ## [0.27.0] - 2026-12-22
 
 ### Added

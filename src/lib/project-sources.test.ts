@@ -59,6 +59,36 @@ describe("source observation", () => {
     expect(calls.filter((name) => name.startsWith("project_"))).toEqual(["project_create", "project_inspect", "project_inspect"]);
   });
 
+  test.each([
+    ["the server saved it", true],
+    ["another tab changed the app", false],
+  ])("a save without an answer is settled by reading the app back: %s", async (_case, ours) => {
+    const first = project({ "app.js": "1" });
+    const lost = project({ "app.js": "2" });
+    const stored = new TextEncoder().encode(JSON.stringify(ours ? { ...lost, updatedAt: 9 } : project({ "app.js": "theirs" })));
+    const sha256 = await checksum(stored);
+    const expected: unknown[] = [];
+    const { sources } = sourceFixture((name, args) => {
+      if (name === "project_create") return { id: first.id, sourcesRevision: 1 };
+      if (name === "project_inspect") return { project: { id: first.id }, sourcesRevision: 1 };
+      if (name === "project_sources_read") return { revision: 2, transfer: { transferId: "read", size: stored.length, sha256, chunkBytes: 1 << 20 } };
+      if (name === "transfer_read") return { data: encodeBase64(stored), offset: 0, nextOffset: stored.length };
+      if (name !== "project_sources_save") return;
+      expected.push(args.expectedRevision);
+      if (expected.length === 1) throw new TypeError("connection lost");
+      if (args.expectedRevision !== 2) throw new Error("Source revision conflict");
+      return { revision: 3 };
+    });
+    await sources.save(first);
+    await expect(sources.save(lost)).rejects.toThrow("Konae did not answer");
+    expect(sources.awaitsAnswer(first.id)).toBe(true);
+    const next = project({ "app.js": "3" });
+    if (ours) await expect(sources.save(next)).resolves.toBe(3);
+    else await expect(sources.save(next)).rejects.toThrow("Source revision conflict");
+    expect(expected).toEqual([1, ours ? 2 : 1]);
+    expect(sources.awaitsAnswer(first.id)).toBe(false);
+  });
+
   test("an absence that arrives after a newer document does not erase the cache", async () => {
     const draft = project({ "index.html": "Draft" });
     let startRead!: () => void;

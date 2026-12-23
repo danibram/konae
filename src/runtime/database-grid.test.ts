@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { MiniAppRuntimeHost } from "./host";
-import { csvRows, gridQuery, type BrowseOptions } from "./database-grid";
+import { csvRows, gridQuery, insertProblem, type BrowseOptions } from "./database-grid";
 
 async function openGrid() {
   const host = new MiniAppRuntimeHost("grid", 'CREATE TABLE IF NOT EXISTS "order" (id INTEGER PRIMARY KEY, "book title" TEXT, n INTEGER)', "", {
@@ -61,4 +61,12 @@ test("test row queries return the applied preview rows and reject writes", async
     await expect(db.queryTestRows('SELECT n FROM "order" LIMIT 1; DELETE FROM "order"')).rejects.toThrow();
     expect(await db.queryTestRows('SELECT n FROM "order" ORDER BY n LIMIT 2')).toEqual({rows:[{n:0},{n:1}]});
   } finally { await db.dispose(); }
+});
+
+test("the insert form names what is missing and refuses text in a number column", () => {
+  const column = (name: string, type: string, more = {}) => ({ name, type, notNull: true, primaryKey: false, defaultValue: null, ...more });
+  const columns = [column("id", "INTEGER", { primaryKey: true }), column("title", "TEXT"), column("created_at", "INTEGER"), column("state", "TEXT", { defaultValue: "'new'" })];
+  expect(insertProblem(columns, {})).toBe("Fill in title, created_at.");
+  expect(insertProblem(columns, { title: "Hi", created_at: "yesterday" })).toBe("created_at takes a number.");
+  expect(insertProblem(columns, { title: "Hi", created_at: "1797982052889" })).toBe("");
 });

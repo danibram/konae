@@ -103,7 +103,7 @@ export async function waitForKernelSave(page: Page) {
   await expect(page.getByRole("banner").getByText("Not saved")).toHaveCount(0);
 }
 
-export async function showSection(page: Page, name: "Preview" | "Describe" | "Access" | "Files" | "Data" | "Uploads") {
+export async function showSection(page: Page, name: "Preview" | "Describe" | "Settings" | "Files" | "Data" | "Uploads") {
   const navigation = page.getByRole("navigation", { name: "Workspace sections" });
   await expect(navigation).toBeVisible({ timeout: 30_000 });
   const tab = navigation.getByRole("tab", { name, exact: true });
@@ -154,10 +154,22 @@ export async function askFixture(page: Page, prompt: string) {
   await page.getByRole("button", { name: "Send", exact: true }).click();
 }
 
-export async function fromMore(page: Page, item: "Export" | "App settings") {
+export async function fromMore(page: Page, item: "Export" | "Settings" | "Start over from the example…") {
   await page.getByRole("banner").getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: item, exact: true }).click();
-  if (item === "App settings") await expect(page.getByRole("dialog", { name: "App settings", exact: true })).toBeVisible();
+}
+
+type SettingsPlace = "General" | "Rules" | "Sign-in" | "Users" | "Addresses" | "Features" | "Connections" | "Move the app";
+
+export async function openSettings(page: Page, place: SettingsPlace) {
+  await fromMore(page, "Settings");
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  const entry = settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: place });
+  if (await entry.isVisible()) await entry.click();
+  else await settings.getByRole("combobox", { name: "Settings section", exact: true }).selectOption({ label: place });
+  await expect(settings.getByRole("heading", { level: 2, name: place, exact: true })).toBeVisible();
+  return settings.locator(".settings-body:not([hidden])");
 }
 
 export async function openExplorer(page: Page) {
@@ -196,7 +208,7 @@ export async function publish(page: Page) {
   await page.getByRole("banner").getByRole("button", { name: /^Deploy( changes)?$/ }).click();
   const visibility = page.getByRole("radiogroup", { name: "Deployment visibility" });
   if (await visibility.count()) await visibility.getByText("Public", { exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: /^Deploy (public|changes)$/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Deploy (public|changes|again)$/ }).click();
   const link = page.locator("a.published-url");
   await expect(link).toBeVisible({ timeout: 30_000 });
   const url = await link.getAttribute("href");

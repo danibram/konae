@@ -36,9 +36,9 @@
 .project-card-meta > span { color: var(--ds-warning); font-weight: 600; }
 .project-card-menu { grid-area: menu; position: relative; align-self: start; }
 .project-card-item .project-card-menu .ui-button.project-card-more { width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: transparent; color: var(--ds-muted); box-shadow: none; }
-.project-card-item .project-card-menu .ui-button.project-card-more:hover:not(:disabled),
+.project-card-item .project-card-menu .ui-button.project-card-more:hover:not(:disabled, [aria-disabled="true"]),
 .project-card-item .project-card-menu .ui-button.project-card-more[aria-expanded="true"] { border-color: var(--ds-border); background: var(--ds-subtle); color: var(--ds-text); }
-.project-card-item .project-card-menu .ui-button.project-card-more:active:not(:disabled) { translate: none; }
+.project-card-item .project-card-menu .ui-button.project-card-more:active:not(:disabled, [aria-disabled="true"]) { translate: none; }
 
 .project-list-empty.ui-empty { min-height: 36vh; }
 .project-list-empty.ui-empty h3 { font-size: 20px; }
@@ -113,7 +113,7 @@
 .new-project-folder .ui-button { box-shadow: none; }
 
 .project-list-head .ui-button.ui-button-primary { min-height: 40px; padding-inline: 16px; background: var(--ds-text); border-color: var(--ds-text); color: var(--ds-canvas); }
-.project-list-head .ui-button.ui-button-primary:hover:not(:disabled) { background: var(--ds-accent); border-color: var(--ds-accent); color: var(--ds-on-accent); }
+.project-list-head .ui-button.ui-button-primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-accent); border-color: var(--ds-accent); color: var(--ds-on-accent); }
 .project-list .ui-input, .project-list .ui-select { min-height: 38px; border-color: var(--ds-border); }
 .project-icon { flex: none; }
 .motif-trigger { position: relative; z-index: 1; grid-area: icon; display: grid; place-items: center; background: var(--ds-subtle); border-radius: var(--ds-radius); border: 1px solid var(--ds-line); height: 42px; cursor: pointer; }

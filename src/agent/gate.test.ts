@@ -44,20 +44,20 @@ describe("validation gate", () => {
     expect((await validator.validate(files)).ok).toBe(true);
     expect((await validator.validate(files, { state: "absent" }, { modules: {} })).ok).toBe(true);
     const result = await validator.validate(files, { state: "absent" }, { modules: { files: { on: false } } });
-    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run." });
+    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run." });
     expect((await validator.validate(files, { state: "absent" }, { modules: { files: { on: true } } })).ok).toBe(true);
   });
   test("an action declaration needs the actions module", async () => {
     const files = capsule({ "actions.json": JSON.stringify({ version: 1, actions: { "notes.list": { kind: "query" } } }) });
     const result = await validator.validate(files, { state: "absent" }, { modules: { actions: { on: false } } });
-    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module actions is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run." });
+    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module actions is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run." });
   });
   test("HTTP routes and call actions refuse when their modules are off", async () => {
     const route = capsule({ "actions.json": JSON.stringify({ version: 1, actions: { "hooks.receive": { kind: "mutation", http: { method: "POST", path: "/hooks" } } } }) });
     const call = capsule({ "actions.json": JSON.stringify({ version: 1, actions: { "notify.send": { kind: "call" } } }) });
     for (const [files, module] of [[route, "http"], [call, "calls"]] as const) {
       const result = await validator.validate(files, { state: "absent" }, { modules: { actions: { on: true }, http: { on: false }, calls: { on: false } } });
-      expect(result.errors[0]).toMatchObject({ code: "module.off", message: `Module ${module} is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.` });
+      expect(result.errors[0]).toMatchObject({ code: "module.off", message: `Module ${module} is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.` });
     }
   });
   test("an MCP Action requires the MCP module", async () => {
@@ -68,7 +68,7 @@ describe("validation gate", () => {
       } }) }), { state: "absent" }, { modules: { actions: { on: true }, auth: { on: true }, mcp: { on: false } } });
     expect(result.errors[0]).toMatchObject({
       code: "module.off",
-      message: "Module mcp is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.",
+      message: "Module mcp is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.",
     });
   });
   test("a module that requires actions refuses an invalid first-release state", async () => {
@@ -81,7 +81,7 @@ describe("validation gate", () => {
     const files = capsule({
       "actions.json": JSON.stringify({ version: 1, actions: { "notes.list": { kind: "query" } } }), "app.js": "await miniapp.files.list();" });
     const result = await validator.validate(files, undefined, { modules: { actions: { on: false }, files: { on: false } } });
-    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run." });
+    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run." });
   });
   test("module use refusals follow the shared release check order", async () => {
     const cases = JSON.parse(readFileSync(path.resolve(import.meta.dir, "../../kernel-rs/kernel/src/module-cases.json"), "utf8")) as Array<{ rule: string; order?: string[] }>;
@@ -93,7 +93,7 @@ describe("validation gate", () => {
     });
     const modules = Object.fromEntries(order!.map((module) => [module, { on: false }]));
     const result = await validator.validate(files, { state: "absent" }, { modules });
-    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run." });
+    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module files is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run." });
   });
   test("a static capsule can omit actions.json and schema.sql when actions are off", async () => {
     const files = capsule();
@@ -106,7 +106,7 @@ describe("validation gate", () => {
     const files = capsule({ "app.js": "await miniapp.auth.session();" });
     expect((await validator.validate(files)).ok).toBe(true);
     const result = await validator.validate(files, undefined, { modules: { files: { on: false }, auth: { on: false } } });
-    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module auth is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run." });
+    expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module auth is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run." });
   });
 
   test("OCR checks the declared Files dependency when the module state is known", async () => {

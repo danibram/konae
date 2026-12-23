@@ -4,7 +4,7 @@ Declare an action of `"kind": "call"` and the Kernel sends the request from its 
 
 ## Before you start
 
-- **The `calls` module on.** Turn on `calls` with `module_set` before an outgoing call runs, then read it back with `modules_read`. It needs `actions` on. App settings lists both under **Modules**.
+- **The `calls` module on.** Turn on `calls` with `module_set` before an outgoing call runs, then read it back with `modules_read`. It needs `actions` on. **Settings > Features** in the editor lists both.
 - **The address of the service you call, and its secret or API key if it asks for one.** When you call a signed route of another app on this installation, use that app's route secret.
 
 ## Steps

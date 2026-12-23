@@ -246,9 +246,9 @@ api_keys_revoke { "projectId", "keyId" }
 
 Creating a key needs the modules of its scopes. An action scope needs `actions` and `http`. A files-only key needs `files`, and it works while `http` is off. `api_keys_list` and `api_keys_revoke` remain available while `http` is off.
 
-An export carries each key's name, actions, file visibilities and hash. An import marks every live key revoked. On the destination, `api_keys_list` shows those keys with `revokedReason: "import"`, and Access > Integrations lists them under "Revoked at import", so the owner knows which programs need a new key. A key the owner revoked has `revokedReason: null`. A restore keeps keys live.
+An export carries each key's name, actions, file visibilities and hash. An import marks every live key revoked. On the destination, `api_keys_list` shows those keys with `revokedReason: "import"`, and Settings > Connections lists them under "Revoked at import", so the owner knows which programs need a new key. A key the owner revoked has `revokedReason: null`. A restore keeps keys live.
 
-Access > Integrations in the editor also sets and deletes secrets. It shows a new key once, with a curl for each route the key names.
+**Settings > Connections** in the editor also sets and deletes secrets. It shows a new key once, with a curl for each route the key names.
 
 ### The file read path
 

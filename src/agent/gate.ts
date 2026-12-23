@@ -11,7 +11,7 @@ import { releaseRefusal, type ReleaseFacts } from "./release-check";
 import { hintOf, ownerFixes, refusalOf } from "../kernel/refusal";
 import { checkSearchSchema, previewSearchUnavailable } from "../kernel/search";
 import { checkModuleChange, checkModuleRequirements, moduleCheckOrder } from "../lib/module-state";
-import { sdkRequired, sourcesUseActions, sourcesUseAuth, sourcesUseCalls, sourcesUseDocuments, sourcesUseFiles, sourcesUseHttp, sourcesUseMcp } from "../lib/module-use";
+import { sdkRequired, sourcesUseAuth, sourcesUseFiles, usedModules } from "../lib/module-use";
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
 import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions } from "../kernel/file-intake";
@@ -39,7 +39,7 @@ export const loadBrowserSqlJs: SqlJsLoader = () => {
   return browserSql;
 };
 
-const RELEASE_OWNER = "Deploy refuses this until the owner sets the secret in Access > Integrations. No edit to the files clears it.";
+const RELEASE_OWNER = "Deploy refuses this until the owner sets the secret in Settings > Connections. No edit to the files clears it.";
 const PREVIEW_BEHIND = "The preview's test database is behind schema.sql, so the preview cannot run the actions that need the change. Publishing applies it to the published database, so try the change on konae dev or a published Deployment.";
 const RELEASE_AUTHOR = "The Kernel refuses this at publish. Change actions.json.";
 
@@ -98,13 +98,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     const { value: ftpsDeclaration } = ftp;
     const { value: fileDestinations } = destinations;
     const filesCall = sourcesUseFiles(Object.values(files));
-    const used = {
-      files: filesCall || fileDestinations !== undefined,
-      actions: sourcesUseActions(files) || fileDestinations !== undefined || files[SEARCH_FILE] !== undefined,
-      http: sourcesUseHttp(files),
-      calls: sourcesUseCalls(files),
-      mcp: sourcesUseMcp(files),
-      documents: sourcesUseDocuments(files), "file-intake": intakeDeclaration !== undefined };
+    const used = usedModules(files);
     const usesFtpsMember = Object.values(ftpsDeclaration?.destinations ?? {}).some((destination) => destination.kind === "member");
     for (const module of moduleCheckOrder) {
       if (!used[module as keyof typeof used] && !(usesFtpsMember && module === "files")) continue;
@@ -198,7 +192,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         if (Object.values(program.actions).some((action) => action.search)) warnings.push({ stage: "actions", message: previewSearchUnavailable });
         const usesMcp = Object.values(program.actions).some((action) => action.mcp !== undefined);
         if (usesMcp && modules?.mcp && modules.mcp.on !== true) {
-          const message = "Module mcp is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.";
+          const message = "Module mcp is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.";
           errors.push({ stage: "actions", message, detail: message, code: "module.off", hint: hintOf("module.off") });
         }
       }

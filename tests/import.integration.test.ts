@@ -63,6 +63,7 @@ test("an import replaces data, sources or both after a backup, keeps sessions, a
   expect(await titles()).toEqual(["first", "second"]);
 
   await kernel.owner.call("maintenance_set", { projectId: id, on: true });
+  expect(await kernel.owner.call("project_inspect", { projectId: id })).toMatchObject({ deployment: { maintenance: true } });
   const data = await kernel.owner.call<{ imported: boolean; backup: { id: string; label: string; holds: string[] } }>("project_import", { projectId: id, replace: "data", package: exported });
   for (const transferId of Object.values(exported.components)) await kernel.owner.cancel(transferId).catch(() => {});
   expect(data).toMatchObject({ imported: true, backup: { label: "Before import", holds: ["data"] } });

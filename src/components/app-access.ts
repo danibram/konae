@@ -1,4 +1,4 @@
-import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, SignInMethod, SignupMode, SignupPolicy } from "../deployments/client";
+import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
 import { usesAppAccounts } from "../deployments/client";
 import type { CandidateProject } from "../deployments/source-digest-identity";
 import type { DeploymentVisibility } from "../deployments/manifest";
@@ -6,6 +6,7 @@ import { actionsForDisplay } from "../kernel/actions";
 import { bodyFromFields } from "../kernel/route-declaration";
 import { ownerFixes } from "../kernel/refusal";
 import { McpError } from "../mcp/client";
+import { settingsPath } from "./settings-sections";
 
 
 export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
@@ -13,7 +14,7 @@ export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 export const signupModeCopy: Record<SignupMode, { label: string; sentence: string; advanced?: true }> = {
   open: { label: "Open", sentence: "Anyone who opens the published app can create an app account." },
   invitation: { label: "Invitation only", sentence: "Only people you invite by email can create an app account, each with a link that works once within seven days." },
-  closed: { label: "Closed", sentence: "No one can sign up, people you invite can still accept, and existing app accounts still sign in." },
+  closed: { label: "Closed", sentence: "The sign-in page says the app takes no new accounts, but an invitation you send still works and existing app accounts still sign in." },
   allowlist: { label: "Allowlist", sentence: "Only the emails and @domains you list can create an app account, and listing an address sends no invitation.", advanced: true },
 };
 
@@ -57,6 +58,20 @@ export function accountChoice(methods: SignInMethod[]): AccountChoice {
   return methods.includes("passkey") ? methods.includes("password") ? "optional" : "personal" : "email";
 }
 
+export function methodLabel(methods: SignInMethod[]) {
+  if (accountChoice(methods) === "personal") return "Passkeys only";
+  return ["Password", ...(methods.includes("google") ? ["Google"] : []), ...(methods.includes("passkey") ? ["optional passkeys"] : [])].join(", ");
+}
+
+export function signInFacts(auth: ModuleRead["modules"][string] | undefined) {
+  const methods = (auth?.state.signInMethods as SignInMethod[] | undefined) ?? ["password"];
+  const current = auth?.current as Partial<Pick<SignInMethods, "passkeyOrigin" | "googleClient" | "redirectUris" | "notice">> | undefined;
+  const policy = auth?.state.signupPolicy as Pick<SignupPolicy, "mode" | "allowlist"> | null | undefined;
+  return {
+    methods, policy, personal: accountChoice(methods) === "personal", passkeyOrigin: current?.passkeyOrigin,
+    googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
+}
+
 export function accessEffect(visibility: DeploymentVisibility, mode: SignupMode, personal: boolean) {
   if (personal) return "Only people you enroll can enter. Each person confirms a passkey on their device. No email or password is required.";
   if (visibility === "private" && mode === "open") return "Anyone can create an app account and then open this private app.";
@@ -70,12 +85,12 @@ export const visibilityCopy: Record<DeploymentVisibility, { label: string; sente
 
 export function republishAccessNote(current: { visibility: DeploymentVisibility; mode?: SignupMode }, next: DeploymentVisibility): string {
   if (current.visibility === "public" && next === "private" && current.mode === "open") {
-    return "This publish makes the app private, so Open signup becomes Closed. Invite people or change the policy in Access > Users afterwards.";
+    return `This publish makes the app private, so Open signup becomes Closed. Invite people or change the policy in ${settingsPath("sign-in")} afterwards.`;
   }
   if (current.visibility !== next) {
-    return `This publish makes the app ${next}. Signup stays the same. Change it in Access > Users.`;
+    return `This publish makes the app ${next}. Signup stays the same. Change it in ${settingsPath("sign-in")}.`;
   }
-  return "Publishing again keeps the current signup rules. Change them in Access > Users. Who can open the app is set in Access > Rules.";
+  return `Publishing again keeps the current signup rules. Change them in ${settingsPath("sign-in")}. Who can open the app is set in ${settingsPath("rules")}.`;
 }
 
 export const MAX_INVITATION_BATCH = 50;
@@ -132,7 +147,7 @@ export function invitationResultMessage(result: InvitationResult): { label: stri
   switch (result.status) {
     case "invited": {
       const sent = result.delivery === "queued" ? "Invitation email handed to mail."
-        : result.delivery === "local-mailbox" ? `No email left the server; this installation writes mail to its mailbox file. Send this link to the person yourself: ${result.acceptUrl ?? ""}`
+        : result.delivery === "local-mailbox" ? `No email left the server; this installation writes mail to its mailbox file. Send this link to the person yourself.`
         : result.delivery === "failed" ? "The invitation exists but its email failed. Resend it." : "The invitation exists but no email left. Resend it.";
       const ok = (result.delivery === "queued" || result.delivery === "local-mailbox") && result.acceptable;
       return { label: ok ? "Invited" : "Check", text: result.acceptable ? sent : `${sent} The allowlist does not include this address; add it or choose Invitation only.`, tone: ok ? "success" : "warning" };
@@ -148,15 +163,15 @@ export function invitationResultMessage(result: InvitationResult): { label: stri
   }
 }
 
-export function selfInviteOutcome(result: InvitationResult | undefined, listed: Pick<AppInvitation, "delivery"> | undefined, email: string): { sent: boolean; text: string } {
-  if (!result) return { sent: false, text: "The invitation call answered nothing. Open Access > Users and check it there." };
+export function selfInviteOutcome(result: InvitationResult | undefined, listed: Pick<AppInvitation, "delivery"> | undefined, email: string): { sent: boolean; text: string; link?: string } {
+  if (!result) return { sent: false, text: `The invitation call answered nothing. Open ${settingsPath("users")} and check it there.` };
   if (result.status !== "invited" && result.status !== "already-invited") return { sent: false, text: invitationResultMessage(result).text };
-  if (!result.acceptable) return { sent: false, text: `The invitation to ${email} exists, but this app's Signup Policy does not accept that address, so its link will not open the app. In Access > Users, add ${email} to the allowlist or choose Invitation only.` };
-  if (!listed) return { sent: false, text: "The invitation does not show in Access > Users yet. Open Users and check it there." };
-  if (result.status === "already-invited") return { sent: true, text: `An invitation to ${email} is already waiting. Open the link in that email, or resend it from Access > Users if it is lost.` };
-  if (result.delivery === "local-mailbox") return { sent: true, text: `No email left this server. Open this link, choose a password, and the app opens: ${result.acceptUrl ?? "resend from Access > Users to get it again"}` };
+  if (!result.acceptable) return { sent: false, text: `The invitation to ${email} exists, but this app's Signup Policy does not accept that address, so its link will not open the app. In ${settingsPath("sign-in")}, add ${email} to the allowlist or choose Invitation only.` };
+  if (!listed) return { sent: false, text: `The invitation does not show in ${settingsPath("users")} yet. Open it and check there.` };
+  if (result.status === "already-invited") return { sent: true, text: `An invitation to ${email} is already waiting. Open the link in that email, or resend it from ${settingsPath("users")} if it is lost.` };
+  if (result.delivery === "local-mailbox") return { sent: true, text: result.acceptUrl ? "No email left this server. Open the invitation, choose a password, and the app opens." : `No email left this server. Resend the invitation from ${settingsPath("users")} to get its link.`, link: result.acceptUrl };
   if (result.delivery === "queued") return { sent: true, text: `Invitation sent to ${email}. Open the link in that email, choose a password, and the app opens.` };
-  return { sent: false, text: `The invitation to ${email} exists, but its email did not leave. Resend it from Access > Users.` };
+  return { sent: false, text: `The invitation to ${email} exists, but its email did not leave. Resend it from ${settingsPath("users")}.` };
 }
 
 export function mailReadiness(status: MailStatus | null): { ready: boolean; reason: string } {
@@ -205,10 +220,23 @@ export function secretUsage(source: string | undefined): Map<string, string[]> {
 
 export const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
+export type FirstAccessChoice = { visibility: DeploymentVisibility; mode?: SignupMode; choice?: AccountChoice };
+
+export function secretNameProblem(name: string): string {
+  return SECRET_NAME.test(name) ? "" : "A secret name uses lowercase letters, digits and \"_\", starting with a letter, up to 64 characters.";
+}
+
+export function googleClientIdProblem(value: string): string {
+  if (value.startsWith("GOCSPX-")) return "This looks like the client secret. The client ID ends with .apps.googleusercontent.com.";
+  return /^[\w-]+\.apps\.googleusercontent\.com$/.test(value) ? "" : "The client ID ends with .apps.googleusercontent.com. Copy it whole from the Google console.";
+}
+
+export function secretValueProblem(value: string): string {
+  return value.length < 16 || value.length > 512 || !/^[\x21-\x7e]+$/.test(value) ? "A secret value is 16 to 512 printable ASCII characters without spaces." : "";
+}
+
 export function secretProblem(name: string, value: string): string {
-  if (!SECRET_NAME.test(name)) return "A secret name uses lowercase letters, digits and \"_\", starting with a letter, up to 64 characters.";
-  if (value.length < 16 || value.length > 512 || !/^[\x21-\x7e]+$/.test(value)) return "A secret value is 16 to 512 printable ASCII characters without spaces.";
-  return "";
+  return secretNameProblem(name) || secretValueProblem(value);
 }
 
 export function redirectUriLabel(uri: string, index: number): string {

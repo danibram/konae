@@ -279,6 +279,7 @@ pub(crate) async fn save(
     let update: Value = serde_json::from_slice(&bytes)?;
     let _publication = kernel::AppLock::lock_project_publication(state, id, id, true).await;
     mcp::owned_project(state, owner, id, "write")?;
+    let published = kernel::find_project_deployment(&*state.deployments.read().await, id).is_some();
     let current = super::catalog::sources_revision(&store(state)?, id)?;
     anyhow::ensure!(
         current == a["expectedRevision"].as_u64().unwrap(),
@@ -308,6 +309,10 @@ pub(crate) async fn save(
                 params![id, revision, current, candidate],
             )?;
             anyhow::ensure!(changed == 1, "Source revision conflict. Reload the saved project before writing.");
+            if !published {
+                tx.execute("UPDATE projects SET body=json_set(body,'$.name',?2,'$.slug',?3) WHERE id=?1",
+                    params![id, source["name"].as_str(), source["slug"].as_str()])?;
+            }
             Ok(()) }) }).await?;
     Ok(json!({"revision":revision}))
 }

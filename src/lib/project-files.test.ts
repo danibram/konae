@@ -31,7 +31,7 @@ describe("project file tree", () => {
   });
 
   test("refuses to create a reserved project file or anything inside one", () => {
-    const tree = { files: { "app.js": "app" }, directories: [] };
+    const tree = { files: { "app.js": "app", "schema.sql": "" }, directories: [] };
     expect(() => createFile(tree, "schema.sql")).toThrow("schema.sql is a reserved project file. Choose another name.");
     expect(() => createFile(tree, "/schema.sql/")).toThrow("schema.sql is a reserved project file");
     expect(() => createDirectory(tree, "schema.sql")).toThrow("schema.sql is a reserved project file");
@@ -39,7 +39,14 @@ describe("project file tree", () => {
     expect(createFile(tree, "src/schema.ts").files["src/schema.ts"]).toBe("");
   });
 
-  test("schema-transforms.json is the one optional reserved source file owners may create", () => {
+  test("a deleted schema.sql or actions.json can be created again under its exact name", () => {
+    const tree = { files: { "app.js": "app", "schema.sql": "", "actions.json": "" }, directories: [] };
+    expect(createFile(removePath(tree, "schema.sql"), "schema.sql").files["schema.sql"]).toBe("");
+    expect(createFile(removePath(tree, "actions.json"), "/actions.json").files["actions.json"]).toBe("");
+    expect(() => createFile(removePath(tree, "actions.json"), "Actions.json")).toThrow("actions.json is a reserved project file");
+  });
+
+  test("schema-transforms.json is a reserved source file owners may create", () => {
     expect(protectedProjectPaths.has("schema-transforms.json")).toBe(false);
     const created = createFile({ files: {}, directories: [] }, "schema-transforms.json", "{\"version\":1,\"transitions\":[]}");
     expect(created.files["schema-transforms.json"]).toContain("transitions");

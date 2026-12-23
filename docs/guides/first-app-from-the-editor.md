@@ -56,11 +56,11 @@ A Deploy dialog opened while signed out shows **Sign in to deploy** and returns 
 
 **Preview.** A proposal runs against candidate rows, uploaded files and actor state. **Discard** drops that candidate state.
 
-**Deploy.** Once the app is published the button reads **Deploy changes**. The dialog is headed **Deploy** and the app's name, and lists the address, who can open the app and what people can do. It preselects Open signup for a public app and Invitation only for a private one. When something blocks the release, the dialog shows the fix and keeps its Deploy button off. Later, change who can open the app in Access > Rules and who can create an account in Access > Users.
+**Deploy.** Once the app is published the button reads **Deploy changes**. The dialog is headed **Deploy** and the app's name, and lists the address, who can open the app and what people can do. It preselects Open signup for a public app and Invitation only for a private one. When something blocks the release, the dialog shows the fix and keeps its Deploy button off. Later, change who can open the app in **Settings > Access > Rules** and who can create an account in **Settings > Access > Sign-in**. [Find an app setting](./find-a-setting.md) lists every option and when it applies.
 
 **A deploy that deletes data.** When a republish removes a table or a column from the published database, or changes a column's type, a dialog titled **This publish deletes data** lists what goes. **Keep the data** publishes nothing. **Publish and delete** applies it.
 
-**Inviting people.** **Invite people** opens Access > Users with the cursor in the invite field. On `bun run dev:local` no email leaves the machine. The invite receipt prints the invitation link, and the development mailbox sits under the configured data directory.
+**Inviting people.** **Invite people** opens Settings > Access > Users with the cursor in the invite field. On `bun run dev:local` no email leaves the machine. The invite receipt prints the invitation link, and the development mailbox sits under the configured data directory.
 
 ## What the Gate refuses
 
@@ -88,7 +88,7 @@ When the agent asks to run a query, check the database and SQL before choosing *
 
 `schema.sql` is the only model of the database. A publish changes the published database to match it, and asks before it deletes a table or a column. The preview keeps its own test rows and does not change a table it already has, so try a changed table on the published app or with `konae dev`. A republish keeps the app's URL and database, and stops serving files the new artifact no longer holds.
 
-Access > Rules holds who can open the app, who can read uploaded files and who can run each action. A change there is part of the saved draft and reaches the published app with the next deploy. Its **Preview as** selector offers **Signed out**, **Signed in as Alice** and **Signed in as Bob**. The preview does not enforce private visibility. It starts with Alice signed in when the selected actor requires an app session. A published app uses its own accounts.
+**Settings > Access > Rules** holds who can open the app and who can run each action. A change there is part of the saved draft and reaches the published app with the next deploy. Who can read uploaded files is an option of File storage, in **Settings > Features**, and applies to the published app at once. The **Test as** selector above the preview offers **Signed out**, **Alice** and **Bob**. The preview does not enforce private visibility. It starts with Alice signed in when the selected actor requires an app session. A published app uses its own accounts.
 
 ## What the preview cannot show
 
@@ -107,7 +107,7 @@ The editor preview is not a Deployment. It applies no Content Security Policy, s
 
 ## Take it with you
 
-**Export**, under **More** in the top bar, downloads the app folder as a tar with the published app's database, accounts and files. [Take the app elsewhere](./take-the-app-elsewhere.md) runs it on another machine. App settings, also under **More**, holds the app's addresses, its contact email, maintenance and an import of an exported folder.
+**Export**, under **More** in the top bar, downloads the app folder as a tar with the published app's database, accounts and files. [Take the app elsewhere](./take-the-app-elsewhere.md) runs it on another machine. **Settings > Move the app** has the same export and an import of an exported folder.
 
 ## Read next
 

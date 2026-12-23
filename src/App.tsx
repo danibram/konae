@@ -1,3 +1,4 @@
+import type { EditorDoor } from "./lib/editor-place";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { BootShell } from "./components/BootShell";
 import { platformAccessHref, useOwnerSession, type OwnerSession } from "./components/owner-session";
@@ -62,7 +63,7 @@ function WorkspaceGate({ ownerSession, refreshOwnerSession, route }: {
   const [loaded, setLoaded] = useState<LoadedWorkspace | null>(null);
   const [error, setError] = useState("");
   const [editorOpened, setEditorOpened] = useState(route.screen === "editor");
-  const [entry, setEntry] = useState<"preview" | "agent" | "code">("preview");
+  const [entry, setEntry] = useState<EditorDoor>("preview");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
@@ -77,12 +78,12 @@ function WorkspaceGate({ ownerSession, refreshOwnerSession, route }: {
   if (!loaded) return <BootShell kind={route.screen === "editor" ? "editor" : "projects"} ownerSession={ownerSession} />;
   if (route.screen === "not-found" && !editorOpened) return <Suspense fallback={<BootShell ownerSession={ownerSession} />}><NotFound what={route.what} path={route.path} /></Suspense>;
 
-  const addProject = (project: MiniAppProject, nextEntry: "preview" | "agent" | "code") => {
+  const addProject = (project: MiniAppProject, nextEntry: EditorDoor) => {
     setLoaded((current) => current && ({ ...current, projects: [...current.projects.filter((item) => item.id !== project.id), project] }));
     setEntry(nextEntry);
     setNotice("");
   };
-  const openProject = (projectId: string, nextEntry: "preview" | "agent" | "code") => {
+  const openProject = (projectId: string, nextEntry: EditorDoor) => {
     setEntry(nextEntry);
     pushRoute({ screen: "editor", projectId });
     window.dispatchEvent(new PopStateEvent("popstate"));

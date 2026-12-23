@@ -75,7 +75,7 @@ async fn server_card(State(state): State<Konae>, headers: HeaderMap) -> Response
     ], Json(card)).into_response()
 }
 
-const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 22] = [
+const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 23] = [
     "platform_guide",
     "platform_describe",
     "mail_status",
@@ -94,6 +94,7 @@ const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 22] = [
     "token_revoke",
     "secrets_list",
     "api_keys_list",
+    "project_files_list",
     "usage_summary",
     "signals_read",
     "project_export",
@@ -102,7 +103,7 @@ const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 22] = [
 const OWNER_INITIALIZE_INSTRUCTIONS: &str = "A delegated credential can access only projects that already exist; it cannot create a project. Managed installations accept build jobs through project_build. Run konae init and konae dev, then konae login --browser and konae publish. After a write, read its effect through the door named by platform_guide rules.";
 
 
-const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 2] = ["maintenance_set", "project_import"];
+const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 3] = ["maintenance_set", "project_delete", "project_import"];
 const READ_TOOLS_SUFFIX: [&str; 2] = ["_list", "_read"];
 
 
@@ -272,7 +273,9 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
 .await.map_err(|message| anyhow::anyhow!(message))?;
     let mut project_lock = kernel::AppLock::Project.acquire(state, id, true).await;
     let (project, _) = owned_project(state, owner, id, "write")?;
-    anyhow::ensure!(&project["name"] == expected_name, "{}", DELETE_NAME_MISMATCH);
+    let named = &project["name"] == expected_name
+        || crate::sources::read_metadata(&state.data_root, id).await?.is_some_and(|draft| &draft["name"] == expected_name);
+    anyhow::ensure!(named, "{}", DELETE_NAME_MISMATCH);
     let deployment = find_project_deployment(&*state.deployments.read().await, id);
     let app = deployment.as_ref().map_or(id, |app| app.id.as_str());
     let protected = state.kernel.app_recovery.protects(app);
@@ -508,6 +511,8 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     groups.push((Authenticated, vec![
         project_read_tool("secrets_list", "List a project's signing secrets: each one's name, use and svixKey, which says whether its value decodes as a svix whsec_ key. Values are never returned."),
         project_read_tool("api_keys_list", "List a deployment's API keys without their secrets."),
+        tool("project_files_list", "List the files people uploaded to a published app, newest first, with who uploaded each one and who can read it. It returns no contents. uploadedByEmail is null without manage_users. Pass nextCursor back as cursor for the next page.",
+            json!({"projectId":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":kernel::files::OWNER_FILES_PAGE},"cursor":{"type":"string","minLength":1,"maxLength":80}}), &["projectId"], true),
         project_read_tool("domain_read", "Read a deployment's custom domain: the hostname, whether it serves yet, and the TXT record that proves control of it."),
         project_read_tool("path_read", "Read a deployment's path address: whether it is on, its name, whether the owner accepted the shared origin, and the addresses it answers on."),
         project_read_tool("maintenance_read", "Read whether a deployment is in maintenance and since when. installation names a hold of the whole installation that the app's own state cannot lift."),
@@ -582,7 +587,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     ));
     publish_tools.push(tool(
         "maintenance_set",
-        "Put a deployment in maintenance (on true) or take it out (on false). In maintenance the app serves a maintenance page, refuses writes, signups and sign-ins, holds its email, calls and schedule, and refuses every administrative tool that would change it except maintenance_set and project_import. Moving an app with no lost write is maintenance, project_export, then an import on the other installation. Pass expected from maintenance_read to refuse a change made since that read. Requires publish. Read back with maintenance_read.",
+        "Put a deployment in maintenance (on true) or take it out (on false). In maintenance the app serves a maintenance page, refuses writes, signups and sign-ins, holds its email, calls and schedule, and refuses every administrative tool that would change it except maintenance_set, project_import and project_delete. Moving an app with no lost write is maintenance, project_export, then an import on the other installation. Pass expected from maintenance_read to refuse a change made since that read. Requires publish. Read back with maintenance_read.",
         json!({"projectId":text,"on":{"type":"boolean"},"expected":{"type":"boolean"}}),
         &["projectId", "on"],
         false,
@@ -899,6 +904,14 @@ async fn cancel_owner_transfer(
     Ok(result)
 }
 
+fn receipt_with_maintenance(state: &Konae, deployment: &kernel::Deployment) -> Result<Value> {
+    let mut receipt = serde_json::to_value(deployment)?;
+    if kernel::maintenance::read(&state.data_root, &deployment.id)["maintenance"] == true {
+        receipt["maintenance"] = json!(true);
+    }
+    Ok(receipt)
+}
+
 async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> Result<Value> {
     owner.require_scope("read")?;
     let rows = {
@@ -936,7 +949,7 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
         let Some((body, revision, sources_revision)) = record else { continue };
         let deployment = if let Some(host) = hosts.get(&id) {
             state.deployments.read().await.get(host)
-.filter(|deployment| deployment.project_id == id).map(serde_json::to_value).transpose()? } else { None };
+.filter(|deployment| deployment.project_id == id).map(|deployment| receipt_with_maintenance(state, deployment)).transpose()? } else { None };
         let sources = crate::sources::read_metadata(&state.data_root, &id).await?;
         let sources_revision = if sources.is_some() { sources_revision } else { 0 };
         let project = serde_json::from_str::<Value>(&body)?;
@@ -1109,7 +1122,7 @@ async fn admin_call(
             {
                 (sources_revision, saved_candidate) = crate::projects::sources::inspect_draft_candidate(state, owner, id).await?;
             }
-            Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"savedCandidateDigest":saved_candidate,"deployment":deployment}))
+            Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"savedCandidateDigest":saved_candidate,"deployment":deployment.as_ref().map(|app| receipt_with_maintenance(state, app)).transpose()?}))
         }
         "project_build" | "project_build_cancel" | "project_dependencies_edit" | "project_build_read" | "project_build_review" =>
             builds::call(state, owner, principal, name, &a).await,
@@ -1163,6 +1176,11 @@ async fn admin_call(
             } else {
                 super::http::secrets_store(&state.data_root, id)? };
             super::http::secrets_call(&db, id, deployment.as_ref(), name, &a)
+        }
+        "project_files_list" => {
+            let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap(), "read").await?;
+            let with_emails = owner.require("manage_users", Some(&deployment.project_id)).is_ok();
+            kernel::files::owner_files(state, &deployment, a["limit"].as_u64().unwrap_or(50) as usize, a["cursor"].as_str(), with_emails).await
         }
         "api_keys_list" | "api_keys_create" | "api_keys_revoke" => {
             let id = a["projectId"].as_str().unwrap();
@@ -1570,6 +1588,9 @@ async fn owner_passkeys(
     let app = owned_deployment(&state, &owner, text("projectId"), "manage_users")
         .await
         .map_err(|_| forbidden())?;
+    if let Some(message) = kernel::maintenance::pause(&state.data_root, &app.id) {
+        return Err(error(StatusCode::SERVICE_UNAVAILABLE, &message));
+    }
     if text("action") == "reset" {
         if text("confirm") != text("target") {
             return Err(error(StatusCode::BAD_REQUEST, "Confirm the account ID."));
@@ -1590,7 +1611,7 @@ async fn owner_passkeys(
             if !fresh {
                 return Err(error(
                     StatusCode::FORBIDDEN,
-                    "Sign in again with Clerk and return within five minutes.",
+                    "Sign in to Konae again and return within five minutes.",
                 ));
             }
         } else {
@@ -2466,8 +2487,8 @@ mod tests {
             }
             db.execute("UPDATE projects SET sources=1 WHERE id=?1", [draft]).unwrap();
         }
-        let saved = json!({"id": draft, "name": "Draft", "slug": "draft", "files": {"index.html": "<main></main>"}, "directories": [], "manifest": {}, "updatedAt": 1});
-        crate::Settings::new(draft, "Draft", "draft", &saved["manifest"]).write(&state.data_root).await.unwrap();
+        let saved = json!({"id": draft, "name": "Renamed draft", "slug": "draft", "files": {"index.html": "<main></main>"}, "directories": [], "manifest": {}, "updatedAt": 1});
+        crate::Settings::new(draft, "Renamed draft", "draft", &saved["manifest"]).write(&state.data_root).await.unwrap();
         crate::sources::write(&state.data_root, draft, &saved).await.unwrap();
         let call = |name: &'static str, a: Value| { let (state, owner) = (state.clone(), owner.clone()); async move { admin_call(&state, &owner, "owner:o", name, a).await } };
 
@@ -2475,12 +2496,13 @@ mod tests {
         assert_eq!(refused.to_string(), DELETE_NAME_MISMATCH);
         assert_eq!(state.deployments.read().await.len(), 1, "a refused delete keeps the app");
 
+        kernel::maintenance::set(&state.data_root, &published, true).unwrap();
         let deleted = call("project_delete", json!({"projectId": published, "name": "Notes"})).await.unwrap();
         assert_eq!(deleted["deployments"], json!([deployment.id]));
         assert!(state.deployments.read().await.is_empty(), "the address stops answering");
         assert!(!crate::layout::folder(&state.data_root, &deployment.id).exists(), "its folder is gone");
 
-        call("project_delete", json!({"projectId": draft, "name": "Draft"})).await.unwrap();
+        call("project_delete", json!({"projectId": draft, "name": "Renamed draft"})).await.unwrap();
         let listed = call("projects_list", json!({})).await.unwrap();
         assert_eq!(listed["projects"], json!([]));
         assert!(!crate::layout::folder(&state.data_root, draft).exists(), "a project never published leaves no folder");

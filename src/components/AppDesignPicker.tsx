@@ -29,7 +29,7 @@ export function AppDesignPicker({ value, onChange }: { value: DesignChoice; onCh
         <summary>More styles</summary>
         <div className="app-design-options">{option("linear")}{option("pasaje")}</div>
       </details>
-      <p>{designs[designSystem].description}</p>
+      <p>{designs[designSystem].description} To change it later, describe the look you want or edit the app's styles in Files.</p>
       <div className="app-design-accent">
         <label>Accent <input type="color" value={color} onChange={(event) => onChange({ ...value, accent: event.target.value })} /></label>
         <code>{color}</code>

@@ -15,3 +15,6 @@ button.app-status-changes { min-height: 24px; cursor: pointer; text-decoration: 
 button.app-status-changes:hover { text-decoration-color: currentColor; }
 .app-status-access { flex: none; white-space: nowrap; }
 .app-status-access > span { color: var(--app-status-changes, var(--ds-warning)); }
+.app-status[data-state="maintenance"] .app-status-state { color: var(--ds-warning); }
+.app-status[data-state="maintenance"] .app-status-state::before { background: var(--ds-warning); }
+button.app-status-state { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }

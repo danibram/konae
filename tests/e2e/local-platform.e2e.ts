@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { expect, test, type Page } from "playwright/test";
 import { sdkContract } from "../../src/sdk/contract";
 import { McpClient, McpError } from "../../src/mcp/client";
-import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
+import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, openSettings, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, saveFixtureSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
 import { publishProject, readRelease } from "../../src/deployments/release";
 
 const runCommand = promisify(execFile);
@@ -324,9 +324,9 @@ test("the owner workspace keeps the Projects theme when opening a Neutral app", 
   resumeSession();
   await showSection(page, "Data");
   await expect(page.locator(".database-studio")).toHaveCSS("background-color", home.canvas);
-  await showSection(page, "Access");
+  await openSettings(page, "Rules");
   await expect(page.locator(".access-card").first()).toHaveCSS("background-color", surface);
-  await fromMore(page, "App settings");
+  await fromMore(page, "Start over from the example…");
   await expect(page.getByRole("dialog")).toHaveCSS("background-color", surface);
   await page.keyboard.press("Escape");
   await page.emulateMedia({ colorScheme: "light" });
@@ -563,7 +563,7 @@ test("a browser build failure stays in Preview when the app is published through
   await failure.getByText("Build details").click();
   await expect(details).toBeVisible();
 
-  for (const section of ["Data", "Access", "Uploads"] as const) {
+  for (const section of ["Data", "Settings", "Uploads"] as const) {
     await showSection(page, section);
     await expect(failure).toBeHidden();
     await expect(page.getByRole("region", { name: "Workspace notices" })).toBeHidden();
@@ -927,11 +927,7 @@ test("a stale contact email save shows the current value", async ({ page, contex
   expect(signup.ok).toBe(true);
   const projectPath = await createProject(page, `Email conflict ${Date.now()}`);
   await publish(page);
-  await fromMore(page, "App settings");
-  let settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  const contactTab = settings.getByRole("tab", { name: "Contact email" });
-  await contactTab.click();
-  await expect(contactTab).toHaveAttribute("aria-selected", "true");
+  const settings = await openSettings(page, "General");
   await expect(settings.getByLabel("Email", { exact: true })).toHaveValue(email);
 
   const secondContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
@@ -943,14 +939,10 @@ test("a stale contact email save shows the current value", async ({ page, contex
     await signIn.getByLabel("Password").fill(password);
     await second.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(second).toHaveURL(new RegExp(`${projectPath}$`));
-    await fromMore(second, "App settings");
-    const otherSettings = second.getByRole("dialog", { name: "App settings", exact: true });
-    const otherContactTab = otherSettings.getByRole("tab", { name: "Contact email" });
-    await otherContactTab.click();
-    await expect(otherContactTab).toHaveAttribute("aria-selected", "true");
+    const otherSettings = await openSettings(second, "General");
     await otherSettings.getByLabel("Email", { exact: true }).fill("second@example.test");
     await otherSettings.getByRole("button", { name: "Change email", exact: true }).click();
-    await expect(otherSettings.getByRole("status")).toContainText("Saved.");
+    await expect(otherSettings.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   } finally {
     await secondContext.close();
   }
@@ -964,8 +956,7 @@ test("a stale contact email save shows the current value", async ({ page, contex
 test("settings use the observed contact email and maintenance state after a write", async ({ page }) => {
   await createProject(page, "Settings observation");
   await publish(page);
-  await fromMore(page, "App settings");
-  const settings = page.getByRole("dialog", { name: "App settings", exact: true });
+  let settings = await openSettings(page, "Users");
   const calls: string[] = [];
   let blockedMaintenanceRead = false;
   await page.route("**/mcp", async (route) => {
@@ -983,7 +974,7 @@ test("settings use the observed contact email and maintenance state after a writ
     packet.result.structuredContent.result.contactEmail = "other@example.test";
     await route.fulfill({ response, json: packet });
   });
-  await settings.getByRole("tab", { name: "Contact email" }).click();
+  settings = await openSettings(page, "General");
   await settings.getByLabel("Email", { exact: true }).fill("Changed@example.test");
   await settings.getByRole("button", { name: "Change email", exact: true }).click();
   await expect(settings.getByRole("alert")).toContainText("The contact email does not show the change yet.");
@@ -991,9 +982,9 @@ test("settings use the observed contact email and maintenance state after a writ
   await expect(settings.getByLabel("Email", { exact: true })).toHaveValue("other@example.test");
   expect(calls.filter((tool) => tool.startsWith("contact_email")).slice(-2)).toEqual(["contact_email_set", "contact_email_read"]);
 
-  await settings.getByRole("tab", { name: "Move this app" }).click();
+  settings = await openSettings(page, "General");
   await settings.getByRole("button", { name: "Put in maintenance", exact: true }).click();
-  await expect(settings.getByRole("alert")).toContainText("Could not read the maintenance fixture.");
+  await expect(settings.getByRole("region", { name: "Maintenance", exact: true }).getByRole("alert")).toContainText("Could not read the maintenance fixture.");
   await settings.getByRole("button", { name: "Retry loading", exact: true }).click();
   await expect(settings.getByText("In maintenance", { exact: true })).toBeVisible();
   expect(calls.filter((tool) => tool.startsWith("maintenance")).slice(-3)).toEqual(["maintenance_set", "maintenance_read", "maintenance_read"]);
@@ -1003,8 +994,7 @@ test("a generated address move retries the inspection without writing twice", as
   await page.setViewportSize({ width: 1300, height: 900 });
   await createProject(page, "Observed address");
   await publish(page);
-  await fromMore(page, "App settings");
-  const settings = page.getByRole("dialog", { name: "App settings", exact: true });
+  const settings = await openSettings(page, "Addresses");
   const generated = settings.getByRole("region", { name: "Generated address", exact: true });
   await expect(generated).toBeVisible();
   const calls: string[] = [];
@@ -1035,13 +1025,10 @@ test("mobile domain settings persist claims, explain TXT checks and confirm chan
   await page.setViewportSize({ width: 320, height: 740 });
   await page.emulateMedia({ colorScheme: "dark" });
   const projectPath = await createProject(page, "Mobile domain review");
-  await fromMore(page, "App settings");
-  let settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  await expect(settings.getByText("Deploy this app first. Then its addresses appear here.", { exact: true })).toBeVisible();
-  await settings.getByRole("button", { name: "Close App settings", exact: true }).click();
+  let settings = await openSettings(page, "Addresses");
+  await expect(settings.getByText("No address yet", { exact: true })).toBeVisible();
   await publish(page);
-  await fromMore(page, "App settings");
-  settings = page.getByRole("dialog", { name: "App settings", exact: true });
+  settings = await openSettings(page, "Addresses");
   await settings.getByLabel("Domain", { exact: true }).fill("https://notes.example.test/path");
   await settings.getByRole("button", { name: "Add domain", exact: true }).click();
   await expect(settings.getByLabel("Domain", { exact: true })).toHaveAttribute("aria-invalid", "true");
@@ -1061,8 +1048,7 @@ test("mobile domain settings persist claims, explain TXT checks and confirm chan
   await settings.getByRole("button", { name: "Check TXT record", exact: true }).click();
   await expect(settings.getByText("Ownership is still pending.", { exact: false })).toBeVisible();
   await page.goto(projectPath);
-  await fromMore(page, "App settings");
-  settings = page.getByRole("dialog", { name: "App settings", exact: true });
+  settings = await openSettings(page, "Addresses");
   await expect(settings.getByLabel("Domain", { exact: true })).toHaveValue("notes.example.test");
   await settings.getByLabel("Domain", { exact: true }).fill("new-notes.example.test");
   await settings.getByRole("button", { name: "Change domain", exact: true }).click();
@@ -1081,69 +1067,83 @@ test("mobile domain settings persist claims, explain TXT checks and confirm chan
   expect(bounds?.width).toBeLessThanOrEqual(390);
 });
 
-test("Modules settings show auth and read back seo after reload", async ({ page }) => {
+test("Features lists every optional module, saves in place and reads back after reload", async ({ page }) => {
   const projectPath = await createProject(page, "Module settings");
   const projectId = projectPath.split("/").at(-1)!;
   await seedRetainedBinary(page, projectId);
   await page.reload();
-  await fromMore(page, "App settings");
-  let settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  let modulesTab = settings.getByRole("tab", { name: "Modules", exact: true });
-  await modulesTab.click();
-  await expect(modulesTab).toHaveAttribute("aria-selected", "true");
-  await expect(settings.locator("#app-settings-modules")).toBeVisible();
-  await expect(settings.getByText("This project is not published yet.")).toHaveCount(0);
-  const switchable = sdkContract.modules.filter(module => module.switch).map(module => module.name);
-  await expect(settings.locator(".module-settings-card .module-settings-key")).toHaveText(switchable);
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "Data and actions" })).toContainText("actions");
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "File storage" })).toContainText("files");
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "App accounts" })).toContainText("auth");
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "Search listing" })).toContainText("seo");
-  const fixed = sdkContract.modules.filter(module => !module.switch).map(module => module.name);
-  await expect(settings.locator(".module-settings-fixed-item .module-settings-key")).toHaveText(fixed);
-  await settings.getByRole("button", { name: "Close App settings", exact: true }).click();
+  let settings = await openSettings(page, "Features");
+  const optional = sdkContract.modules.filter((module) => module.switch && module.settings === "features").map((module) => module.name);
+  await expect(settings.locator(".feature-key")).toHaveText(optional);
+  await expect(settings.getByRole("switch")).toHaveCount(0);
   await publish(page);
-  await fromMore(page, "App settings");
-  settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  modulesTab = settings.getByRole("tab", { name: "Modules", exact: true });
-  await modulesTab.click();
-  await expect(modulesTab).toHaveAttribute("aria-selected", "true");
-  await expect(settings.locator("#app-settings-modules")).toBeVisible();
-  const filesCard = settings.locator(".module-settings-card").filter({ hasText: "File storage" });
-  await settings.getByLabel("Who can read Files uploads", { exact: true }).selectOption("app-users");
-  await filesCard.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(settings.getByLabel("Who can read Files uploads", { exact: true })).toHaveValue("app-users");
-  await settings.getByLabel("Who can read Files uploads", { exact: true }).selectOption("");
-  await filesCard.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(settings.getByLabel("Who can read Files uploads", { exact: true })).toHaveValue("");
-  await expect(settings.getByLabel("Canonical address", { exact: true }).locator("option")).toContainText(["Custom domain", "Generated hostname", "Path address"]);
-  const seoCard = settings.locator(".module-settings-card").filter({ hasText: "Search listing" });
-  await settings.getByLabel("Canonical address", { exact: true }).selectOption("path");
-  await seoCard.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(settings.getByLabel("Canonical address", { exact: true })).toHaveValue("path");
-  await settings.getByLabel("Canonical address", { exact: true }).selectOption("");
-  await seoCard.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(settings.getByLabel("Canonical address", { exact: true })).toHaveValue("");
-  await expect(settings.getByLabel("Card image", { exact: true })).toHaveValue("");
-  await expect(settings.getByLabel("Card image", { exact: true }).locator("option")).toContainText(["retained.png"]);
-  await settings.getByLabel("Card image", { exact: true }).selectOption("retained.png");
+  settings = await openSettings(page, "Features");
+  const files = settings.locator("#feature-files");
+  const access = files.getByLabel("Who can open uploaded files", { exact: true });
+  await access.selectOption("app-users");
+  await files.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(files.getByText("Saved. The live app uses it now.", { exact: true })).toBeVisible();
+  await expect(access).toHaveValue("app-users");
+  await access.selectOption("");
+  await files.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(files.getByText("Saved. The live app uses it now.", { exact: true })).toBeVisible();
+  await expect(access).toHaveValue("");
+  const seo = settings.locator("#feature-seo");
+  const canonical = seo.getByLabel("Canonical address", { exact: true });
+  await seo.getByText("Options", { exact: true }).click();
+  await expect(canonical.locator("option")).toContainText(["Custom domain", "Generated hostname", "Path address"]);
+  await canonical.selectOption("path");
+  const image = seo.getByLabel("Card image", { exact: true });
+  await expect(image.locator("option")).toContainText(["retained.png"]);
+  await image.selectOption("retained.png");
   const cardImage = await page.request.get(new URL(`/p/${projectId}/retained.png`, page.url()).href);
   expect(cardImage.ok()).toBe(true);
-  await seoCard.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(settings.getByText("Search listing settings saved.", { exact: true })).toBeVisible();
-  await expect(settings.getByLabel("Card image", { exact: true })).toHaveValue("retained.png");
-  await expect(settings.getByRole("switch", { name: "Turn Search listing on", exact: true })).toHaveAttribute("aria-checked", "false");
-  await settings.getByRole("switch", { name: "Turn Search listing on", exact: true }).click();
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "seo" }).getByText("On", { exact: true })).toBeVisible();
-  await expect(settings.getByRole("link", { name: "Open sitemap", exact: true })).toBeVisible();
+  await seo.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(seo.getByText("Saved. What the live app does now is below.", { exact: true })).toBeVisible();
+  await seo.getByRole("switch", { name: "Search listing", exact: true }).click();
+  await expect(seo.getByText("Search listing is on in the live app.", { exact: true })).toBeVisible();
   await page.reload();
-  await fromMore(page, "App settings");
-  settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  modulesTab = settings.getByRole("tab", { name: "Modules", exact: true });
-  await modulesTab.click();
-  await expect(modulesTab).toHaveAttribute("aria-selected", "true");
-  await expect(settings.locator("#app-settings-modules")).toBeVisible();
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "seo" }).getByText("On", { exact: true })).toBeVisible();
+  settings = await openSettings(page, "Features");
+  await expect(settings.getByRole("switch", { name: "Search listing", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(settings.getByLabel("Canonical address", { exact: true })).toHaveValue("path");
+  await expect(settings.getByLabel("Card image", { exact: true })).toHaveValue("retained.png");
+});
+
+test("Settings keeps a draft, turns on what a feature needs and renames the app", async ({ page }) => {
+  await createProject(page, "Draft settings", "notes");
+  await publish(page);
+  let settings = await openSettings(page, "Features");
+  const files = settings.locator("#feature-files");
+  await files.getByText("Options", { exact: true }).click();
+  const access = files.getByLabel("Who can open uploaded files", { exact: true });
+  await access.selectOption("app-users");
+  await page.keyboard.press("Escape");
+  await showSection(page, "Data");
+  await showSection(page, "Settings");
+  await openSettings(page, "General");
+  await openSettings(page, "Features");
+  await expect(access).toHaveValue("app-users");
+  await files.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(access).toHaveValue("");
+
+  const fileSwitch = files.getByRole("switch", { name: "File storage", exact: true });
+  await expect(fileSwitch).toHaveAttribute("aria-checked", "false");
+  const ocr = settings.locator("#feature-ocr");
+  await expect(ocr.getByRole("switch")).toBeDisabled();
+  await ocr.getByRole("button", { name: "Turn on with File storage", exact: true }).click();
+  await expect(ocr.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+  await expect(fileSwitch).toBeDisabled();
+  await expect(files.getByText("OCR needs it, so it stays on.", { exact: true })).toBeVisible();
+
+  settings = await openSettings(page, "General");
+  await settings.getByLabel("Name", { exact: true }).fill("Renamed settings");
+  await settings.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(settings.getByText("The live app is still called Draft settings until you deploy.", { exact: false })).toBeVisible();
+  await publish(page);
+  await page.reload();
+  settings = await openSettings(page, "General");
+  await expect(settings.getByLabel("Name", { exact: true })).toHaveValue("Renamed settings");
+  await expect(settings.getByText("is still called", { exact: false })).toHaveCount(0);
 });
 
 test("the build agent confirms module changes and reads them back", async ({ page }) => {
@@ -1200,7 +1200,6 @@ test("the agent enables Data and actions after the Gate blocks a static app prop
   const name = "Static action proposal";
   await page.getByRole("textbox", { name: "What should it do?", exact: true }).fill("A static page with a greeting.");
   await page.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
-  await page.getByText("Start from a template instead", { exact: true }).click();
   await page.getByRole("radio", { name: /No template/ }).check();
   const projectSaved = page.waitForResponse((response) => {
     const body = response.request().postData() ?? "";
@@ -1221,12 +1220,9 @@ test("the agent enables Data and actions after the Gate blocks a static app prop
   await openFile(page, "app.js").then((editor) => editor.fill("document.documentElement.dataset.static = 'ready';"));
   await waitForKernelSave(page);
   await publish(page);
-  await fromMore(page, "App settings");
-  const settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  await settings.getByRole("tab", { name: "Modules", exact: true }).click();
-  const actionsSwitch = settings.locator(".module-settings-card").filter({ hasText: "Data and actions" }).getByRole("switch");
+  const settings = await openSettings(page, "Features");
+  const actionsSwitch = settings.getByRole("switch", { name: "Data and actions", exact: true });
   if (await actionsSwitch.getAttribute("aria-checked") === "true") await actionsSwitch.click();
-  await settings.getByRole("button", { name: "Close App settings", exact: true }).click();
   await connectProposalFixture(page);
   await installActionsUpgradeFixture(page);
   const calls: string[] = [];
@@ -1275,7 +1271,7 @@ test("the CLI-published Konae home opens in the editor without an actions file",
     await expect(deployButton).toBeEnabled();
     await deployButton.click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("button", { name: /^Deploy changes$/ })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "Deploy again", exact: true })).toBeEnabled();
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -1304,18 +1300,15 @@ test("an editor publish keeps the SDK when a published module uses bracket acces
   await page.reload();
   await expect(page.getByRole("navigation", { name: "Workspace sections" })).toBeVisible();
   await publish(page);
-  await fromMore(page, "App settings");
-  const settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  await settings.getByRole("tab", { name: "Modules", exact: true }).click();
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "Incoming routes" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "Outgoing calls" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
-  const auth = settings.locator(".module-settings-card").filter({ hasText: "App accounts" });
-  const authSwitch = auth.getByRole("switch");
+  const settings = await openSettings(page, "Features");
+  await expect(settings.getByRole("switch", { name: "Incoming routes", exact: true })).toHaveAttribute("aria-checked", "false");
+  await expect(settings.getByRole("switch", { name: "Outgoing calls", exact: true })).toHaveAttribute("aria-checked", "false");
+  const signIn = await openSettings(page, "Sign-in");
+  const authSwitch = signIn.getByRole("switch", { name: "App accounts", exact: true });
   if (await authSwitch.getAttribute("aria-checked") !== "true") {
     await authSwitch.click();
-    await expect(settings.getByRole("status")).toContainText("App accounts settings saved.");
+    await expect(signIn.getByText("App accounts are on in the live app.", { exact: true })).toBeVisible();
   }
-  await settings.getByRole("button", { name: "Close App settings", exact: true }).click();
   await openFile(page, "app.js").then((editor) => editor.fill('window["miniapp"].auth.session().catch(() => {});'));
   await waitForKernelSave(page);
   const url = await publish(page);
@@ -1358,12 +1351,8 @@ test("a published action works when the page destructures the SDK", async ({ pag
 test("files module cannot be turned off while the app has an uploaded file", async ({ page, context }) => {
   const projectPath = await createProject(page, "Files module in use");
   const publishedUrl = await publish(page);
-  await fromMore(page, "App settings");
-  let settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  await settings.getByRole("tab", { name: "Modules", exact: true }).click();
-  await expect(settings.getByRole("switch", { name: "Turn File storage off", exact: true })).toHaveAttribute("aria-checked", "true");
-  await expect(settings.locator(".module-settings-card").filter({ hasText: "files" }).getByText("On", { exact: true })).toBeVisible();
-  await settings.getByRole("button", { name: "Close App settings", exact: true }).click();
+  let settings = await openSettings(page, "Features");
+  await expect(settings.getByRole("switch", { name: "File storage", exact: true })).toHaveAttribute("aria-checked", "true");
 
   const app = await context.newPage();
   await app.goto(publishedUrl);
@@ -1377,11 +1366,9 @@ test("files module cannot be turned off while the app has an uploaded file", asy
   expect(uploaded.id).toBeTruthy();
 
   await page.goto(projectPath);
-  await fromMore(page, "App settings");
-  settings = page.getByRole("dialog", { name: "App settings", exact: true });
-  await settings.getByRole("tab", { name: "Modules", exact: true }).click();
-  await settings.getByRole("switch", { name: "Turn File storage off", exact: true }).click();
-  await expect(settings.getByRole("alert")).toHaveText("Module files is in use by the published app. Remove its use before turning it off.");
+  settings = await openSettings(page, "Features");
+  await settings.getByRole("switch", { name: "File storage", exact: true }).click();
+  await expect(settings.getByRole("alert")).toHaveText("The published app uses uploads or already holds uploaded files. Whoever uploaded a file deletes it in the app. Once no files are left and no page uses uploads, deploy and turn it off.");
 });
 
 test("browser builds, republishes, backs up and exports a persistent app", async ({ page, context }, testInfo) => {
@@ -1559,7 +1546,7 @@ test("Try again compiles sources after a project load fails", async ({ page }) =
   await page.unroute("**/mcp");
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.frameLocator('iframe[title="Mini-app preview"]').getByRole("heading", { name: "Retry succeeded" })).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`${projectPath}$`));
+  await expect(page).toHaveURL(new RegExp(`${projectPath}#code$`));
 });
 
 test("a delayed Try again response cannot select a project after leaving it", async ({ page }) => {
@@ -1611,6 +1598,7 @@ test("a delayed Try again response cannot select a project after leaving it", as
   await page.evaluate(() => { (window as typeof window & { __holdNextSourceRead?: boolean }).__holdNextSourceRead = true; });
   await page.getByRole("button", { name: "Try again" }).click();
   await page.evaluate(async () => { await (window as typeof window & { __sourceReadHeld?: Promise<void> }).__sourceReadHeld; });
+  await page.goBack();
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await page.evaluate(() => (window as typeof window & { __releaseSourceRead?: () => void }).__releaseSourceRead?.());
@@ -1745,19 +1733,19 @@ test("the editor reloads clean sources and keeps a dirty draft when another tab 
   await app.fill("window.localDraft = 'keep this';");
   automatic.release();
   await expect(app).toHaveValue("window.localDraft = 'keep this';");
-  await expect(page.getByText("This app changed on another machine. Your draft is still here.")).toBeVisible();
+  await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("dirty-source-conflict.png"), fullPage: true });
 
   await page.unroute("**/mcp");
   const explicit = holdNextInspection();
-  await page.getByRole("button", { name: "Reload saved sources" }).click();
+  await page.getByRole("button", { name: "Load the saved version" }).click();
   await explicit.held;
   await app.fill("window.explicitDraft = 'keep this too';");
   explicit.release();
   await expect(app).toHaveValue("window.explicitDraft = 'keep this too';");
-  await expect(page.getByText("This app changed on another machine. Your draft is still here.")).toBeVisible();
+  await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
   await page.unroute("**/mcp");
-  await page.getByRole("button", { name: "Reload saved sources" }).click();
+  await page.getByRole("button", { name: "Load the saved version" }).click();
   await expect(app).toHaveValue(remoteFiles("newer TypeScript source")["app.js"]);
 });
 
@@ -1806,6 +1794,116 @@ test("the editor keeps edits made while a release response is pending", async ({
   await waitForKernelSave(page);
 });
 
+test("Back returns to the previous tab and section of the same app", async ({ page }) => {
+  const projectPath = await createProject(page, `Back ${Date.now()}`, "tasks");
+  const tabs = page.getByRole("tablist", { name: "Sections" });
+  await tabs.getByRole("tab", { name: "Data", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Users", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${projectPath}#settings/users$`));
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`${projectPath}#settings/general$`));
+  await page.goBack();
+  await expect(tabs.getByRole("tab", { name: "Data", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.goBack();
+  await expect(tabs.getByRole("tab", { name: "Preview", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(new RegExp(`${projectPath}$`));
+});
+
+test("a draft open in two tabs takes the other tab's change and refuses to save over it", async ({ page }) => {
+  await createProject(page, `Two tabs ${Date.now()}`, "tasks");
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await expect(other.getByRole("tab", { name: "Files", exact: true })).toBeVisible({ timeout: 30_000 });
+  const theirs = await openFile(other, "app.js");
+  await theirs.fill("window.fromOther = 1;");
+  await expect(other.getByText("Saving", { exact: true })).toHaveCount(0);
+  await page.bringToFront();
+  const mine = await openFile(page, "app.js");
+  await expect(mine).toHaveValue("window.fromOther = 1;", { timeout: 15_000 });
+
+  await page.route("**/mcp", (route) => (route.request().postData() ?? "").includes('"project_inspect"') ? route.abort() : route.continue());
+  await theirs.fill("window.fromOther = 2;");
+  await expect(other.getByText("Saving", { exact: true })).toHaveCount(0);
+  await mine.fill("window.mine = 1;");
+  await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry save" })).toHaveCount(0);
+  await page.unroute("**/mcp");
+  await page.getByRole("button", { name: "Load the saved version" }).click();
+  await expect(mine).toHaveValue("window.fromOther = 2;");
+  await other.close();
+});
+
+test("an edit made without an answer from Konae is saved once it answers", async ({ page, context }) => {
+  const id = (await createProject(page, `No answer ${Date.now()}`, "tasks")).split("/").at(-1)!;
+  const editor = await openFile(page, "app.js");
+  await context.setOffline(true);
+  await editor.fill("window.kept = 1;");
+  await expect(page.getByText("Not saved. No answer from Konae, trying again.")).toBeVisible();
+  const asks = () => page.evaluate(() => { const leave = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(leave); return leave.defaultPrevented; });
+  expect(await asks()).toBe(true);
+  await context.setOffline(false);
+  await expect.poll(async () => (await readSavedSources(page, id)).files["app.js"], { timeout: 20_000 }).toBe("window.kept = 1;");
+  await expect(page.getByText(/^Not saved/)).toHaveCount(0);
+  expect(await asks()).toBe(false);
+});
+
+test("a double click creates one project, and a click outside keeps a description", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New project" }).dblclick();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const name = `Double ${Date.now()}`;
+  await dialog.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
+  await dialog.getByRole("textbox", { name: "What should it do?", exact: true }).fill("A list for two.");
+  await page.mouse.click(10, 300);
+  await expect(dialog.getByRole("textbox", { name: "What should it do?", exact: true })).toHaveValue("A list for two.");
+  await dialog.getByRole("button", { name: /^Create/ }).dblclick();
+  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(name, { exact: true })).toBeVisible({ timeout: 30_000 });
+});
+
+test("the deploy dialog names actions the page calls once actions.json is gone, and creates it again", async ({ page }) => {
+  await createProject(page, `Missing actions ${Date.now()}`, "tasks");
+  await showSection(page, "Files");
+  const explorer = await openExplorer(page);
+  await explorer.getByRole("button", { name: /^actions\.json/ }).click();
+  await page.getByRole("button", { name: "Delete selected path" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("banner").getByRole("button", { name: "Deploy", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /^Deploy / });
+  await expect(dialog.getByText(/The page calls .*, and actions\.json does not declare them\./)).toBeVisible();
+  await dialog.getByRole("button", { name: "Open actions.json" }).click();
+  await expect(page.getByRole("textbox", { name: /actions\.json/ })).toHaveValue('{"version":1,"actions":{}}');
+});
+
+test("another app opens without the first one's conflict, and Back returns to its Settings section", async ({ page }) => {
+  const second = `Second ${Date.now()}`;
+  await createProject(page, second, "tasks");
+  const first = `First ${Date.now()}`;
+  const firstPath = await createProject(page, first, "tasks");
+  const mine = await openFile(page, "app.js");
+  const id = firstPath.split("/").at(-1)!;
+  const saved = await readSavedSources(page, id);
+  await page.route("**/mcp", (route) => (route.request().postData() ?? "").includes('"project_inspect"') ? route.abort() : route.continue());
+  await saveFixtureSources(page, id, saved.revision, { ...saved, files: { ...saved.files, "app.js": "window.theirs = 1;" } });
+  await mine.fill("window.mine = 1;");
+  const conflict = page.getByText(/changed in another tab or through another tool/);
+  await expect(conflict).toBeVisible();
+  await page.unroute("**/mcp");
+  await openSettings(page, "Users");
+  await expect(page).toHaveURL(new RegExp(`${firstPath}#settings/users$`));
+
+  await page.getByRole("banner").locator(".project-crumb-current").click();
+  await page.getByRole("menuitem", { name: new RegExp(second) }).click();
+  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(second, { exact: true })).toBeVisible();
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByRole("banner").getByText("Not saved")).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(first, { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Settings", exact: true }).getByRole("heading", { level: 2, name: "Users", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${firstPath}#settings/users$`));
+  await expect(conflict).toBeVisible();
+});
+
 test("the source poll sends an expired owner session back to sign-in", async ({ page }) => {
   const projectPath = await createProject(page, `Expired owner ${Date.now()}`, "tasks");
   await publish(page);
@@ -1827,15 +1925,13 @@ test("public notes authenticate users and isolate private rows", async ({ page, 
   await preview.getByPlaceholder("Keep a thought…").fill("Alice preview note");
   await preview.getByRole("button", { name: "Save", exact: true }).click();
   await expect(preview.getByText("Alice preview note")).toBeVisible();
-  await showSection(page, "Access");
+  await openSettings(page, "Rules");
   await expect(page.getByText("A signed-in person can run it. The list stops at 100 rows.")).toBeVisible();
-  await page.getByLabel("Preview user").selectOption("bob");
   await showSection(page, "Preview");
+  await page.getByLabel("Test as").selectOption("bob");
   await expect(preview.getByText("No notes yet. Start with one thought.")).toBeVisible();
   await expect(preview.getByText("Alice preview note")).toHaveCount(0);
-  await showSection(page, "Access");
-  await page.getByLabel("Preview user").selectOption("alice");
-  await showSection(page, "Preview");
+  await page.getByLabel("Test as").selectOption("alice");
   await expect(preview.getByText("Alice preview note")).toBeVisible();
   const url = await publish(page);
   const app = await context.newPage();
@@ -1884,7 +1980,7 @@ async function invitationLink(to: string) {
   return link!;
 }
 
-test("a private Invitation only app admits the person the owner invites from the Users view", async ({ page, context }, testInfo) => {
+test("a private Invitation only app admits the person the owner invites from Settings", async ({ page, context }, testInfo) => {
   const name = `Invited notes ${Date.now()}`;
   await createProject(page, name, "notes");
   await page.getByRole("button", { name: "Deploy", exact: true }).click();
@@ -1905,7 +2001,6 @@ test("a private Invitation only app admits the person the owner invites from the
   await expect(app.getByRole("button", { name: "Create account" })).toHaveCount(0);
 
   const users = page.getByRole("region", { name: "App users" });
-  await expect(users.getByLabel("Who can create an app account")).toHaveValue("invitation");
   const invitee = `guest-${crypto.randomUUID()}@example.test`;
   await users.getByLabel("Email addresses").fill(invitee);
   await users.getByRole("button", { name: "Send invitation", exact: true }).click();
@@ -1913,7 +2008,7 @@ test("a private Invitation only app admits the person the owner invites from the
   const invitations = users.getByRole("group", { name: "Invitations" });
   const row = invitations.getByRole("row").filter({ hasText: invitee });
   await expect(row).toContainText("Pending");
-  await expect(row).toContainText("Handed to mail");
+  await expect(row).toContainText("In the mailbox file");
   await expect(row).toContainText(/Expires /);
   await expect(users.getByRole("group", { name: "App accounts" }).getByRole("row").filter({ hasText: invitee })).toContainText("Pending");
 
@@ -1942,21 +2037,19 @@ test("a private Invitation only app admits the person the owner invites from the
   }
 
   await page.emulateMedia({ colorScheme: "light" });
-  await page.getByRole("tablist", { name: "Access views" }).getByRole("tab", { name: "Integrations" }).click();
+  await openSettings(page, "Connections");
   const integrations = page.getByRole("region", { name: "Integrations" });
   await integrations.getByLabel("Secret name").fill("orders_webhook");
   await integrations.getByLabel("Secret value").fill("a-long-enough-secret-2026");
   await integrations.getByRole("button", { name: "Save secret" }).click();
-  await expect(integrations.getByRole("list", { name: "Signing secrets" })).toContainText("orders_webhook");
+  await expect(integrations.getByRole("list", { name: "Secrets" })).toContainText("orders_webhook");
   await expect(integrations).not.toContainText("a-long-enough-secret-2026");
   await expect(integrations.getByLabel("Secret value")).toHaveValue("");
   await expect(integrations.getByLabel("Secret name")).toHaveValue("");
-  await fromMore(page, "App settings");
-  const moduleSettings = page.getByRole("dialog", { name: "App settings", exact: true });
-  await moduleSettings.getByRole("tab", { name: "Modules", exact: true }).click();
-  await moduleSettings.getByRole("switch", { name: "Turn File storage on", exact: true }).click();
-  await expect(moduleSettings.getByRole("switch", { name: "Turn File storage off", exact: true })).toHaveAttribute("aria-checked", "true");
-  await moduleSettings.getByRole("button", { name: "Close App settings", exact: true }).click();
+  const features = await openSettings(page, "Features");
+  await features.getByRole("switch", { name: "File storage", exact: true }).click();
+  await expect(features.getByRole("switch", { name: "File storage", exact: true })).toHaveAttribute("aria-checked", "true");
+  await openSettings(page, "Connections");
   await integrations.getByLabel("Key name").fill("Nightly backup");
   await integrations.getByLabel("Private files").check();
   await integrations.getByRole("button", { name: "Create API key" }).click();
@@ -1996,14 +2089,14 @@ test("a person who writes code adds a page, a public file and a signed route, an
   await actions.fill(JSON.stringify(program, null, 2));
   await page.getByText("What each action does", { exact: true }).click();
   await expect(page.getByText("Receive. Only its route, POST /hooks/orders, runs it, for a signed request or an API key.")).toBeVisible();
-  await expect(page.getByText('Mark a row done. Anyone can run it. When no row changes it refuses with "That task is gone.".')).toBeVisible();
+  await expect(page.getByText('Mark a row done. Anyone can run it. When no row changes it refuses with "That task is gone".')).toBeVisible();
   await waitForKernelSave(page);
 
   await page.getByRole("button", { name: "Deploy", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /^Deploy / });
   await expect(dialog).toContainText("Action orders.receive signs with the secret orders_webhook, which is not set for this project.");
   await expect(dialog.getByRole("button", { name: "Deploy public", exact: true })).toBeDisabled();
-  await dialog.getByRole("button", { name: "Open Access > Integrations" }).click();
+  await dialog.getByRole("button", { name: "Open Connections" }).click();
   await expect(page.getByText("orders.receive uses it. Publishing is refused until it is set.")).toBeVisible();
   await page.getByRole("button", { name: "Set", exact: true }).click();
   await page.getByLabel("Secret value").fill("whsec-0123456789abcdef");
@@ -2129,10 +2222,7 @@ test("candidate tests catch handled save failures, run current files and discard
 test("the search settings save selected columns in the app sources", async ({ page }) => {
   const projectPath = await createProject(page, "Search settings", "notes");
   const projectId = projectPath.split("/").pop()!;
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByText("App settings", { exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "App settings" });
-  await settings.getByRole("tab", { name: "Modules" }).click();
+  let settings = await openSettings(page, "Features");
   await settings.getByRole("button", { name: "Choose searchable columns" }).click();
   await settings.getByRole("checkbox", { name: "title", exact: true }).check();
   await settings.getByRole("button", { name: "Save search indexes" }).click();
@@ -2141,8 +2231,6 @@ test("the search settings save selected columns in the app sources", async ({ pa
   expect(JSON.parse(saved.files["search.json"])).toEqual({ version: 1, indexes: { notes: { table: "notes", key: "id", columns: ["title"] } } });
   await page.reload();
   await publish(page);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByText("App settings", { exact: true }).click();
-  await settings.getByRole("tab", { name: "Modules" }).click();
-  await expect(settings.getByRole("switch", { name: "Turn Search app data off" })).toBeChecked();
+  settings = await openSettings(page, "Features");
+  await expect(settings.getByRole("switch", { name: "Search app data", exact: true })).toBeChecked();
 });

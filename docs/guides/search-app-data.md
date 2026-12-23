@@ -5,8 +5,8 @@ Use the `search` module to find words in app rows. For example, index note title
 ## Set up an index
 
 1. **Check the table.** In `app/schema.sql`, give the table a single `INTEGER PRIMARY KEY` in a rowid table. This example uses `notes(id, owner_id, title, body)`.
-2. **Enable the modules.** For `konae dev` or a first CLI publish, set `actions` and `search` to `{ "on": true }` under `modules` in `konae.json`. For a published app, turn on **Server Actions** and **Search app data** under **App settings > Modules**. Over MCP, use [`module_set` and `modules_read`](./manage-modules.md#read-and-change-a-module). The private notes example also needs `auth`.
-3. **Choose the columns.** In the editor, go to **App settings > Modules > Search app data > Choose searchable columns**. Select the `notes` table, check `title` and `body`, and select **Save search indexes**. In an app folder, save the same declaration as `app/search.json`.
+2. **Enable the modules.** For `konae dev` or a first CLI publish, set `actions` and `search` to `{ "on": true }` under `modules` in `konae.json`. For a published app, turn on **Server Actions** and **Search app data** under **Settings > Features**. Over MCP, use [`module_set` and `modules_read`](./manage-modules.md#read-and-change-a-module). The private notes example also needs `auth`.
+3. **Choose the columns.** In the editor, go to **Settings > Features > Search app data > Choose searchable columns**. Select the `notes` table, check `title` and `body`, and select **Save search indexes**. In an app folder, save the same declaration as `app/search.json`.
 
 ```json
 {

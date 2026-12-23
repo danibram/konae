@@ -4,21 +4,23 @@ Set the Deployment's Signup Policy, then send an invitation to each email that s
 
 ## Before you start
 
-- **A published app.** Access > Users invites people and lists accounts only once the app has a Deployment.
-- **An installation that can send email.** Call `mail_status` and look for `sending: true`. Without a mail transport, `app_invitations_create` refuses and creates nothing. From an app folder, run `bun run konae -- tool mail_status --dir <folder>`.
+- **A published app.** Settings > Access > Users invites people and lists accounts only once the app has a Deployment.
+- **An installation that can send email.** Settings > Access > Users says so at the top when it cannot. A local installation sends no email and shows each link once, with a **Copy** button, so you can send it yourself. Over MCP, call `mail_status` and look for `sending: true`. Without a mail transport, `app_invitations_create` refuses and creates nothing. From an app folder, run `bun run konae -- tool mail_status --dir <folder>`.
 
 ## Steps
 
-1. **Open Access > Users.** Open the project and go to Access > Users. After a deploy with the Invitation only policy, the deploy dialog also offers **Invite people**. After a deploy of a private app with no app account, it offers **Invite yourself** first, which invites the owner's email.
-2. **Check the Signup Policy.** It sits under **Who can create an app account**, below the invitations and **App accounts**. Change it if the app needs another one. Existing accounts keep working.
+1. **Open Settings > Access > Users.** Open the project and go to Settings > Access > Users. After a deploy with the Invitation only policy, the deploy dialog also offers **Invite people**. After a deploy of a private app with no app account, it offers **Invite yourself** first, which invites the owner's email.
+2. **Check the Signup Policy.** It is in Settings > Access > Sign-in, under **Who can create an app account**. Change it if the app needs another one. Existing accounts keep working.
 3. **Send the invitations.** Under **Invite people**, at the top, enter the email addresses and send. Invite only the people the owner asked for, because this sends email.
 4. **The person accepts.** They open the link and choose a password, and the page signs them in.
 
-Resend or revoke an invitation from the list of invitations below **Invite people**. Under **App accounts** you can also suspend and resume an account. Suspension ends its sessions and keeps its rows.
+To give the account a display name, or to add a person without an email, choose **Create user** under **App accounts**. With an email, the person gets an invitation. Without one, you get a link that registers a passkey, and it turns passkeys on for the app. You cannot delete an account without email, so passkeys stay on from then on.
+
+Resend or revoke an invitation from the list of invitations below **Invite people**. Under **App accounts** you can also suspend and resume an account. Suspension ends its sessions and keeps its rows. A person who was suspended before accepting an invitation needs a new one.
 
 ## Check it worked
 
-- In Access > Users, the accepted account shows under **App accounts**.
+- In Settings > Access > Users, the accepted account shows under **App accounts**.
 - After `module_set`, read the policy back with `modules_read` under `modules.auth.state.signupPolicy`.
 - After `app_invitations_create`, `app_invitation_resend` or `app_invitation_revoke`, read each invitation's state with `app_invitations_list`.
 - After `app_user_suspend` or `app_user_resume`, read the account back with `app_users_list`.
@@ -77,7 +79,7 @@ The editor preview sends no email, so try invitations on one of these or on a De
 
 ## Your own app account
 
-Your owner account does not sign you in to the app. For an app without email, [create your own app account and invite people by QR code](../accounts-and-access.md#passkeys-only). For an email account, sign up, or accept an invitation, with your email like anyone else. When the app keeps roles in its own table, give yourself one with SQL. The `members` template's first owner is this statement, with your account ID from Access > Users or `app_users_list`:
+Your owner account does not sign you in to the app. For an app without email, [create your own app account and invite people by QR code](../accounts-and-access.md#passkeys-only). For an email account, sign up, or accept an invitation, with your email like anyone else. When the app keeps roles in its own table, give yourself one with SQL. The `members` template's first owner is this statement, with your account ID from Settings > Access > Users or `app_users_list`:
 
 ```sql
 UPDATE profiles SET role = 'owner' WHERE user_id = '<account id>';

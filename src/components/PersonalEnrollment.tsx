@@ -165,7 +165,7 @@ export function PersonalEnrollment({ deploymentId: projectId, onChanged, onSigne
       footer={<Button variant="danger" loading={busy} disabled={confirmed !== account.userId || (!clerk && !password)} onClick={() => void issue(false)}>Reset and issue link</Button>}>
       <div className="ui-dialog-body personal-enrollment">
         <Field label={`Enter the ID of ${account.name}`} help={account.userId}><Input value={confirmed} onChange={(e) => setConfirmed(e.target.value)} /></Field>
-        {clerk ? <p>Sign in with Clerk within five minutes of the reset.</p> : <Field label="Your Konae password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>}
+        {clerk ? <p>You need a sign-in to Konae from the last five minutes. Sign out and in again if yours is older.</p> : <Field label="Your Konae password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>}
         {error && <div className="access-error" role="alert">{error}</div>}
       </div>
     </Dialog>}

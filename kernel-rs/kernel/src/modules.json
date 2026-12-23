@@ -115,10 +115,10 @@
           "valueLabels": {
             "app-users": "All signed-in users"
           },
-          "defaultLabel": "Only the uploader",
+          "defaultLabel": "What the app sets for each file",
           "default": null,
-          "label": "Who can read Files uploads",
-          "help": "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader."
+          "label": "Who can open uploaded files",
+          "help": "By default only the uploader opens a file, unless the app makes it public. With All signed-in users, visitors lose the public files and the app can no longer upload public ones. Files a person sends over FTPS always stay private to that person."
         }
       ],
       "permission": "publish",

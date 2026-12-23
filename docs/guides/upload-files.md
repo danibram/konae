@@ -4,9 +4,17 @@ Use `miniapp.files` for the bytes and a mutation for the row that remembers the 
 
 Files fit a person who uploads from the app's page. A device or a tool that only speaks FTP uses FTPS, and a source whose every new version must become a row uses File intake. [Get files into the app](../what-konae-offers.md#get-files-into-the-app) compares the three.
 
+## In the editor
+
+- To start from an app that already uploads images, choose **New project** and the **File gallery** template.
+- To choose who can open a new upload, open **Settings > Features > File storage** on the published app.
+- To see what people uploaded, open **Uploads > Live app**. The list is read only.
+
+To add uploads to an app you already have, ask for them in **Describe** or write the code below.
+
 ## Before you start
 
-- **The `files` module on.** It needs `auth` on, and the row needs `actions`. App settings lists all three under **Modules**, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
+- **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Sign-in** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
 - **A signed-in app user to try it.** An upload needs an app session.
 
 ## Steps
@@ -115,6 +123,7 @@ A Files folder organizes the catalog on either storage backend. S3 still stores 
 ## Check it worked
 
 - After `files_upload`, `files_update` or `files_delete`, read the files back with `files_list`. In the page, that is `miniapp.files.list()`.
+- To see every upload in a published app, open **Uploads** in the editor and choose **Live app**. Each row names the person who uploaded the file, who can open it, its size and its date. An agent reads the same list with `project_files_list`, a page at a time. The list never includes file contents, and `uploadedByEmail` is null unless the credential holds `manage_users`.
 - Open the `files.url` path in the app and check the file loads. A visitor without a session on a private Deployment gets 401 `authentication-required`. Anyone else who may not read the file gets 404 `File not found.`
 - Query the row from step 2 to confirm the ID was stored.
 
@@ -156,10 +165,11 @@ The `files` module option `fileAccess` shares ordinary uploads with signed-in us
 { "module": "files", "options": { "fileAccess": "app-users" } }
 ```
 
-In the editor, open App settings > **Modules** on a published app, find **File storage** and set **Who can read Files uploads** to **All signed-in users**. That saves through `module_set` too. You can also put the option in `konae.json`, where it takes effect at the next publish.
+In the editor, open **Settings > Features** on a published app, find **File storage** and set **Who can open uploaded files** to **All signed-in users**. That saves through `module_set` too. You can also put the option in `konae.json`, where it takes effect at the next publish.
 
 - Every person signed in to this app lists and reads ordinary uploads, including files uploaded before the policy. Member FTPS files and files with a destination keep their own rules. A signed-out visitor reads none, even on a public app.
 - An API key reads no file of the app.
+- A page that uploads files as `"public"` or `"private"` stops working until you change it.
 - An upload may omit `visibility` or pass `"app-users"`. `"private"` or `"public"` is refused with `File visibility is fixed to app-users by this app.`
 - Only the uploader still deletes a file.
 - Files list with `visibility: "app-users"`. Each file keeps the visibility it was stored with, and a file uploaded under the policy is stored as private. Removing the policy and publishing again gives every file that stored visibility back, so files uploaded under the policy become private to their uploader.

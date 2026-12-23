@@ -29,6 +29,7 @@ export async function startKernel(options: { port: number; data: string; setupKe
   const url = `http://127.0.0.1:${options.port}`;
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))) as Record<string, string>,
+    RUST_MIN_STACK: process.env.RUST_MIN_STACK ?? "16777216",
     KONAE_DATA_DIR: options.data, KONAE_KERNEL_PORT: String(options.port), KONAE_BIND: "127.0.0.1",
     KONAE_SETUP_KEY: options.setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost",
     KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",

@@ -23,6 +23,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
   const [email, setEmail] = useState("");
   const [link, setLink] = useState("");
   const [notice, setNotice] = useState("");
+  const [invitation, setInvitation] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const credentials = user?.credentials ?? [];
@@ -48,6 +49,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
           const page = await listAppUsers(deploymentId, { cursor, limit: 100 });
           if (page.users.some(row => row.email === address)) {
             setNotice(invitationResultMessage(result).text);
+            setInvitation(result.acceptUrl ?? "");
             return;
           }
           cursor = page.nextCursor ?? undefined;
@@ -74,6 +76,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
     <div className="ui-dialog-body account-keys">
       {error && <div className="access-error" role="alert">{error}</div>}
       {notice && <p role="status">{notice}</p>}
+      {invitation && <CopyLine label="Invitation link" text={invitation} />}
       {link && <>
         <p>{link.includes("#add=")
           ? "Sign in to the app with this account, then open the link in the same browser."
@@ -98,9 +101,9 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
           <p className="access-note">{mailReady
             ? "The user must accept the email invitation before adding a passkey."
             : "Set up mail to send invitations, or leave the email blank."}</p>
-        </> : needsKeys && <EnableNote />}
+        </> : needsKeys && <p className="access-note">Passkeys are off in this app. Creating this user turns them on for everyone, and they stay on while an account signs in only with a passkey. To keep them off, enter an email.</p>}
         <Button type="submit" variant="primary" loading={busy} disabled={!name.trim() || (invite && !mailReady)}>
-          {invite ? (needsEmail ? "Enable email and invite" : "Send invitation") : "Create user and register passkey"}
+          {invite ? (needsEmail ? "Enable email and invite" : "Send invitation") : needsKeys ? "Turn on passkeys and create user" : "Create user and register passkey"}
         </Button>
       </form>}
       {!done && user && <>

@@ -10,18 +10,7 @@ const pageHref = (to) => (to === "index" ? root || "./" : root + to);
 
 sidebar.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
 
-function rewriteLink(link, site) {
-  const href = link.getAttribute("href") ?? "";
-  if (!href || href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href)) return;
-  const target = new URL(href, `http://repo/docs/${site.pages[route].source}`);
-  const file = decodeURIComponent(target.pathname.slice(1));
-  const to = file.startsWith("docs/") ? site.routes[file.slice(5)] : undefined;
-  if (to) link.setAttribute("href", pageHref(to) + target.hash);
-  else if (site.repository) link.setAttribute("href", `${site.repository}/blob/main/${file}${target.hash}`);
-  else link.replaceWith(...link.childNodes);
-}
-
-function decorate(site) {
+function decorate() {
   const seen = new Map();
   for (const h of content.querySelectorAll("h1, h2, h3, h4, h5, h6")) h.id = slug(h.textContent, seen);
   const lead = content.querySelector("h1 + p");
@@ -37,7 +26,6 @@ function decorate(site) {
     for (const row of table.querySelectorAll("tbody tr")) [...row.cells].forEach((cell, index) => { if (names[index]) cell.dataset.label = names[index]; });
   }
   for (const h of content.querySelectorAll("h2")) if (h.textContent.trim() === "Read next") h.classList.add("readnext");
-  for (const link of content.querySelectorAll("a")) rewriteLink(link, site);
   for (const pre of content.querySelectorAll("pre")) {
     const button = document.createElement("button");
     button.type = "button";
@@ -182,19 +170,13 @@ function showSource(figure, reason) {
   figure.replaceChildren(pre, note);
 }
 
-async function enhance() {
-  const site = await fetch(`${root}content/site.json`);
-  if (!site.ok) throw Error(`The docs index did not load (HTTP ${site.status}).`);
-  decorate(await site.json());
+function enhance() {
+  decorate();
   tableOfContents();
   diagrams();
-  content.removeAttribute("aria-busy");
   if (location.hash.length > 1) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
 }
-if (route) enhance().catch((error) => {
-  content.setAttribute("data-index-error", error.message);
-  content.removeAttribute("aria-busy");
-});
+if (route) enhance();
 
 const menu = $(".menu");
 const scrim = $("#scrim");
@@ -207,11 +189,19 @@ menu.addEventListener("click", () => (document.body.classList.contains("nav-open
 scrim.addEventListener("click", closeNav);
 sidebar.addEventListener("click", (event) => { if (event.target.closest("a")) closeNav(); });
 
+const fillerWords = new Set(["a", "an", "and", "can", "do", "for", "how", "i", "in", "is", "it", "my", "of", "on", "or", "the", "to", "with"]);
+
+function searchWords(query) {
+  const words = [...new Set(query.trim().split(/\s+/).filter(Boolean))];
+  const telling = words.filter((word) => !fillerWords.has(word.toLowerCase()));
+  return (telling.length ? telling : words).sort((a, b) => b.length - a.length).slice(0, 3);
+}
+
 function mark(text, query) {
   const safe = esc(text);
-  const needle = esc(query.trim());
-  if (!needle) return safe;
-  return safe.replace(new RegExp(`[\\w-]*${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\w-]*`, "gi"), (match) => `<mark>${match}</mark>`);
+  const needles = searchWords(query).map((word) => esc(word).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!needles.length) return safe;
+  return safe.replace(new RegExp(`[\\w-]*(?:${needles.join("|")})[\\w-]*`, "gi"), (match) => `<mark>${match}</mark>`);
 }
 
 function snippet(r) {
@@ -230,7 +220,8 @@ async function run() {
   if (!q) { results.hidden = true; results.innerHTML = ""; return; }
   let html;
   try {
-    const rows = await miniapp.actions.call("docs.search", { q });
+    const [first, second = null, third = null] = searchWords(q);
+    const rows = await miniapp.actions.call("docs.search", { q: first, second, third });
     if (search.value.trim() !== q) return;
     const counts = new Map();
     for (const r of rows) counts.set(r.title, (counts.get(r.title) ?? 0) + 1);

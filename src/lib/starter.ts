@@ -238,7 +238,7 @@ export function plainListProject(base: MiniAppProject, description = ""): MiniAp
     <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm" type="button" hidden>Sign in</button></div>
   </header>
 
-  <p class="ui-lede">${escapeText(purpose)}</p>
+  <p class="ui-lede">${plainListPurpose}</p>
   <p id="status" class="ui-status" role="status" aria-live="polite"></p>
 
 ${taskForm({ hidden: true })}

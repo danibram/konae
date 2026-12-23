@@ -1,5 +1,5 @@
 
-export type PanelId = "explorer" | "code" | "data" | "files" | "auth" | "activity" | "preview" | "agent";
+export type PanelId = "explorer" | "code" | "data" | "files" | "settings" | "activity" | "preview" | "agent";
 
 export type StackNode = { type: "stack"; panels: PanelId[]; active: number };
 export type SplitNode = {
@@ -27,15 +27,15 @@ export type Placement = {
 
 export type Home = Placement & { size?: number };
 
-export const panelIds: PanelId[] = ["explorer", "code", "data", "files", "auth", "activity", "preview", "agent"];
+export const panelIds: PanelId[] = ["explorer", "code", "data", "files", "settings", "activity", "preview", "agent"];
 
 export const panelLabels: Record<PanelId, string> = {
   explorer: "File list",
   code: "Files",
   data: "Data",
-  files: "Uploads", auth: "Access", activity: "What happened", preview: "Preview", agent: "Describe" };
+  files: "Uploads", settings: "Settings", activity: "What happened", preview: "Preview", agent: "Describe" };
 
-export const stagePanels: PanelId[] = ["preview", "agent", "code", "data", "auth", "files", "activity"];
+export const stagePanels: PanelId[] = ["preview", "agent", "code", "data", "files", "activity", "settings"];
 
 export function stageLayout(active: PanelId, { rail, codeShare = 50 }: { rail: boolean; codeShare?: number }): LayoutState {
   const rest = stagePanels.filter((panel) => panel !== "code" && !(rail && panel === "agent"));
@@ -46,7 +46,7 @@ export function stageLayout(active: PanelId, { rail, codeShare = 50 }: { rail: b
     closed: rail ? ["explorer", "agent"] : ["explorer"], focused: active === "code" ? "code" : shown };
 }
 
-export const editorPanels: PanelId[] = ["code", "data", "files", "auth", "activity"];
+export const editorPanels: PanelId[] = ["code", "data", "files", "settings", "activity"];
 
 export const minShare = 8;
 
@@ -78,7 +78,7 @@ function round(value: number): number {
 export function defaultLayout(): LayoutState {
   return {
     root: split("row", [stack(["preview"]), stack(["agent"])], [64, 36]),
-    closed: ["explorer", "code", "data", "files", "auth", "activity"], focused: "preview" };
+    closed: ["explorer", "code", "data", "files", "settings", "activity"], focused: "preview" };
 }
 
 export function panelsIn(node: LayoutNode | null): PanelId[] {

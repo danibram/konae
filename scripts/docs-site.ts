@@ -54,6 +54,18 @@ async function assetsVersion() {
   return hash.digest("hex").slice(0, 10);
 }
 
+function linkedBody(site: Site, page: Page, root: string) {
+  const routes = new Map(site.pages.map((entry) => [entry.source, entry.route]));
+  return renderMarkdown(page.markdown).replace(/(<a\b[^>]*?\bhref=")([^"]+)(")/g, (link, before: string, href: string, after: string) => {
+    if (href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href)) return link;
+    const target = new URL(href, `http://repo/docs/${page.source}`);
+    const file = decodeURIComponent(target.pathname.slice(1));
+    const route = file.startsWith("docs/") ? routes.get(file.slice(5)) : undefined;
+    const url = route ? hrefOf(root, route) : `${site.config.repository.replace(/\/$/, "")}/blob/main/${file}`;
+    return `${before}${url}${target.hash}${after}`;
+  });
+}
+
 export function renderPage(template: string, site: Site, page: Page, v: string, root = rootOf(page.route)) {
   const bySource = new Map(site.pages.map((entry) => [entry.source, entry]));
   const nav = site.config.nav.map(({ section, pages }) => {
@@ -64,7 +76,7 @@ export function renderPage(template: string, site: Site, page: Page, v: string, 
     });
     return `      <h2>${esc(section)}</h2>\n      <ul>${items.join("")}</ul>`;
   }).join("\n");
-  const values: Record<string, string> = { title: esc(page.title), description: esc(descriptionOf(page.markdown)), body: renderMarkdown(page.markdown), root, assets: `${root}../`, route: page.route, docs: hrefOf(root, "index"), nav, v };
+  const values: Record<string, string> = { title: esc(page.title), description: esc(descriptionOf(page.markdown)), body: linkedBody(site, page, root), root, assets: `${root}../`, route: page.route, docs: hrefOf(root, "index"), nav, v };
   return template.replace(/\{\{(\w+)\}\}/g, (_, key) => values[key]);
 }
 
@@ -156,11 +168,6 @@ export async function writeSite(site: Site) {
     await write(`pages/docs/${page.route}.html`, renderPage(template, site, page, v));
     if (page.route === "index") await write("pages/docs.html", renderPage(template, site, page, v, "docs/"));
   }
-  await write("public/docs/content/site.json", JSON.stringify({
-    repository: site.config.repository.replace(/\/$/, ""),
-    pages: Object.fromEntries(site.pages.map((page) => [page.route, { title: page.title, source: page.source }])),
-    routes: Object.fromEntries(site.pages.map((page) => [page.source, page.route])),
-  }, null, 2));
   await write("public/llms.txt", llms(site));
   if (site.pages.some((page) => /^```mermaid$/m.test(page.markdown))) {
     const renderer = path.join(appRoot, "node_modules/@mermaid-js/tiny/dist/mermaid.tiny.js");

@@ -12,7 +12,7 @@ mod upload;
 mod tests;
 
 pub use change::{delete_file, update_file, FIXED_VISIBILITY, NOT_UPLOADER};
-pub use index::{list_files, MAX_FILES, TOO_MANY_FILES};
+pub use index::{list_files, owner_files, MAX_FILES, OWNER_FILES_PAGE, TOO_MANY_FILES};
 pub(crate) use index::{apply_placement_folders, list_files_in};
 pub(crate) use destinations::{
     DECLARATION_FILE, FILE_DESTINATION, MANIFEST_KEY, manifest_uses_destinations, pin_destinations,

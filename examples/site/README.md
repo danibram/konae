@@ -26,7 +26,7 @@ The home opens with the Refugio landscape. A working list lets visitors add a na
 | `styles.css` | The design system, written by `bun run ui:render`. The home, legal pages and docs use the same Refugio tokens. The renderer copies the landscape and local fonts from public/refugio. |
 | `docs.template` | The shell of every docs page: header, navigation, search box and rendered article. Its `?v=` is a hash `bun run docs:site` derives from the shared files. |
 | `render.js`, `slug.js` | Render a page body with the pinned `marked`, and give headings the ids GitHub gives them. The generator and the browser share them. |
-| `shell.js`, `site.css` | The docs pages' script and styles: links between pages, diagrams, table of contents and search. |
+| `shell.js`, `site.css` | The docs pages' script and styles: diagrams, table of contents and search. |
 | `schema.sql`, `actions.json` | The `sections` table and `docs.search`, an anonymous query with a `LIMIT`. |
 | `public/card.png`, `public/docs/card.png` | Card images, editable as the `.svg` beside each. `bash scripts/render-card-images.sh` rebuilds them. |
 
