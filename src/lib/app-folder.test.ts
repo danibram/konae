@@ -212,14 +212,15 @@ test("npm builds a page and two Functions once and preserves both trees on failu
     `);
     write("app/functions/beta.ts", beta);
     symlinkSync(path.join(repo, "node_modules"), path.join(root, "node_modules"), "dir");
-    write("scripts/local-builder.mjs", buildResources.localBuilder.replace('from "esbuild"', 'from "./trace-esbuild.mjs"'));
+    write("scripts/local-builder.mjs", buildResources.localBuilder.replaceAll('import("esbuild")', 'import("./trace-esbuild.mjs")'));
     write("scripts/trace-esbuild.mjs", `
       import { build as buildBundle } from "esbuild";
       import { appendFileSync } from "node:fs";
       import path from "node:path";
       export { transform } from "esbuild";
       export function build(options) {
-        appendFileSync("trace.log", path.relative(options.absWorkingDir, options.entryPoints[0]) + "\\n");
+        const paths = options.entryPoints.map(entry => typeof entry === "string" ? path.relative(options.absWorkingDir, entry) : path.normalize(entry.in));
+        appendFileSync("trace.log", paths.join(",") + "\\n");
         return buildBundle(options);
       }
     `);
@@ -241,7 +242,7 @@ test("npm builds a page and two Functions once and preserves both trees on failu
         env: { ...process.env, NODE_OPTIONS: `--require="${path.join(root, "trace.cjs")}"` },
       });
     };
-    const trace = ["types", "src/main.ts", "functions/alpha.ts", "functions/beta.ts", ""].join("\n");
+    const trace = ["types", "src/main.ts", "functions/alpha.ts,functions/beta.ts", ""].join("\n");
 
     const built = build();
     expect(built.status, built.stderr).toBe(0);

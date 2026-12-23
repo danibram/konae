@@ -5,6 +5,7 @@ import kernelFile from "unkernel/unkernel.wasm" with { type: "file" };
 
 export type GuestRun = {
   distro: string;
+  bun?: Uint8Array;
   inputs: Record<string, Uint8Array>;
   command: string;
   net?: NetBackend;
@@ -20,12 +21,12 @@ export const guestPids = 128;
 const setup = `
 test "$(id -u)" -ne 0
 mkdir -p /tmp/tools /tmp/work /tmp/home /tmp/npm-cache
-tar xzf /inputs/tools.tgz -C /tmp/tools
-export HOME=/tmp/home PATH=/tmp/tools/bin:/usr/bin:/bin
+if [ -f /inputs/tools.tgz ]; then tar xzf /inputs/tools.tgz -C /tmp/tools; fi
+export HOME=/tmp/home PATH=/opt/konae/bin:/tmp/tools/bin:/usr/bin:/bin
 export npm_config_cache=/tmp/npm-cache npm_config_audit=false npm_config_fund=false npm_config_fetch_retries=0
 export npm_config_userconfig=/tmp/home/.npmrc npm_config_globalconfig=/dev/null
 ln -s /tmp/tools/node_modules /tmp/node_modules
-export ESBUILD_BINARY_PATH=/tmp/tools/bin/esbuild
+if [ -x /tmp/tools/bin/esbuild ]; then export ESBUILD_BINARY_PATH=/tmp/tools/bin/esbuild; fi
 `;
 
 export class GuestExit extends Error {
@@ -37,12 +38,19 @@ export class GuestExit extends Error {
 export async function runGuest(options: GuestRun) {
   options.signal.throwIfAborted();
   const transfer = new MemoryFs();
+  const bin = new MemoryFs();
+  if (options.bun) bin.writeFile("/bun", options.bun, { mode: 0o555 });
   const vm = await createKernel({
     kernel: new Uint8Array(await readFile(kernelFile)),
     distro: options.distro,
     memoryMiB: guestMemoryMiB,
     log: () => {},
-    net: options.net, mounts: { "/inputs": { fs: options.inputs, readOnly: true }, "/transfer": transfer } });
+    net: options.net,
+    mounts: {
+      ...(options.bun ? { "/opt/konae/bin": { fs: bin, readOnly: true } } : {}),
+      "/inputs": { fs: options.inputs, readOnly: true }, "/transfer": transfer,
+    },
+  });
   const stop = () => vm.stop();
   options.signal.addEventListener("abort", stop, { once: true });
   try {

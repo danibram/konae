@@ -22,7 +22,7 @@ import { readJson, resolveBuildRecipe } from "./build-recipe";
 import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candidate";
 import {
   buildDirectoryExists, buildPageEntries, buildServerEntries, prepareBuildTypes,
-  stageBuildSources, writeBuildEntries, writeBuildTypes } from "./standard-build";
+  stageBuildSources, writeBuildEntries, writeBuildTypes, type StandardTools } from "./standard-build";
 
 export type LocalBuildOptions = {
   development?: boolean;
@@ -34,9 +34,10 @@ export type LocalBuildOptions = {
 type BuildHost = {
   resources(): Promise<Parameters<typeof generatedBuilderFiles>[0]>;
   typeScriptLibs?: Record<string, string>;
+  tools?: Partial<StandardTools>;
 };
 
-const tools = { buildStandardPages, bundleFunctions, appEntry, assembleStaticArtifact, checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck };
+const defaultTools = { buildStandardPages, bundleFunctions, appEntry, assembleStaticArtifact, checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck };
 
 async function runRecipe(root: string, development: boolean | undefined) {
   await new Promise<void>((resolve, reject) => {
@@ -138,6 +139,7 @@ async function scratchForLegacyDev(root: string) {
 }
 
 export async function buildLocal(root: string, options: LocalBuildOptions, host: BuildHost) {
+  const tools = { ...defaultTools, ...host.tools };
   const settingsFile = path.join(root, SETTINGS_FILE);
   const settings = options.settings ?? await readJson<AppSettings>(settingsFile);
   const app = path.join(root, "app");

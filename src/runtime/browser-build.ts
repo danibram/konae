@@ -12,7 +12,7 @@ import { appEntry, assembleStaticArtifact, compileAppEntry, isDocument, resolveR
 import { renderFunctionClientRuntime } from "../lib/function-client";
 import { requireStandardRecipe } from "../lib/build-project";
 import { sdkRequired } from "../lib/module-use";
-import { bundledFunctionHasHandler, functionBuildPlugins, nodeCompatBuildError, nodeCompatGlobals, pinnedPackageVersion } from "../lib/node-compat.js";
+import { bundleFunctionEntries, functionBuildPlugins, nodeCompatBuildError, nodeCompatGlobals, pinnedPackageVersion } from "../lib/node-compat.js";
 import { actionsModuleBody } from "../sdk/functions";
 
 let initialized: Promise<void> | undefined;
@@ -26,11 +26,9 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   const artifact = await browserPages(project, files, true).assemble(runtime, sdk);
   if (!manifest || !Object.keys(manifest.functions).length) return artifact;
   validateFunctions(manifest, { ...context, staticPaths: Object.keys(artifact.files) });
-  const bundles: Record<string, string> = {};
-  for (const [name, fn] of Object.entries(manifest.functions)) {
-    const bundle = await bundleInBrowser(project, files, fn.entry, { name, actions: actionsModuleBody() });
-    Object.defineProperty(bundles, name, { value: bundle.script, enumerable: true });
-  }
+  const bundles = await bundleFunctionEntries(manifest.functions,
+    (entries) => bundleInBrowser(project, files, entries, "server"),
+    (message) => refusal("function.bundle-contract", message));
   const serverArtifact: ServerArtifact = { version: 1, abi: FUNCTIONS_ABI, manifest, bundles };
   validateServerArtifact(manifest, serverArtifact);
   return { ...artifact, serverArtifact };
@@ -38,7 +36,17 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
 
 function browserPages(project: MiniAppProject, files: Record<string, string>, release: boolean) {
   const paths = Object.keys(project.files);
-  const bundle = (path: string) => bundleInBrowser(project, files, path, release ? "release" : "preview");
+  const bundles = new Map<string, { script: string; styles: string }>();
+  const bundle = async (path: string) => {
+    const cached = bundles.get(path);
+    if (cached) return cached;
+    const { outputFiles } = await bundleInBrowser(project, files, [path], release ? "release" : "preview");
+    const script = outputFiles.find((file) => file.path.endsWith(".js"))?.text;
+    if (script === undefined) throw new Error("The browser builder did not produce JavaScript.");
+    const result = { script, styles: outputFiles.find((file) => file.path.endsWith(".css"))?.text ?? "" };
+    bundles.set(path, result);
+    return result;
+  };
   let compiled: ReturnType<typeof compileAppEntry> | undefined;
   const compile = () => compiled ??= compileAppEntry(appEntry(paths), bundle, () => project.files["styles.css"] ?? "");
   const assemble = (runtime: string, sdk: boolean) => assembleStaticArtifact({
@@ -81,19 +89,18 @@ export async function buildPreviewProject(project: MiniAppProject): Promise<Mini
   return { ...project, files: { ...project.files, "index.html": body, "styles.css": styles, "app.js": script } };
 }
 
-type BuildKind = "preview" | "release" | { name: string; actions: string };
-
-async function bundleInBrowser(project: MiniAppProject, files: Record<string, string>, entrypoint: string, kind: BuildKind): Promise<{ script: string; styles: string }> {
-  const server = typeof kind === "object";
+async function bundleInBrowser(project: MiniAppProject, files: Record<string, string>,
+  entryPoints: string[] | { in: string; out: string }[], kind: "preview" | "release" | "server",
+): Promise<esbuild.BuildResult<{ metafile: true; write: false }>> {
+  const server = kind === "server";
   const release = kind !== "preview";
   initialized ??= esbuild.initialize({ wasmURL: wasmUrl, worker: true }).catch((error) => {
     initialized = undefined;
     throw error;
   });
   await initialized;
-  let result: esbuild.BuildResult<{ metafile: true }>;
-  try { result = await esbuild.build({
-    entryPoints: [entrypoint],
+  try { return await esbuild.build({
+    entryPoints,
     bundle: true,
     write: false,
     format: "esm",
@@ -105,15 +112,8 @@ async function bundleInBrowser(project: MiniAppProject, files: Record<string, st
     logOverride: { "unsupported-dynamic-import": "error", "unsupported-require-call": "error" },
     ...(server ? { inject: [nodeCompatGlobals()], define: { process: "process", global: "globalThis" } }
       : { define: { "process.env.NODE_ENV": JSON.stringify(release ? "production" : "development") } }),
-    plugins: [...(server ? functionBuildPlugins(kind.actions) : []), projectFilesPlugin(files, project, server), packagesPlugin(declaredPackages(files))],
+    plugins: [...(server ? functionBuildPlugins(actionsModuleBody()) : []), projectFilesPlugin(files, project, server), packagesPlugin(declaredPackages(files))],
   }); } catch (error) { throw nodeCompatBuildError(error); }
-  const outputFiles = result.outputFiles ?? [];
-  if (server && !bundledFunctionHasHandler(result)) {
-    throw refusal("function.bundle-contract", `Function ${kind.name} bundle must be a self-contained ESM module exporting handle.`);
-  }
-  const script = outputFiles.find((file) => file.path.endsWith(".js"))?.text;
-  if (script === undefined) throw new Error("The browser builder did not produce JavaScript.");
-  return { script, styles: outputFiles.find((file) => file.path.endsWith(".css"))?.text ?? "" };
 }
 
 function projectFilesPlugin(files: Record<string, string>, project: MiniAppProject, server: boolean): esbuild.Plugin {

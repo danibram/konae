@@ -6,6 +6,11 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `konae build` uses Bun 1.5.0 inside Unkernel to install locked dependencies, check TypeScript and bundle pages and Functions. Keep your `package-lock.json`. Run the first [build](./docs/cli.md#build) after upgrading with registry access to fill the new cache before using `--offline`.
+- The editor and exported app folders bundle all declared Functions in one pass. Each Function still gets its own JavaScript module.
+
 ## [0.28.0] - 2026-12-23
 
 ### Added
