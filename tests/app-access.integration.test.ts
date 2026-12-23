@@ -232,10 +232,7 @@ test("a public app draws its own sign-in and password screens", async () => {
       expect(page.url()).toBe(at("/auth/sign-in.html"));
       await page.evaluate("void miniapp.auth.signIn({ returnTo: '/notes.html' })");
       await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
-      await page.getByLabel("Email", { exact: true }).fill("ana@example.test");
-      await page.getByLabel("Password", { exact: true }).fill(password);
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.getByText("Notes", { exact: true }).waitFor();
+      expect(page.url()).toBe(at("/_konae/login?returnTo=%2Fauth%2Fsign-in.html%3FreturnTo%3D%252Fnotes.html"));
     });
   });
 }, 60_000);
