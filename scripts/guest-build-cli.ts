@@ -36,11 +36,11 @@ async function stage(root: string, scratch: string, standard: boolean, output: B
 ...buildProfile, mode: edit ? "dependencies" : standard ? "standard" : "production", dependencyEdit: edit };
   output.inputDigest = await inputDigest(frozen, profile);
   const recipe = await resolveBuildRecipe(root, source, { standard, allowLegacy: !!edit });
-  if (!edit) await requirePortableTypeConfig(root, source);
+  const projects = edit ? undefined : await requirePortableTypeConfig(root, source);
   const files = [...folderFileEntries(source), ...recipe.projection, { path: "konae.json", contents: JSON.stringify(settings) }];
   const roots = buildDependencyRoots(source, recipe.projection);
   if (!edit) await writeFile(path.join(scratch, "source.tar"), createTar(files));
-  return { roots, source, settings, candidateDigest: candidate.candidateDigest, released: localSettings.released };
+  return { roots, projects, source, settings, candidateDigest: candidate.candidateDigest, released: localSettings.released };
 }
 
 function editRequest(option: Option) {
@@ -106,9 +106,9 @@ export async function buildCommand(command: string, args: string[], option: Opti
     const standard = args.includes("--standard");
     const edit = command === "dependencies-edit" ? editRequest(option) : undefined;
     scratch = await mkdtemp(path.join(tmpdir(), "konae-build-"));
-    const { roots, settings, source, candidateDigest, released } = await stage(root, scratch, standard, output, edit);
+    const { roots, projects, source, settings, candidateDigest, released } = await stage(root, scratch, standard, output, edit);
     output.phase("queued");
-    const request: GuestJob = { roots, offline: args.includes("--offline"), standard, edit };
+    const request: GuestJob = { roots, offline: args.includes("--offline"), standard, edit, projects };
     await writeFile(path.join(scratch, "request.json"), JSON.stringify(request), { flag: "wx" });
     cancellation.throwIfAborted();
     const code = await useBuildProcess(scratch, output, cancellation);

@@ -4,6 +4,13 @@
     "size": 77791232,
     "sha256": "3287d779063081d036e1e616ef0b41c601736ad46ad778ad048644a26eaa7450"
   },
+  "bun": {
+    "url": "https://registry.npmjs.org/@oven/bun-linux-aarch64/-/bun-linux-aarch64-1.5.0.tgz",
+    "size": 78587166,
+    "sha256": "ede5afe3192cab3d7cfcb808735136e214ee831e062695aeabec5c056aed9a28"
+  },
+  "bunBinary": { "size": 142603096, "sha256": "7f88e16aa5cf5a683d25b6896d10f1c9bd3d3c060055f668c309904da4d04a29" },
+  "npmTools": { "size": 60025738, "sha256": "721a13837871c580c7edab631facfe7614d0dc9656e5a3c242d31ef13c2670cb" },
   "archives": {
     "node": {
       "url": "https://nodejs.org/dist/v26.0.0/node-v26.0.0-linux-arm64.tar.gz",
