@@ -67,9 +67,6 @@ export async function deployProject(project: MiniAppProject, visibility: Deploym
     confirm: confirmSchema });
 }
 
-
-
-
 export const signupModes = ["open", "invitation", "closed", "allowlist"] as const;
 export type SignupMode = (typeof signupModes)[number];
 export type SignupPolicy = { projectId: string; visibility: DeploymentVisibility; mode: SignupMode; allowlist: string[] };
@@ -85,21 +82,6 @@ export async function readPublishedAccess(projectId: string) {
   return { deployment, modules: read.modules, enabled: auth.on, methods, mode: policy?.mode, allowlist: policy?.allowlist ?? [] };
 }
 
-export async function readSignupPolicy(projectId: string): Promise<SignupPolicy> {
-  const { deployment, mode, allowlist } = await readPublishedAccess(projectId);
-  if (!mode) throw new Error("Publish this project before reading its Signup Policy.");
-  return { projectId, visibility: deployment.manifest.visibility, mode, allowlist };
-}
-
-
-export async function saveSignupPolicy(projectId: string, mode: SignupMode, allowlist: string[]) {
-  const current = await readModules(projectId);
-  const policy = { mode, allowlist: mode === "allowlist" ? allowlist : [] };
-  await setModule(projectId, "auth", current.modules.auth.state, undefined, { signupPolicy: policy });
-  return readSignupPolicy(projectId);
-}
-
-
 export type SignInMethod = "password" | "google" | "passkey";
 export type SignInMethods = {
   deploymentId: string;
@@ -110,25 +92,6 @@ export type SignInMethods = {
   redirectUris: string[];
   notice?: string;
 };
-
-export function readSignInMethods(deploymentId: string) {
-  return readModules(deploymentId).then((read) => {
-    const current = read.modules.auth?.current as Omit<SignInMethods, "deploymentId" | "methods"> | undefined;
-    const methods = read.modules.auth?.state.signInMethods as SignInMethod[] | undefined;
-    return { deploymentId, passkeyOrigin: current?.passkeyOrigin, methods: methods ?? ["password"], offered: current?.offered ?? ["password"], googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
-  });
-}
-
-export async function saveSignInMethods(deploymentId: string, google: boolean) {
-  const current = await readModules(deploymentId);
-  const existing = current.modules.auth.state.signInMethods;
-  if (Array.isArray(existing) && !existing.includes("password")) throw Error("Enable email sign-in first.");
-  const methods: SignInMethod[] = google ? ["password", "google"] : ["password"];
-  if (Array.isArray(existing) && existing.includes("passkey")) methods.push("passkey");
-  await setModule(deploymentId, "auth", current.modules.auth.state, undefined, { signInMethods: methods });
-  return readSignInMethods(deploymentId);
-}
-
 
 export async function enableAccountMethod(projectId: string, method: "password" | "passkey") {
   const { modules } = await readModules(projectId);
@@ -148,9 +111,6 @@ export const GOOGLE_CLIENT_SECRET = "google_client_secret";
 export function setGoogleClientPart(projectId: string, name: typeof GOOGLE_CLIENT_ID | typeof GOOGLE_CLIENT_SECRET, value: string) {
   return platformMcp.call<{ projectId: string; name: string; updatedAt: number }>("secret_set", { projectId, name, value, use: "google" });
 }
-
-
-
 
 export type AppUserState = "pending" | "active" | "suspended";
 export type AppUser = {
@@ -268,10 +228,6 @@ export type MailStatus = {
 export function readMailStatus(refresh = false) {
   return platformMcp.call<MailStatus>("mail_status", refresh ? { refresh: true } : {});
 }
-
-
-
-
 
 export type ProjectSecret = { name: string; updatedAt: number; use: "route" | "call"; svixKey: boolean };
 

@@ -14,6 +14,7 @@ export const sourcesUseDocuments = sourceDetector("documents");
 export function usedModules(files: Record<string, string>) {
   const destinations = files["files.json"] !== undefined;
   return {
+    auth: sourcesUseAuth(Object.values(files)),
     files: sourcesUseFiles(Object.values(files)) || destinations,
     actions: sourcesUseActions(files) || destinations || files["search.json"] !== undefined,
     http: sourcesUseHttp(files),

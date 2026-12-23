@@ -42,7 +42,7 @@ type Props = {
   onOpenIntegrations?: () => void;
   onOpenContactEmail?: () => void;
   onOpenActions?: () => void;
-  onOpenFeatures?: () => void;
+  onOpenFeatures?: (section: "features" | "sign-in") => void;
   unchanged?: boolean | null;
   ownerEmail?: string | null;
 };
@@ -167,7 +167,7 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
           {undeclared.length > 0 && <Alert tone="warning" title="Part of the app will not work" action={onOpenActions && <Button size="sm" onClick={onOpenActions}>Open actions.json</Button>}>
             The page calls {undeclared.join(", ")}, and actions.json does not declare {undeclared.length === 1 ? "it" : "them"}.
           </Alert>}
-          {off.length > 0 && <Alert tone="danger" title={`${listTitles(off)} ${off.length === 1 ? "is" : "are"} off`} action={onOpenFeatures && <Button size="sm" onClick={onOpenFeatures}>Open Features</Button>}>
+          {off.length > 0 && <Alert tone="danger" title={`${listTitles(off)} ${off.length === 1 ? "is" : "are"} off`} action={onOpenFeatures && (off[0] === "auth" ? <Button size="sm" onClick={() => onOpenFeatures("sign-in")}>Open Sign-in</Button> : <Button size="sm" onClick={() => onOpenFeatures("features")}>Open Features</Button>)}>
             This version uses {off.length === 1 ? "it" : "them"}, so Konae refuses the deploy until you turn {off.length === 1 ? "it" : "them"} on.
           </Alert>}
           {refusal ? (
@@ -357,7 +357,7 @@ function PublishedState({ deployment, owner, isFormTemplate, onObserved, ownerEm
       {offerSelfInvite && ` Invite yourself at ${ownerEmail} to join.`}
     </p>}
     {first?.noActive && !first.noAccounts && <p className="receipt-self-invite">
-      No active accounts yet. {personal ? "Open Manage users to replace a pending link or resume an account." : "Check pending and suspended accounts under App users."}
+      No active accounts yet. {personal ? "Open Manage users to replace a pending link or resume an account." : "Check pending and suspended accounts in Settings > Access > Users."}
     </p>}
     {first?.noAccounts && personal && <PersonalEnrollment compact deploymentId={deployment.id} onChanged={reload} onSignedOut={onSignedOut} />}
     {live?.enabled && isFormTemplate && onOpenUsers && <p className="publish-note">

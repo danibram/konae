@@ -45,7 +45,7 @@ export function PublishedUploads({ deploymentId, visibility, onSignedOut }: { de
           <tbody>{list.files.map((file) => <tr key={file.id}>
             <td className="published-upload-name">{file.name}</td>
             <td>{byteSizeLabel(file.size)}</td>
-            <td>{file.uploadedByEmail ?? (file.uploadedBy ? <>An account without email<small className="access-user-id">{file.uploadedBy}</small></> : "Unknown")}</td>
+            <td>{file.uploadedByEmail ?? (file.uploadedBy ? <>No email found<small className="access-user-id">{file.uploadedBy}</small></> : "Unknown")}</td>
             <td>{whoReads(file, visibility)}</td>
             <td className="access-date">{formatDate(file.createdAt / 1000)}</td>
           </tr>)}</tbody>

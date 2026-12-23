@@ -85,7 +85,7 @@ function SignupPolicyControl({ onOpenUsers, ...app }: Published & { onOpenUsers:
   const live = { mode: policy?.mode ?? "closed" as SignupMode, entries: (policy?.allowlist ?? []).join("\n") };
   const [draft, setDraft] = useSettingsDraft<{ mode: SignupMode; entries: string }>(app.projectId, "sign-in", "policy");
   const { mode, entries } = draft ?? live;
-  const listOf = (text: string) => text.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
+  const listOf = (text: string) => [...new Set(text.split(/[\n,]/).map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
   const change = (next: { mode: SignupMode; entries: string }) => {
     const same = next.mode === live.mode && (next.mode !== "allowlist" || next.entries === live.entries);
     setDraft(same ? undefined : next);

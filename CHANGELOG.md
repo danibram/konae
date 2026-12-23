@@ -24,6 +24,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - **Settings > Connections** takes the key of a service your app calls as well as the secret of one that calls it. Agents already had both through `secret_set`.
 - **Test with two accounts** opens the preview as Alice and says what to do next.
 - A visitor sees a page instead of JSON where no app exists, and a plain sentence while an app is in maintenance. Programs still get JSON.
+- `project_inspect` says when the app is in maintenance, as `projects_list` does.
 - `modules_read` says in `seo.current.listed` whether search engines can list the app, and the editor explains why a private app is not listed.
 - A one-time API key or FTPS password stays on screen until you confirm that you copied it.
 - The File gallery example has a **Sign out** button.
@@ -52,10 +53,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Creating a user with an email, and resending an invitation, show the link when the installation sends no email. A resend that fails says so.
 - On an installation that sends no email, resuming a suspended person who never accepted an invitation leaves the account pending.
 - A deleted `schema.sql` or `actions.json` can be created again.
-- Edits made while Konae does not answer are saved when it answers again, and closing the page before that asks first.
+- Edits made while Konae does not answer are saved when it answers again, and closing the page before that asks first. A save whose answer was lost is no longer reported as a change from another tab.
 - A double click no longer closes the dialog it opened, creates a project and opens another one, or discards what you typed in a dialog.
 - Keyboard focus stays in place after you save, send, move, revoke, suspend or restore, and screen readers announce the result.
-- Docs search finds pages that hold every word of a query, in any order.
+- Docs search finds pages that hold the main words of a query, in any order.
 
 ## [0.27.0] - 2026-12-22
 

@@ -88,6 +88,11 @@ test("a public app accepts visitors while customers need an invitation and can a
   await passkeys.click();
   await expect(passkeys).toHaveAttribute("aria-checked", "true");
   expect(await liveAccounts(page)).toMatchObject({ signupPolicy: { mode: "invitation" }, signInMethods: ["password", "passkey"] });
+  await signIn.getByLabel("Who can create an app account").selectOption("allowlist");
+  await signIn.getByLabel("Allowed emails and domains").fill("Ana@Example.com, ana@example.com\n@Example.org");
+  await signIn.getByRole("button", { name: "Save changes" }).click();
+  await expect(signIn.getByText("Saved. The live app uses it now.")).toBeVisible();
+  expect(await liveAccounts(page)).toMatchObject({ signupPolicy: { mode: "allowlist", allowlist: ["ana@example.com", "@example.org"] } });
   await openSettings(page, "Rules");
   await page.getByRole("combobox", { name: "Who can open the app", exact: true }).selectOption("private");
   const status = page.getByRole("banner").locator(".app-status-access");

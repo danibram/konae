@@ -95,7 +95,7 @@ export function Dialog({ open = true, title, description, showTitle = true, onCl
 
 export function Outcome({ text, className = "access-note" }: { text: string; className?: string }) {
   const ref = useRef<HTMLParagraphElement>(null);
-  useEffect(() => { if (text) ref.current?.focus(); }, [text]);
+  useEffect(() => { if (text && !document.activeElement?.matches("input, textarea, select")) ref.current?.focus(); }, [text]);
   return <p className={className} role="status" tabIndex={-1} ref={ref} hidden={!text}>{text}</p>;
 }
 

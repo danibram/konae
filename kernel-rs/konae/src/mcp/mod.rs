@@ -273,8 +273,9 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
 .await.map_err(|message| anyhow::anyhow!(message))?;
     let mut project_lock = kernel::AppLock::Project.acquire(state, id, true).await;
     let (project, _) = owned_project(state, owner, id, "write")?;
-    let draft = crate::sources::read_metadata(&state.data_root, id).await?;
-    anyhow::ensure!(&project["name"] == expected_name || draft.is_some_and(|draft| &draft["name"] == expected_name), "{}", DELETE_NAME_MISMATCH);
+    let named = &project["name"] == expected_name
+        || crate::sources::read_metadata(&state.data_root, id).await?.is_some_and(|draft| &draft["name"] == expected_name);
+    anyhow::ensure!(named, "{}", DELETE_NAME_MISMATCH);
     let deployment = find_project_deployment(&*state.deployments.read().await, id);
     let app = deployment.as_ref().map_or(id, |app| app.id.as_str());
     let protected = state.kernel.app_recovery.protects(app);
@@ -1121,7 +1122,7 @@ async fn admin_call(
             {
                 (sources_revision, saved_candidate) = crate::projects::sources::inspect_draft_candidate(state, owner, id).await?;
             }
-            Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"savedCandidateDigest":saved_candidate,"deployment":deployment}))
+            Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"savedCandidateDigest":saved_candidate,"deployment":deployment.as_ref().map(|app| receipt_with_maintenance(state, app)).transpose()?}))
         }
         "project_build" | "project_build_cancel" | "project_dependencies_edit" | "project_build_read" | "project_build_review" =>
             builds::call(state, owner, principal, name, &a).await,
