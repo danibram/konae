@@ -52,7 +52,7 @@ Error messages below are the exact text a published app receives as `error.messa
 
 ## App accounts (`auth`)
 
-Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.
+Who is using the app. The Kernel owns accounts and sessions. A public app can draw its sign-in.
 
 Owner control: the owner can change this module with module_set. Permission: `manage_users`. Build agent: waits for owner confirmation.
 
@@ -68,6 +68,57 @@ Owner control: the owner can change this module with module_set. Permission: `ma
 - The owner may add Continue with Google to the sign-in page in Settings &gt; Access &gt; Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.
 
 Declared with `sign-in.html, invitation.html, password.html` in `pages/auth/`. A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink.
+
+`pages/auth/sign-in.html`:
+
+```html
+<title>Sign in</title>
+<main>
+  <h1>Sign in</h1>
+  <p id="auth-message" role="status"></p>
+  <button id="auth-passkey" type="button" hidden>Sign in with a passkey</button>
+  <button id="auth-google" type="button" hidden>Continue with Google</button>
+  <form id="auth-form" hidden>
+    <label>Email <input name="email" type="email" required></label>
+    <label>Password <input name="password" type="password" required></label>
+    <button>Sign in</button>
+    <button id="auth-create" formnovalidate hidden>Create account</button>
+  </form>
+</main>
+```
+
+`app.js`:
+
+```js
+async function signInPage(form) {
+  const { auth } = miniapp;
+  const find = id => document.querySelector(id);
+  const say = text => { find("#auth-message").textContent = text; };
+  const enter = async step => {
+    try {
+      const result = await step();
+      if (result.status === "link-sent") say(result.message);
+      else await auth.continueToApp();
+    } catch (error) { say(error.message); }
+  };
+  const offered = await auth.options();
+  form.hidden = !offered.password;
+  find("#auth-passkey").hidden = !offered.passkey;
+  find("#auth-google").hidden = !offered.google;
+  find("#auth-create").hidden = !offered.emailSignup;
+  find("#auth-passkey").onclick = () => enter(() => auth.signInWithPasskey());
+  find("#auth-google").onclick = () => auth.signInWithGoogle();
+  form.onsubmit = event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    enter(() => event.submitter === find("#auth-create") ? auth.signUp(values) : auth.signInWithPassword(values));
+  };
+}
+
+// app.js runs on every page. Run the rest of the app only when this form is absent.
+const signInForm = document.querySelector("#auth-form");
+if (signInForm) signInPage(signInForm).catch(error => { document.querySelector("#auth-message").textContent = error.message; });
+```
 
 ### miniapp.auth.session()
 

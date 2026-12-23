@@ -104,7 +104,7 @@ A path address needs `KONAE_DOMAIN`. The app whose path holds the name `konae-ho
 
 Every path and the installation's home share one origin. Any other app on that domain, including other owners' apps, can use the sessions of this app's users. An app with accounts therefore needs `acceptSharedOrigin: true` before its path turns on. Without it the call refuses with `path.shared-origin`.
 
-An app has accounts when it is private, when its accounts are on, when it declares `fileAccess: "app-users"`, or when one of its actions has an access other than `anonymous`. For an app with private data, prefer its own hostname.
+An app has accounts when it is private, when its accounts are on, when it declares `fileAccess: "app-users"`, or when one of its actions has an access other than `anonymous`. For an app with private data, prefer its own hostname. An app that calls the SDK has its accounts on, so most public apps need the acceptance too. [Path address](../reference/addresses.md#path-address) gives the exception.
 
 Write the app's links and file references as relative paths, such as `about.html` and not `/about.html`. A root-relative URL leaves the `/p/<name>` prefix, and the build warns about each one.
 

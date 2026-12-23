@@ -8,7 +8,7 @@ The editor keeps an app's configuration in the **Settings** tab. Its sections ar
 | --- | --- | --- |
 | Rename the app | Settings > General | On the live app at the next deploy |
 | The address that receives notices to the owner | Settings > General | No deploy needed |
-| Who can open the app | Settings > Access > Rules | At the next deploy |
+| Who can open the app | Settings > Access > Rules | At once on a published app |
 | Who can run each action | Settings > Access > Rules | At the next deploy |
 | Whether the app has accounts | Settings > Access > Sign-in | No deploy needed |
 | Who can create an account | Settings > Access > Sign-in | No deploy needed |
@@ -41,7 +41,7 @@ Open **Data > Live app > Backups** to create a backup or restore one. Konae back
 
 ## Before the first deploy
 
-An app that is not published has no accounts, address or features to change yet. The first deploy asks who can open the app, who can create an account and how people sign in. It also turns on the features the app's files use. Rules, the name and searchable columns are part of the draft, so you can set them at any time.
+An app that is not published has no accounts, address or features to change yet. The first deploy asks who can open the app, who can create an account and how people sign in. It also turns on the features the app's files use. The rules for each action, the name and searchable columns are part of the draft, so you can set them at any time. Before the first deploy, who can open the app is part of the draft too.
 
 ## The same options from an agent
 

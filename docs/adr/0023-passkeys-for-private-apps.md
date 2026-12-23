@@ -1,8 +1,10 @@
 # Public and private apps can use passkeys
 
-We accepted this decision on 2026-12-15 and extended it to existing accounts on 2026-12-16. The Kernel, editor and CLI implement this decision. [Browser and transfer tests](../../tests/passkeys.integration.test.ts) exercise virtual authenticators, local and S3 copies, and standalone recovery. A physical-device check remains before release. See the [implementation plan in Spanish](../plans/passkeys-para-apps-privadas.md).
+Status: accepted.
 
-Someone who builds a private app for personal use should be able to open it without configuring Google, running a mail service or writing a sign-in page. The app still needs an account to own rows and files when it moves to another machine.
+We accepted this decision on 2026-12-15 for private apps. We extended it to existing accounts on 2026-12-16, to public apps on 2026-12-22 and to [open signup](#an-open-app-can-let-people-enroll-themselves) on 2026-12-23. It covers every app with accounts. The file name still says private apps, so that links to this record keep working. The Kernel, editor and CLI implement this decision. [Browser and transfer tests](../../tests/passkeys.integration.test.ts) exercise virtual authenticators, local and S3 copies, and standalone recovery. A physical-device check remains before release. See the [implementation plan in Spanish](../plans/passkeys-para-apps-privadas.md).
+
+Someone who builds an app for personal use should be able to open it without configuring Google, running a mail service or writing a sign-in page. The app still needs an account to own rows and files when it moves to another machine.
 
 ## Decision
 
@@ -20,7 +22,7 @@ For a new user without email:
 
 1. In Access > Users the owner chooses a display name and starts enrollment. The Kernel reserves a pending app account and issues a single-use enrollment link for that account and app origin. It lasts seven days, like an emailed invitation, because the pending account holds no data. A link that adds or replaces a key on an account in use lasts ten minutes. Opening the link alone grants no session.
 2. The link opens a Kernel page on the app's own host. The person confirms creation with their authenticator. The Kernel verifies registration, consumes the authorization and activates the account in one transaction. Cancellation leaves the owner free to restart enrollment for the same ID.
-3. A private app prompts signed-out visitors before serving a page. A public app serves its pages to everyone and can link to `/_konae/login` for sign-in. A verified assertion issues the usual app session. The user returns to the requested private page or to the app root after explicit sign-in.
+3. A private app prompts signed-out visitors before serving a page. A public app serves its pages to everyone and can link to `/_konae/login` for sign-in. A verified assertion issues the usual app session. The person returns to the page they asked for, under the [return rule of ADR-0026](0026-apps-may-draw-their-own-access-screens.md#one-rule-for-the-return-address). Until 2026-12-23 an explicit sign-in always opened the front page. A public app can also draw that sign-in page itself.
 
 An email account uses its existing UUID as the WebAuthn user handle. A user without email has a stable ID, a separate opaque WebAuthn handle and a display name. Multiple credentials can belong to it. An account created this way has no email, no usable password and no email verification timestamp. This narrows [ADR-0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) to accounts that use email for verification. Switching verification modes must leave passkey accounts alone. [Account notices](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md) skip recipients without verified addresses.
 

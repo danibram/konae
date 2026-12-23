@@ -15,6 +15,11 @@ on:
       - src/lib/app-folder.ts
       - src/runtime/browser-build.ts
       - src/lib/local-builder.js
+      - src/lib/node-compat.js
+      - scripts/guest-bun.ts
+      - scripts/guest-bun.test.ts
+      - scripts/module-requests.ts
+      - scripts/portable-type-config.ts
       - spikes/unified-build/preview-latency.mjs
       - bun.lock
   workflow_dispatch:
@@ -36,3 +41,13 @@ jobs:
       - run: node spikes/unified-build/preview-latency.mjs
         env:
           KONAE_TEST_BROWSER: chromium
+  guest-bun:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun test --timeout 30000 scripts/guest-bun.test.ts

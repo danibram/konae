@@ -11,7 +11,7 @@ cp -R examples/architecture-map /tmp/konae-map/app
 bun run konae -- login --browser --dir /tmp/konae-map --url http://localhost:4173
 ```
 
-To let anyone open the map without signing in, set `visibility` to `"public"` and `signupPolicy` to `{ "mode": "closed" }` in `/tmp/konae-map/konae.json` before publishing.
+To let anyone open the map without signing in, set `visibility` to `"public"` in `/tmp/konae-map/konae.json` before publishing.
 
 ```sh
 bun run konae -- publish --dir /tmp/konae-map
