@@ -90,7 +90,7 @@ These steps import an export into a new app on another installation.
 
 - Pending invitations arrive without their links, so each needs `app_invitation_resend` on the destination.
 - A failed apply can be retried with a new plan. Repeating an applied plan returns its receipt.
-- The Signup Policy comes from the manifest unless the payload sets `initialSignupPolicy`.
+- The Signup Policy comes from the manifest unless the payload sets `initialSignupPolicy`. When neither names one, a public app gets Open and a private app gets Invitation only.
 
 [The walkthrough](../mcp-walkthrough.md#14-import-on-a-second-kernel) shows the calls.
 
@@ -123,7 +123,7 @@ These steps import an export into a new app on another installation.
 
 It never merges rows. It first writes a backup of what it replaces. `database_execute` operation `list-backups` lists that backup as `Before import`, with `holds` naming `data`, `sources` or both, and `restore-backup` brings it back. For an app with S3 storage protection, `restore-backup` accepts data backups. It refuses backups that include sources.
 
-The app keeps its sign-in methods, addresses, secrets and existing API keys. Sessions remain for accounts that are still active. The app keeps its Signup Policy unless the release takes a public app private, in which case an Open policy becomes Invitation only.
+The app keeps its sign-in methods, addresses, secrets and existing API keys. Sessions remain for accounts that are still active. The app keeps its Signup Policy unless the release takes a public app private, in which case an Open policy becomes Invitation only. A private app [stays private](./accounts.md#visibility), even when the folder says public.
 
 A schema change that loses data answers `{ imported: false, replace, schema }` and changes nothing. Once the owner agrees, call again with `schema.confirmation` as `confirmSchema`. Otherwise the answer is `{ imported: true, replace, backup, schema }`.
 

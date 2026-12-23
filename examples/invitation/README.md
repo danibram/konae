@@ -41,7 +41,7 @@ bun run konae -- init --dir /tmp/konae-invitation --name "Invitation"
 rm -rf /tmp/konae-invitation/app && cp -R examples/invitation /tmp/konae-invitation/app
 ```
 
-Before the first publish, set `visibility` to `"public"` and `signupPolicy` to `{ "mode": "closed" }` in `/tmp/konae-invitation/konae.json`. Then publish and give it the path name:
+Before the first publish, set `visibility` to `"public"`, remove `signupPolicy` and `signInMethods`, and set `modules` to `{ "auth": { "on": false } }` in `/tmp/konae-invitation/konae.json`. Then publish and give it the path name:
 
 ```sh
 bun run konae -- publish --dir /tmp/konae-invitation
@@ -52,4 +52,4 @@ path_set  { deploymentId, enabled: true, name: "invitation" }
 path_read { deploymentId }
 ```
 
-The app has no accounts, so `path_set` needs no `acceptSharedOrigin`.
+With accounts off, `path_set` needs no `acceptSharedOrigin`.

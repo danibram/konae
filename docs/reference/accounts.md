@@ -26,7 +26,7 @@ Each Deployment has a Signup Policy that decides who may create an app account. 
 | `invitation` | Only people the owner invites, from their link. Pending invitations stay acceptable when the owner leaves Open, so revoke the ones that should end. |
 | `allowlist` | Only exact emails or `@domain` entries, up to 100. A domain entry matches that domain and not its subdomains. Listing an address sends no invitation. |
 
-Every Deployment starts with `invitation` when its first release names no policy. `closed` is the name Konae 0.28.0 and earlier used for the same rule, and every door still reads it as `invitation`.
+A new app starts with `invitation` when its first release names no policy. An imported package that names none keeps the earlier default, which is `open` for a public app and `invitation` for a private one. `closed` is the name Konae 0.28.0 and earlier used for the same rule, and every door still reads it as `invitation`.
 
 A first release may set any mode in `initialSignupPolicy` with `publish`. The Kernel installs it before the app serves a request. `initialSignupPolicy` on a republish answers `Portable state can only be imported on the first deployment.`
 
@@ -153,19 +153,21 @@ Under local verification nobody proves an email, so whoever signs up first with 
 
 In required mode, signup takes only an email. The person chooses the password on the page the link opens.
 
-An account is `pending`, `active` or `suspended`. Only an active one gets a session. A session ends after seven days without use. Using the app renews it at most once a day, and an **Open as** session never renews. An account holds at most 20 sessions, and a sign-in past that ends the oldest.
+An account is `pending`, `active` or `suspended`. Only an active one gets a session. An app session ends after seven days without use. Using the app renews it at most once a day, and an **Open as** session never renews. An owner's session in the editor does not renew. It ends seven days after sign-in, or after one hour with Clerk. An account holds at most 20 sessions, and a sign-in past that ends the oldest.
 
 An email is a plain `local@domain`: one `@`, a dotted domain, and no spaces, control characters or any of `<>()[],;:\"`. Anything else answers `Enter a valid email address.`
 
 ### Links
 
-A challenge has a purpose, `verification`, `recovery` or `invitation`, and a scope, the owners or one Deployment. The Kernel keeps only its SHA-256 hash.
+An emailed challenge has a purpose, `verification`, `recovery` or `invitation`, and a scope, the owners or one Deployment. The Kernel keeps only its SHA-256 hash.
 
 | Link | Expires after |
 | --- | --- |
 | Verification | 24 hours |
 | Invitation | Seven days |
 | Recovery | 30 minutes |
+| Passkey for a new account without email | Seven days |
+| Passkey added to an account, or a reset | Ten minutes |
 
 A link works once. A new link for the same purpose replaces the earlier one.
 

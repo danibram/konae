@@ -60,7 +60,7 @@ The published app starts with its own database. Items you added in Preview or wi
 
 | File | What it controls |
 | --- | --- |
-| `konae.json` | Visibility determines who can open the app. The Signup Policy determines who can create an app account. |
+| `konae.json` | Visibility determines who can open the app. The Signup Policy determines who can create an app account. The owner changes both on a published app [without a deploy](./accounts-and-access.md#make-the-app-private-or-public). |
 | `app/schema.sql` | The tables in the app's SQLite database. Konae asks for confirmation before a release drops a table or column. |
 | `app/actions.json` | Who can call each Server Action and which rows its SQL reads or changes. |
 
