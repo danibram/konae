@@ -4,6 +4,14 @@ Use `miniapp.files` for the bytes and a mutation for the row that remembers the 
 
 Files fit a person who uploads from the app's page. A device or a tool that only speaks FTP uses FTPS, and a source whose every new version must become a row uses File intake. [Get files into the app](../what-konae-offers.md#get-files-into-the-app) compares the three.
 
+## In the editor
+
+- To start from an app that already uploads images, choose **New project** and the **File gallery** template.
+- To choose who can open a new upload, open **Settings > Features > File storage** on the published app.
+- To see what people uploaded, open **Uploads > Live app**. The list is read only.
+
+To add uploads to an app you already have, ask for them in **Describe** or write the code below.
+
 ## Before you start
 
 - **The `files` module on.** It needs `auth` on, and the row needs `actions`. **Settings > Features** in the editor lists `files` and `actions`, **Settings > Access > Sign-in** has the `auth` switch, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.

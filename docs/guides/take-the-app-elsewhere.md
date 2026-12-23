@@ -20,6 +20,12 @@ Export one app to run it on a standalone Kernel or import it into another Konae 
 
 An export never moves sessions, email links, live API keys or signing secrets. People sign in again with their passwords. Each API key arrives revoked, so you issue new ones. You set each secret again on the destination.
 
+## In the editor
+
+Open **Settings > Move the app**. **Export** downloads the app folder as a `.tar` file. On the other installation, create a project, deploy it once, open the same section and choose the file under **Import**. A draft has no accounts or data to export and cannot import.
+
+An import keeps the destination's addresses, secrets, API keys and Signup Policy. It replaces the rows, accounts and files when you import data, and the pages and rules when you import sources.
+
 ## Before you start
 
 - **The app's folder.** Its `konae.json` holds the `id` of the published app. The examples use `/tmp/my-app`.

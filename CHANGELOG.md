@@ -27,6 +27,11 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - `modules_read` says in `seo.current.listed` whether search engines can list the app, and the editor explains why a private app is not listed.
 - A one-time API key or FTPS password stays on screen until you confirm that you copied it.
 - The File gallery example has a **Sign out** button.
+- The deploy dialog names a feature that the draft uses and the live app has off, with a link to turn it on. It also names the actions a page calls and `actions.json` does not declare.
+- An app in maintenance can be deleted, in the editor and with `project_delete`.
+- An error in the JSON of `actions.json` has a button that goes to its line.
+- Invitation and password pages say that a password needs at least 8 characters.
+- The app you get before you connect a model no longer shows your request as its subtitle.
 - Links between docs pages work without JavaScript, and the home demo shows the domain where apps are served.
 
 ### Fixed
@@ -43,6 +48,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Unsaved settings stay when you change section, tab or project. Leaving the page asks first.
 - **Deploy changes** is highlighted only when the draft differs from the live app.
 - While `konae dev` runs, `konae test schedule`, `konae test reply` and the test account invitation work again. The Kernel refused them because it was in use.
+- `miniapp.auth.signIn()` opens the sign-in page of a private app after someone signs out. It used to stop with an error.
+- Creating a user with an email, and resending an invitation, show the link when the installation sends no email. A resend that fails says so.
+- On an installation that sends no email, resuming a suspended person who never accepted an invitation leaves the account pending.
+- A deleted `schema.sql` or `actions.json` can be created again.
+- Edits made while Konae does not answer are saved when it answers again, and closing the page before that asks first.
+- A double click no longer closes the dialog it opened, creates a project and opens another one, or discards what you typed in a dialog.
+- Keyboard focus stays in place after you save, send, move, revoke, suspend or restore, and screen readers announce the result.
 - Docs search finds pages that hold every word of a query, in any order.
 
 ## [0.27.0] - 2026-12-22
