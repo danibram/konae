@@ -9,6 +9,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Changed
 
 - With installation storage, a new snapshot of a database uploads only the 4 MiB blocks that changed. Before, the first write after five minutes uploaded the whole database again and waited for it. The Kernel now rotates a snapshot after 32 MiB of changes or 64 segments, and never because of its age.
+- Deleting a project removes its access and keeps its data. Its addresses stop answering at once and can be used by another app, and no tool can open it again. The installation keeps the stored rows, accounts, uploaded files and sources, and records who owned the project in `installation_deleted_projects`. Before, Konae promised to delete everything, removed the uploaded files and left the rest in the bucket. To erase a person's data, delete it from the app before you delete the project.
 
 ## [0.29.1] - 2026-12-24
 

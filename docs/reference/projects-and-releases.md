@@ -79,14 +79,11 @@ New projects save their files under `app/`. The Kernel does not require `sources
 
 ### Delete a project
 
-`project_delete { projectId, name }` needs `write` and deletes a project for good. `name` must equal the project's name, or the call answers `The name does not match this project. Type the project's name exactly to delete it.`
+`project_delete { projectId, name }` needs `write`. `name` must equal the project's name, or the call answers `The name does not match this project. Type the project's name exactly to delete it.`
 
-The address stops answering at once. Konae deletes:
+Deleting removes access. The project leaves the owner's list, its scheduled work stops, and its hostname, path address and custom domain stop answering at once and can be used by another app. No tool, credential or app account can open it again.
 
-- the app folder, with its database, app accounts, uploaded files, backups and custom domain;
-- the stored artifacts;
-- the saved sources;
-- the signing secrets.
+The installation keeps the stored rows, app accounts, uploaded files and sources, and records the project, its owner and the time in `installation_deleted_projects`. Only the operator can reach them. With installation storage they stay in the bucket. Without it, the app folder moves to `deleted/` in the data directory. To erase a person's data, delete their rows, account and files before you delete the project, or ask the operator.
 
 It answers with the deleted Deployment IDs. Read back with `projects_list`.
 

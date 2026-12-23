@@ -40,6 +40,13 @@ pub(super) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn references(db: &Connection, app: &str) -> Result<[Option<String>; 2]> {
+    if !crate::table_exists(db, "source_versions")? {
+        return Ok([None, None]);
+    }
+    Ok([reference(db, app, "draft")?, reference(db, app, "released")?])
+}
+
 fn set_reference(db: &Transaction<'_>, id: &str, kind: &str, reference: &str) -> Result<()> {
     ensure!(crate::runtime::valid_app_id(id), "Invalid source version app ID.");
     ensure!(matches!(kind, "draft" | "released"), "Invalid source version kind.");
