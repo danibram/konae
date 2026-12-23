@@ -20,10 +20,20 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - The browser's address names the open tab and Settings section, so a reload returns to it.
 - An import from the editor asks before it replaces the live app, and says when the folder comes from another app.
 - **Start over** keeps who can open the app and names the example it puts in place.
+- The browser's Back button returns to the previous tab or Settings section of the app.
+- **Settings > Connections** takes the key of a service your app calls as well as the secret of one that calls it. Agents already had both through `secret_set`.
+- **Test with two accounts** opens the preview as Alice and says what to do next.
+- A visitor sees a page instead of JSON where no app exists, and a plain sentence while an app is in maintenance. Programs still get JSON.
+- `modules_read` says in `seo.current.listed` whether search engines can list the app, and the editor explains why a private app is not listed.
+- A one-time API key or FTPS password stays on screen until you confirm that you copied it.
+- The File gallery example has a **Sign out** button.
 - Links between docs pages work without JavaScript, and the home demo shows the domain where apps are served.
 
 ### Fixed
 
+- **What happened** no longer shows a database error in an app that never called another service.
+- An app open in two tabs says when the other tab changed it, before its first deploy too, and offers to load the saved version.
+- Inserting a row names the fields that are missing, and a number column refuses text.
 - Saving who can create an account no longer reports a failure after it succeeds.
 - A renamed app can be deleted by its new name. Renaming an app before its first deploy also changes the address it gets and its name in Usage.
 - The first deploy keeps the access choices made in its dialog when you close and reopen it.

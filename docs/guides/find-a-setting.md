@@ -20,13 +20,22 @@ The editor keeps an app's configuration in the **Settings** tab. Its sections ar
 | Search engines, the link preview image and the canonical address | Settings > Features > Search listing | At once |
 | Calls to other services, incoming routes, functions, documents and OCR | Settings > Features | At once |
 | Searchable columns | Settings > Features > Search app data | At the next deploy |
-| Signing secrets, API keys and device credentials | Settings > Connections | At once |
+| Keys and secrets for other services, API keys and device credentials | Settings > Connections | At once |
 | Put the app in maintenance, or delete it | Settings > General | At once |
 | Export and import | Settings > Move the app | At once |
+| Back up and restore the app's rows | Data > Live app > Backups | At once |
 
 The browser's address names the open tab and section, such as `#settings/users`, so you can bookmark it or send it to yourself.
 
 A section with an unsaved change shows a dot. The change stays there while you use other tabs, and until you save it, discard it or close the page.
+
+## Delete an app
+
+Open **Settings > General**, choose **Delete the app** and type the app's name. This stops its address and deletes its rows, accounts, uploads and backups. You cannot undo it, so [export the app folder](./take-the-app-elsewhere.md) first if you may want it back. To stop visitors for a while and keep everything, use **Put in maintenance** in the same section.
+
+## Restore a backup
+
+Open **Data > Live app > Backups** to create a backup or restore one. Konae backs up the live rows before a restore and before an import, so you can go back.
 
 ## Before the first deploy
 

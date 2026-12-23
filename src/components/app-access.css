@@ -37,6 +37,8 @@
 .access-email { font-family: var(--ds-mono); overflow-wrap: anywhere; }
 .access-user-id { display: block; color: var(--ds-muted, inherit); opacity: .7; font-size: .75em; }
 .access-row-actions { display: flex; justify-content: flex-end; gap: var(--ds-space-2); white-space: nowrap; }
+.access-table td.access-row-actions { display: table-cell; text-align: right; }
+.access-table td.access-row-actions > * + * { margin-left: var(--ds-space-2); }
 
 .access-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border: 1px solid var(--ds-border); }
 .access-list li { display: grid; grid-template-columns: minmax(120px, auto) auto minmax(0, 1fr) auto; align-items: center; gap: var(--ds-space-3); padding: var(--ds-space-2) var(--ds-space-3); border-bottom: 1px solid var(--ds-border); }
@@ -77,7 +79,8 @@
   .access-table tr:last-child { border-bottom: 0; }
   .access-table td { display: block; padding: 0; border: 0; }
   .access-table td:first-child { flex: 1 0 100%; min-width: 0; }
-  .access-table .access-row-actions { display: flex; flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-start; padding-top: var(--ds-space-1); }
+  .access-table td.access-row-actions > * + * { margin-left: 0; }
+  .access-table td.access-row-actions { display: flex; flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-start; padding-top: var(--ds-space-1); }
 }
 
 .rules-view > .ui-alert { margin: 0; }

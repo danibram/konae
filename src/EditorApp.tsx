@@ -99,7 +99,8 @@ import { createDirectory, createFile, normalizeProjectPath, pathContains, protec
 import { actionReadout, refusedSpot } from "./components/action-readiness";
 import { message as errorText } from "./components/access-requests";
 import { loadWorkspaceState, freeSlug, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
-import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
+import { isRevisionConflict, ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
+import { forgetSettingsDrafts } from "./components/settings-drafts";
 import { createPreviewDocument } from "./runtime/preview";
 import { buildPreviewProject, buildProjectInBrowser, previewBuildReason } from "./runtime/browser-build";
 import { useRuntimeBridge } from "./runtime/useRuntimeBridge";
@@ -361,6 +362,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
     setStage(panel);
   };
+  const visit = (panel: PanelId, section: SettingsSection = settingsSection) => {
+    const hash = hashForPlace(panel, section);
+    if (hash === window.location.hash || panel === "agent" && wide) return;
+    window.history.pushState({}, "", `${window.location.pathname}${window.location.search}${hash}`);
+  };
   const [proposalPreview, setProposalPreview] = useState<ProposalPreview | null>(null);
   const [proposalPreparation, setProposalPreparation] = useState<{ proposal: AgentProposal; error?: string } | null>(null);
   const [previewFrame, setPreviewFrame] = useState<HTMLIFrameElement | null>(null);
@@ -432,6 +438,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           failedSave.current = true;
           failedProjects.current.add(item.id);
           setSaveError(errorText(error));
+          if (isRevisionConflict(error) && projectRef.current.id === item.id) setSourceConflict(true);
         }).finally(() => {
           pendingSaves.current--;
           if (pendingSaves.current === 0 && !failedSave.current) setSaved(true);
@@ -501,12 +508,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   };
 
   useEffect(() => {
-    if (!activeDeployment || route.screen !== "editor" || !sources.isLoaded(project.id)) return;
+    if (route.screen !== "editor" || !sources.isLoaded(project.id)) return;
     let active = true;
     const check = async () => {
+      if (document.hidden || pendingSaves.current) return;
       try {
         const revision = await sources.inspectRevision(project.id);
-        if (!active || revision === sources.revision(project.id) || conflictedRevision.current === revision) return;
+        if (!active || pendingSaves.current || revision === sources.revision(project.id) || conflictedRevision.current === revision) return;
         const clean = JSON.stringify(projectRef.current) === serverSnapshots.current.get(project.id);
         if (!clean) {
           showReloadConflict(revision);
@@ -523,9 +531,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       }
     };
     const timer = window.setInterval(() => { void check(); }, 2500);
+    const returned = () => { void check(); };
+    document.addEventListener("visibilitychange", returned);
     void check();
-    return () => { active = false; window.clearInterval(timer); };
-  }, [activeDeployment?.id, project.id, refreshOwnerSession, route.screen, sources]);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", returned); };
+  }, [project.id, refreshOwnerSession, route.screen, sources]);
 
   const reloadConflictingSources = async () => {
     const id = project.id;
@@ -1329,7 +1339,18 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   useEffect(() => () => agentRef.current?.dispose(), []);
 
   useEffect(() => {
-    const follow = () => { invalidateProjectSelection(); setRoute(parseRoute(window.location.pathname)); };
+    const follow = () => {
+      const next = parseRoute(window.location.pathname);
+      const here = routeRef.current;
+      if (next.screen === "editor" && here.screen === "editor" && next.projectId === here.projectId) {
+        const place = placeFromHash(window.location.hash);
+        if (place?.section) setSettingsSection(place.section);
+        show(place?.panel ?? "preview");
+        return;
+      }
+      invalidateProjectSelection();
+      setRoute(next);
+    };
     window.addEventListener("popstate", follow);
     return () => window.removeEventListener("popstate", follow);
   }, []);
@@ -1985,6 +2006,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const deleteProject = async (item: Pick<ProjectEntry, "id" | "sourceError">, name: string) => {
     await sources.deleteProject(item.id, name);
+    forgetSettingsDrafts(item.id);
     if (item.sourceError) {
       setMissing((current) => current.filter((entry) => entry.id !== item.id));
     } else {
@@ -2251,7 +2273,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         />
 ) });
 
-  const openSettings = (section: SettingsSection) => { setSettingsSection(section); reveal("settings"); };
+  const testAsAlice = () => {
+    activeRuntimeHost.setPreviewActor("alice");
+    visit("preview");
+    show("preview");
+    runPreview({ show: true });
+    toast("You are Alice in the preview. Add something, then choose Bob under Test as and check what Bob sees.", "info");
+  };
+  const openSettings = (section: SettingsSection) => { visit("settings", section); setSettingsSection(section); reveal("settings"); };
   const renameProject = (name: string) => setProject((current) => ({
     ...current, name, updatedAt: Date.now(),
     ...(activeDeployment ? {} : { slug: freeSlug(name, projects.filter((item) => item.id !== current.id)) }),
@@ -2272,7 +2301,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           ownerEmail={ownerSession.email ?? ownerSession.ownerId ?? undefined}
           isFormTemplate={isFormTemplate}
           section={settingsSection}
-          onSection={setSettingsSection}
+          onSection={openSettings}
           changes={domainVersion}
           save={{ pending: !saved, error: saveError }}
           accessUndeployed={accessNotDeployed(project, activeDeployment)}
@@ -2284,7 +2313,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           onSetVisibility={setVisibility}
           onSetAccess={setActionAccess}
           onSaveSearch={(source) => setProject((current) => ({ ...current, updatedAt: Date.now(), files: { ...current.files, "search.json": source } }))}
-          onTestAccounts={() => runPreview({ show: true })}
+          onTestAccounts={testAsAlice}
           onDeploy={showDeployDialog}
           onExport={() => activeDeployment ? setConfirmExport(true) : void exportProject()}
           onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)}
@@ -2376,7 +2405,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     { label: exporting ? "Exporting…" : "Export", icon: <Download size={14} />, disabled: exporting, onSelect: () => activeDeployment ? setConfirmExport(true) : void exportProject() },
     { label: "Settings", icon: <Settings2 size={14} />, onSelect: () => openSettings(settingsSection) },
     { label: ownerSession.state === "signed-in" ? "Owner account" : "Owner sign-in", icon: <UserRound size={14} />, onSelect: () => { window.location.href = signInHref; } },
-    { label: "Start over…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
+    { label: "Start over from the example…", icon: <RotateCcw size={14} />, danger: true, onSelect: () => setResetOpen(true) }];
   const crumbProjects = switcherProjects(projects, missing, deployments);
 
   return (
@@ -2414,7 +2443,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             {saveError ? <CircleAlert size={12} /> : <RefreshCw size={12} className="spin" />}
             {saveError ? "Not saved" : "Saving"}
           </span>}
-          {saveError && <Button onClick={retrySave} disabled={pendingSaves.current > 0}>Retry save</Button>}
+          {saveError && !sourceConflict && <Button onClick={retrySave} disabled={pendingSaves.current > 0}>Retry save</Button>}
         </div>
         <div className="top-actions">
           {!compact && managedBuild.enabled && <Button onClick={managedBuild.openConsole}>Build console</Button>}
@@ -2429,12 +2458,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           label="Sections"
           items={navItems}
           value={shownSection}
-          onChange={(id) => show(id)}
+          onChange={(id) => { visit(id); show(id); }}
           end={<>
             {!compact && (shownSection === "preview" || shownSection === "code") && previewTools}
             {compact
               ? <Menu label="Tools" align="end" triggerClassName="tools-button" trigger={<><FolderTree size={14} aria-hidden="true" /> Tools</>} items={[
-                ...sections.filter((section) => section.id !== "preview" && section.id !== "agent").map((section) => ({ label: section.label, current: shownSection === section.id, onSelect: () => show(section.id) })),
+                ...sections.filter((section) => section.id !== "preview" && section.id !== "agent").map((section) => ({ label: section.label, current: shownSection === section.id, onSelect: () => { visit(section.id); show(section.id); } })),
                 { label: "Usage", onSelect: () => { window.location.href = usageHref; } },
               ]} />
               : <a className="usage-link" href={usageHref}><BarChart3 size={14} aria-hidden="true" /> Usage</a>}
@@ -2445,7 +2474,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       <div className="stage-notices" role="region" aria-label="Workspace notices" tabIndex={0}>
         {workspaceNotice && <Alert tone="danger" action={<Button size="sm" onClick={() => onWorkspaceNotice("")}>Dismiss</Button>}>{workspaceNotice}</Alert>}
         {operationError && <Alert tone="danger" action={<Button size="sm" onClick={() => setOperationError("")}>Dismiss</Button>}>{operationError}</Alert>}
-        {sourceConflict && <Alert tone="warning" action={<Button size="sm" onClick={() => void reloadConflictingSources()}>Reload saved sources</Button>}>This app changed on another machine. Your draft is still here. Reload the saved sources to continue.</Alert>}
+        {sourceConflict && <Alert tone="warning" action={<Button size="sm" onClick={() => void reloadConflictingSources()}>Load the saved version</Button>}>This app changed in another tab or through another tool, so your changes here are not saved. Loading the saved version replaces them. Copy what you need first.</Alert>}
         {exportAhead && <Alert tone="warning" title="The export runs your last deploy" action={<Button size="sm" onClick={() => setExportAhead(false)}>Dismiss</Button>}>The folder holds your saved files. An app started from it runs your last deploy. Deploy changes, then export again, to make them match.</Alert>}
         {describedRefusal && agentThread.footer.kind === "blocked" && (
           <Alert tone="danger" title="A check refused the proposed change" action={<Button size="sm" onClick={() => show("agent")}>Open Describe</Button>}>
@@ -2526,7 +2555,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         onDeploy={(visibility, access) => void deploy(visibility, access)}
         onObserved={(live) => setDeployments((current) => ({ ...current, [project.id]: live }))}
         onOpenContactEmail={() => { setDeployOpen(false); openSettings("general"); }}
-        onTestAccounts={() => { closeDeployDialog(); runPreview({ show: true }); }}
+        onTestAccounts={() => { closeDeployDialog(); testAsAlice(); }}
         onEditAuth={() => { setDeployOpen(false); openSettings("rules"); }}
         onOpenActions={() => { setDeployOpen(false); openRefusal(); }}
         onOpenUsers={() => { setDeployOpen(false); setInviteFocus((count) => count + 1); openSettings("users"); }}

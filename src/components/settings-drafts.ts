@@ -32,6 +32,10 @@ export function setSettingsDraft(projectId: string, section: SettingsSection, fi
   write(draftKey(projectId, section, field), value);
 }
 
+export function forgetSettingsDrafts(projectId: string) {
+  for (const key of [...drafts.keys()]) if (key.startsWith(`${projectId}/`)) write(key, undefined);
+}
+
 export function readSettingsDraft<Value>(projectId: string, section: SettingsSection, field: string): Value | undefined {
   return drafts.get(draftKey(projectId, section, field)) as Value | undefined;
 }

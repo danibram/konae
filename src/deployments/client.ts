@@ -281,8 +281,8 @@ export async function listSecrets(projectId: string) {
   return { ...answer, secrets: answer.secrets.filter((secret): secret is ProjectSecret => secret.use !== "google") };
 }
 
-export function setSecret(projectId: string, name: string, value: string) {
-  return platformMcp.call<{ projectId: string; name: string; updatedAt: number }>("secret_set", { projectId, name, value });
+export function setSecret(projectId: string, name: string, value: string, use: "route" | "call" = "route") {
+  return platformMcp.call<{ projectId: string; name: string; updatedAt: number }>("secret_set", { projectId, name, value, ...(use === "call" ? { use } : {}) });
 }
 
 export function deleteSecret(projectId: string, name: string) {

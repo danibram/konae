@@ -66,14 +66,16 @@ export type DialogProps = {
   footer?: ReactNode;
   className?: string;
   initialFocus?: RefObject<HTMLElement | null>;
+  answerOnly?: boolean;
 };
 
-export function Dialog({ open = true, title, description, showTitle = true, onClose, children, footer, className, initialFocus }: DialogProps) {
+export function Dialog({ open = true, title, description, showTitle = true, onClose: close, children, footer, className, initialFocus, answerOnly }: DialogProps) {
+  const onClose = answerOnly ? () => {} : close;
   const dialog = useModalDialog({ open, onClose, initialFocus });
   if (!open) return null;
   return <div className="ui-dialog-backdrop" onClick={onClose}>
     <section className={classes("ui-dialog", className)} role="dialog" aria-modal="true" aria-label={title} ref={dialog.ref} onKeyDown={dialog.onKeyDown} onClick={(event) => event.stopPropagation()}>
-      <IconButton label={`Close ${title}`} className="ui-dialog-close" onClick={onClose}><X size={16} /></IconButton>
+      {!answerOnly && <IconButton label={`Close ${title}`} className="ui-dialog-close" onClick={onClose}><X size={16} /></IconButton>}
       {showTitle && <header className="ui-dialog-heading"><h2>{title}</h2>{description && <p>{description}</p>}</header>}
       {children}
       {footer && <footer className="ui-dialog-footer">{footer}</footer>}

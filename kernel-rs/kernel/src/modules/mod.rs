@@ -564,7 +564,7 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
                     excluded.push(json!({"page":relative,"reason":"The page has no title."}));
                 }
             });
-            module["current"] = json!({"canonical":{"url":address.url,"reason":address.reason},"excluded":excluded});
+            module["current"] = json!({"canonical":{"url":address.url,"reason":address.reason},"listed":!crate::is_private(deployment),"excluded":excluded});
         }
         if name == "search" {
             module["current"] = json!({"indexes": deployment.manifest.get(crate::app_data::search::MANIFEST).and_then(|search| search.get("indexes")).cloned().unwrap_or_else(|| json!({}))});

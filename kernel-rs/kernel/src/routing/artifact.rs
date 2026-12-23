@@ -103,10 +103,22 @@ pub fn candidates(path: &str, routing: Routing) -> Vec<String> {
 }
 
 pub fn not_found_page() -> Response {
-    let body = crate::own_page::inline_stylesheet!(
+    own_not_found(crate::own_page::inline_stylesheet!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found</title>"#,
         r#"<link rel="icon" href="data:,"><main><h1>Page not found</h1><p>This app has no page at this address.</p><p><a href="/">Open the app's home page</a></p></main></html>"#
-    );
+    ))
+}
+
+pub fn no_app(headers: &axum::http::HeaderMap) -> Response {
+    let navigation = headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| accept.contains("text/html"));
+    if !navigation { return crate::error(StatusCode::NOT_FOUND, "Konae deployment not found."); }
+    own_not_found(crate::own_page::inline_stylesheet!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>No app here</title>"#,
+        r#"<link rel="icon" href="data:,"><main><h1>No app here</h1><p>There is no app at this address. Check the link, or ask the person who sent it.</p></main></html>"#
+    ))
+}
+
+fn own_not_found(body: &'static str) -> Response {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = StatusCode::NOT_FOUND;
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
@@ -118,6 +130,16 @@ pub fn not_found_page() -> Response {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_browser_gets_a_page_and_a_program_gets_json_where_there_is_no_app() {
+        let mut headers = axum::http::HeaderMap::new();
+        let answer = no_app(&headers);
+        assert_eq!((answer.status(), &answer.headers()[header::CONTENT_TYPE]), (StatusCode::NOT_FOUND, &HeaderValue::from_static("application/json")));
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/html,application/xhtml+xml"));
+        let answer = no_app(&headers);
+        assert_eq!((answer.status(), &answer.headers()[header::CONTENT_TYPE]), (StatusCode::NOT_FOUND, &HeaderValue::from_static("text/html; charset=utf-8")));
+    }
 
     fn artifact(files: Value, encodings: Value) -> BuildArtifact {
         serde_json::from_value(json!({"version": 1, "entrypoint": "index.html", "files": files, "encodings": encodings})).unwrap()

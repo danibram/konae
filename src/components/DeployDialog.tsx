@@ -120,7 +120,7 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
   }, [error, publishing]);
 
   const rules = templateAccess(project.files, visibility);
-  const deployLabel = republish ? "Deploy changes" : `Deploy ${visibility}`;
+  const deployLabel = republish ? unchanged ? "Deploy again" : "Deploy changes" : `Deploy ${visibility}`;
 
   return (
     <Dialog
