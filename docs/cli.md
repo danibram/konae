@@ -243,7 +243,13 @@ konae build --dir ./my-app [--standard] [--offline] [--jsonl]
 
 Konae snapshots `app/` and builds in a disposable Linux guest. A successful build writes pages into `dist/` and declared Functions into `server/`. A failed or cancelled build keeps the previous result. The command needs no browser, Konae account, or host npm installation.
 
-The first build fetches and verifies the guest tools. When the Capsule declares npm dependencies, commit its `package-lock.json`. Konae fills the cache from public npm, then installs again and runs the hooks and recipe in a guest without Internet access. Use `--offline` to require cached tools and packages.
+Konae mounts the verified Bun 1.5.0 executable at `/opt/konae/bin/bun` when the Unkernel build guest boots. The mount is read-only. You can prepare the toolchain for offline use with `konae build-profile --verify-toolchain`.
+
+The standard build runs `bun check` and bundles pages and Functions with Bun, including their npm imports. If you supply `app/tsconfig.json`, Konae checks its referenced projects and includes declared Function entries even when `include` only covers the page.
+
+When the Capsule declares npm dependencies, commit its `package-lock.json` in version 2 or 3 format. A guest with access to the public npm registry converts that lock to a temporary `bun.lock` and runs `bun install --frozen-lockfile --ignore-scripts`. The app folder keeps its original lock. A second guest without Internet access runs `bun install --offline --frozen-lockfile` from the cache. Root lifecycle hooks and custom recipes still run through `npm run`. A custom recipe chooses its own bundler.
+
+Run the first build with registry access to populate Bun's cache. An old npm cache cannot supply that build. Use `--offline` for subsequent builds to require cached tools and packages.
 
 The default uses the recipe in `app/build.json` when present. Use `--standard` for the built-in recipe on a Capsule without `app/build.json`. To compile a custom root script, move its files and lock into `app/build/` and list them in `app/build.json`. For native development with a legacy root script, use `konae dev`.
 

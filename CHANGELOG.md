@@ -23,6 +23,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - When an app uses only passkeys and signup is by invitation, its sign-in page says that new people need a link from the owner.
 - A deploy, an import or a restored backup can make a public app private and never opens a private one. The command line warns when the folder asks for a public app and the live one is private. An operator's offline restore of a copy still brings back the visibility the app had at that point.
 - **Use passkeys only** also appears on public apps, and the editor deploys changes to a public app that uses only passkeys. The server already accepted both.
+- `konae build` uses Bun 1.5.0 inside Unkernel to install locked dependencies, check TypeScript and bundle pages and Functions. Keep your `package-lock.json`. Run the first [build](./docs/cli.md#build) after upgrading with registry access to fill the new cache before using `--offline`.
+- The editor and exported app folders bundle all declared Functions in one pass. Each Function still gets its own JavaScript module.
 
 ### Fixed
 

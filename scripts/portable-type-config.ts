@@ -14,8 +14,7 @@ const migration = "Move the standard build TypeScript configuration to app/tscon
 export async function requirePortableTypeConfig(root: string, source: SourceFiles, report: (message: string) => void = message => { throw Error(message); }) {
   if (Object.hasOwn(source.files, appTypeConfigPath)) {
     const { default: compiler } = await import("typescript");
-    checkPortableTypeConfig(compiler, source);
-    return;
+    return checkPortableTypeConfig(compiler, source);
   }
   const recipe = parseBuildProject(source);
   if (recipe) {
@@ -29,6 +28,14 @@ export async function requirePortableTypeConfig(root: string, source: SourceFile
   const { config, error } = compiler.parseConfigFileTextToJson("tsconfig.json", contents);
   if (error || settingsDigest(config) !== settingsDigest(appTypeScriptConfig)) report(migration);
 }
+
+export type TypeProject = {
+  file: string;
+  files?: string[];
+  includeAll: boolean;
+  references: string[];
+  compilerOptions: Record<string, unknown>;
+};
 
 export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles) {
   if (!Object.hasOwn(source.files, appTypeConfigPath)) return;
@@ -86,9 +93,10 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
     useCaseSensitiveFileNames: true,
     fileExists: file => files.has(path.posix.normalize(file)),
     readFile: file => files.get(path.posix.normalize(file)), readDirectory: () => [] };
+  const result: TypeProject[] = [];
   for (const file of projects) {
     const configPath = path.posix.join(app, file);
-    const { options, errors } = compiler.parseJsonConfigFileContent(configs.get(file), host, path.posix.dirname(configPath), {}, configPath);
+    const { options, errors, raw, projectReferences } = compiler.parseJsonConfigFileContent(configs.get(file), host, path.posix.dirname(configPath), {}, configPath);
     const error = errors.find(error => error.code !== 18003);
     if (error) throw Error(`app/${file}: TS${error.code}: ${compiler.flattenDiagnosticMessageText(error.messageText, "\n")}`);
     const base = options.baseUrl ?? (typeof options.pathsBasePath === "string" ? options.pathsBasePath : path.posix.dirname(configPath));
@@ -99,5 +107,22 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
         else fileAt(file, "paths", target, baseFolder);
       }
     }
+    const compilerOptions: Record<string, unknown> = {
+      strict: options.strict ?? false,
+      noUncheckedSideEffectImports: options.noUncheckedSideEffectImports ?? false,
+    };
+    if (options.baseUrl) {
+      const prefix = path.posix.relative(path.posix.dirname(configPath), base);
+      const relative = (target: string) => "./" + path.posix.join(prefix, target);
+      const paths = Object.fromEntries(Object.entries(options.paths ?? {}).map(([key, targets]) => [key, targets.map(relative)]));
+      paths["*"] ??= [relative("*")];
+      Object.assign(compilerOptions, { baseUrl: null, paths });
+    }
+    result.push({
+      file, files: raw.files, includeAll: !raw.files && !raw.include,
+      references: (projectReferences ?? []).map(ref => path.posix.relative(app, compiler.resolveProjectReferencePath(ref))),
+      compilerOptions,
+    });
   }
+  return result;
 }

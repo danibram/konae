@@ -68,6 +68,18 @@ function* astNodes(source: string, bundle: boolean) {
   }
 }
 
+export function hasDynamicFunctionImport(source: string): boolean {
+  for (const node of astNodes(source, false)) {
+    const requireCall = node.type === "CallExpression" && bundleAstNode(node.callee)
+      && node.callee.type === "Identifier" && node.callee.name === "require";
+    if (!requireCall && node.type !== "ImportExpression") continue;
+    const argument = requireCall && Array.isArray(node.arguments) ? node.arguments[0] : node.source;
+    if (!bundleAstNode(argument) || (argument.type !== "StringLiteral"
+      && !(argument.type === "TemplateLiteral" && Array.isArray(argument.expressions) && !argument.expressions.length))) return true;
+  }
+  return false;
+}
+
 function validServerBundle(source: string): boolean {
   let exportsHandle = false;
   for (const node of astNodes(source, true)) {
