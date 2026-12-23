@@ -148,7 +148,10 @@
 @media (max-width: 560px) {
   .workshop.is-compact .topbar-place { gap: 5px; }
   .workshop.is-compact .project-crumb .ui-menu-list { max-width: calc(100vw - 64px); overflow-wrap: anywhere; }
-  .workshop.is-compact .topbar:has(.is-failed) { flex-wrap: wrap; }
+  .workshop.is-compact .topbar:has(.is-failed) { flex-wrap: wrap; height: auto; }
+  .workshop.is-compact .topbar:has(.is-failed) .brand { height: 48px; }
+  .workshop.is-compact .topbar-activity .is-failed { flex: 0 1 auto; min-width: 0; }
+  .workshop.is-compact .topbar-activity .ui-button { flex: none; width: auto; }
   .workshop.is-compact .topbar-activity:has(.is-failed) {
     order: 1;
     flex: 0 0 100%;

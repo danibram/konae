@@ -4,7 +4,7 @@ import { byteSizeLabel } from "../lib/size";
 import type { DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
 import { quoteIdentifier } from "../runtime/preview-sqlite";
 import { gridQuery, type BrowseOptions } from "../runtime/database-grid";
-import { Badge, Button, Card, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, TabBar } from "./ui";
+import { Badge, Button, Card, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, TabBar, Outcome } from "./ui";
 import { DatabaseRows, ExportRows, cellKind, cellText } from "./DatabaseRows";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
@@ -327,7 +327,7 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
         <div><small>{tables.length} table{tables.length === 1 ? "" : "s"} · {rowCount} row{rowCount === 1 ? "" : "s"}</small></div>
         {rowCount > 0 && <Button onClick={onExport}><Download size={14} /> Download rows</Button>}
       </Card>
-      {message && <div className="backup-message" role="status">{message}</div>}
+      <Outcome className="backup-message" text={message} />
       {error && <div className="backup-error" role="alert">{error}</div>}
       {supportsRestore ? (
         backups.length > 0 ? (

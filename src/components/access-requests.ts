@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { McpError } from "../mcp/client";
+import { moduleRefusal } from "./module-needs";
 
 export function message(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
@@ -28,7 +29,7 @@ export function useAccessAction(onSignedOut: () => void, setError: (message: str
       await action();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
+      setError(moduleRefusal(cause) ?? message(cause));
     } finally {
       setBusy(false);
     }

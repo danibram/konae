@@ -46,6 +46,8 @@ type Props = {
   onSignedOut: () => void;
 };
 
+const appliesText = { now: "Changes apply at once", "on save": "Applies when you save, without a deploy", "on deploy": "Changes apply when you deploy" };
+
 export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail, isFormTemplate, section, onSection, changes, save, accessUndeployed, inviteFocus, firstAccess, onDelete, onMaintenance, onRename, onSetVisibility, onSetAccess, onSaveSearch, onTestAccounts, onDeploy, onExport, onAddressMoved, onSignedOut }: Props) {
   const deploymentId = deployment?.id;
   const visibility = project.manifest.visibility;
@@ -72,13 +74,18 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
     users: () => <AppUsersView projectId={project.id} deploymentId={deploymentId} deploymentUrl={deployment?.url} appName={project.name} ownerEmail={ownerEmail} isFormTemplate={isFormTemplate} inviteFocus={inviteFocus} modules={modules} onSignedOut={onSignedOut} onOpenSignIn={openSignIn} onDeploy={onDeploy} />,
     addresses: () => <AddressSettings key={changes} projectId={project.id} deploymentId={deploymentId} usesPasskeys={authOn && methods.includes("passkey")} usesGoogle={authOn && methods.includes("google")} onSignedOut={onSignedOut} onAddressMoved={onAddressMoved} onDeploy={onDeploy} />,
     features: () => <FeatureSettings projectId={project.id} deploymentId={deploymentId} modules={modules} files={files} search={{ schema: project.files["schema.sql"], source: project.files["search.json"], onSave: onSaveSearch }} />,
-    connections: () => <IntegrationsView projectId={project.id} deploymentId={deploymentId} deploymentUrl={deployment?.url} actionsSource={project.files["actions.json"]} />,
+    connections: () => <IntegrationsView modulesView={modules.view} projectId={project.id} deploymentId={deploymentId} deploymentUrl={deployment?.url} actionsSource={project.files["actions.json"]} />,
     move: () => <>
       <section className="domain-step" aria-label="Export">
         <h3>Export</h3>
         <p>{deployment ? "Download the app folder with its files, accounts, uploads and rules. It runs on another machine as it is." : "Download the app folder with its files. Accounts and data join the export after the first deploy."}</p>
         <Button onClick={onExport}><Download size={14} /> Export</Button>
       </section>
+      {!deployment && <section className="domain-step" aria-label="Import">
+        <h3>Import</h3>
+        <p>Import replaces a published app with an exported folder. Deploy this app once, then import here.</p>
+        <Button onClick={onDeploy}>Deploy</Button>
+      </section>}
       {deployment && <AppImport deploymentId={deployment.id} project={{ id: project.id, name: project.name, slug: project.slug }} visibility={deployment.manifest.visibility} onImported={() => window.location.reload()} onSignedOut={onSignedOut} />}
     </>,
   };
@@ -106,7 +113,7 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
         </Select>
         <header className="settings-head">
           <h2>{label}</h2>
-          {deployment && applies && <Badge tone={applies === "now" ? "accent" : "neutral"}>{applies === "now" ? "Changes apply at once" : "Changes apply when you deploy"}</Badge>}
+          {deployment && applies && <Badge tone={applies === "on deploy" ? "neutral" : "accent"}>{appliesText[applies]}</Badge>}
           <p>{about}</p>
         </header>
         {settingsSectionIds.map((id) => (visited.has(id) || id === section) && <div key={id} className="settings-body" data-section={id} hidden={id !== section}>{bodies[id]()}</div>)}
