@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright";
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appFetch, buildKernel, password, release, startKernel, type Kernel } from "./kernel-harness";
@@ -225,7 +225,26 @@ test("a public app draws its own sign-in and password screens", async () => {
       await page.getByText("Our reset").waitFor();
       await page.locator("#who", { hasText: "null" }).waitFor();
 
+      await page.context().clearCookies();
+      await page.goto(at("/auth/sign-in.html"));
+      await page.getByText("Our door").waitFor();
+      expect(await page.evaluate("miniapp.auth.continueToApp().catch((error) => error.message)")).toBe("Sign in before continuing to the app.");
+      expect(page.url()).toBe(at("/auth/sign-in.html"));
     });
+  });
+}, 60_000);
+
+test("a passkeys-only app opened at another address moves to its passkey address before its own sign-in screen", async () => {
+  await withApp("moved", { visibility: "public", signInMethods: ["passkey"], mode: "invitation", files: { ...files, ...ownScreens } }, async (app) => {
+    const hostname = "club-door.localhost";
+    await app.kernel.stop();
+    await writeFile(join(app.data, "apps", app.projectId, ".konae/domain.json"), JSON.stringify({ hostname, token: "test", verified: true, createdAt: Date.now() }));
+    await app.kernel.start();
+    const login = (host: string, route: string) => appFetch(app.kernel, host, route, { redirect: "manual" });
+    const [elsewhere, own] = await Promise.all([app.address.host, hostname].map((host) => login(host, "/_konae/login?returnTo=%2Fnotes.html")));
+    expect(elsewhere.status).toBe(200);
+    expect(await elsewhere.text()).toContain(`location.replace("http://${hostname}:${app.address.port}"+location.pathname+location.search`);
+    expect([own.status, own.headers.get("location")]).toEqual([303, "/auth/sign-in.html?returnTo=%2Fnotes.html"]);
   });
 }, 60_000);
 
