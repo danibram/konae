@@ -78,7 +78,7 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
     move: () => <>
       <section className="domain-step" aria-label="Export">
         <h3>Export</h3>
-        <p>{deployment ? "Download the app folder with its files, accounts, uploads and rules. It runs on another machine as it is." : "Download the app folder with its files. Accounts and data join the export after the first deploy."}</p>
+        <p>{deployment ? "Download the app folder with its files, accounts, uploads and rules. It runs on another machine once you set its secrets and API keys there, because those stay here." : "Download the app folder with its files. Accounts and data join the export after the first deploy."}</p>
         <Button onClick={onExport}><Download size={14} /> Export</Button>
       </section>
       {!deployment && <section className="domain-step" aria-label="Import">

@@ -2492,7 +2492,7 @@ mod tests {
         assert_eq!(refused.to_string(), DELETE_NAME_MISMATCH);
         assert_eq!(state.deployments.read().await.len(), 1, "a refused delete keeps the app");
 
-        kernel::maintenance::set(&state.data_root, published, true).unwrap();
+        kernel::maintenance::set(&state.data_root, &published, true).unwrap();
         let deleted = call("project_delete", json!({"projectId": published, "name": "Notes"})).await.unwrap();
         assert_eq!(deleted["deployments"], json!([deployment.id]));
         assert!(state.deployments.read().await.is_empty(), "the address stops answering");
