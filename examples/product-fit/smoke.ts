@@ -43,7 +43,7 @@ try {
     await owner.call("project_create", { projectId: project.id, name: project.name, slug: project.slug, manifest: project.manifest });
     if (name === "feed") await owner.call("secret_set", { projectId: project.id, name: "pings_webhook", value: pingsSecret });
     const compiled = await buildLocal(root);
-    const upload = await owner.upload(bytes({ project: { ...project, files: compiled.files }, visibility: project.manifest.visibility, artifact: compiled.artifact }), project.id);
+    const upload = await owner.upload(bytes({ project: { ...project, files: compiled.files }, visibility: project.manifest.visibility, artifact: compiled.artifact, initialSignupPolicy: { mode: "open", allowlist: [] } }), project.id);
     try {
       const plan = await owner.call<{ planId: string }>("release_plan", { transferId: upload.transferId });
       receipts[name] = await owner.call("release_apply", { planId: plan.planId });

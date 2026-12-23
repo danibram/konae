@@ -70,7 +70,7 @@ def publish(port, owner):
             "ftp.json": json.dumps(ftps),
         },
     }
-    release = {"project": project, "visibility": "public",
+    release = {"project": project, "visibility": "public", "initialSignupPolicy": smoke.OPEN_SIGNUP,
                "initialModules": {name: {"on": True} for name in
                                   ("auth", "actions", "files", "documents", "file-intake")},
                "artifact": {"version": 1, "entrypoint": "index.html",

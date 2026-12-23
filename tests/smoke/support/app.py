@@ -20,6 +20,7 @@ PASSWORD = "synthetic-app-password"
 APP_ID = "recovery_drill"
 SETUP_KEY = "synthetic-recovery-setup-key"
 RELEASE_MARKER = "recovery-http-r1"
+OPEN_SIGNUP = {"mode": "open", "allowlist": []}
 SEED_ATTACHMENT = b"synthetic private attachment for recovery"
 ACTIVE_ATTACHMENT = b"private attachment uploaded after S3 enrollment"
 
@@ -165,7 +166,7 @@ def publish(port, cookie, function_writes=False, *, extra_sources=None):
     build = published_build(function_writes)
     if extra_sources:
         build["project"]["files"].update(extra_sources)
-    payload = json.dumps(dict(build, initialModules=modules)).encode()
+    payload = json.dumps(dict(build, initialModules=modules, initialSignupPolicy=OPEN_SIGNUP)).encode()
     transfer = upload(port, "localhost", cookie, payload, APP_ID)
     try:
         observed = call(port, "localhost", "project_inspect", {"projectId": APP_ID}, cookie, owner=True)
