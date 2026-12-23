@@ -99,9 +99,13 @@ An IPv6 client counts as its /64, and as its /48 for OAuth registration.
 | Limit | Value |
 | --- | --- |
 | Sessions per account | 20 |
+| App session | Ends after [seven days without use](./accounts-and-access.md#how-long-people-stay-signed-in) |
+| Owner session in the editor | Seven days after sign-in, or one hour on an installation using Clerk |
 | Verification link | 24 hours |
 | Invitation link | Seven days |
 | Recovery link | 30 minutes |
+| Passkey link | Seven days for a new account without email. Ten minutes to add a passkey or reset an account |
+| Accounts created with only a passkey | Refused once the app's account database holds 32 MiB, [half its limit](./accounts-and-access.md#let-people-sign-up-with-only-a-passkey) |
 | Entering as a user | One use within two minutes |
 | Emails per `app_invitations_create` | 1 to 50 |
 | API keys per Deployment | 50 live keys |

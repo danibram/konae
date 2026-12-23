@@ -884,7 +884,7 @@ Set `KONAE_FUNCTIONS_DEVELOPMENT=1` only for local development. That mode uses R
 ## Security status
 
 - The Kernel binds each runtime request to the Deployment its hostname resolves to. The browser cannot select another database.
-- A Private Deployment requires an app session before it serves the shell. The Signup Policy decides who can create that account.
+- A Private Deployment requires an app session before it serves the shell. The Signup Policy decides who can create that account. A release, an import or a restored backup never opens a Private Deployment. An offline restore is the exception and brings back [the visibility of its point](#restore-one-running-app).
 - Set the `files` module option `fileAccess` to `"app-users"` with `module_set` to let signed-in users read all uploads, including existing files. The Kernel checks the session on each file read and keeps deletion with the uploader.
 - By default a file is private to its uploader unless it is made public. Only the uploader changes its visibility or deletes it. Uploads need an app session. A signed-out visitor of a Public Deployment may read public files, and an API key reads only the visibilities it names.
 - Public HTML is readable by anyone. Data is reachable only through declared actions, and a signed-out visitor reaches only the actions declared `anonymous`. An HTTP route answers only the callers it takes. An action whose route does not answer anyone is not callable through the runtime endpoint.

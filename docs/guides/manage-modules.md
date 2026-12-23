@@ -38,7 +38,7 @@ Publishing a Capsule with a cron job enables Functions and the Actions its targe
 
 ## Choose passkeys
 
-Public and private apps can use passkeys. Turn on Auth and use a separate HTTPS hostname. In a public app, link to `/_konae/login` where users need to sign in. Disable shared paths. In `konae.json`, keep `signInMethods` and `signupPolicy` at the top level.
+Public and private apps can use passkeys. Turn on Auth and use a separate HTTPS hostname. In a public app, call `miniapp.auth.signIn()` or link to `/_konae/login` where users need to sign in. A public app can also [draw that page itself](./draw-your-own-access-pages.md). Disable shared paths. In `konae.json`, keep `signInMethods` and `signupPolicy` at the top level.
 
 For a published app, read `modules_read` and pass the full `modules.auth.state` back as `expected` to `module_set` with `module: "auth"` and `on: true`. Choose the options that match the existing accounts.
 

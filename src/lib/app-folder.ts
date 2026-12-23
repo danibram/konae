@@ -237,6 +237,7 @@ An optional \`schema-transforms.json\` records ordered data changes between sche
 
 For local runs or a first CLI publish, turn app modules on under \`modules\` in \`konae.json\`. On an existing Konae Deployment, read \`modules_read\`, use the returned state as \`expected\` in \`module_set\`, and read the result with \`modules_read\`.
 
+- A public app with \`auth\` may draw its own access pages in \`app/pages/auth/sign-in.html\`, \`invitation.html\` and \`password.html\`. They call \`miniapp.auth\`. Read \`platform_guide\` topic \`sdk\` for each call and a complete sign-in page. A private app always shows Konae's pages.
 - Documents needs \`actions\` and \`auth\`. Declare an \`issue\` mutation and a named download query in \`app/actions.json\`. Verify the PDF with the app account that may read it.
 - App MCP needs \`actions\` and \`auth\`. Declare \`mcp.description\` on an authenticated query in \`app/actions.json\`. The operator registers clients in \`mcp-app-clients.json\` in the Kernel data directory.
 - File intake needs \`actions\`. Declare sources and SQL consumers in \`app/file-intake.json\`. Verify a source with \`konae test intake <source> --path <path> --file <file>\`. The legacy FTPS path binds credentials to a published source in \`$KONAE_DATA_DIR/ftp.json\`.

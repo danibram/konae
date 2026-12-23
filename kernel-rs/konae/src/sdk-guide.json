@@ -68,7 +68,7 @@
   "modules": [
     {
       "name": "auth",
-      "summary": "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
+      "summary": "Who is using the app. The Kernel owns accounts and sessions. A public app can draw its sign-in.",
       "switch": true,
       "notes": [
         "Visibility decides who may open the app shell. It never grants data access on its own. The owner changes it on the live app, and a deploy can make a public app private but never opens a private one.",
@@ -80,7 +80,19 @@
         {
           "key": "sign-in.html, invitation.html, password.html",
           "file": "pages/auth/",
-          "summary": "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink."
+          "summary": "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink.",
+          "example": [
+            {
+              "file": "pages/auth/sign-in.html",
+              "language": "html",
+              "code": "<title>Sign in</title>\n<main>\n  <h1>Sign in</h1>\n  <p id=\"auth-message\" role=\"status\"></p>\n  <button id=\"auth-passkey\" type=\"button\" hidden>Sign in with a passkey</button>\n  <button id=\"auth-google\" type=\"button\" hidden>Continue with Google</button>\n  <form id=\"auth-form\" hidden>\n    <label>Email <input name=\"email\" type=\"email\" required></label>\n    <label>Password <input name=\"password\" type=\"password\" required></label>\n    <button>Sign in</button>\n    <button id=\"auth-create\" formnovalidate hidden>Create account</button>\n  </form>\n</main>"
+            },
+            {
+              "file": "app.js",
+              "language": "js",
+              "code": "async function signInPage(form) {\n  const { auth } = miniapp;\n  const find = id => document.querySelector(id);\n  const say = text => { find(\"#auth-message\").textContent = text; };\n  const enter = async step => {\n    try {\n      const result = await step();\n      if (result.status === \"link-sent\") say(result.message);\n      else await auth.continueToApp();\n    } catch (error) { say(error.message); }\n  };\n  const offered = await auth.options();\n  form.hidden = !offered.password;\n  find(\"#auth-passkey\").hidden = !offered.passkey;\n  find(\"#auth-google\").hidden = !offered.google;\n  find(\"#auth-create\").hidden = !offered.emailSignup;\n  find(\"#auth-passkey\").onclick = () => enter(() => auth.signInWithPasskey());\n  find(\"#auth-google\").onclick = () => auth.signInWithGoogle();\n  form.onsubmit = event => {\n    event.preventDefault();\n    const values = Object.fromEntries(new FormData(form));\n    enter(() => event.submitter === find(\"#auth-create\") ? auth.signUp(values) : auth.signInWithPassword(values));\n  };\n}\n\n// app.js runs on every page. Run the rest of the app only when this form is absent.\nconst signInForm = document.querySelector(\"#auth-form\");\nif (signInForm) signInPage(signInForm).catch(error => { document.querySelector(\"#auth-message\").textContent = error.message; });"
+            }
+          ]
         }
       ],
       "calls": [

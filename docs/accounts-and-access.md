@@ -83,18 +83,9 @@ A public app shows Konae's pages for signing in, accepting an invitation and cho
 | `pages/auth/invitation.html` | The page an invitation link opens |
 | `pages/auth/password.html` | The page that asks for a recovery link, confirms an email and sets a new password |
 
-The page calls `miniapp.auth`, and Konae keeps the accounts, the sessions and the rules:
+The pages call `miniapp.auth`, and Konae keeps the accounts, the sessions and the rules. [Draw your own access pages](./guides/draw-your-own-access-pages.md) has the three files and the script to copy. [The SDK reference](./sdk.md#app-accounts-auth) lists each call and what it can refuse.
 
-```js
-const offered = await miniapp.auth.options(); // show only the methods the owner turned on
-
-async function enter(email, password) {
-  await miniapp.auth.signInWithPassword({ email, password });
-  miniapp.auth.continueToApp(); // back to the page the person asked for
-}
-```
-
-Links in emails keep working when you add or remove a page. A private app always shows Konae's pages, because nothing of the app loads before a person signs in. [The SDK reference](./sdk.md#app-accounts-auth) lists each call and what it can refuse.
+Links in emails keep working when you add or remove a page. A private app always shows Konae's pages, because nothing of the app loads before a person signs in.
 
 ## How long people stay signed in
 
@@ -176,7 +167,7 @@ A Google sign-in reaches the app account with the same email. For an email with 
 
 ## Invitations
 
-An invitation offers one email an account on one Deployment. The link lasts seven days. Accepting it sets the password and activates the account, and the Kernel rechecks the Signup Policy and the account's state in the same transaction.
+An invitation offers one email an account on one Deployment. The link lasts seven days. The person accepts with any method the app offers: a password, Google or a passkey. Accepting activates the account, and the Kernel rechecks the Signup Policy and the account's state in the same transaction.
 
 - `app_invitations_create` sends the email. Call it only when the owner asked for those invitations.
 - Check `mail_status` first. Inviting needs `sending: true`.
@@ -217,6 +208,7 @@ An Agent Credential grants no Runtime Actor identity. Its permissions are `read`
 ## Read next
 
 - [Invite people](./guides/invite-people.md)
+- [Draw your own access pages](./guides/draw-your-own-access-pages.md)
 - [Server Actions](./server-actions.md)
 - [MCP tools and guide topics](./mcp-tools.md)
 - [Concepts](./concepts.md)

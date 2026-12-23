@@ -7,8 +7,8 @@ Update the existing record when a decision changes. Git keeps the previous text.
 | ADR | Question |
 | --- | --- |
 | [0001](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md) | What belongs to an app and what travels with it? |
-| [0002](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md) | Who can open the app, call a Server Action or use owner MCP? |
-| [0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) | How do signup, invitations, email proof and Google sign-in work? |
+| [0002](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md) | Who can open the app, what can make it private or public, and who can call a Server Action or use owner MCP? |
+| [0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) | Who can create an account by default, how long does a session last, and how do invitations, email proof and Google sign-in work? |
 | [0015](0015-an-app-turns-on-the-modules-it-uses.md) | Which modules can the app use and who can change them? |
 | [0023](0023-passkeys-for-private-apps.md) | How do public and private apps use passkeys? [Implementation plan in Spanish](../plans/passkeys-para-apps-privadas.md) |
 | [0026](0026-apps-may-draw-their-own-access-screens.md) | Which access screens may an app replace, and what does Konae keep? |

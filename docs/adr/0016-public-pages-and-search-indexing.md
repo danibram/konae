@@ -8,7 +8,7 @@ An app can answer on a generated hostname, a custom domain, and a path address, 
 
 ### Search indexing (`seo` module)
 
-- `seo` is a switchable module (ADR-0015). While it is off, and on every private app, every response carries `X-Robots-Tag: noindex`. The Kernel's own sign-in, 404, and maintenance pages always carry `noindex`.
+- `seo` is a switchable module (ADR-0015). While it is off, and on every private app, every response carries `X-Robots-Tag: noindex`. The Kernel's own sign-in, 404, and maintenance pages always carry `noindex`. Since 2026-12-23 an app can [draw its own access pages](0026-apps-may-draw-their-own-access-screens.md). The Kernel leaves `auth/sign-in.html`, `auth/invitation.html` and `auth/password.html` out of the sitemap, and they follow the `seo` switch like any other page of the app.
 - A private app answers `/robots.txt` as `text/plain` without `Disallow` rules so crawlers can read `noindex` rather than indexing bare URLs.
 - The `canonical` option selects `"domain"`, `"hostname"`, or `"path"` (default: verified custom domain, else generated hostname). Other addresses keep answering without redirecting (ADR-0014).
 - On served HTML pages, the Kernel injects into `<head>` the canonical link, Open Graph (`og:url`, `og:title`, `og:description`, `og:image`, `og:type`), and `twitter:card` tags without overwriting existing tags, escaping every value. Pages without `<title>` (and unknown paths in `spa` routing) carry `noindex` and are omitted from the sitemap without failing publish.
