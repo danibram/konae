@@ -316,13 +316,10 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
         super::domain::forget(state, deployment).await?;
         super::path::forget(state, deployment).await?;
         super::hostname::forget(state, deployment).await?;
-        park(&crate::layout::folder(&state.data_root, deployment), &trash, deployment).await?;
-
-
-        super::file_store::forget_deployment(state.files.store.as_ref(), deployment).await;
+        park(&crate::layout::folder(&state.data_root, deployment), &trash, deployment, protected).await?;
     }
 
-    park(&folder, &trash, id).await?;
+    park(&folder, &trash, id, protected).await?;
     let mut db = store(state)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     crate::builds::forget_project(&state.data_root, &owner.id, id)?;
@@ -333,6 +330,7 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
             tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [id])?;
         }
     }
+    kernel::installation::keep_deleted_project(&tx, id, app, &owner.id, &project)?;
     kernel::installation::delete_app_records(&tx, app)?;
     if app != id {
         kernel::installation::delete_app_records(&tx, id)?;
@@ -364,10 +362,14 @@ fn route_secret_reused(state: &Konae, owner: &str, project: &str, value: &str) -
 }
 
 
-async fn park(folder: &Path, trash: &Path, id: &str) -> Result<()> {
+/// The folder is the only copy of the data unless installation storage confirmed it.
+async fn park(folder: &Path, trash: &Path, id: &str, stored: bool) -> Result<()> {
     let parked = trash.join(format!("{id}-{}", Uuid::new_v4().simple()));
     match tokio::fs::rename(folder, &parked).await {
         Ok(()) => {
+            if !stored {
+                return Ok(());
+            }
             if let Err(error_value) = tokio::fs::remove_dir_all(&parked).await {
                 eprintln!("Could not remove deleted app {}: {error_value}", parked.display());
             }
@@ -506,7 +508,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         tool("function_candidate_check", "Check a completed candidate Server Artifact before Apply. The upload must belong to projectId, fit its write grant and match buildFingerprint, the SHA-256 of the exact uploaded bytes. This changes no project or Deployment.", json!({"projectId":text,"transferId":text,"scratchRevision":text,"buildFingerprint":{"type":"string","pattern":"^[0-9a-f]{64}$"}}), &["projectId","transferId","scratchRevision","buildFingerprint"], false),
         tool("project_create", "Register a project and return a template's files, the ones konae init writes: template is tasks, notes (the default), members, form, webhook, digest or gallery, and without a manifest the project takes the template's visibility. Choose designSystem and optional #RRGGBB accent for template files (platform_guide design). Write the files into the folder and keep id, slug and manifest in konae.json. To save the editor's files with it, upload the project JSON without a projectId and pass sourcesTransferId to create the project and its files atomically. Repeating the same initial files is safe; existing saved files cannot be replaced here.", json!({"projectId":text,"name":text,"slug":text,"manifest":{"type":"object"},"sourcesTransferId":text,"designSystem":{"type":"string","enum":["neutral","refugio","linear","pasaje"]},"accent":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},"template":{"type":"string","enum":["tasks","notes","members","form","webhook","digest","gallery"]}}), &["name"], false),
         tool("project_sources_save", "Save project sources if expectedRevision still matches. Upload the full document for compatibility, or { format: \"delta\", metadata: { name, slug, directories, manifest, updatedAt }, files: { changedPath: contents }, encodings, removedPaths } to send changed files only. Base64 files use encodings: { path: \"base64\" }.", json!({"projectId":text,"transferId":text,"expectedRevision":{"type":"integer","minimum":0}}), &["projectId","transferId","expectedRevision"], false),
-        tool("project_delete", "Delete a project for good: its registry entry, saved editor files and secrets, and, when it is published, its Deployment with the database, app accounts, uploaded files, backups and custom domain. The address stops answering at once. name must equal the project's name. Read back with projects_list.", json!({"projectId":text,"name":text}), &["projectId","name"], false),
+        tool("project_delete", "Delete a project: it leaves the owner's list and, when it is published, its addresses stop answering at once and are free for another app. No tool can open it again. The installation keeps its stored rows, accounts and uploaded files, which only the operator can reach. name must equal the project's name. Read back with projects_list.", json!({"projectId":text,"name":text}), &["projectId","name"], false),
     ]));
     groups.push((Authenticated, vec![
         project_read_tool("secrets_list", "List a project's signing secrets: each one's name, use and svixKey, which says whether its value decodes as a svix whsec_ key. Values are never returned."),
@@ -2482,7 +2484,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_a_project_takes_its_deployment_files_and_address_with_it() {
+    async fn deleting_a_project_ends_its_access_and_keeps_its_data() {
         let root = std::env::temp_dir().join(format!("konae-delete-{}", Uuid::new_v4()));
         let (state, _) = kernel::tests::login_test_state(&root, "public").await;
         let state = Konae::for_test(state);
@@ -2512,7 +2514,13 @@ mod tests {
         let deleted = call("project_delete", json!({"projectId": published, "name": "Notes"})).await.unwrap();
         assert_eq!(deleted["deployments"], json!([deployment.id]));
         assert!(state.deployments.read().await.is_empty(), "the address stops answering");
-        assert!(!crate::layout::folder(&state.data_root, &deployment.id).exists(), "its folder is gone");
+        assert!(!crate::layout::folder(&state.data_root, &deployment.id).exists(), "its folder left the apps");
+        let kept = std::fs::read_dir(state.data_root.join("deleted")).unwrap().map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with(&deployment.id)).expect("the data stays on the installation");
+        assert_eq!(std::fs::read(kept.join("data/database.sqlite")).unwrap(), b"rows");
+        let record: (String, String) = store(&state).unwrap().query_row(
+            "SELECT owner, body FROM installation_deleted_projects WHERE project=?1", [&published], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!((record.0.as_str(), serde_json::from_str::<Value>(&record.1).unwrap()["name"].as_str()), ("o", Some("Notes")));
 
         call("project_delete", json!({"projectId": draft, "name": "Renamed draft"})).await.unwrap();
         let listed = call("projects_list", json!({})).await.unwrap();
