@@ -2230,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -2274,7 +2274,7 @@ dependencies = [
 
 [[package]]
 name = "konae"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -2304,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "konae-backup"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "anyhow",
  "aws-sdk-s3",
@@ -2337,7 +2337,7 @@ dependencies = [
 
 [[package]]
 name = "konae-processing"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "anyhow",
  "axum",
