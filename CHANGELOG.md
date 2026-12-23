@@ -6,6 +6,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `konae build` stops when a page imports a Node.js module such as `fs`, and names the file. It used to build a page that broke in the browser. A page that imports an installed npm package with the name of a Node.js module, such as `events`, gets that package again.
+- A Function can use a CommonJS package that reads `this` at the top level, and a package that defines its own `require`.
+- `konae build` accepts TypeScript projects split the way Vite's templates do it, with `tsconfig.app.json` and `tsconfig.node.json`.
+- `konae build` accepts the options that TypeScript 7 removed, such as `moduleResolution: "node"` and `target: "ES5"`. It checks those projects with the closest option that remains, so a check can report errors it did not report before.
+
 ## [0.29.0] - 2026-12-23
 
 ### Added

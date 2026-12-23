@@ -245,7 +245,9 @@ Konae snapshots `app/` and builds in a disposable Linux guest. A successful buil
 
 Konae mounts the verified Bun 1.5.0 executable at `/opt/konae/bin/bun` when the Unkernel build guest boots. The mount is read-only. You can prepare the toolchain for offline use with `konae build-profile --verify-toolchain`.
 
-The standard build runs `bun check` and bundles pages and Functions with Bun, including their npm imports. If you supply `app/tsconfig.json`, Konae checks its referenced projects and includes declared Function entries even when `include` only covers the page.
+The standard build runs `bun check` and bundles pages and Functions with Bun, including their npm imports. If you supply `app/tsconfig.json`, Konae checks its referenced projects and includes declared Function entries even when `include` only covers the page. The type check uses TypeScript 7. If a project names an option that version removed, Konae checks it with the closest option that remains. For example, `moduleResolution: "node"` is checked as `"bundler"`, and `target: "ES5"` as `"es2015"`. Your file does not change.
+
+A page cannot import a Node.js module such as `fs` or `node:path`. The build stops and names the file. A page can import an npm package with the same name once it is installed, and a package can replace the module through the `browser` field of its `package.json`.
 
 When the Capsule declares npm dependencies, commit its `package-lock.json` in version 2 or 3 format. A guest with access to the public npm registry converts that lock to a temporary `bun.lock` and runs `bun install --frozen-lockfile --ignore-scripts`. The app folder keeps its original lock. A second guest without Internet access runs `bun install --offline --frozen-lockfile` from the cache. Root lifecycle hooks and custom recipes still run through `npm run`. A custom recipe chooses its own bundler.
 

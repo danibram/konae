@@ -33,9 +33,25 @@ export type TypeProject = {
   file: string;
   files?: string[];
   includeAll: boolean;
+  /** Other projects read its declarations. Any other project is checked on its own. */
+  declarations: boolean;
   references: string[];
   compilerOptions: Record<string, unknown>;
 };
+
+/** TypeScript 7 refuses these values. Bun bundles the app whichever one a project names. */
+function withoutRemovedOptions(compiler: typeof ts, options: ts.CompilerOptions) {
+  const { ModuleKind, ModuleResolutionKind, ScriptTarget } = compiler;
+  const result: Record<string, unknown> = { downlevelIteration: null, outFile: null, tsBuildInfoFile: null };
+  for (const name of ["esModuleInterop", "allowSyntheticDefaultImports", "alwaysStrict"] as const) {
+    if (options[name] === false) result[name] = true;
+  }
+  if (options.target !== undefined && options.target < ScriptTarget.ES2015) result.target = "es2015";
+  const oldModule = options.module !== undefined && [ModuleKind.None, ModuleKind.AMD, ModuleKind.UMD, ModuleKind.System].includes(options.module);
+  const oldResolution = options.moduleResolution === ModuleResolutionKind.Classic || options.moduleResolution === ModuleResolutionKind.Node10;
+  if (oldModule || oldResolution) Object.assign(result, { module: "esnext", moduleResolution: "bundler" });
+  return result;
+}
 
 export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles) {
   if (!Object.hasOwn(source.files, appTypeConfigPath)) return;
@@ -59,7 +75,7 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
     if (!config || typeof config !== "object" || Array.isArray(config)) throw Error(`app/${file} must contain a TypeScript configuration object.`);
     configs.set(file, config);
     const options = config.compilerOptions ?? {};
-    for (const field of ["baseUrl", "rootDir", "outDir", "outFile", "declarationDir", "tsBuildInfoFile", "sourceRoot", "mapRoot"]) {
+    for (const field of ["baseUrl", "rootDir", "outDir", "outFile", "declarationDir", "sourceRoot", "mapRoot"]) {
       if (typeof options[field] === "string") fileAt(file, field, options[field]);
     }
     for (const [field, values] of Object.entries({
@@ -110,6 +126,7 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
     const compilerOptions: Record<string, unknown> = {
       strict: options.strict ?? false,
       noUncheckedSideEffectImports: options.noUncheckedSideEffectImports ?? false,
+      ...withoutRemovedOptions(compiler, options),
     };
     if (options.baseUrl) {
       const prefix = path.posix.relative(path.posix.dirname(configPath), base);
@@ -120,6 +137,7 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
     }
     result.push({
       file, files: raw.files, includeAll: !raw.files && !raw.include,
+      declarations: !!options.composite && !options.noEmit,
       references: (projectReferences ?? []).map(ref => path.posix.relative(app, compiler.resolveProjectReferencePath(ref))),
       compilerOptions,
     });
