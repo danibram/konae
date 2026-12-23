@@ -295,9 +295,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   useEffect(() => {
     const saveWorkspaceOnPageExit = (event: Event) => {
       const current = workspaceRef.current;
-      if (event.type === "beforeunload" && (pendingSaves.current > 0 || failedProjects.current.length > 0 || unsavedDraft())) event.preventDefault();
+      const mayStay = event.type === "beforeunload" && (pendingSaves.current > 0 || failedProjects.current.length > 0 || unsavedDraft());
+      if (mayStay) event.preventDefault();
       try { persistWorkspace(projectsWithCurrentDraft(current), current.project.id, current.deployments, workspaceStorage); } catch {}
-      if (event.type === "pagehide") sources.cancelAll();
+      if (!mayStay) sources.cancelAll();
     };
     window.addEventListener("pagehide", saveWorkspaceOnPageExit);
     window.addEventListener("beforeunload", saveWorkspaceOnPageExit);
