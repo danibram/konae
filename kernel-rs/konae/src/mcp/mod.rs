@@ -1608,7 +1608,7 @@ async fn owner_passkeys(
             if !fresh {
                 return Err(error(
                     StatusCode::FORBIDDEN,
-                    "Sign in again with Clerk and return within five minutes.",
+                    "Sign in to Konae again and return within five minutes.",
                 ));
             }
         } else {

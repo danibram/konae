@@ -23,5 +23,5 @@ export function useConfirm(onSignedOut: () => void) {
       {error ? <div className="ui-dialog-body"><div className="access-error" role="alert">{error}</div></div> : <span />}
     </Dialog>}
   </>;
-  return { ask: (next: Confirm) => { setOutcome(""); setConfirm(next); }, dialog };
+  return { ask: (next: Confirm) => { setOutcome(""); setConfirm(next); }, clear: () => setOutcome(""), dialog };
 }

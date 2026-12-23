@@ -58,7 +58,7 @@ export function InitialBuildSettings({ project, onChange }: Props) {
           </Select>
         </Field>
         {access.signInMethods.includes("google") && <p>Google sign-in stays enabled.</p>}
-        {personal && <p>To reset lost passkeys, confirm your Konae password or sign in again with Clerk.</p>}
+        {personal && <p>To reset lost passkeys, confirm your Konae password or sign in to Konae again.</p>}
         {choice !== "email" && <p>Passkeys need a dedicated HTTPS address or a localhost subdomain.</p>}
       </>}
       {Object.hasOwn(project.files, "functions.json") && <Switch checked={functions?.on === true} onChange={changeFunctions} label="Enable Functions in this build" />}

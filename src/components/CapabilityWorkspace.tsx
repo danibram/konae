@@ -20,6 +20,7 @@ type Props = {
   deployedDatabase?: DatabaseAdminHost;
   databaseTarget?: "local" | "deployed";
   deployedLabel?: string;
+  maintenance?: boolean;
   onDatabaseTargetChange?: (target: "local" | "deployed") => void;
   projectId?: string;
   onSignedOut: () => void;
@@ -36,6 +37,7 @@ export function CapabilityWorkspace(props: Props) {
         onExportDatabase={props.onExportDatabase}
         target={props.databaseTarget}
         deployedLabel={props.deployedLabel}
+        maintenance={props.maintenance}
         onTargetChange={props.deployedDatabase ? props.onDatabaseTargetChange : undefined}
       />
     );

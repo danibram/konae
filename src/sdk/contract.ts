@@ -481,7 +481,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       title: "File storage",
       ownerSummary: "People who are signed in can upload files.",
       summary: "Small files stored by the Kernel for one Deployment. The app can share ordinary Files uploads among its users.",
-      options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader", default: null, label: "Who can open uploaded files", help: "Files that a person sends over FTPS always stay private to that person." }], agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
+      options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "What the app sets for each file", default: null, label: "Who can open uploaded files", help: "By default only the uploader opens a file, unless the app makes it public. With All signed-in users, visitors lose the public files and the app can no longer upload public ones. Files sent over FTPS always stay private to their sender." }], agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
       declarations: [
         { key: "fileAccess", file: "module", summary: 'Set "fileAccess": "app-users" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights.' },
         { key: "destinations", file: "files.json", summary: "Name an authenticated upload query and an authenticated read query for each destination. Both bind the actor ID and receive the same input." },

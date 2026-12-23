@@ -169,6 +169,7 @@ In the editor, open **Settings > Features** on a published app, find **File stor
 
 - Every person signed in to this app lists and reads ordinary uploads, including files uploaded before the policy. Member FTPS files and files with a destination keep their own rules. A signed-out visitor reads none, even on a public app.
 - An API key reads no file of the app.
+- A page that uploads files as `"public"` or `"private"` stops working until you change it.
 - An upload may omit `visibility` or pass `"app-users"`. `"private"` or `"public"` is refused with `File visibility is fixed to app-users by this app.`
 - Only the uploader still deletes a file.
 - Files list with `visibility: "app-users"`. Each file keeps the visibility it was stored with, and a file uploaded under the policy is stored as private. Removing the policy and publishing again gives every file that stored visibility back, so files uploaded under the policy become private to their uploader.

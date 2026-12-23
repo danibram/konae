@@ -245,7 +245,7 @@ describe("selfInviteOutcome", () => {
     expect(selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "queued" }, { delivery: "queued" }, email)).toEqual({ sent: true, text: `Invitation sent to ${email}. Open the link in that email, choose a password, and the app opens.` });
     const local = selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "local-mailbox", acceptUrl: "https://n.test/_konae/invitation#invitation=t" }, { delivery: "queued" }, email);
     expect(local.sent).toBe(true);
-    expect(local.text).toContain("https://n.test/_konae/invitation#invitation=t");
+    expect(local.link).toBe("https://n.test/_konae/invitation#invitation=t");
   });
   test("a read-back that misses the invitation does not claim it went out", () => {
     expect(selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "queued" }, undefined, email).sent).toBe(false);

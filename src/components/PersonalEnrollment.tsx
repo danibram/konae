@@ -11,6 +11,7 @@ type Props = {
   deploymentId: string;
   onChanged: () => void;
   onSignedOut: () => void;
+  onRemoved?: (name: string) => void;
   compact?: boolean;
   account?: AppUser;
 };
@@ -22,7 +23,7 @@ async function readAccount(projectId: string, userId: string) {
   return account;
 }
 
-export function PersonalEnrollment({ deploymentId: projectId, onChanged, onSignedOut, compact, account }: Props) {
+export function PersonalEnrollment({ deploymentId: projectId, onChanged, onRemoved, onSignedOut, compact, account }: Props) {
   const [name, setName] = useState("");
   const [link, setLink] = useState<Link>();
   const [error, setError] = useState("");
@@ -140,6 +141,18 @@ export function PersonalEnrollment({ deploymentId: projectId, onChanged, onSigne
       {!link && personal && <div className="access-actions">
         {account.state === "pending" && !account.credentials?.length && <Button loading={busy} onClick={() => void issue(false)}>Replace enrollment link</Button>}
         {account.enrollmentExpiresAt && <Button disabled={busy} onClick={() => void cancel()}>Cancel link</Button>}
+        {!account.credentials?.length && <Button disabled={busy} onClick={() => confirm.ask({
+          title: `Remove ${account.name}?`,
+          description: "Nobody has used this account. Its link stops working and the account leaves the list. Rows you added for it stay.",
+          action: "Remove account",
+          run: async () => {
+            await requestAppPasskey(projectId, "remove", account.userId);
+            const { users } = await listAppUsers(projectId, { userId: account.userId });
+            if (users.some((user) => user.userId === account.userId)) throw new Error("The account is still in the list. Refresh and try again.");
+            onChanged();
+            onRemoved?.(account.name);
+          },
+        })}>Remove account</Button>}
         {(account.state === "active" || (account.state === "pending" && !!account.credentials?.length)) && <Button disabled={busy} onClick={() => void prepareReset()}>Reset lost passkeys</Button>}
       </div>}
     </>}
@@ -165,7 +178,7 @@ export function PersonalEnrollment({ deploymentId: projectId, onChanged, onSigne
       footer={<Button variant="danger" loading={busy} disabled={confirmed !== account.userId || (!clerk && !password)} onClick={() => void issue(false)}>Reset and issue link</Button>}>
       <div className="ui-dialog-body personal-enrollment">
         <Field label={`Enter the ID of ${account.name}`} help={account.userId}><Input value={confirmed} onChange={(e) => setConfirmed(e.target.value)} /></Field>
-        {clerk ? <p>Sign in with Clerk within five minutes of the reset.</p> : <Field label="Your Konae password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>}
+        {clerk ? <p>You need a sign-in to Konae from the last five minutes. Sign out and in again if yours is older.</p> : <Field label="Your Konae password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>}
         {error && <div className="access-error" role="alert">{error}</div>}
       </div>
     </Dialog>}

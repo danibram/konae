@@ -41,7 +41,7 @@ export function GeneralSettings({ projectId, name, liveName, otherNames, save, o
   return <>
     <section className="domain-step" aria-label="App name">
       <form className="domain-form" onSubmit={submit}>
-        <Field label="Name" help={problem || "People see it on the sign-in page and in the app's emails."}>
+        <Field label="Name" help={problem || `People see it on the sign-in page and in the app's emails. Up to ${MAX_NAME} characters.`}>
           <Input value={value} maxLength={MAX_NAME} aria-invalid={Boolean(problem) || undefined} autoComplete="off" onChange={(event) => setDraft(event.target.value === name ? undefined : event.target.value)} />
         </Field>
         {draft !== undefined && <div className="settings-actions">

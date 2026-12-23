@@ -163,13 +163,13 @@ export function invitationResultMessage(result: InvitationResult): { label: stri
   }
 }
 
-export function selfInviteOutcome(result: InvitationResult | undefined, listed: Pick<AppInvitation, "delivery"> | undefined, email: string): { sent: boolean; text: string } {
+export function selfInviteOutcome(result: InvitationResult | undefined, listed: Pick<AppInvitation, "delivery"> | undefined, email: string): { sent: boolean; text: string; link?: string } {
   if (!result) return { sent: false, text: `The invitation call answered nothing. Open ${settingsPath("users")} and check it there.` };
   if (result.status !== "invited" && result.status !== "already-invited") return { sent: false, text: invitationResultMessage(result).text };
   if (!result.acceptable) return { sent: false, text: `The invitation to ${email} exists, but this app's Signup Policy does not accept that address, so its link will not open the app. In ${settingsPath("sign-in")}, add ${email} to the allowlist or choose Invitation only.` };
   if (!listed) return { sent: false, text: `The invitation does not show in ${settingsPath("users")} yet. Open it and check there.` };
   if (result.status === "already-invited") return { sent: true, text: `An invitation to ${email} is already waiting. Open the link in that email, or resend it from ${settingsPath("users")} if it is lost.` };
-  if (result.delivery === "local-mailbox") return { sent: true, text: `No email left this server. Open this link, choose a password, and the app opens: ${result.acceptUrl ?? `resend from ${settingsPath("users")} to get it again`}` };
+  if (result.delivery === "local-mailbox") return { sent: true, text: result.acceptUrl ? "No email left this server. Open the invitation, choose a password, and the app opens." : `No email left this server. Resend the invitation from ${settingsPath("users")} to get its link.`, link: result.acceptUrl };
   if (result.delivery === "queued") return { sent: true, text: `Invitation sent to ${email}. Open the link in that email, choose a password, and the app opens.` };
   return { sent: false, text: `The invitation to ${email} exists, but its email did not leave. Resend it from ${settingsPath("users")}.` };
 }

@@ -2298,6 +2298,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           deployedDatabase={deployedDatabase}
           databaseTarget={databaseTarget}
           deployedLabel={activeDeployment?.url.replace(/^https?:\/\//, "")}
+          maintenance={activeDeployment?.maintenance}
           onDatabaseTargetChange={setDatabaseTarget}
           projectId={project.id}
           deployment={activeDeployment ? { id: activeDeployment.id, url: activeDeployment.url, visibility: activeDeployment.manifest.visibility } : undefined}
@@ -2588,7 +2589,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         onTestAccounts={() => { closeDeployDialog(); testAsAlice(); }}
         onEditAuth={() => { setDeployOpen(false); openSettings("rules"); }}
         onOpenActions={() => { setDeployOpen(false); openRefusal(); }}
-        onOpenFeatures={(section) => { setDeployOpen(false); openSettings(section); }}
+        onOpenSettings={(section) => { setDeployOpen(false); openSettings(section); }}
         onOpenUsers={() => { setDeployOpen(false); setInviteFocus((count) => count + 1); openSettings("users"); }}
         onOpenIntegrations={() => { setDeployOpen(false); openSettings("connections"); }}
       />}
