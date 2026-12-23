@@ -25,9 +25,8 @@ pub(crate) async fn replaced(state: &AppState, deployment: &Deployment, screen: 
     Some(crate::security::no_store((StatusCode::SEE_OTHER, [(header::LOCATION, format!("/{screen}{query}"))])))
 }
 
-/// The app's sign-in page asked for a sign-in itself, so sending the visitor back to it would loop.
-pub(crate) fn asked_by_sign_in(return_to: &str) -> bool {
-    let page = return_to.split(['?', '#']).next().unwrap_or_default();
+pub(crate) fn is_sign_in(page: &str) -> bool {
+    let page = page.split(['?', '#']).next().unwrap_or_default();
     page.strip_prefix('/').is_some_and(|page| page.trim_end_matches(".html") == SIGN_IN.trim_end_matches(".html"))
 }
 
@@ -50,6 +49,7 @@ pub(crate) async fn options(State(state): State<AppState>, headers: HeaderMap) -
         "google": google::offered_here(&state, &deployment, &headers),
         "passkey": passkey,
         "signup": signup,
+        "emailSignup": password && deployment.signup_policy.mode != SignupMode::Invitation,
         "passkeySignup": passkey && policy::passkey_signup(&deployment),
         "verifiesEmail": state.accounts.verification == auth::Verification::Required,
     }})).into_response())

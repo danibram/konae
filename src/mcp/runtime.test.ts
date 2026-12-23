@@ -24,11 +24,16 @@ test("page params always return an object", async () => {
   expect(await runtime('{"slug":"hello"}').then((miniapp) => miniapp.page.params)).toEqual({ slug: "hello" });
 });
 
-async function signInFrom(address: string, act: (auth: Record<string, any>) => unknown = (auth) => auth.signIn()) {
+async function signInFrom(address: string, act: (auth: Record<string, any>) => unknown = (auth) => auth.signIn(), signedIn = false) {
   const source = await readFile(new URL("./runtime.js", import.meta.url), "utf8");
   const opened: string[] = [];
   const answer = globalThis.fetch;
-  globalThis.fetch = (async () => Response.json({ error: "Sign in to use Konae MCP." }, { status: 401 })) as unknown as typeof fetch;
+  globalThis.fetch = (async (_: string, init: RequestInit) => {
+    const { id, method } = JSON.parse(String(init.body));
+    if (!signedIn) return Response.json({ error: "Sign in to use Konae MCP." }, { status: 401 });
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+    return Response.json({ jsonrpc: "2.0", id, result: { structuredContent: { result: { userId: "ana", name: "Ana", role: "member" } } } });
+  }) as unknown as typeof fetch;
   try {
     const window: Record<string, any> = {};
     const { pathname, search, hash } = new URL(address, "http://app.test");
@@ -50,10 +55,12 @@ test("signing in opens the login page and names the page to return to, when a pr
 
 test("an access screen of the app returns to the page the person wanted, and never puts a link token in a query", async () => {
   const screen = "/auth/sign-in.html?returnTo=%2Fnote.html%3Fid%3D12";
-  expect(await signInFrom(screen, (auth) => auth.continue())).toEqual(["/_konae/login", "/note.html?id=12"]);
-  expect(await signInFrom(`${screen}#end`, (auth) => auth.continue())).toEqual(["/_konae/login", "/note.html?id=12", "#end"]);
+  await expect(signInFrom(screen, (auth) => auth.continueToApp())).rejects.toThrow("Sign in before continuing to the app.");
+  expect(await signInFrom(screen, (auth) => auth.continueToApp(), true)).toEqual(["/_konae/login", "/note.html?id=12"]);
+  expect(await signInFrom(`${screen}#end`, (auth) => auth.continueToApp(), true)).toEqual(["/_konae/login", "/note.html?id=12", "#end"]);
   expect(await signInFrom(screen, (auth) => auth.signInWithGoogle())).toEqual(["/_konae/auth/google/start", "/note.html?id=12"]);
   expect(await signInFrom(screen)).toEqual(["/_konae/login", screen]);
   expect(await signInFrom("/auth/invitation.html#invitation=secret")).toEqual(["/_konae/login", "/"]);
-  expect(await signInFrom("/join.html#invitation=secret")).toEqual(["/_konae/login", "/join.html"]);
+  expect(await signInFrom("/auth/invitation.html#invitation=secret", (auth) => auth.continueToApp(), true)).toEqual(["/_konae/login", "/"]);
+  expect(await signInFrom("/join.html#invitation=the-apps-own-code")).toEqual(["/_konae/login", "/join.html", "#invitation=the-apps-own-code"]);
 });

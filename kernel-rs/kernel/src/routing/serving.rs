@@ -27,8 +27,12 @@ pub async fn login_page(
         Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, back.path(&state, &headers))]).into_response(),
         Err(response) => {
             use crate::app_accounts::screens;
+            // Only the sign-in page is replaced. A limit or a storage failure keeps its answer, and a passkeys-only app
+            // opened at another address first moves to the one that holds its passkeys.
+            let elsewhere = crate::app_accounts::policy::passkeys_only(&deployment)
+                && crate::passkeys::selected_origin(&state, &deployment, &headers).is_none();
+            if response.status() != StatusCode::OK || elsewhere || back.asked_by_sign_in() { return response; }
             let page = back.path(&state, &headers);
-            if screens::asked_by_sign_in(&page) { return response; }
             let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("returnTo", &page).finish();
             screens::replaced(&state, &deployment, screens::SIGN_IN, &format!("?{query}")).await.unwrap_or(response)
         }

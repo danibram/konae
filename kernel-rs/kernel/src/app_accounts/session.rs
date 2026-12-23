@@ -46,12 +46,25 @@ impl ReturnQuery {
     pub fn path(&self, state: &AppState, headers: &HeaderMap) -> String {
         // The home shares its origin with every path address, so `/p/` names another app there.
         let home = crate::path::on_path_host(state, headers) && crate::path::prefix(headers).is_none();
-        self.page().filter(|page| !home || !page.starts_with("/p/")).unwrap_or_else(|| "/".into())
+        self.page().map(past_sign_in).filter(|page| !home || !page.starts_with("/p/")).unwrap_or_else(|| "/".into())
+    }
+
+    /// The app's sign-in page asked for a sign-in itself, so sending the visitor back to it would loop.
+    pub fn asked_by_sign_in(&self) -> bool {
+        self.page().is_some_and(|page| super::screens::is_sign_in(&page))
     }
 
     fn page(&self) -> Option<String> {
         self.return_to.as_deref().and_then(app_page)
     }
+}
+
+/// The app's sign-in page names the page the person wanted. A signed-in person goes there.
+fn past_sign_in(page: String) -> String {
+    if !super::screens::is_sign_in(&page) { return page; }
+    let wanted = url::Url::parse("http://app.invalid").and_then(|base| base.join(&page)).ok()
+        .and_then(|page| page.query_pairs().find(|(name, _)| name == "returnTo").and_then(|(_, value)| app_page(&value)));
+    wanted.filter(|page| !super::screens::is_sign_in(page)).unwrap_or_else(|| "/".into())
 }
 
 /// Reads a path of this app as a browser would. Another origin and Konae's own routes are not pages of the app.
@@ -279,6 +292,10 @@ mod return_tests {
         }
         assert_eq!(path("/caf\u{e9}"), "/caf%C3%A9");
         assert_eq!(ReturnQuery::default().page(), None);
+        assert_eq!(past_sign_in("/auth/sign-in.html?returnTo=%2Fnota.html%3Fid%3D12".into()), "/nota.html?id=12");
+        for nested in ["/auth/sign-in", "/auth/sign-in.html?returnTo=%2F%2Fother.example", "/auth/sign-in.html?returnTo=%2Fauth%2Fsign-in.html"] {
+            assert_eq!(past_sign_in(nested.into()), "/", "{nested}");
+        }
         let long = format!("/{}", "a".repeat(2048));
         for refused in [
             "", "nota.html", "https://other.example/", "//other.example", "/\\other.example", "/.//other.example", "/a/..//other.example",

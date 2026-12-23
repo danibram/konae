@@ -167,10 +167,10 @@ const ownScreens = {
   "auth/sign-in.html": screen(`<h1>Our door</h1><p id="offer"></p><input id="email" aria-label="Email"><input id="password" aria-label="Password" type="password"><input id="name" aria-label="Name"><button id="in">Enter</button><button id="up">Join</button><button id="key">Enter with a passkey</button><button id="newkey">Join with a passkey</button>`,
     `const typed = () => ({ email: $("email").value, password: $("password").value });
      $("offer").textContent = JSON.stringify(await auth.options());
-     run("in", async () => { await auth.signInWithPassword(typed()); auth.continue(); });
-     run("up", async () => { const result = await auth.signUp(typed()); if (result.status === "signed-in") auth.continue(); else say(result.message); });
-     run("key", async () => { await auth.signInWithPasskey(); auth.continue(); });
-     run("newkey", async () => { await auth.signUpWithPasskey({ name: $("name").value }); auth.continue(); });`),
+     run("in", async () => { await auth.signInWithPassword(typed()); auth.continueToApp(); });
+     run("up", async () => { const result = await auth.signUp(typed()); if (result.status === "signed-in") auth.continueToApp(); else say(result.message); });
+     run("key", async () => { await auth.signInWithPasskey(); auth.continueToApp(); });
+     run("newkey", async () => { await auth.signUpWithPasskey({ name: $("name").value }); auth.continueToApp(); });`),
   "auth/invitation.html": screen(`<h1>Our welcome</h1><p id="who"></p><input id="password" aria-label="Password" type="password"><button id="accept">Accept</button><button id="key">Accept with a passkey</button>`,
     `const link = await auth.readLink().catch((error) => { say(error.message); return null; });
      $("who").textContent = JSON.stringify(link);
@@ -189,7 +189,7 @@ test("a public app draws its own sign-in and password screens", async () => {
       const door = async () => { await page.context().clearCookies(); await page.goto(at("/_konae/login?returnTo=%2Fnotes.html%3Fid%3D12#end")); await page.getByText("Our door").waitFor(); };
       await door();
       await page.locator("#offer", { hasText: "passkeySignup" }).waitFor();
-      expect(JSON.parse((await page.locator("#offer").textContent())!)).toEqual({ password: true, google: false, passkey: true, signup: "open", passkeySignup: true, verifiesEmail: false });
+      expect(JSON.parse((await page.locator("#offer").textContent())!)).toEqual({ password: true, google: false, passkey: true, signup: "open", emailSignup: true, passkeySignup: true, verifiesEmail: false });
       await page.getByLabel("Email").fill("ana@example.test");
       await page.getByLabel("Password").fill("short");
       await page.getByRole("button", { name: "Join", exact: true }).click();
@@ -216,8 +216,11 @@ test("a public app draws its own sign-in and password screens", async () => {
       expect(await page.evaluate("miniapp.auth.session()")).toMatchObject({ name: "Bea", role: "member" });
 
       await page.context().clearCookies();
-      await page.goto(at("/_konae/login?returnTo=%2Fauth%2Fsign-in.html"));
-      await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
+      await page.goto(at("/_konae/login?returnTo=%2Fauth%2Fsign-in.html%3FreturnTo%3D%252Fnotes.html"));
+      await page.getByLabel("Email", { exact: true }).fill("ana@example.test");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.getByText("Notes", { exact: true }).waitFor();
       await page.goto(at("/_konae/account"));
       await page.getByText("Our reset").waitFor();
       await page.locator("#who", { hasText: "null" }).waitFor();

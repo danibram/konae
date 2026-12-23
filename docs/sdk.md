@@ -8,7 +8,7 @@ To expose named Actions to an MCP client, see [MCP tools for app users](mcp-app-
 
 ```js
 const session = await miniapp.auth.session();                                  // { userId, name, role }; role is "anonymous" when signed out
-const offered = await miniapp.auth.options();                                  // { password: true, google: false, passkey: true, signup: "open", ... }
+const offered = await miniapp.auth.options();                                  // { password: true, google: false, passkey: true, emailSignup: true, ... }
 await miniapp.auth.signIn();                                                   // published login page, preview selects Alice
 const session = await miniapp.auth.signInWithPassword({ email, password });
 const session = await miniapp.auth.signInWithPasskey();
@@ -19,7 +19,7 @@ const session = await miniapp.auth.signUpWithPasskey({ name });
 const { message } = await miniapp.auth.requestPasswordReset({ email });
 const link = await miniapp.auth.readLink();                                    // { purpose: "invitation", email, app, status }
 await miniapp.auth.completeLink({ password });
-miniapp.auth.continue();                                                       // after signInWithPassword on the app's sign-in page
+miniapp.auth.continueToApp();                                                  // after signInWithPassword on the app's sign-in page
 await miniapp.auth.signOut();                                                  // revoke this app session
 const rows = await miniapp.actions.call("tasks.list");                         // array of row objects
 await miniapp.actions.call("tasks.create", { title });                         // { changes, lastInsertId }
@@ -67,7 +67,7 @@ Owner control: the owner can change this module with module_set. Permission: `ma
 - The Deployment's Signup Policy decides who may create an account: Open, Invitation only or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation and offers every method the app has, passkeys included. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.
 - The owner may add Continue with Google to the sign-in page in Settings &gt; Access &gt; Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.
 
-Declared with `sign-in.html, invitation.html, password.html` in `pages/auth/`. A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continue. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink.
+Declared with `sign-in.html, invitation.html, password.html` in `pages/auth/`. A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink.
 
 ### miniapp.auth.session()
 
@@ -89,7 +89,7 @@ Signed-out visitors on a public Deployment: allowed.
 
 Runtime MCP tools: none.
 
-Returns { password, google, passkey, signup, passkeySignup, verifiesEmail }. signup is "open", "allowlist" or "invitation"; the others are booleans. With verifiesEmail, signUp needs only the email.
+Returns { password, google, passkey, signup, emailSignup, passkeySignup, verifiesEmail }. signup is "open", "allowlist" or "invitation"; the others are booleans. Offer signUp only with emailSignup and signUpWithPasskey only with passkeySignup. With verifiesEmail, signUp needs only the email.
 
 | Message | When | Source | Editor preview |
 | --- | --- | --- | --- |
@@ -130,7 +130,9 @@ Returns the session as session() does: { userId, name, role: "member" }.
 
 | Message | When | Source | Editor preview |
 | --- | --- | --- | --- |
-| `Email or password is incorrect.` | no active account has that email and password | Kernel | Never refuses |
+| `Email or password is incorrect.` | no account has that email and password; the message also mentions the emailed link when this browser asked for one | Kernel | Never refuses |
+| `Confirm your email before signing in.` | the account is pending; the message goes on to say which link to open (403) | Kernel | Never refuses |
+| `This account is suspended.` | the owner suspended it (403) | Kernel | Never refuses |
 | `Too many sign-in attempts. Try again later.` | the Deployment, the client or the email reached its limit (429) | Kernel | Never refuses |
 
 Editor preview: Signs in as Alice whatever the email and password.
@@ -209,6 +211,7 @@ Returns { status: "signed-in", session } or { status: "link-sent", message }. Sh
 | --- | --- | --- | --- |
 | `This app is not accepting new accounts for this email address.` | the Signup Policy does not admit the email | Kernel | Never refuses |
 | `Password must contain 8 to 1024 bytes.` | the password is too short or too long | Kernel | Never refuses |
+| `An account with that email already exists.` | the email is taken and Konae does not verify email | Kernel | Never refuses |
 | `Too many sign-in attempts. Try again later.` | the Deployment, the client or the email reached its limit (429) | Kernel | Never refuses |
 
 Editor preview: Signs in as Alice and creates no account.
@@ -295,7 +298,7 @@ Returns the session as session() does; with "google", nothing, because the page 
 
 Editor preview: Refuses with "The editor preview has no email links. Use the published app."
 
-### miniapp.auth.continue()
+### miniapp.auth.continueToApp()
 
 Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.
 
@@ -304,6 +307,10 @@ Signed-out visitors on a public Deployment: allowed.
 Runtime MCP tools: none.
 
 Returns nothing; the page navigates away.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `Sign in before continuing to the app.` | no one is signed in | SDK | Never refuses |
 
 Editor preview: Does nothing.
 

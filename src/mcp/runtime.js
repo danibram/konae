@@ -197,9 +197,14 @@
     return entered();
   }
 
+  function accessScreen() {
+    return /^\/auth\/(sign-in|invitation|password)(\.html)?$/.exec(location.pathname.slice(base.length))?.[1];
+  }
+
   let emailLink;
   function openedLink() {
     if (emailLink) return emailLink;
+    if (!['invitation', 'password'].includes(accessScreen())) return null;
     const fragment = new URLSearchParams(location.hash.slice(1));
     const purpose = ['invitation', 'verification', 'recovery'].find(name => fragment.get(name));
     if (!purpose) return null;
@@ -216,7 +221,7 @@
   // The browser carries the fragment through the sign-in page. Google drops it, so only a client route is sent.
   function signInAddress(path, returnTo) {
     const page = location.pathname.slice(base.length) || '/';
-    const screen = /^\/auth\/(sign-in|invitation|password)(\.html)?$/.exec(page)?.[1];
+    const screen = accessScreen();
     const here = screen && !(screen === 'sign-in' && path === '/_konae/login') ? askedPage()
       : page + location.search;
     const google = path !== '/_konae/login';
@@ -287,7 +292,10 @@
         emailLink = undefined;
         return signedIn;
       },
-      continue: () => { location.assign(base + '/_konae/login?returnTo=' + encodeURIComponent(askedPage()) + location.hash); },
+      continueToApp: async () => {
+        if ((await session()).role === 'anonymous') throw Error('Sign in before continuing to the app.');
+        location.assign(base + '/_konae/login?returnTo=' + encodeURIComponent(askedPage()) + (openedLink() ? '' : location.hash));
+      },
       signOut: async () => {
         const result = await call('auth_logout');
         connected = undefined;

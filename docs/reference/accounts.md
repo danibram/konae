@@ -175,7 +175,7 @@ Links carry the token in the fragment, `#verification=`, `#recovery=` or `#invit
 
 | Route | Host | Body | Result |
 | --- | --- | --- | --- |
-| `GET /_konae/auth/options` | app | | 200 `{ "result": { "password", "google", "passkey", "signup", "passkeySignup", "verifiesEmail" } }`. 404 while auth is off. |
+| `GET /_konae/auth/options` | app | | 200 `{ "result": { "password", "google", "passkey", "signup", "emailSignup", "passkeySignup", "verifiesEmail" } }`. 404 while auth is off. |
 | `POST /_konae/auth/signup` | app | `{ "email" }` | 202 `{ "result": { "status": "link-sent" } }` for every email, with the signup hint cookie. 403 when the policy refuses. |
 | `POST /_konae/auth/verify` | app | `{ "token", "password" }` | 200 with the app session cookie. Under Invitation only, or for an email no longer listed, 403 and the link stays usable. |
 | `POST /_konae/auth/recover` | app | `{ "email" }` | 202 for every email. An active account gets a recovery link, a pending one a new verification link, others nothing. |
