@@ -11,7 +11,7 @@ const builtins = new Set([
 const globals = "konae:node-globals";
 const globalsSource = 'export { Buffer } from "node:buffer"; export { default as process } from "node:process";';
 
-function builtinName(specifier, importer) {
+export function builtinName(specifier, importer) {
   if (specifier.startsWith("node:")) return specifier.slice(5);
   if (importer.startsWith("https://esm.sh/")) {
     try {
