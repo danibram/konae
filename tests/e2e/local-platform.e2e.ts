@@ -1272,7 +1272,7 @@ test("the CLI-published Konae home opens in the editor without an actions file",
     await expect(deployButton).toBeEnabled();
     await deployButton.click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("button", { name: /^Deploy changes$/ })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "Deploy again", exact: true })).toBeEnabled();
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -1600,6 +1600,7 @@ test("a delayed Try again response cannot select a project after leaving it", as
   await page.getByRole("button", { name: "Try again" }).click();
   await page.evaluate(async () => { await (window as typeof window & { __sourceReadHeld?: Promise<void> }).__sourceReadHeld; });
   await page.goBack();
+  await page.goBack();
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await page.evaluate(() => (window as typeof window & { __releaseSourceRead?: () => void }).__releaseSourceRead?.());
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
@@ -1814,6 +1815,7 @@ test("a draft open in two tabs takes the other tab's change and refuses to save 
   await createProject(page, `Two tabs ${Date.now()}`, "tasks");
   const other = await page.context().newPage();
   await other.goto(page.url());
+  await expect(other.getByRole("tab", { name: "Files", exact: true })).toBeVisible({ timeout: 30_000 });
   const theirs = await openFile(other, "app.js");
   await theirs.fill("window.fromOther = 1;");
   await expect(other.getByText("Saving", { exact: true })).toHaveCount(0);

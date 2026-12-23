@@ -132,12 +132,12 @@ test("a public page without sign-in deploys without enabling app accounts", asyn
     } else await route.continue();
   });
   await deployDialog(page);
-  await expect(dialog.getByRole("button", { name: "Deploy changes", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: /^Deploy (changes|again)$/ })).toBeDisabled();
   const retry = dialog.getByRole("button", { name: "Check again" });
   await expect(retry).toBeVisible();
   unreadable = false;
   await retry.click();
-  await expect(dialog.getByRole("button", { name: "Deploy changes", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: /^Deploy (changes|again)$/ })).toBeEnabled();
   await expect(dialog).toContainText("App accounts are off.");
 });
 

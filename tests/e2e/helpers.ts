@@ -208,7 +208,7 @@ export async function publish(page: Page) {
   await page.getByRole("banner").getByRole("button", { name: /^Deploy( changes)?$/ }).click();
   const visibility = page.getByRole("radiogroup", { name: "Deployment visibility" });
   if (await visibility.count()) await visibility.getByText("Public", { exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: /^Deploy (public|changes)$/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Deploy (public|changes|again)$/ }).click();
   const link = page.locator("a.published-url");
   await expect(link).toBeVisible({ timeout: 30_000 });
   const url = await link.getAttribute("href");
