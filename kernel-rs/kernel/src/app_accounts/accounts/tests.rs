@@ -150,7 +150,7 @@ async fn session_user(fixture: &Fixture, host: &str, cookie: &str) -> Option<Aut
 #[tokio::test]
 async fn app_signup_waits_for_verification_and_a_get_changes_nothing() {
     let fixture = fixture(Verification::Required, true);
-    let login = crate::login_page(State(fixture.state.clone()), host_headers(APP_HOST)).await;
+    let login = crate::login_page(State(fixture.state.clone()), axum::extract::Query(Default::default()), host_headers(APP_HOST)).await;
     let login = String::from_utf8(axum::body::to_bytes(login.into_body(), 1 << 16).await.unwrap().to_vec()).unwrap();
     assert!(login.contains("formnovalidate") && login.contains("a link to choose your password"));
     let response = app_signup(&fixture, APP_HOST, "person@example.test").await;

@@ -6,7 +6,7 @@ pub mod invitations;
 
 pub mod passkeys;
 pub(crate) mod policy;
-mod session;
+pub(crate) mod session;
 mod identity;
 
 pub use policy::{check_methods, SignInMethod, default_sign_in_methods, PASSWORD_REQUIRED, sign_in_methods_from_input, SignupMode, SignupPolicy, MAX_ALLOWLIST_ENTRIES, SIGNUP_REFUSED, signup_policy_value, set_signup_policy};

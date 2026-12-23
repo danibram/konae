@@ -30,6 +30,29 @@ pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Respo
     }
 }
 
+/// The page a person asked for before signing in.
+#[derive(Default, Deserialize)]
+pub struct ReturnQuery {
+    #[serde(default, rename = "returnTo")]
+    return_to: Option<String>,
+}
+
+impl ReturnQuery {
+    pub fn path(&self) -> String {
+        self.return_to.as_deref().and_then(app_page).unwrap_or_else(|| "/".into())
+    }
+}
+
+/// Reads a path of this app as a browser would. Another origin and Konae's own routes are not pages of the app.
+fn app_page(raw: &str) -> Option<String> {
+    if raw.len() > 2048 || !raw.starts_with('/') || raw.contains('\\') || raw.chars().any(char::is_control) { return None; }
+    let base = url::Url::parse("http://app.invalid").ok()?;
+    let page = base.join(raw).ok().filter(|page| page.origin() == base.origin())?;
+    let path = &page[url::Position::BeforePath..];
+    let reserved = path.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("/_konae"));
+    (!path.starts_with("//") && !reserved).then(|| path.to_owned())
+}
+
 #[derive(Deserialize)]
 pub struct AuthInput {
     pub email: String,
@@ -231,4 +254,26 @@ pub fn auth_error(error_value: AuthError) -> Response {
         AuthError::VerificationRequired
         | AuthError::Storage(_) | AuthError::PasswordHash => StatusCode::INTERNAL_SERVER_ERROR, };
     error(status, &error_value.to_string())
+}
+
+#[cfg(test)]
+mod return_tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_returns_only_to_a_page_of_the_app() {
+        let path = |raw: &str| ReturnQuery { return_to: Some(raw.into()) }.path();
+        for page in ["/", "/nota.html?id=12", "/nota.html?id=12#fin", "/a/b?next=//other.example"] {
+            assert_eq!(path(page), page);
+        }
+        assert_eq!(path("/caf\u{e9}"), "/caf%C3%A9");
+        assert_eq!(ReturnQuery::default().path(), "/");
+        let long = format!("/{}", "a".repeat(2048));
+        for refused in [
+            "", "nota.html", "https://other.example/", "//other.example", "/\\other.example", "/.//other.example", "/a/..//other.example",
+            "/%2e//other.example", "/\t/other.example", "/a\r\nset-cookie: x", "/_konae/login", "/_KONAE/login", "/a/../_konae/auth/google/start", &long,
+        ] {
+            assert_eq!(path(refused), "/", "{refused:?}");
+        }
+    }
 }

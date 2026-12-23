@@ -69,6 +69,10 @@ Going private turns **Open** signup into **Invitation only**, so nobody lets the
 
 Agents send `"visibility": "private"` in `module_set` on `auth` and read it back in `auth.current.visibility`.
 
+## Where people land after they sign in
+
+A private app shows Konae's sign-in page at the address the person opened, and returns them to it with any method. A link to `/_konae/login` can name a page of the app, as in `/_konae/login?returnTo=%2Fnotes.html`. An address outside the app opens the front page instead. Links sent by email always open the front page, because anyone can ask for a recovery email to somebody else's address.
+
 ## How long people stay signed in
 
 Using the app keeps the session alive. It ends after seven days without use, when the person signs out, when the password is reset, or when the owner suspends the account. **Open as** sessions never renew.

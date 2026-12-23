@@ -212,7 +212,7 @@ async fn login_route_is_available_for_public_and_private_apps() {
     for visibility in ["public", "private"] {
         let root = std::env::temp_dir().join(format!("konae-login-{visibility}-{}", Uuid::new_v4()));
         let (state, headers) = login_test_state(&root, visibility).await;
-        let response = login_page(State(state), headers).await;
+        let response = login_page(State(state), axum::extract::Query(Default::default()), headers).await;
         assert_eq!(response.status(), StatusCode::OK, "visibility={visibility}");
         let bytes = axum::body::to_bytes(response.into_body(), 16_384).await.unwrap();
         let html = String::from_utf8(bytes.to_vec()).unwrap();
@@ -328,7 +328,7 @@ async fn login_page_hides_account_creation_when_signup_is_by_invitation() {
     let page = |state: AppState| {
         let headers = headers.clone();
         async move {
-            let response = login_page(State(state), headers).await;
+            let response = login_page(State(state), axum::extract::Query(Default::default()), headers).await;
             let bytes = axum::body::to_bytes(response.into_body(), 16_384).await.unwrap();
             String::from_utf8(bytes.to_vec()).unwrap() } };
     set_policy(&state, SignupMode::Allowlist, &["@example.test"]).await;
