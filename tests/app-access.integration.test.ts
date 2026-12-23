@@ -230,6 +230,12 @@ test("a public app draws its own sign-in and password screens", async () => {
       await page.getByText("Our door").waitFor();
       expect(await page.evaluate("miniapp.auth.continueToApp().catch((error) => error.message)")).toBe("Sign in before continuing to the app.");
       expect(page.url()).toBe(at("/auth/sign-in.html"));
+      await page.evaluate("void miniapp.auth.signIn({ returnTo: '/notes.html' })");
+      await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
+      await page.getByLabel("Email", { exact: true }).fill("ana@example.test");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.getByText("Notes", { exact: true }).waitFor();
     });
   });
 }, 60_000);

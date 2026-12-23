@@ -165,6 +165,11 @@
               "source": "kernel"
             },
             {
+              "message": "An invitation to this app is waiting for this email.",
+              "when": "the account is pending and was invited; the message goes on to say how to open the invitation (403)",
+              "source": "kernel"
+            },
+            {
               "message": "This account is suspended.",
               "when": "the owner suspended it (403)",
               "source": "kernel"
@@ -415,7 +420,7 @@
           "call": "miniapp.auth.continueToApp",
           "signature": "miniapp.auth.continueToApp()",
           "summary": "Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.",
-          "signedOut": true,
+          "signedOut": false,
           "tools": [],
           "args": [],
           "returns": "nothing; the page navigates away",

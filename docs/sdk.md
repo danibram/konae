@@ -132,6 +132,7 @@ Returns the session as session() does: { userId, name, role: "member" }.
 | --- | --- | --- | --- |
 | `Email or password is incorrect.` | no account has that email and password; the message also mentions the emailed link when this browser asked for one | Kernel | Never refuses |
 | `Confirm your email before signing in.` | the account is pending; the message goes on to say which link to open (403) | Kernel | Never refuses |
+| `An invitation to this app is waiting for this email.` | the account is pending and was invited; the message goes on to say how to open the invitation (403) | Kernel | Never refuses |
 | `This account is suspended.` | the owner suspended it (403) | Kernel | Never refuses |
 | `Too many sign-in attempts. Try again later.` | the Deployment, the client or the email reached its limit (429) | Kernel | Never refuses |
 
@@ -302,7 +303,7 @@ Editor preview: Refuses with "The editor preview has no email links. Use the pub
 
 Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.
 
-Signed-out visitors on a public Deployment: allowed.
+Signed-out visitors on a public Deployment: refused.
 
 Runtime MCP tools: none.
 

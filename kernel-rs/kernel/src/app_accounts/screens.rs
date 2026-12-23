@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use super::{SignupMode, auth, google, passkeys, policy};
+use super::{SignupMode, accounts, auth, google, passkeys, policy};
 use crate::{AppState, Deployment, deployment_for, error, is_private, modules};
 
 pub(crate) const SIGN_IN: &str = "auth/sign-in.html";
@@ -44,13 +44,16 @@ pub(crate) async fn options(State(state): State<AppState>, headers: HeaderMap) -
         SignupMode::Allowlist => "allowlist",
         SignupMode::Invitation => "invitation",
     };
+    let verifies = state.accounts.verification == auth::Verification::Required;
+    let email_signup = password && deployment.signup_policy.mode != SignupMode::Invitation
+        && (!verifies || accounts::mail(&state).is_ok());
     crate::security::no_store(Json(json!({"result": {
         "password": password,
         "google": google::offered_here(&state, &deployment, &headers),
         "passkey": passkey,
         "signup": signup,
-        "emailSignup": password && deployment.signup_policy.mode != SignupMode::Invitation,
+        "emailSignup": email_signup,
         "passkeySignup": passkey && policy::passkey_signup(&deployment),
-        "verifiesEmail": state.accounts.verification == auth::Verification::Required,
+        "verifiesEmail": verifies,
     }})).into_response())
 }

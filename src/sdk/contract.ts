@@ -313,6 +313,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           errors: [
             { message: "Email or password is incorrect.", when: "no account has that email and password; the message also mentions the emailed link when this browser asked for one", source: "kernel", preview: null },
             { message: "Confirm your email before signing in.", when: "the account is pending; the message goes on to say which link to open (403)", source: "kernel", status: 403, preview: null },
+            { message: "An invitation to this app is waiting for this email.", when: "the account is pending and was invited; the message goes on to say how to open the invitation (403)", source: "kernel", status: 403, preview: null },
             { message: "This account is suspended.", when: "the owner suspended it (403)", source: "kernel", status: 403, preview: null },
             tooManyAttempts,
           ],
@@ -435,7 +436,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           referenceOnly: true,
           signature: "miniapp.auth.continueToApp()",
           summary: "Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.",
-          signedOut: true,
+          signedOut: false,
           returns: "nothing; the page navigates away",
           errors: [{ message: "Sign in before continuing to the app.", when: "no one is signed in", source: "sdk", preview: null }],
           examples: [{ code: "miniapp.auth.continueToApp();", comment: "after signInWithPassword on the app's sign-in page" }],
