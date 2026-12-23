@@ -1,5 +1,5 @@
 import functionContract from "../../kernel-rs/kernel/src/function-operations.json" with { type: "json" };
-import { internalKernelModules, sdkContract, type SdkCall, type SdkContract, type SdkError, type SdkModule } from "./contract";
+import { internalKernelModules, sdkContract, type SdkCall, type SdkContract, type SdkDeclaration, type SdkError, type SdkModule } from "./contract";
 
 export const renderedPaths = {
   prompt: "src/agent/sdk-section.generated.ts",
@@ -38,6 +38,10 @@ function exampleBlock(modules: readonly SdkModule[]): string {
     .join("\n");
 }
 
+function declarationExample({ example }: SdkDeclaration) {
+  return example?.flatMap(({ file, language, code }) => ["", `\`${file}\`:`, "", `\`\`\`${language}`, code, "```"]) ?? [];
+}
+
 function absentSentence(absent: readonly string[]) {
   return `There is nothing else: ${absent.join(", ")}.`;
 }
@@ -64,6 +68,7 @@ function renderModuleReference(module: SdkModule, { absent, errors }: Pick<SdkCo
       for (const error of atRuntime) lines.push(`- ${quoted(error)} when ${error.when}`);
     }
     if (declaration.limits?.length) lines.push("Limits:", ...declaration.limits.map((limit) => `- ${limit}`));
+    lines.push(...declarationExample(declaration));
   }
   for (const call of module.calls) {
     lines.push("", `${call.signature}: ${call.summary} Returns ${call.returns}.`);
@@ -182,6 +187,7 @@ export function renderDocs(contract: SdkContract = sdkContract): string {
       lines.push("", `Declared with \`${declaration.key}\` in \`${declaration.file}\`. ${escapeProse(declaration.summary)}`);
       if (declaration.errors?.length) lines.push("", ...errorTable(declaration.errors));
       if (declaration.limits?.length) lines.push("", "Limits:", "", ...declaration.limits.map((limit) => `- ${escapeProse(limit)}`));
+      lines.push(...declarationExample(declaration));
     }
     for (const call of module.calls) {
       lines.push("", `### ${call.signature}`, "", escapeProse(call.summary), "");
