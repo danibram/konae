@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-23
+
 ### Added
 
 - **Settings > Access > Sign-in** can let people create an account with only a passkey. They choose a name on the app's sign-in page and confirm on their device, without email or password. The option is off until the owner turns it on, needs signup set to **Open**, and works beside email sign-in or as the only method. Agents set it with `signupPolicy.passkeys`, and it travels with an export.
