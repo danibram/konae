@@ -28,6 +28,8 @@ A generated hostname and an alias have separate host-only sessions. The home and
 
 For private apps or apps with accounts, the owner must acknowledge that risk with `acceptSharedOrigin: true`. The editor explains it before enabling the path. A public app with `auth` off and anonymous actions needs no acknowledgement.
 
+Since 2026-12-23 the same acknowledgement covers later changes, because an owner can now change access without a release. On an app whose path has no acknowledgement, the Kernel refuses to turn accounts on, make the app private or open signup.
+
 The router strips the prefix before dispatch. The SDK derives it from `location.pathname`. A root-relative URL can escape the prefix, so the builder warns. Rewriting HTML cannot fix URLs constructed in JavaScript, and the page policy forbids `<base>`.
 
 ## Consequences

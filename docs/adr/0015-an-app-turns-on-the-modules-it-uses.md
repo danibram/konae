@@ -12,6 +12,8 @@ A static page can run without accounts, SQL or a browser SDK. A capability that 
 
 `konae.json` stores the state and options of switchable modules. Secrets stay outside it. For compatibility, `signupPolicy` and `signInMethods` remain top-level fields even though tools expose them under `auth`. The [account rules](0003-an-account-proves-its-email-before-it-holds-a-session.md) and [file access policy](0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md) apply as soon as the owner changes them.
 
+Since 2026-12-23 `auth` also takes a `visibility` option. The Kernel applies it to the live app and keeps it out of the saved module state, because the release settings already record it. `modules_read` answers the live value in `auth.current.visibility`. [ADR-0002](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md#runtime-access) explains why a release can close an app and never opens one.
+
 ### First release and older folders
 
 A switch defaults to off. Templates enable the modules they use. On first release the Kernel can infer missing settings for Files, Auth, HTTP and Calls. Private apps and apps using Files need Auth. Later publishes use installation state. `konae pull` brings it back to the folder.
