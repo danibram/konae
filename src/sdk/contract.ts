@@ -42,6 +42,8 @@ export type SdkDeclaration = {
   summary: string;
   errors?: SdkError[];
   limits?: string[];
+  /** A complete piece to copy. The references print it and the base prompt leaves it out. */
+  example?: { file: string; language: "html" | "js"; code: string }[];
 };
 
 export type KernelModuleData = {
@@ -233,6 +235,49 @@ function actionDeclaration<const Definition extends Omit<SdkDeclaration, "file">
   return { file: "actions.json" as const, ...definition };
 }
 
+const signInPage = `<title>Sign in</title>
+<main>
+  <h1>Sign in</h1>
+  <p id="auth-message" role="status"></p>
+  <button id="auth-passkey" type="button" hidden>Sign in with a passkey</button>
+  <button id="auth-google" type="button" hidden>Continue with Google</button>
+  <form id="auth-form" hidden>
+    <label>Email <input name="email" type="email" required></label>
+    <label>Password <input name="password" type="password" required></label>
+    <button>Sign in</button>
+    <button id="auth-create" formnovalidate hidden>Create account</button>
+  </form>
+</main>`;
+
+const signInScript = `async function signInPage(form) {
+  const { auth } = miniapp;
+  const find = id => document.querySelector(id);
+  const say = text => { find("#auth-message").textContent = text; };
+  const enter = async step => {
+    try {
+      const result = await step();
+      if (result.status === "link-sent") say(result.message);
+      else await auth.continueToApp();
+    } catch (error) { say(error.message); }
+  };
+  const offered = await auth.options();
+  form.hidden = !offered.password;
+  find("#auth-passkey").hidden = !offered.passkey;
+  find("#auth-google").hidden = !offered.google;
+  find("#auth-create").hidden = !offered.emailSignup;
+  find("#auth-passkey").onclick = () => enter(() => auth.signInWithPasskey());
+  find("#auth-google").onclick = () => auth.signInWithGoogle();
+  form.onsubmit = event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    enter(() => event.submitter === find("#auth-create") ? auth.signUp(values) : auth.signInWithPassword(values));
+  };
+}
+
+// app.js runs on every page. Run the rest of the app only when this form is absent.
+const signInForm = document.querySelector("#auth-form");
+if (signInForm) signInPage(signInForm).catch(error => { document.querySelector("#auth-message").textContent = error.message; });`;
+
 export const sdkContract = /* @__PURE__ */ (() => ({
   version: 1,
   global: "miniapp",
@@ -253,7 +298,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       title: "App accounts",
       ownerSummary: "People sign in to the app with their own account.",
       settings: "sign-in",
-      summary: "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
+      summary: "Who is using the app. The Kernel owns accounts and sessions. A public app can draw its sign-in.",
       options: [
         { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains. With Open and passkeys on, passkeys: true lets anyone create an account with a name and a passkey, without email." },
         { key: "signInMethods", type: "sign-in-methods", values: ["password", "google", "passkey"], valueLabels: { passkey: "Passkeys", password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require invitation signup, or open signup with passkeys: true." },
@@ -266,7 +311,11 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         "The owner may add Continue with Google to the sign-in page in Settings > Access > Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
       ],
       declarations: [
-        { key: "sign-in.html, invitation.html, password.html", file: "pages/auth/", summary: "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink." },
+        { key: "sign-in.html, invitation.html, password.html", file: "pages/auth/", summary: "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink.",
+          example: [
+            { file: "pages/auth/sign-in.html", language: "html", code: signInPage },
+            { file: "app.js", language: "js", code: signInScript },
+          ] },
       ],
       calls: [
         sdkCall({

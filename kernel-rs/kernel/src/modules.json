@@ -1,7 +1,7 @@
 {
   "modules": {
     "auth": {
-      "summary": "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
+      "summary": "Who is using the app. The Kernel owns accounts and sessions. A public app can draw its sign-in.",
       "switch": true,
       "options": [
         {
