@@ -24,7 +24,7 @@ pub async fn login_page(
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
     match require_page_session(&state, &deployment, &headers).await {
-        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, back.path())]).into_response(),
+        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, back.path(&state, &headers))]).into_response(),
         Err(response) => response,
     }
 }

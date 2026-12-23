@@ -492,7 +492,7 @@ pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap
     if !matches_host(headers, &url) {
         // The script keeps the page and its fragment, which a redirect from here cannot see.
         let address = url.origin().ascii_serialization();
-        return accounts::html_page(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Opening the app</title><p><a href="{address}/">Open the app</a></p><script>location.replace("{address}"+location.pathname.replace(/^\/p\/[^\/]+(?=\/)/,"")+location.search+location.hash)</script></html>"#));
+        return accounts::html_page(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Opening the app</title><p><a href="{address}/">Open the app</a></p><script>location.replace("{address}"+location.pathname+location.search+location.hash)</script></html>"#));
     }
     accounts::html_page(
         include_str!("passkeys.html")
