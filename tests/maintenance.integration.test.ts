@@ -51,6 +51,11 @@ test("an owner puts an app in maintenance, where it serves its page, refuses wri
   await expect(setSignupPolicy(kernel.owner, receipt.id, { mode: "closed" })).rejects.toThrow("This app is in maintenance.");
   await expect(release(kernel.owner, payload(id), id)).rejects.toThrow("This app is in maintenance.");
   await expect(kernel.owner.call("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: "DELETE FROM notes" } })).rejects.toThrow("This app is in maintenance.");
+  const enroll = await fetch(kernel.url + "/_konae/owner/passkeys", {
+    method: "POST", headers: { cookie: kernel.ownerCookie, "content-type": "application/json", origin: kernel.url },
+    body: JSON.stringify({ projectId: receipt.id, action: "enroll", target: "During" }) });
+  expect(enroll.status).toBe(503);
+  expect(await enroll.text()).toContain("This app is in maintenance.");
   const inspected = await kernel.owner.call<{ deployment: { id: string } }>("project_inspect", { projectId: id });
   expect(inspected.deployment.id).toBe(receipt.id);
   const rows = await kernel.owner.call<{ rows: { body: string }[] }>("database_execute", { projectId: receipt.id, operation: "browse", input: { tableName: "notes" } }).catch((error: Error) => error);

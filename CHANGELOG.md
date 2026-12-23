@@ -27,7 +27,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - `project_inspect` says when the app is in maintenance, as `projects_list` does.
 - `modules_read` says in `seo.current.listed` whether search engines can list the app, and the editor explains why a private app is not listed.
 - A one-time API key or FTPS password stays on screen until you confirm that you copied it.
-- **Settings > Access > Users** removes an account without email that nobody has used. Such an account used to block turning passkeys off.
+- **Settings > Access > Sign-in** says why passkeys have to stay on. The owner can no longer change passkeys while the app is in maintenance, like the other account changes.
 - **Settings > Features** says what **Who can open uploaded files** does to public files before you change it.
 - The deploy dialog and the live rows say when the app is in maintenance and refuses changes.
 - The sign-in page of an app with an allowlist says that only listed addresses can join, and a passkeys-only app shows its own name there.

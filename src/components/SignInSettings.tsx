@@ -231,11 +231,11 @@ function PasskeysOnly(app: Published) {
   return <Card className="access-card" role="group" aria-label="Passkeys only">
     <h3>{personal ? "Go back to email and password" : "Use passkeys only"}</h3>
     <p className="access-note">{personal
-      ? "People then sign in with an email and a password. You can change this only while no account without email is left. Remove the unused ones under Passkeys in Settings > Access > Users."
+      ? "People then sign in with an email and a password. You can change this only before the app has its first account, because an account without email always needs passkeys."
       : "Only people you enroll can enter, without email or password. This closes signup and turns off Google. You can change it only while the app has no accounts and no pending invitations, on its own HTTPS address or a localhost subdomain."}</p>
-    <div className="settings-actions"><Button loading={saving} disabled={disabled || (!personal && occupied)} aria-describedby={!personal && occupied ? "personal-occupied" : undefined} onClick={() => void (personal
+    <div className="settings-actions"><Button loading={saving} disabled={disabled || occupied} aria-describedby={occupied ? "personal-occupied" : undefined} onClick={() => void (personal
       ? set({ signInMethods: ["password"] }, undefined, "People now sign in with email and password.")
-      : set({ signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } }, undefined, "Passkeys are now the only way to sign in."))}>{personal ? "Use email and password" : "Use passkeys only"}</Button>{!personal && occupied && <span id="personal-occupied">Off, because this app already has accounts.</span>}</div>
+      : set({ signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } }, undefined, "Passkeys are now the only way to sign in."))}>{personal ? "Use email and password" : "Use passkeys only"}</Button>{occupied && <span id="personal-occupied">Off, because this app already has accounts.</span>}</div>
     <SettingResult error={error} notice={notice} />
   </Card>;
 }

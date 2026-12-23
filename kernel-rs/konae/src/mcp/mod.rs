@@ -1588,6 +1588,9 @@ async fn owner_passkeys(
     let app = owned_deployment(&state, &owner, text("projectId"), "manage_users")
         .await
         .map_err(|_| forbidden())?;
+    if let Some(message) = kernel::maintenance::pause(&state.data_root, &app.id) {
+        return Err(error(StatusCode::SERVICE_UNAVAILABLE, &message));
+    }
     if text("action") == "reset" {
         if text("confirm") != text("target") {
             return Err(error(StatusCode::BAD_REQUEST, "Confirm the account ID."));

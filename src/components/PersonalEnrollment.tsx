@@ -11,7 +11,6 @@ type Props = {
   deploymentId: string;
   onChanged: () => void;
   onSignedOut: () => void;
-  onRemoved?: (name: string) => void;
   compact?: boolean;
   account?: AppUser;
 };
@@ -23,7 +22,7 @@ async function readAccount(projectId: string, userId: string) {
   return account;
 }
 
-export function PersonalEnrollment({ deploymentId: projectId, onChanged, onRemoved, onSignedOut, compact, account }: Props) {
+export function PersonalEnrollment({ deploymentId: projectId, onChanged, onSignedOut, compact, account }: Props) {
   const [name, setName] = useState("");
   const [link, setLink] = useState<Link>();
   const [error, setError] = useState("");
@@ -141,18 +140,6 @@ export function PersonalEnrollment({ deploymentId: projectId, onChanged, onRemov
       {!link && personal && <div className="access-actions">
         {account.state === "pending" && !account.credentials?.length && <Button loading={busy} onClick={() => void issue(false)}>Replace enrollment link</Button>}
         {account.enrollmentExpiresAt && <Button disabled={busy} onClick={() => void cancel()}>Cancel link</Button>}
-        {!account.credentials?.length && <Button disabled={busy} onClick={() => confirm.ask({
-          title: `Remove ${account.name}?`,
-          description: "Nobody has used this account. Its link stops working and the account leaves the list. Rows you added for it stay.",
-          action: "Remove account",
-          run: async () => {
-            await requestAppPasskey(projectId, "remove", account.userId);
-            const { users } = await listAppUsers(projectId, { userId: account.userId });
-            if (users.some((user) => user.userId === account.userId)) throw new Error("The account is still in the list. Refresh and try again.");
-            onChanged();
-            onRemoved?.(account.name);
-          },
-        })}>Remove account</Button>}
         {(account.state === "active" || (account.state === "pending" && !!account.credentials?.length)) && <Button disabled={busy} onClick={() => void prepareReset()}>Reset lost passkeys</Button>}
       </div>}
     </>}

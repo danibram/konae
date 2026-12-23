@@ -14,9 +14,9 @@ Set the Deployment's Signup Policy, then send an invitation to each email that s
 3. **Send the invitations.** Under **Invite people**, at the top, enter the email addresses and send. Invite only the people the owner asked for, because this sends email.
 4. **The person accepts.** They open the link and choose a password, and the page signs them in.
 
-To give the account a display name, or to add a person without an email, choose **Create user** under **App accounts**. With an email, the person gets an invitation. Without one, you get a link that registers a passkey, and it turns passkeys on for the app.
+To give the account a display name, or to add a person without an email, choose **Create user** under **App accounts**. With an email, the person gets an invitation. Without one, you get a link that registers a passkey, and it turns passkeys on for the app. You cannot delete an account without email, so passkeys stay on from then on.
 
-Resend or revoke an invitation from the list of invitations below **Invite people**. Under **App accounts** you can also suspend and resume an account. Suspension ends its sessions and keeps its rows. To delete an account without email that nobody has used yet, choose **Passkeys** beside it and then **Remove account**. A person who was suspended before accepting an invitation needs a new one.
+Resend or revoke an invitation from the list of invitations below **Invite people**. Under **App accounts** you can also suspend and resume an account. Suspension ends its sessions and keeps its rows. A person who was suspended before accepting an invitation needs a new one.
 
 ## Check it worked
 

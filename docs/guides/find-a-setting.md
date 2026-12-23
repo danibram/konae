@@ -13,7 +13,7 @@ The editor keeps an app's configuration in the **Settings** tab. Its sections ar
 | Whether the app has accounts | Settings > Access > Sign-in | No deploy needed |
 | Who can create an account | Settings > Access > Sign-in | No deploy needed |
 | Passkeys and Continue with Google | Settings > Access > Sign-in | No deploy needed |
-| Invitations, suspended accounts, lost passkeys and unused accounts without email | Settings > Access > Users | No deploy needed |
+| Invitations, suspended accounts and lost passkeys | Settings > Access > Users | No deploy needed |
 | The app's address, your own domain or a path address | Settings > Addresses | No deploy needed |
 | File uploads, and who can read them | Settings > Features > File storage | No deploy needed |
 | See the files people uploaded | Uploads > Live app | Read only |
