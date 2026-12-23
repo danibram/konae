@@ -21,6 +21,8 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
+export const hasSettingsDrafts = () => drafts.size > 0;
+
 const draftKey = (projectId: string, section: SettingsSection, field: string) => `${projectId}/${section}/${field}`;
 
 export function draftedSections(projectId: string): string {

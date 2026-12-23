@@ -298,7 +298,7 @@ async fn manage_locked(
                 "Use email recovery for this account."
             );
             ensure!(
-                status != "suspended" || matches!(action, "revoke" | "remove"),
+                status != "suspended" || action == "revoke",
                 "This account is suspended."
             );
             match action {
@@ -320,14 +320,6 @@ async fn manage_locked(
                     );
                     db.execute("DELETE FROM passkey_links WHERE hash=?1", [&hash])?;
                     db.execute("DELETE FROM passkey_challenges WHERE link=?1", [&hash])?;
-                }
-                "remove" => {
-                    ensure!(
-                        list(db, target)?.is_empty(),
-                        "This person has used the app. Suspend the account instead."
-                    );
-                    invalidate(db, target)?;
-                    db.execute("DELETE FROM app_users WHERE id=?1", [target])?;
                 }
                 "restart" => ensure!(
                     status == "pending" && list(db, target)?.is_empty(),
@@ -358,7 +350,7 @@ async fn manage_locked(
                         db.execute("UPDATE app_users SET state='pending' WHERE id=?1", [target])?;
                     }
                 }
-                _ => anyhow::bail!("Choose enroll, add, restart, cancel, remove, reset or revoke."),
+                _ => anyhow::bail!("Choose enroll, add, restart, cancel, reset or revoke."),
             }
             target.to_owned()
         };
@@ -367,7 +359,7 @@ async fn manage_locked(
             params![actor, action, user, now],
         )?;
         let mut result = json!({"userId":user});
-        if !matches!(action, "revoke" | "cancel" | "remove") {
+        if !matches!(action, "revoke" | "cancel") {
             let token = secret();
             if action == "add" {
                 db.execute("DELETE FROM passkey_links WHERE user_id=?1", [&user])?;

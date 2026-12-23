@@ -100,7 +100,7 @@ import { actionReadout, refusedSpot } from "./components/action-readiness";
 import { message as errorText } from "./components/access-requests";
 import { loadWorkspaceState, freeSlug, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
 import { isRevisionConflict, ProjectSources, sameProjectSourceFiles, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
-import { forgetSettingsDrafts } from "./components/settings-drafts";
+import { forgetSettingsDrafts, hasSettingsDrafts } from "./components/settings-drafts";
 import { createPreviewDocument } from "./runtime/preview";
 import { buildPreviewProject, buildProjectInBrowser, previewBuildReason } from "./runtime/browser-build";
 import { useRuntimeBridge } from "./runtime/useRuntimeBridge";
@@ -295,7 +295,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   useEffect(() => {
     const saveWorkspaceOnPageExit = (event: Event) => {
       const current = workspaceRef.current;
-      const mayStay = event.type === "beforeunload" && (pendingSaves.current > 0 || failedProjects.current.length > 0 || unsavedDraft());
+      const mayStay = event.type === "beforeunload" && (pendingSaves.current > 0 || failedProjects.current.length > 0 || unsavedDraft() || hasSettingsDrafts());
       if (mayStay) event.preventDefault();
       try { persistWorkspace(projectsWithCurrentDraft(current), current.project.id, current.deployments, workspaceStorage); } catch {}
       if (!mayStay) sources.cancelAll();

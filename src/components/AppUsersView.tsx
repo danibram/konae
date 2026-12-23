@@ -324,7 +324,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
     confirm.clear();
     try {
       const { state } = await resumeAppUser(deploymentId, user.userId);
-      setInbox(state === "active" ? `${user.name ?? user.email} can sign in again.` : `${user.name ?? user.email} is no longer suspended. ${user.email ? "They still have to accept an invitation, so send a new one." : "They still need a passkey. Choose Passkeys beside the account and replace the enrollment link."}`);
+      setInbox(state === "active" ? `${user.name ?? user.email} can sign in again.` : `${user.name ?? user.email} is no longer suspended. ${user.email ? "They still have to accept an invitation, so send a new one." : `They still need a passkey. Choose Passkeys beside the account and ${user.credentials?.length ? "reset the lost passkeys" : "replace the enrollment link"}.`}`);
       reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
@@ -388,7 +388,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
                         title: "Suspend this app account?",
                         description: `${user.name ?? user.email} · ${user.userId} will be signed out and cannot sign in until you resume the account. Their data and roles stay.`,
                         action: "Suspend app account", done: `${user.name ?? user.email} is suspended.`,
-                        run: async () => { await suspendAppUser(deploymentId, user.userId); reload(); },
+                        run: async () => { setInbox(""); await suspendAppUser(deploymentId, user.userId); reload(); },
                       })}>Suspend</Button>}
                   </td>
                 </tr>
@@ -404,7 +404,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
           <Button size="sm" disabled={!next} onClick={() => next && setCursors((current) => [...current, next])}>Next</Button>
         </nav>
       )}
-      {selected && <PersonalEnrollment key={selected.userId} deploymentId={deploymentId} account={selected} onSignedOut={onSignedOut} onChanged={refreshAccounts} onRemoved={(name) => setInbox(`${name} is removed.`)} />}
+      {selected && <PersonalEnrollment key={selected.userId} deploymentId={deploymentId} account={selected} onSignedOut={onSignedOut} onChanged={refreshAccounts} />}
       {confirm.dialog}
     </Card>
   );

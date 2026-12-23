@@ -264,11 +264,13 @@ function ApiKeysCard({ modulesView, deploymentId, deploymentUrl, routes, onSigne
 
   const toggle = <T extends string>(list: T[], item: T) => list.includes(item) ? list.filter((value) => value !== item) : [...list, item];
 
+  const sharedFiles = modulesView?.modules.files?.state.fileAccess === "app-users";
   const create = async () => {
-    const refusal = apiKeyProblem(name, actions, files);
+    const readable = sharedFiles ? [] : files;
+    const refusal = apiKeyProblem(name, actions, readable);
     if (refusal) { setFormError(refusal); return; }
     return saveCredential(async () => {
-      const key = await createApiKey(deploymentId, name.trim(), actions, files);
+      const key = await createApiKey(deploymentId, name.trim(), actions, readable);
       setCreated(key);
       setName("");
       setActions([]);
@@ -277,7 +279,6 @@ function ApiKeysCard({ modulesView, deploymentId, deploymentUrl, routes, onSigne
     });
   };
 
-  const sharedFiles = modulesView?.modules.files?.state.fileAccess === "app-users";
   const live = (keys ?? []).filter((key) => !key.revokedAt);
   const revoked = (keys ?? []).filter((key) => key.revokedAt);
 

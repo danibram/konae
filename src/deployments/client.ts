@@ -129,7 +129,7 @@ export type AppUser = {
 };
 export async function requestAppPasskey(
   projectId: string,
-  action: "enroll" | "add" | "restart" | "reset" | "revoke" | "cancel" | "remove",
+  action: "enroll" | "add" | "restart" | "reset" | "revoke" | "cancel",
   target: string,
   options: { key?: string; confirm?: string; password?: string } = {},
 ) {
