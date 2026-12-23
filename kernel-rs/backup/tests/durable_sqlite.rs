@@ -913,36 +913,28 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
         let plain = repository.read_confirmed_object(object).await?;
         assert_eq!(plain.len() as u64, object.size);
     }
-    let (copy_client, _) = store()?;
-    let copy_bucket = format!("durable-history-{id}");
-    copy_client.create_bucket().bucket(&copy_bucket).send().await?;
+    let envelopes = root.0.join("copy");
+    let mut saved = std::collections::HashMap::new();
     for object in first.objects() {
-        let target = format!("sqlite-wal/v1/{id}/{}", object.key);
-        repository
-            .copy_confirmed_object_to(object, &copy_client, &copy_bucket, &target)
-            .await?;
-        repository
-            .copy_confirmed_object_to(object, &copy_client, &copy_bucket, &target)
-            .await?;
+        let path = envelopes.join(&object.key);
+        std::fs::create_dir_all(path.parent().context("Envelope has no directory.")?)?;
+        repository.write_confirmed_ciphertext(object, &path).await?;
+        saved.insert(object.key.clone(), path);
     }
 
-    let destination_head_writes = Arc::new(AtomicU64::new(0));
-    let (destination_config, _) = s3_config()?;
-    let destination_repository = Repository::new(
-        Client::from_conf(
-            destination_config
-                .interceptor(CountHeadWrites(destination_head_writes.clone()))
-                .build(),
-        ),
-        copy_bucket.clone(),
-        &id,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
-        LEASE,
-    )?;
+    let (unreachable, _) = s3_config()?;
+    let without_bucket = || {
+        Repository::new(
+            Client::from_conf(unreachable.clone().endpoint_url("http://127.0.0.1:1").build()),
+            "missing".into(),
+            "another-store",
+            Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+            LEASE,
+        )
+    };
+    let copied = without_bucket()?.for_saved_history(&first, saved.clone())?;
     let restored_database = root.0.join("empty-volume/database.sqlite");
-    destination_repository
-        .recover_confirmed_history(&first, &restored_database)
-        .await?;
+    copied.recover_confirmed_history(&first, &restored_database).await?;
     let restored_rows: (i64, i64) = Connection::open(&restored_database)?.query_row(
         "SELECT COUNT(*), MAX(id) FROM writes",
         [],
@@ -950,66 +942,17 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
     )?;
     assert_eq!(restored_rows, (2, 2));
     let restored_cut = root.0.join("empty-volume/app-cut");
-    destination_repository
-        .materialize_confirmed_app_cut(&first, &restored_cut)
-        .await?;
+    copied.materialize_confirmed_app_cut(&first, &restored_cut).await?;
     assert_eq!(
         std::fs::read(restored_cut.join("apps/inventory_app/app/index.html"))?,
         b"published-v1"
     );
-    assert_eq!(destination_head_writes.load(Ordering::Relaxed), 0);
 
-    let (upload_client, _) = store()?;
-    let upload_bucket = format!("durable-upload-{id}");
-    upload_client.create_bucket().bucket(&upload_bucket).send().await?;
-    let upload_head_writes = Arc::new(AtomicU64::new(0));
-    let (upload_config, _) = s3_config()?;
-    let upload_repository = Repository::new(
-        Client::from_conf(
-            upload_config
-                .interceptor(CountHeadWrites(upload_head_writes.clone()))
-                .build(),
-        ),
-        upload_bucket.clone(),
-        &id,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
-        LEASE,
-    )?;
-    let mut uploaded_objects = std::collections::BTreeSet::new();
-    for object in first.objects() {
-        if uploaded_objects.insert(object.key.clone()) {
-            let ciphertext = repository.read_confirmed_ciphertext(object).await?;
-            upload_repository.restore_confirmed_ciphertext(object, &ciphertext).await?;
-        }
-    }
-    let uploaded_database = root.0.join("uploaded-volume/database.sqlite");
-    upload_repository
-        .recover_confirmed_history(&first, &uploaded_database)
-        .await?;
-    let uploaded_rows: (i64, i64) = Connection::open(uploaded_database)?.query_row(
-        "SELECT COUNT(*), MAX(id) FROM writes",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    assert_eq!(uploaded_rows, (2, 2));
-    assert_eq!(upload_head_writes.load(Ordering::Relaxed), 0);
-
-    for object in first.objects() {
-        copy_client
-            .delete_object()
-            .bucket(&copy_bucket)
-            .key(format!("sqlite-wal/v1/{id}/{}", object.key))
-            .send()
-            .await?;
-        upload_client
-            .delete_object()
-            .bucket(&upload_bucket)
-            .key(format!("sqlite-wal/v1/{id}/{}", object.key))
-            .send()
-            .await?;
-    }
-    copy_client.delete_bucket().bucket(&copy_bucket).send().await?;
-    upload_client.delete_bucket().bucket(&upload_bucket).send().await?;
+    let segment = &first.wal_segments[0].object.key;
+    saved.insert(segment.clone(), saved[&first.snapshot.blocks[0].key].clone());
+    let swapped = without_bucket()?.for_saved_history(&first, saved)?;
+    let refused = swapped.recover_confirmed_history(&first, &root.0.join("swapped.sqlite")).await;
+    assert!(refused.is_err(), "a copy served one object under the name of another");
     assert_eq!(
         head_writes.load(Ordering::Relaxed),
         writes_after_later_commit

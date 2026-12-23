@@ -207,7 +207,7 @@ async fn installed_manifest(state: &AppState, app: &Deployment) -> Result<(Repos
     let record = installation::app_catalog::published_build(state, &app.id, &app.hostname)
         .await?.context("No confirmed publication for this route.")?;
     let reference: Reference = serde_json::from_str(&record)?;
-    let repo = super::StorageConfig::from_env()?.context("Storage unavailable.")?.repository(&app.id)?;
+    let repo = super::StorageConfig::from_env()?.context("Storage unavailable.")?.repository(crate::app_recovery::Store::App(&app.id))?;
     let manifest = manifest(&repo, &app.id, &reference).await?;
     Ok((repo, record, manifest))
 }
@@ -270,7 +270,7 @@ pub(crate) async fn public_file(
     }
     let repo = super::StorageConfig::from_env()?
         .context("Storage unavailable.")?
-        .repository(&app.id)?;
+        .repository(crate::app_recovery::Store::App(&app.id))?;
     let manifest = manifest(&repo, &app.id, &reference).await?;
     for path in candidates {
         if let Some(digest) = manifest.files.get(&path) {

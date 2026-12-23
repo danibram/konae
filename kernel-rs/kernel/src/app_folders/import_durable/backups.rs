@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, path::Path};
 
-use crate::{AppState, DatabaseBackup, app_recovery::StorageConfig, layout};
+use crate::{AppState, DatabaseBackup, app_recovery::{StorageConfig, Store}, layout};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DurableBackup {
@@ -78,7 +78,7 @@ pub(crate) async fn prepare_for_copy(
         return Ok(entries);
     }
     let config = StorageConfig::from_env()?.context("Backup references require installation storage.")?;
-    let repository = config.repository("installation")?;
+    let repository = config.repository(Store::Installation)?;
     for entry in &entries {
         reserve(entry.record.size_bytes)?;
         reserve(serde_json::to_vec(&entry.record)?.len() as u64)?;

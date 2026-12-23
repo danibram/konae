@@ -8,12 +8,11 @@ use super::wal::{MAX_SEGMENT_BYTES, Segment};
 use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client;
-use aws_sdk_s3::types::{ChecksumAlgorithm, ChecksumMode, MetadataDirective};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -45,29 +44,6 @@ fn confirmed_object_limit(key: &str) -> Result<usize> {
     } else {
         bail!("Confirmed object has an unsupported key.")
     }
-}
-
-fn verify_copied_object(
-    head: &aws_sdk_s3::operation::head_object::HeadObjectOutput,
-    object: &ConfirmedObject,
-) -> Result<()> {
-    ensure!(
-        head.content_length() == Some(object.ciphertext_size as i64),
-        "Copied durable object has the wrong ciphertext size."
-    );
-    let metadata = head.metadata().context("Copied durable object has no identity metadata.")?;
-    ensure!(
-        metadata.get("konae-plaintext-sha256") == Some(&object.sha256)
-            && metadata.get("konae-ciphertext-sha256") == Some(&object.ciphertext_sha256),
-        "Copied durable object identity differs."
-    );
-    if let Some(checksum) = head.checksum_sha256() {
-        ensure!(
-            checksum == STANDARD.encode(hex::decode(&object.ciphertext_sha256)?),
-            "Copied durable object S3 checksum differs."
-        );
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -783,6 +759,12 @@ pub struct Repository {
     app_read_window: Option<Duration>,
     installation_read_window: Option<Duration>,
     copy_objects: Option<Arc<CopyObjects>>,
+    saved: Option<Arc<HashMap<String, SavedEnvelope>>>,
+}
+
+struct SavedEnvelope {
+    etag: String,
+    path: PathBuf,
 }
 
 impl Repository {
@@ -812,6 +794,7 @@ impl Repository {
             app_read_window: None,
             installation_read_window: None,
             copy_objects: None,
+            saved: None,
         })
     }
 
@@ -819,6 +802,25 @@ impl Repository {
     pub fn with_copy_objects(mut self, objects: Arc<CopyObjects>) -> Self {
         self.copy_objects = Some(objects);
         self
+    }
+
+    /// Reads a history that a copy saved, from the envelopes of that copy. The
+    /// bucket is neither read nor written.
+    pub fn for_saved_history(
+        mut self, history: &ConfirmedHistory, mut envelopes: HashMap<String, PathBuf>,
+    ) -> Result<Self> {
+        let mut saved = HashMap::new();
+        for object in history.objects() {
+            ensure!(
+                object.encryption_scope == history.snapshot.descriptor.encryption_scope,
+                "Saved history mixes encryption scopes.");
+            if let Some(path) = envelopes.remove(&object.key) {
+                saved.insert(object.key.clone(), SavedEnvelope { etag: object.etag.clone(), path });
+            }
+        }
+        self.scope = history.snapshot.descriptor.encryption_scope.clone();
+        self.saved = Some(Arc::new(saved));
+        Ok(self)
     }
 
     /// The caller holds the exclusive lock of the volume that owns this identity.
@@ -1574,145 +1576,6 @@ impl Repository {
             std::fs::write(path, ciphertext)?;
         }
         Ok(())
-    }
-
-    /// Installs one verified encrypted object under its original scope and key.
-    /// This is used to restore a portable app point into another durable store;
-    /// it never changes the authenticated head.
-    pub async fn restore_confirmed_ciphertext(
-        &self,
-        object: &ConfirmedObject,
-        ciphertext: &[u8],
-    ) -> Result<()> {
-        ensure!(object.encryption_scope == self.scope, "Confirmed object belongs to another encryption scope.");
-        ensure!(
-            ciphertext.len() as u64 == object.ciphertext_size
-                && hex::encode(Sha256::digest(ciphertext)) == object.ciphertext_sha256,
-            "Confirmed object ciphertext differs."
-        );
-        let plain = self.key.open(&self.scope, &object.key, ciphertext)
-            .context("Could not authenticate restored durable database object.")?;
-        ensure!(
-            plain.len() as u64 == object.size && hex::encode(Sha256::digest(&plain)) == object.sha256,
-            "Confirmed object plaintext differs."
-        );
-        let destination_key = format!("{}/{key}", self.scope, key = object.key);
-        if let Some((_, existing_plain, existing_ciphertext)) = self
-            .get_envelope(&object.key, confirmed_object_limit(&object.key)?)
-            .await?
-        {
-            ensure!(existing_plain == plain && existing_ciphertext == ciphertext, "Durable restore destination already contains different bytes.");
-            return Ok(());
-        }
-        let checksum = STANDARD.encode(hex::decode(&object.ciphertext_sha256)?);
-        let put = self.client.put_object()
-            .bucket(&self.bucket)
-            .key(destination_key)
-            .if_none_match("*")
-            .metadata("konae-plaintext-sha256", &object.sha256)
-            .metadata("konae-ciphertext-sha256", &object.ciphertext_sha256)
-            .checksum_sha256(checksum)
-            .body(ciphertext.to_vec().into())
-            .send()
-            .await;
-        match put {
-            Ok(_) => {}
-            Err(error) if crate::s3_status(&error) == Some(412) => {}
-            Err(error) => return Err(error).context("Could not install restored durable database object."),
-        }
-        let (_, stored_plain, stored_ciphertext) = self
-            .get_envelope(&object.key, confirmed_object_limit(&object.key)?)
-            .await?
-            .context("Restored durable database object is missing after its write.")?;
-        ensure!(stored_plain == plain && stored_ciphertext == ciphertext, "Restored durable database object differs after its write.");
-        Ok(())
-    }
-
-    /// Copies an authenticated ciphertext envelope server-side into another
-    /// S3 prefix. The copy is conditional on the source ETag captured with the
-    /// head and is verified at the destination before it is considered ready.
-    pub async fn copy_confirmed_object_to(
-        &self,
-        object: &ConfirmedObject,
-        destination: &Client,
-        destination_bucket: &str,
-        destination_key: &str,
-    ) -> Result<()> {
-        ensure!(object.encryption_scope == self.scope, "Confirmed object belongs to another encryption scope.");
-        ensure!(
-            !destination_bucket.is_empty()
-                && !destination_key.is_empty()
-                && !destination_key.starts_with('/')
-                && !destination_key.split('/').any(|part| part == ".."),
-            "Invalid durable copy destination."
-        );
-        let source_key = format!("{}/{key}", self.scope, key = object.key);
-        let expected_ciphertext_sha256 = STANDARD.encode(
-            hex::decode(&object.ciphertext_sha256).context("Invalid confirmed ciphertext SHA-256.")?,
-        );
-        let source = self
-            .client
-            .head_object()
-            .bucket(&self.bucket)
-            .key(&source_key)
-            .checksum_mode(ChecksumMode::Enabled)
-            .send()
-            .await
-            .context("Could not verify the confirmed durable source object.")?;
-        ensure!(
-            source.e_tag() == Some(object.etag.as_str())
-                && source.content_length() == Some(object.ciphertext_size as i64),
-            "Confirmed durable source object changed before copy."
-        );
-        for (name, expected) in [
-            ("konae-plaintext-sha256", object.sha256.as_str()),
-            ("konae-ciphertext-sha256", object.ciphertext_sha256.as_str()),
-        ] {
-            if let Some(actual) = source.metadata().and_then(|metadata| metadata.get(name)) {
-                ensure!(actual == expected, "Durable source metadata {name} differs.");
-            }
-        }
-        if let Some(checksum) = source.checksum_sha256() {
-            ensure!(checksum == expected_ciphertext_sha256, "Durable source S3 checksum differs.");
-        }
-
-        let existing = destination
-            .head_object()
-            .bucket(destination_bucket)
-            .key(destination_key)
-            .checksum_mode(ChecksumMode::Enabled)
-            .send()
-            .await;
-        match existing {
-            Ok(head) => return verify_copied_object(&head, object),
-            Err(error) if crate::s3_status(&error) == Some(404) => {}
-            Err(error) => return Err(error).context("Could not inspect the durable copy destination."),
-        }
-
-        let copy_source = format!("{}/{}", self.bucket, source_key);
-        destination
-            .copy_object()
-            .bucket(destination_bucket)
-            .key(destination_key)
-            .copy_source(copy_source)
-            .copy_source_if_match(&object.etag)
-            .if_none_match("*")
-            .checksum_algorithm(ChecksumAlgorithm::Sha256)
-            .metadata_directive(MetadataDirective::Replace)
-            .metadata("konae-plaintext-sha256", &object.sha256)
-            .metadata("konae-ciphertext-sha256", &object.ciphertext_sha256)
-            .send()
-            .await
-            .context("Could not copy the durable object within S3.")?;
-        let copied = destination
-            .head_object()
-            .bucket(destination_bucket)
-            .key(destination_key)
-            .checksum_mode(ChecksumMode::Enabled)
-            .send()
-            .await
-            .context("Could not verify the copied durable object.")?;
-        verify_copied_object(&copied, object)
     }
 
     async fn inventory_object(
@@ -2495,6 +2358,14 @@ impl Repository {
         key: &str,
         limit: usize,
     ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+        if let Some(saved) = &self.saved {
+            let envelope = saved.get(key).with_context(|| format!("The copy has no durable object {key}."))?;
+            let ciphertext = std::fs::read(&envelope.path)?;
+            ensure!(ciphertext.len() <= limit + ENVELOPE_BYTES, "Saved durable object exceeds its size limit.");
+            let plain = self.key.open(&self.scope, key, &ciphertext)
+                .context("Could not authenticate saved durable object.")?;
+            return Ok(Some((envelope.etag.clone(), plain, ciphertext)));
+        }
         let immutable = key.starts_with("sources/") || confirmed_object_limit(key).is_ok();
         let Some(objects) = self.copy_objects.as_ref().filter(|_| immutable) else {
             return self.fetch_envelope(key, limit, None).await;

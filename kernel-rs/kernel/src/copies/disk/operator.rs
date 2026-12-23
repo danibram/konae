@@ -176,16 +176,9 @@ async fn migrate(
             );
             state.app_recovery.verify_available(id).await?;
         }
-        let mut identities = vec![crate::app_recovery::storage::INSTALLATION_ID.to_owned()];
-        for app in &apps {
-            use crate::app_recovery::auxiliary::{Kind, identity};
-            identities.push(app.clone());
-            for kind in [Kind::Identity, Kind::Usage, Kind::Secrets] {
-                identities.push(identity(app, kind)?);
-            }
-        }
-        for identity in identities {
-            let repo = remote.repository(&identity)?;
+        let stores = std::iter::once(Store::Installation).chain(apps.iter().flat_map(|app| Store::of_app(app)));
+        for store in stores {
+            let repo = remote.repository(store)?;
             let head = repo.capture_confirmed_head().await?;
             heads.push((repo, head));
         }
@@ -223,7 +216,7 @@ async fn migrate(
                 )?
                 .context("Restore the published build before migrating.")?;
                 crate::app_recovery::build::materialize_static(
-                    &remote.repository(&app)?,
+                    &remote.repository(Store::App(&app))?,
                     &stage.0,
                     &app,
                     &record,

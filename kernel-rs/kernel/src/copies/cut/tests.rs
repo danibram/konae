@@ -550,7 +550,7 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
 #[tokio::test]
 #[ignore = "requires an exclusive empty MinIO bucket through with-minio"]
 async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_pause() -> Result<()> {
-    use crate::app_recovery::{StorageConfig, auxiliary::{self, Kind}};
+    use crate::app_recovery::{StorageConfig, Store, auxiliary::{self, Kind}};
     use crate::file_store::{FileStore, S3Settings, S3Store, s3_client};
     use konae_backup::{CopyKey, database_log::Database};
 
@@ -570,7 +570,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     let root = scratch.0.clone();
     let live = root.join("live");
     fs::create_dir_all(&live)?;
-    let source_repository = storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?;
+    let source_repository = storage.sources("history_fixture")?;
     let draft = source_repository.put_source_object(b"draft source fixture").await?;
     let released = source_repository.put_source_object(b"released build fixture").await?;
     let installation = Connection::open(live.join("konae.sqlite"))?;
@@ -623,7 +623,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
             "CREATE TABLE writes(id INTEGER PRIMARY KEY); CREATE TABLE payload(value BLOB); INSERT INTO payload VALUES(zeroblob(33554432));",
         )?;
         drop(connection);
-        let repository = storage.app_repository(&live, &identity)?;
+        let repository = storage.app_repository(&live, Store::named(if identity == sibling { sibling } else { app }, &identity)?)?;
         let database_path = root.join(format!("{identity}.sqlite"));
         let database = if identity == app {
             let published = root.join("published-cut");
@@ -763,15 +763,6 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     let portable_history: super::PortableAppHistory = serde_json::from_slice(&fs::read(
         layout::folder(&portable, app).join(".konae/copy-v3-durable-history.json"),
     )?)?;
-    let partial = portable_history.databases.first().context("Portable history has no databases.")?;
-    let partial_objects = partial.history.objects();
-    let partial_object = partial_objects.first().context("Portable history has no objects.")?;
-    let partial_path = partial.objects.get(&partial_object.key).context("Partial object path is missing.")?;
-    let partial_ciphertext = fs::read(layout::folder(&portable, app).join(partial_path))?;
-    restore_storage
-        .app_repository(&portable, &partial.identity)?
-        .restore_confirmed_ciphertext(partial_object, &partial_ciphertext)
-        .await?;
     let partial_source = portable_history.sources.as_ref().context("Portable history has no sources.")?;
     let draft_bytes = fs::read(
         layout::folder(&portable, app).join(
@@ -779,7 +770,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
         ),
     )?;
     assert_eq!(
-        restore_storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+        restore_storage.sources(app)?
             .put_source_object(&draft_bytes).await?,
         draft
     );
@@ -792,7 +783,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     )
     .await?;
     assert_eq!(
-        restore_storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+        restore_storage.sources(app)?
             .read_source_object(&released).await?,
         b"released build fixture"
     );
@@ -964,12 +955,12 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     }).context("Signed app point omitted its build file.")?;
     assert_eq!(crate::copies::checksum_file(&restored_build)?, (expected_build.size, expected_build.sha256.clone()));
     assert_eq!(
-        storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+        storage.repository(Store::Installation)?
             .read_source_object(&app_reference.source_draft).await?,
         b"draft source fixture"
     );
     assert_eq!(
-        storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?
+        storage.repository(Store::Installation)?
             .read_source_object(&app_reference.source_released).await?,
         b"released build fixture"
     );
