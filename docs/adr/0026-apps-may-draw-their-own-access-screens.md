@@ -41,6 +41,8 @@ A public app that serves one of these files gets it in place of Konae's page, th
 
 Emails keep pointing at the `/_konae/` address, which redirects. The token stays in the URL fragment, which the browser carries across the redirect and never sends to the server. Links sent before a release keep working after it.
 
+[Draw your own access pages](../guides/draw-your-own-access-pages.md) has a complete example of the three files.
+
 A private app always shows Konae's pages, because nothing of the app loads before a person signs in. If the app's own sign-in page asks for a sign-in, Konae shows its page, so the two never redirect to each other.
 
 ### One rule for the return address
