@@ -8,6 +8,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- An app saved with the old **Closed** signup opens after an upgrade on an installation with object storage, and its earlier restore points can be restored. The check that compares an app with its copy read `closed` as `invitation` and refused the app with "Restored permissions differ from the app cut." Rolling back to 0.28.0 works too, except for an app that uses only passkeys once the new version has saved it: 0.28.0 accepted those only as Closed. Before that rollback, turn on email and password for the app. The tag 0.29.0 has this fault and was never published.
 - `konae build` stops when a page imports a Node.js module such as `fs`, and names the file. It used to build a page that broke in the browser. A page that imports an installed npm package with the name of a Node.js module, such as `events`, gets that package again.
 - A Function can use a CommonJS package that reads `this` at the top level, and a package that defines its own `require`.
 - `konae build` accepts TypeScript projects split the way Vite's templates do it, with `tsconfig.app.json` and `tsconfig.node.json`.
