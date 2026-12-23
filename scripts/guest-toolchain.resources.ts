@@ -23,13 +23,15 @@ export async function bundleGuestRecipe(root: string, resources?: Awaited<Return
   if (kernel.length !== manifest.kernel.size || createHash("sha256").update(kernel).digest("hex") !== manifest.kernel.sha256) {
     throw Error("The installed Unkernel Wasm does not match the guest toolchain manifest.");
   }
+  const { templates, typeScriptLibs, ...embedded } = resources ?? {};
+  const assets = resources ? embedded : await readFolderAssets(file => readFile(path.join(root, file), "utf8"));
   const result = await build({
     absWorkingDir: root,
     stdin: {
       contents: 'const entry = await import("./scripts/guest-entry"); await entry.main();',
       resolveDir: root,
     },
-    banner: { js: `globalThis.__KONAE_RESOURCES__ = ${JSON.stringify(resources ?? await readCliResources(root))};` },
+    banner: { js: `globalThis.__KONAE_RESOURCES__ = ${JSON.stringify(assets)};` },
     loader: { ".sql": "text" },
     bundle: true, write: false, format: "esm", platform: "node", target: "node26",
     define: { "import.meta.main": "false" },

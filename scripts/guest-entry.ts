@@ -2,7 +2,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import type { AppSettings } from "../src/lib/app-folder";
 import { sourceFilesFrom } from "../src/lib/source-files";
 import { createTar, readTar } from "../src/lib/tar";
-import { buildLocal } from "./konae";
+import { buildLocal } from "./build-local";
+import { createSourceDirectories } from "./source-tree";
+import type { readFolderAssets } from "./cli-assets";
+import { bunTools } from "./guest-bun";
 
 export async function main() {
   const snapshot = readTar(await readFile("/inputs/source.tar"));
@@ -14,7 +17,12 @@ export async function main() {
     ...sourceFilesFrom(sources.map(file => [file.path.slice(4), file.contents]), settings.sourceEncodings),
     directories: settings.directories ?? [] };
   const buildsStandard = process.argv.includes("--standard");
-  const { entries } = await buildLocal(process.cwd(), {
-    managed: true, settings, source,...(buildsStandard ? { recipe: "standard" } : {}) });
+  const resources = (globalThis as typeof globalThis & { __KONAE_RESOURCES__: Awaited<ReturnType<typeof readFolderAssets>> }).__KONAE_RESOURCES__;
+  await createSourceDirectories(process.cwd(), source.directories);
+  const options = { managed: true, settings, source };
+  const { entries } = await buildLocal(process.cwd(), buildsStandard ? { ...options, recipe: "standard" } : options, {
+    resources: async () => resources,
+    tools: bunTools(source, Object.hasOwn(source.files, "tsconfig.json") ? await Bun.file("/inputs/projects.json").json() : undefined),
+  });
   await writeFile("/tmp/artifacts.tar", createTar(entries));
 }

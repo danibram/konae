@@ -18,7 +18,7 @@ function destination(archive: Archive, file: string) {
   }
 }
 
-export async function packTools(getArchive: (name: Archive) => Promise<Uint8Array>, signal: AbortSignal) {
+export async function packTools(getArchive: (name: Archive) => Promise<Uint8Array>, signal: AbortSignal, profile: "npm" | "custom") {
   const chunks: Uint8Array[] = [];
   const gzip = new Gzip({ level: 1, mtime: 0 }, bytes => chunks.push(bytes));
   const add = (name: string, bytes: Uint8Array, executable: boolean) => {
@@ -28,6 +28,7 @@ export async function packTools(getArchive: (name: Archive) => Promise<Uint8Arra
   };
 
   for (const archive of Object.keys(manifest.archives) as Archive[]) {
+    if (profile !== "custom" && archive.startsWith("esbuild")) continue;
     const files = await new Bun.Archive(await getArchive(archive)).files();
     for (const file of [...files.keys()].sort()) {
       signal.throwIfAborted();

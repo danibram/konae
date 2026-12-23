@@ -260,6 +260,42 @@ test("bundler refuses non-self-contained exports and host imports", async () => 
   }
 });
 
+test("both builders keep same-named files separate and reuse a shared Function entry", async () => {
+  const root = await folder();
+  const app = path.join(root, "app");
+  const declarations = JSON.stringify({ version: 1, functions: {
+    first: { entry: "functions/a/index.ts", access: "scheduled" },
+    second: { entry: "functions/b/index.ts", access: "scheduled" },
+    third: { entry: "functions/a/index.ts", access: "scheduled" },
+  } });
+  const manifest = parseFunctions(declarations);
+  const sources = {
+    "functions/a/index.ts": 'export const handle = () => new Response("ONLY_A");',
+    "functions/b/index.ts": 'export const handle = () => new Response("ONLY_B");',
+    "functions/b/extra.css": "body { color: red }",
+  };
+  for (const [file, contents] of Object.entries(sources)) {
+    await mkdir(path.dirname(path.join(app, file)), { recursive: true });
+    await writeFile(path.join(app, file), contents);
+  }
+  const browser = () => buildProjectInBrowser({ ...project, files: { ...files, ...sources, "functions.json": declarations } });
+  for (const { bundles } of [await bundleFunctions(app, manifest), (await browser()).serverArtifact!]) {
+    expect(bundles.first).toContain("ONLY_A");
+    expect(bundles.first).not.toContain("ONLY_B");
+    expect(bundles.second).toContain("ONLY_B");
+    expect(bundles.second).not.toContain("ONLY_A");
+    expect(bundles.third).toBe(bundles.first);
+  }
+
+  const failure = { code: "function.bundle-contract", message: "Function second bundle must be a self-contained ESM module exporting handle." };
+  for (const code of ['export const other = 1;', 'import "./extra.css"; export const handle = () => null;']) {
+    sources["functions/b/index.ts"] = code;
+    await writeFile(path.join(app, "functions/b/index.ts"), code);
+    await expect(browser()).rejects.toMatchObject(failure);
+    await expect(bundleFunctions(app, manifest)).rejects.toThrow(failure);
+  }
+});
+
 test("both builders use the artifact contract refusal without handle", async () => {
   const root = await folder();
   const noHandle = "export default () => null;";

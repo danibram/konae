@@ -11,7 +11,7 @@ import type { DependencyEdit, GuestDependencyRoot } from "./guest-build-job";
 
 type Options = {
   roots: GuestDependencyRoot[];
-  toolchain: { distro: string; tools: Uint8Array; toolchainDigest: string };
+  toolchain: { distro: string; tools?: Uint8Array; bun?: Uint8Array; toolchainDigest: string };
   offline: boolean;
   cacheDir: string;
   signal: AbortSignal;
@@ -160,12 +160,31 @@ function inspect(roots: GuestDependencyRoot[]) {
   return roots.map(root => inspectRoot(root, false));
 }
 
+const bunInstall = "/opt/konae/bin/bun install --frozen-lockfile --no-env-file --backend=copyfile --linker=hoisted --registry=https://registry.npmjs.org/";
+const cacheRoot = (root: GuestDependencyRoot) => "/tmp/npm-cache/" + (root.dir === "." ? "recipe" : "app");
+
+export function needsNodeForHooks(roots: GuestDependencyRoot[]) {
+  return inspect(roots).some(({ hooks, packages }) => hooks ||
+    Object.values(packages).some(entry => (entry as Record<string, unknown>).hasInstallScript === true));
+}
+
 export function offlineInstallScript(roots: GuestDependencyRoot[]) {
-  return inspect(roots).map(({ root, names, hooks, packages }) => {
-    if (!names.length && !hooks && !Object.keys(packages).some(Boolean)) return "";
-    const operation = root.lock === undefined ? "install --no-package-lock" : "ci";
-    return `(cd ${root.dir} && npm ${operation} --offline --foreground-scripts --ignore-scripts=false ${npmFlags})`;
-  }).filter(Boolean).join("\n");
+  return inspect(roots).flatMap(({ root, names, hooks, packages, pkg }) => {
+    const commands: string[] = [];
+    if (names.length || Object.keys(packages).some(Boolean)) {
+      const dir = cacheRoot(root);
+      commands.push(
+        `(cd ${dir} && ${bunInstall} --offline --cache-dir ${dir}/cache)`,
+        `if [ -d ${dir}/node_modules ]; then mv ${dir}/node_modules ${root.dir}/node_modules; fi`);
+    }
+    if (hooks) {
+      const scripts = object(pkg.scripts, "scripts");
+      for (const hook of installHooks) {
+        if (typeof scripts[hook] === "string" && scripts[hook]) commands.push(`(cd ${root.dir} && npm run --offline --ignore-scripts ${hook})`);
+      }
+    }
+    return commands;
+  }).join("\n");
 }
 
 const reserved = new BlockList();
@@ -234,7 +253,7 @@ async function capture(options: Options, inputs: Record<string, Uint8Array>, com
   const net = options.offline ? undefined : registryNetwork(budget);
   const signal = AbortSignal.any([options.signal, budget.signal]);
   try {
-    const bytes = await options.runGuest({ distro: options.toolchain.distro, inputs, net, signal, command, capture: file });
+    const bytes = await options.runGuest({ distro: options.toolchain.distro, bun: options.toolchain.bun, inputs, net, signal, command, capture: file });
     signal.throwIfAborted();
     if (!bytes?.length) throw Error(`The npm guest returned no ${file}.`);
     return bytes;
@@ -248,7 +267,7 @@ async function capture(options: Options, inputs: Record<string, Uint8Array>, com
 
 function cacheFile(options: Options, roots: GuestDependencyRoot[]) {
   const ordered = [...roots].sort((a, b) => a.dir.localeCompare(b.dir));
-  const identity = JSON.stringify(["npm-ci-v1", npmFlags, maxConnections, maxDownloadBytes, options.toolchain.toolchainDigest,
+  const identity = JSON.stringify(["bun-install-v1", bunInstall, maxConnections, maxDownloadBytes, options.toolchain.toolchainDigest,
     ordered.map(root => [root.dir, root.manifest, root.lock])]);
   return path.join(options.cacheDir, createHash("sha256").update(identity).digest("hex"));
 }
@@ -277,13 +296,28 @@ export async function prepareNpmCache(options: Options): Promise<Uint8Array | un
     const needs = active.map(({ root, names }) => `${root.dir}/package-lock.json (${names.join(", ") || "locked packages"})`);
     throw Error(`Offline: no verified npm cache for ${needs.join("; ")}.`);
   }
-  const inputs = { "tools.tgz": options.toolchain.tools };
-  const lines = active.flatMap(({ root }) => [
-    stage(root, inputs),
-    `echo 'npm ci for ${root.dir} at ${registry}' >&2`,
-    `npm ci --ignore-scripts ${npmFlags}`,
-  ]);
-  lines.push("mkdir -p /tmp/npm-cache/_cacache", "tar czf /tmp/cache.tar.gz -C /tmp/npm-cache _cacache");
+  if (!options.toolchain.bun) throw Error("The dependency guest requires Bun.");
+  const inputs: Record<string, Uint8Array> = {};
+  const lines = active.flatMap(({ root, pkg, packages }) => {
+    const dir = cacheRoot(root);
+    const trustedDependencies = Object.entries(packages)
+      .filter(([name, entry]) => name && (entry as Record<string, unknown>).hasInstallScript === true)
+      .map(([name]) => name.split("node_modules/").at(-1));
+    const manifest = JSON.stringify({
+      ...Object.fromEntries(["name", "version", ...sections, "overrides"].map(key => [key, pkg[key]])),
+      trustedDependencies,
+    });
+    return [
+      stage({ ...root, manifest }, inputs),
+      `echo 'bun install for ${root.dir} at ${registry}' >&2`,
+      "/opt/konae/bin/bun pm migrate",
+      "test -s bun.lock",
+      `mkdir -p ${dir}/cache`,
+      `${bunInstall} --ignore-scripts --cache-dir ${dir}/cache`,
+      `cp bun.lock package.json ${dir}/`,
+    ];
+  });
+  lines.push("tar czf /tmp/cache.tar.gz -C /tmp/npm-cache " + active.map(({ root }) => path.basename(cacheRoot(root))).join(" "));
   const archive = await capture(options, inputs, lines.join("\n"), "/tmp/cache.tar.gz");
   await mkdir(options.cacheDir, { recursive: true, mode: 0o700 });
   const temp = file + "." + randomUUID();
@@ -309,15 +343,9 @@ export async function editGuestDependencies(options: Options & { edit: Dependenc
   if (matches.length > 1) throw Error("Duplicate npm dependency root.");
   const root = matches[0] ?? { dir, manifest: "{}" };
   inspectRoot(root, true);
+  if (!options.toolchain.tools) throw Error("The dependency editor requires npm.");
   const inputs: Record<string, Uint8Array> = { "tools.tgz": options.toolchain.tools, "edit.txt": Buffer.from(edit.package + "@" + edit.version) };
   const lines = [stage(root, inputs)];
-  if (options.offline) {
-    const cached = await readArchive(cacheFile(options, options.roots), options.signal);
-    if (cached) {
-      inputs["cache.tar.gz"] = cached;
-      lines.push("tar xzf /inputs/cache.tar.gz -C /tmp/npm-cache");
-    }
-  }
   lines.push(`echo 'npm install for ${edit.root} at ${registry}' >&2`,
     `npm install --save-exact --ignore-scripts ${npmFlags} ${options.offline ? "--offline " : ""}-- "$(cat /inputs/edit.txt)"`,
     `node -e '
