@@ -29,6 +29,8 @@ test("the app folder's AGENTS.md tells a person or agent to escape text written 
   const guide = files.find((file) => file.path === "AGENTS.md")?.contents as string;
   expect(guide).toContain("`textContent` or the template's `escapeHtml`, in attributes too");
   expect(guide).toContain("StarlingMonkey is the default production runner.");
+  expect(guide).toContain("may draw its own access pages in `app/pages/auth/sign-in.html`, `invitation.html` and `password.html`");
+  expect(guide).toContain("Read `platform_guide` topic `sdk` for each call and a complete sign-in page.");
   expect(guide).toContain("Set `KONAE_MAIL_TRANSPORT` to `resend`, `smtp` or `development`.");
   expect(guide).toContain("`KONAE_MAIL_SECRET` to at least 32 characters.");
 });

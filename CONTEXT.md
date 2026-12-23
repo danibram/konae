@@ -85,7 +85,7 @@ The published app on one installation: its generated hostname, optional custom d
 _Avoid_: project, preview
 
 **Public Deployment**:
-A Deployment whose `konae.json` says `"public"`. A visitor without a session may open its shell, call actions declared `anonymous` and read files uploaded as public. Visibility grants no access to private rows or files (ADR-0002).
+A Deployment whose live visibility is `"public"`. A visitor without a session may open its shell, call actions declared `anonymous` and read files uploaded as public. Visibility grants no access to private rows or files (ADR-0002).
 _Avoid_: public database
 
 **Private Deployment**:
@@ -97,7 +97,7 @@ The rule for who may create an app account: Open, Allowlist or Invitation only. 
 _Avoid_: invite list, access grant
 
 **Sign-in Methods**:
-The ways an app account signs in: `password` always, and `google` once the owner sets the app's Google client and includes it in the `auth` module's `signInMethods` option. `konae.json` carries the list; the client stays behind (ADR-0003, ADR-0015).
+The ways an app account signs in: `password`, `passkey` and `google`, listed in the `auth` module's `signInMethods` option. `google` needs `password` and the app's Google client. `passkey` can stand alone. `konae.json` carries the list; the client stays behind (ADR-0003, ADR-0015, ADR-0023).
 _Avoid_: social login, SSO
 
 **Google Client**:

@@ -21,7 +21,7 @@ Before each turn the editor reads `tools/list` through the [owner's MCP session]
 - `platformToolPolicy` limits available tools. The editor removes `projectId` from model schemas, rejects calls that supply it and inserts the open project's ID.
 - Reads can run immediately, including inspection and a single `SELECT` through `database_execute`. Changes wait for confirmation. The editor checks the project again after approval.
 - Credentials, secrets, API keys, exports and transfers stay outside the allowlist. Text in chat reaches the provider. Direct source tools could bypass proposal review.
-- `publish` opens the Deploy dialog for the owner to confirm access and publication under the [build contract](0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md). The agent reads changes back through the same interface before reporting success.
+- `publish` opens the Deploy dialog for the owner to confirm access and publication under the [build contract](0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md). Since 2026-12-23, making a published app private or public is a separate `module_set` call that waits for its own confirmation, because [visibility is a live setting](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md#runtime-access). The agent reads changes back through the same interface before reporting success.
 
 ## Consequences
 

@@ -19,7 +19,7 @@ A public photo portfolio for one photographer, Lena Varga (a made-up name). Visi
 
 ## Platform parts it uses
 
-- A Public Deployment whose first release sets `initialSignupPolicy` to Closed.
+- A Public Deployment whose first release sets `initialSignupPolicy` to Invitation only.
 - An invitation, read from the development mailbox, to admit the curator's single account.
 - `files_upload` with `visibility: "public"` for published photographs and `"private"` for drafts. Publishing a draft makes its own file public with `files_update` (`miniapp.files.update` in the page), and a stray upload goes with `files_delete`. Visitors read public files through `GET /_konae/files/<id>`, the path `miniapp.files.url` returns, which the grid embeds as `<img>` under `img-src 'self'`.
 - Anonymous queries (`photos.published`), authenticated queries and mutations gated by a `studio` row the owner seeds with `database_execute`. `photos.add` and `photos.publish` declare a guard, so an account outside the studio is refused with the app's sentence.
@@ -48,7 +48,7 @@ rm -rf /tmp/gallery/app && mkdir /tmp/gallery/app
 cp examples/showcase/gallery/{index.html,about.html,404.html,app.js,styles.css,schema.sql,actions.json} /tmp/gallery/app/
 ```
 
-Set `"visibility": "public"`, `"signupPolicy": { "mode": "closed", "allowlist": [] }` and `"modules": { "auth": { "on": true } }` in `/tmp/gallery/konae.json`, then run `bun run konae -- publish --dir /tmp/gallery`. Invite the curator over MCP with `app_invitations_create`, and once they accept, add their account ID, which `app_users_list` shows, to the studio:
+Set `"visibility": "public"`, `"signupPolicy": { "mode": "invitation", "allowlist": [] }` and `"modules": { "auth": { "on": true } }` in `/tmp/gallery/konae.json`, then run `bun run konae -- publish --dir /tmp/gallery`. Invite the curator over MCP with `app_invitations_create`, and once they accept, add their account ID, which `app_users_list` shows, to the studio:
 
 ```sh
 bun run konae -- sql --dir /tmp/gallery --prod "INSERT INTO studio (user_id) VALUES ('<account id>')"
@@ -58,8 +58,8 @@ The replay runs these flows and exits 0 when all of them pass:
 
 1. `konae build` on this Capsule, then on a copy whose about page names a missing image.
 2. A release whose `contact.send` ends in `RETURNING id`, which must be refused at planning.
-3. The first release, public, signup Closed.
-4. A stranger's signup, the owner's invitation under Closed, the curator's own signup, the accepted invitation, a second stranger.
+3. The first release, public, signup Invitation only.
+4. A stranger's signup, the owner's invitation, the curator's own signup, the accepted invitation, a second stranger.
 5. The curator uploads three public photographs and two private drafts.
 6. A visitor reads the gallery, the file list and a draft through every door.
 7. The curator publishes a draft by making its file public, and deletes a stray upload.
@@ -73,7 +73,7 @@ The replay runs these flows and exits 0 when all of them pass:
 
 ## What worked
 
-- Closed signup from the first request. The Kernel refuses every signup, the curator's own included, and the curator's account comes in through the owner's invitation with the policy still Closed (`acceptable: true`, then 200 on accept). The app has exactly one account (`app_users_list`) and the curator still signs in.
+- Invitation only from the first request. The Kernel refuses every signup, the curator's own included, and the curator's account comes in through the owner's invitation with the policy still Invitation only (`acceptable: true`, then 200 on accept). The app has exactly one account (`app_users_list`) and the curator still signs in.
 - Drafts stayed invisible by every door a visitor has: `photos.published` leaves them out, `files_list` lists only the public files, `files_read` answers `File not found.` and `GET /_konae/files/<id>` answers 404.
 - Public photographs load in the page from `/_konae/files/<id>` as `image/png`, `inline`, with `Cross-Origin-Resource-Policy: same-origin`. Chrome reported no policy violation on any page, light or dark.
 - Publishing a draft keeps its file. `files_update` made the draft's file public under the same ID, `photos.publish` marked the row published, and the curator held 5 files for 5 photographs. `photos.publish` takes only the photograph's ID, because the row already names its file. A second publish of the same photograph is refused with `Only the studio's curator can publish, and only a photograph that is still a draft.` A stray upload deleted with `files_delete` left `files_list`, answered `File not found.` to `files_read` and 404 at the file path, and stopped counting against the 20 MiB quota.
@@ -113,8 +113,8 @@ Rows with a status or a quoted message are answers the replay receives. Rows tha
 | --- | --- | --- |
 | `konae build` on a copy whose `about.html` names `/portrait.jpg`, which the Capsule does not hold | | `about.html references /portrait.jpg, but the Capsule holds no portrait.jpg.` |
 | Publish `contact.send` with `... RETURNING id` | | `Action contact.send cannot use RETURNING. Mutations return changes and lastInsertId; use a query to read rows.` |
-| A visitor signs up while signup is Closed | 403 | `This app is not accepting new accounts for this email address.` The same text for everyone under Closed, though it reads as if the address were the problem. |
-| The invited curator accepts while signup is Closed | 200 | `acceptable: true`. An owner's invitation is acceptable under Closed (ADR-0003). |
+| A visitor signs up while signup is Invitation only | 403 | `This app is not accepting new accounts for this email address.` The same text for everyone under Invitation only, though it reads as if the address were the problem. |
+| The invited curator accepts while signup is Invitation only | 200 | `acceptable: true`. Invitation only accepts what the owner sends (ADR-0003). |
 | Mark the curator as the studio's owner | | No way. `auth_session` answers `role: "member"` for the only account; the app cannot tell the curator from any other account, so the owner inserts the curator's user ID into `studio` with `database_execute`. Until then `photos.add` is refused with its guard, `Only the studio's curator can add photographs.` |
 | A visitor reads a draft over MCP (`files_read`) | | `File not found.` |
 | A visitor reads a draft at `GET /_konae/files/<id>` | 404 | `{"error":"File not found."}` |

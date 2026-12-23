@@ -104,7 +104,7 @@ The Kernel checks the copy as a release and brings the local `data/database.sqli
 
 **Which Kernel.** From a checkout, `dev` uses that checkout's Kernel binary and builds it with Cargo if absent. The compiled CLI downloads the Kernel release for its version and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary.
 
-**Local passkeys.** For an [app with passkeys](./guides/manage-modules.md#choose-passkeys), `dev` prints the local enrollment command. Apps that allow password sign-in keep their email test flow. Start once to prepare the folder. Stop the server, run the printed command and restart with the same hostname and port. Open the returned link within ten minutes and confirm on your device.
+**Local passkeys.** For an [app with passkeys](./guides/manage-modules.md#choose-passkeys), `dev` prints the local enrollment command. Apps that allow password sign-in keep their email test flow. Start once to prepare the folder. Stop the server, run the printed command and restart with the same hostname and port. Open the returned link within seven days and confirm on your device.
 
 For a standalone Kernel, use the same data directory and origin as the server. Stop it before running these commands. Add `--app <app-id>` when the installation serves multiple apps.
 
@@ -522,7 +522,7 @@ It talks to `--url` or the installation `login` saved, as `publish` does, with t
 | --- | --- | --- |
 | `id` | Every time. It names the project and its Deployment. | No tool. |
 | `name`, `slug`, `manifest` | Every time, as the project's record. | Edit the file and publish. The hostname is not in this file. `hostname_set` moves it. |
-| `visibility` | Every time, with the release plan. | Edit the file and publish. |
+| `visibility` | Every time, with the release plan. A publish can make a public app private. It never opens a private app, and warns instead. | `module_set` on `auth` with the `visibility` option, or **Settings > Access > Rules**. Both [apply at once](./accounts-and-access.md#make-the-app-private-or-public). |
 | `signupPolicy` | On the first release only. A later publish that names another policy warns and changes nothing. | `module_set` on `auth` |
 | `contactEmail` | On the first release only. Later publishes keep the Deployment's address and warn when the folder names another one. | `contact_email_set` |
 | `signInMethods` | On the first release only. Later publishes keep the Deployment's methods. | `module_set` on `auth` |

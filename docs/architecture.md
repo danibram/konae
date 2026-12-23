@@ -84,7 +84,7 @@ The Kernel groups code under `kernel-rs/kernel/src/` by the decisions it makes. 
 | `app_lifecycle.rs` | Concurrent opens, admission and idle close for one app |
 | `app_recovery.rs`, `app_recovery/` | Confirmed database histories, verified SQLite cache, file inventory and published builds |
 | `copies/live.rs`, `installation/historical_restore.rs` | Online restore requests and recovery of interrupted store swaps |
-| `app_accounts/` | Signup Policy, account verification, sessions, invitations, and Google sign-in |
+| `app_accounts/` | Signup Policy, account verification, sessions, invitations, passkeys, Google sign-in and the [app's own access pages](./adr/0026-apps-may-draw-their-own-access-screens.md) |
 | `app_data/` | App database connections, schema changes, Owner SQL, and app database backups |
 | `actions/` | Action declarations, bindings, SQL rules, and execution |
 | `files/` | File access policy, the app's index, upload, listing, reads, and deletion |
@@ -235,7 +235,7 @@ flowchart TB
 
 The Kernel normally serves pages from `dist/` and reads the app's state from `data/`. For a sleeping app with a [verified publication in S3](./operate.md#keep-exact-published-artifacts-in-installation-storage), routing can serve public HTML and assets without opening SQLite. For a private app, the visitor signs in first. The browser calls named Server Actions through `/_konae/mcp`. Other services call declared HTTP routes with the required credentials. The Kernel sends queued email and calls later. [One installation](#one-installation) shows how owners reach the same app through Konae.
 
-Visibility and data authorization are independent.
+Visibility and data authorization are independent. The owner changes visibility on the live app, and a release can close an app but never opens one ([ADR-0002](./adr/0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md#runtime-access)).
 
 | Deployment | Who can open the pages | Who can read data |
 | --- | --- | --- |

@@ -88,7 +88,7 @@ When the agent asks to run a query, check the database and SQL before choosing *
 
 `schema.sql` is the only model of the database. A publish changes the published database to match it, and asks before it deletes a table or a column. The preview keeps its own test rows and does not change a table it already has, so try a changed table on the published app or with `konae dev`. A republish keeps the app's URL and database, and stops serving files the new artifact no longer holds.
 
-**Settings > Access > Rules** holds who can open the app and who can run each action. A change there is part of the saved draft and reaches the published app with the next deploy. Who can read uploaded files is an option of File storage, in **Settings > Features**, and applies to the published app at once. The **Test as** selector above the preview offers **Signed out**, **Alice** and **Bob**. The preview does not enforce private visibility. It starts with Alice signed in when the selected actor requires an app session. A published app uses its own accounts.
+**Settings > Access > Rules** holds who can open the app and who can run each action. On a published app, making it private or public applies at once. The rules for each action are part of the saved draft and reach the published app with the next deploy. Who can read uploaded files is an option of File storage, in **Settings > Features**, and applies to the published app at once. The **Test as** selector above the preview offers **Signed out**, **Alice** and **Bob**. The preview does not enforce private visibility. It starts with Alice signed in when the selected actor requires an app session. A published app uses its own accounts.
 
 ## What the preview cannot show
 

@@ -95,6 +95,8 @@ A Deployment can answer at `<domain>/p/<id>`, and at `<domain>/p/<name>` once na
    - Its `auth` module is on.
    - The `files` module option `fileAccess` is `"app-users"`.
    - An action is not `anonymous`.
+
+   A public app that calls `miniapp` has accounts too, even when nobody signs in. The build puts the SDK in its pages, and the Kernel counts that script as a use of `auth`. A public app that never calls the SDK can keep accounts off. Before its first publish, remove `signupPolicy` and `signInMethods` from `konae.json` and set `"modules": { "auth": { "on": false } }`.
 3. **Read it back.** `path_read { projectId }` returns `enabled`, `name`, `acceptSharedOrigin` and the `addresses`. Read it back after each change.
 4. **Turn it off.** `path_set` with `enabled: false` turns the path off and frees the name. `path_clear` also removes the name and the acceptance.
 

@@ -42,7 +42,7 @@ A copy moves a whole installation. An export moves one app.
 
 ## The published app
 
-**Deployment.** The published app on one installation. It has a generated hostname, an optional custom domain and path address, a visibility, a Signup Policy and a database. A publish replaces its Build Artifact and keeps its hostname and data.
+**Deployment.** The published app on one installation. It has a generated hostname, an optional custom domain and path address, a visibility, a Signup Policy and a database. A publish replaces its Build Artifact and keeps its hostname and data. The owner [makes it private or public](./accounts-and-access.md#make-the-app-private-or-public) without publishing.
 
 **Public Deployment.** Anyone can open it without signing in. A visitor can call actions declared `anonymous` and read files uploaded as public. Being public gives no access to private rows or files.
 
@@ -50,7 +50,7 @@ A copy moves a whole installation. An export moves one app.
 
 **Signup Policy.** Who may create an app account: Open, Allowlist or Invitation only. See [Accounts and access](./accounts-and-access.md).
 
-**Sign-in methods.** Password always. Google once the owner sets the app's own Google client and turns it on.
+**Sign-in methods.** How people sign in to the app: email and password, passkeys, or Google once the owner sets the app's own Google client. An app can also use [only passkeys](./accounts-and-access.md#passkeys-only).
 
 **Invitation.** The owner's offer of an account in one app to one email. It travels as a link that works once, within seven days.
 
