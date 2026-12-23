@@ -52,14 +52,14 @@ rsync -a --delete --exclude node_modules --exclude .konae --exclude konae.json e
 bun run konae -- login --browser --dir /tmp/konae-site --url https://app.<domain>
 ```
 
-Before the first publish, set `visibility` to `"public"`, remove `signupPolicy` and `signInMethods`, and set `modules` to `{ "auth": { "on": false } }` in `/tmp/konae-site/konae.json`. Then publish and load the search rows:
+Before the first publish, set `visibility` to `"public"` in `/tmp/konae-site/konae.json`. Then publish and load the search rows:
 
 ```sh
 bun run konae -- publish --dir /tmp/konae-site
 bun run docs:site --seed /tmp/konae-site
 ```
 
-To answer on its own domain, run `bun run konae -- domain --set konae.es --dir /tmp/konae-site`, add the TXT record it names, and run it again. An installation without a domain for the site gives it the path name `konae-home` instead, so it answers `<domain>/`. Turn on `seo` with `module_set` and set its image to `card.png`.
+To answer on its own domain, run `bun run konae -- domain --set konae.es --dir /tmp/konae-site`, add the TXT record it names, and run it again. An installation without a domain for the site gives it the path name `konae-home` instead, with `acceptSharedOrigin: true`, so it answers `<domain>/`. Turn on `seo` with `module_set` and set its image to `card.png`.
 
 ## Limits
 
