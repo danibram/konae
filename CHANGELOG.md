@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- With installation storage, a new snapshot of a database uploads only the 4 MiB blocks that changed. Before, the first write after five minutes uploaded the whole database again and waited for it. The Kernel now rotates a snapshot after 32 MiB of changes or 64 segments, and never because of its age.
+
 ## [0.29.1] - 2026-12-24
 
 The tag 0.29.0 was never published. This version has its changes. Upgrade from 0.28.0 to this one.

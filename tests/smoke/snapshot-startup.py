@@ -15,7 +15,7 @@ def main(binary):
             owner = fixtures.create_owner(port)
             segments = 0
             offset = len(gate.observe())
-            for index in range(150):
+            for index in range(90):
                 name = f"probe{index:05}"
                 app.call(port, fixtures.APP_HOST, "project_create", {
                     "projectId": name, "name": name, "slug": name,
@@ -30,9 +30,9 @@ def main(binary):
                     if "/installation/segments/" in event["path"]:
                         segments += 1
                 offset = len(events)
-                if segments >= 128:
+                if segments >= 64:
                     break
-            assert segments >= 128, "Did not reach the installation snapshot threshold"
+            assert segments >= 64, "Did not reach the installation snapshot threshold"
 
         offset = len(gate.observe())
 
