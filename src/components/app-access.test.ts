@@ -48,7 +48,7 @@ describe("signup policy copy", () => {
       expect(sentence.slice(0, -1)).not.toContain(". ");
     }
     expect(signupModeCopy.invitation.label).toBe("Invitation only");
-    expect(signupModeCopy.closed.sentence).toContain("people you invite can still accept");
+    expect(signupModeCopy.closed.sentence).toContain("an invitation you send still works");
     expect(signupModes.filter((mode) => signupModeCopy[mode].advanced)).toEqual(["allowlist"]);
   });
 
