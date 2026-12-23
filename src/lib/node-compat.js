@@ -25,7 +25,7 @@ function builtinName(specifier, importer) {
   return builtins.has(root) ? specifier : undefined;
 }
 
-export function nodeCompatPlugin(loadProvider = async (name) => providers.get(name)) {
+export function nodeCompatPlugin(loadProvider = async (name) => providers.get(name), onUnsupported) {
   return {
     name: "konae-node-compat",
     setup(build) {
@@ -38,7 +38,9 @@ export function nodeCompatPlugin(loadProvider = async (name) => providers.get(na
           return { path: name, namespace: kind === "require-call" ? "konae-node-compat-require" : "konae-node-compat", sideEffects: false };
         }
         const message = `Server functions cannot import the Node.js module node:${name}.`;
-        return { errors: [{ text: message, detail: { code: "function.node-module-unsupported", message } }] };
+        const detail = { code: "function.node-module-unsupported", message };
+        if (onUnsupported) return onUnsupported(detail);
+        return { errors: [{ text: message, detail }] };
       });
       build.onLoad({ filter: /.*/, namespace: "konae-node-compat-require" }, ({ path }) => ({
         contents: `import mod from "node:${path}"; module.exports = mod;`, loader: "js",
@@ -50,8 +52,8 @@ export function nodeCompatPlugin(loadProvider = async (name) => providers.get(na
   };
 }
 
-export function functionBuildPlugins(actionsSource) {
-  return [nodeCompatPlugin(), {
+export function functionBuildPlugins(actionsSource, onUnsupported) {
+  return [nodeCompatPlugin(undefined, onUnsupported), {
     name: "konae-actions",
     setup(build) {
       build.onResolve({ filter: /^konae:actions$/ }, () => ({ path: "konae:actions", namespace: "konae-actions" }));
@@ -67,9 +69,26 @@ export function pinnedPackageVersion(name, version) {
   return version;
 }
 
-export function bundledFunctionHasHandler(result) {
-  const output = Object.entries(result.metafile.outputs).find(([file]) => file.endsWith(".js"));
-  return !!output && output[1].imports.length === 0 && output[1].exports.includes("handle") && result.outputFiles?.length === 1;
+export async function bundleFunctionEntries(functions, build, invalid = (message) =>
+  Object.assign(new Error(message), { code: "function.bundle-contract" })) {
+  const entries = new Map();
+  for (const { entry } of Object.values(functions)) {
+    if (!entries.has(entry)) entries.set(entry, `fn-${entries.size}`);
+  }
+  if (!entries.size) return {};
+  const result = await build(Array.from(entries, ([entry, out]) => ({ in: `./${entry}`, out })));
+  const files = new Map(result.outputFiles.map(file => [file.path.split(/[\\/]/).pop(), file]));
+  const bundles = {};
+  for (const [name, { entry }] of Object.entries(functions)) {
+    const filename = `${entries.get(entry)}.js`;
+    const output = result.metafile.outputs[`out/${filename}`];
+    const file = files.get(filename);
+    if (!file || !output || output.cssBundle || output.imports.length || !output.exports.includes("handle")) {
+      throw invalid(`Function ${name} bundle must be a self-contained ESM module exporting handle.`);
+    }
+    bundles[name] = file.text;
+  }
+  return bundles;
 }
 
 export function nodeCompatGlobals() { return globals; }

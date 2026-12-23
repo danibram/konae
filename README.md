@@ -222,6 +222,8 @@ bun run test:e2e:local
 bun run test:e2e:minio
 ```
 
+With Bun 1.5, `bun run build:bun` checks types and bundles the editor into `out/editor-bun/`. Set `KONAE_EDITOR_DIR` to that directory to try it locally. Releases still use `bun run build` with TypeScript and Vite.
+
 Some integration tests copy to an S3 store. They read `KONAE_TEST_S3_ENDPOINT`, `http://127.0.0.1:9000` by default, with the `konae` credentials and the `konae` bucket that `docker compose up minio minio-init` creates.
 
 ## Status

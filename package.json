@@ -11,6 +11,7 @@
     "dev:local": "bun run scripts/dev-local.ts",
     "kernel": "KONAE_DATA_DIR=${KONAE_DATA_DIR:-data/kernel-local} cargo run --manifest-path kernel-rs/Cargo.toml --bin konae",
     "build": "tsc -b && vite build --config vite.config.ts",
+    "build:bun": "bun check -b && bun scripts/build-editor.ts",
     "test": "bun test --timeout 30000",
     "test:e2e": "playwright test",
     "test:durable-mvp": "VITE_KONAE_DURABLE_STAGING=true bun run build && RUSTUP_TOOLCHAIN=1.91.0 cargo build --locked --manifest-path kernel-rs/Cargo.toml --bin konae && playwright test --config tests/durable-mvp/playwright.config.ts",

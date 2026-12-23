@@ -9,7 +9,7 @@ import { packTools } from "./guest-toolchain.archive";
 
 type Resource = { size: number; sha256: string };
 type Remote = Resource & { url: string };
-type Options = { offline: boolean; signal: AbortSignal };
+type Options = { offline: boolean; signal: AbortSignal; profile?: "bun" | "npm" | "custom" | "edit" };
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 
 const embedded = (globalThis as typeof globalThis & {
@@ -28,9 +28,11 @@ const recipeResource: Resource = embedded
 
 export const buildProfile = {
   mode: "production",
-  installPolicy: { registry: "https://registry.npmjs.org", offlineHooks: true },
-  recipeVersion: "1",
+  installPolicy: { installer: "bun", registry: "https://registry.npmjs.org", offlineHooks: true },
+  recipeVersion: "4",
   tools: {
+    bun: manifest.bunBinary.sha256,
+    npmTools: manifest.npmTools.sha256,
     node: manifest.archives.node.sha256,
     npm: manifest.archives.node.sha256,
     typescript: manifest.archives.typescript.sha256,
@@ -96,12 +98,23 @@ export async function loadToolchain(options: Options) {
 
   const remote = (resource: Remote) => cached(resource, () => download(resource, options));
   await remote(manifest.distro);
-  const tools = await cached(manifest.tools, () => packTools(name => remote(manifest.archives[name]), signal));
+  const bun = options.profile === "edit" ? undefined : await cached(manifest.bunBinary, async () => {
+    const files = await new Bun.Archive(await remote(manifest.bun)).files();
+    const executable = files.get("package/bin/bun");
+    if (!executable) throw Error("The Bun archive is missing package/bin/bun.");
+    return executable.bytes();
+  });
+  const archives = { npm: manifest.npmTools, custom: manifest.tools };
+  const load = (profile: keyof typeof archives) => cached(archives[profile], () =>
+    packTools(name => remote(manifest.archives[name]), signal, profile));
+  if (!options.profile) await load("npm");
+  const profile = options.profile === "edit" ? "npm" : options.profile ?? "custom";
+  const tools = profile === "bun" ? undefined : await load(profile);
   const recipe = source ?? await readFile(embedded!.file, { signal });
   for (const [bytes, resource] of [[recipe, recipeResource], [await readFile(kernelFile, { signal }), manifest.kernel]] as const) {
     if (bytes.length !== resource.size || sha256(bytes) !== resource.sha256) {
       throw Error(`Embedded toolchain integrity check failed for SHA-256 ${resource.sha256}.`);
     }
   }
-  return { distro: location(manifest.distro), tools, recipe, toolchainDigest };
+  return { distro: location(manifest.distro), tools, bun, recipe, toolchainDigest };
 }
