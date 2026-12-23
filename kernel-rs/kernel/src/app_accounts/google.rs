@@ -9,7 +9,7 @@ use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 use crate::*;
-use super::identity::writable_identity_deployment;
+use super::{identity::writable_identity_deployment, session::ReturnQuery};
 use auth::{IdentityIntent, IdentityOutcome, VerifiedIdentity};
 
 mod provider;
@@ -160,6 +160,13 @@ fn open(state: &AppState) -> Result<Connection> {
            expires_at INTEGER NOT NULL
          );",
     )?;
+    // A store from before 0.29.0 has no return page.
+    if !db.prepare("SELECT 1 FROM pragma_table_info('google_flows') WHERE name = 'return_to'")?.exists([])? {
+        match db.execute_batch("ALTER TABLE google_flows ADD COLUMN return_to TEXT NOT NULL DEFAULT '/'") {
+            Err(failure) if !failure.to_string().contains("duplicate column") => return Err(failure.into()),
+            _ => {}
+        }
+    }
     Ok(db)
 }
 
@@ -202,11 +209,11 @@ struct InvitationStart {
     invitation: String,
 }
 
-async fn start(State(state): State<AppState>, request: Request) -> Response {
-    start_flow(state, request).await.into_response()
+async fn start(State(state): State<AppState>, Query(back): Query<ReturnQuery>, request: Request) -> Response {
+    start_flow(state, back.path(), request).await.into_response()
 }
 
-async fn start_flow(state: AppState, request: Request) -> Result<Response, Response> {
+async fn start_flow(state: AppState, return_to: String, request: Request) -> Result<Response, Response> {
     if state.execution_mode.is_test() {
         return Err(error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."));
     }
@@ -225,9 +232,9 @@ async fn start_flow(state: AppState, request: Request) -> Result<Response, Respo
         IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) }
     } else {
         IdentityIntent::SignIn };
-    let (location, cookie) = begin(&state, &deployment, &headers, peer, intent).await
+    let (location, cookie) = begin(&state, &deployment, &headers, peer, intent, &return_to).await
         .map_err(|(status, message)| {
-            if accepting_invite { error(status, &message) } else { login_link_page(status, &message) }
+            if accepting_invite { error(status, &message) } else { login_link_page(status, &message, &return_to) }
         })?;
     let mut response = if accepting_invite {
         Json(json!({"result": {"location": location}})).into_response()
@@ -247,6 +254,7 @@ async fn begin(
     headers: &HeaderMap,
     peer: Option<std::net::SocketAddr>,
     intent: IdentityIntent,
+    return_to: &str,
 ) -> std::result::Result<(String, HeaderValue), (StatusCode, String)> {
     state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in")
         .map_err(|failure| (StatusCode::CONFLICT, failure.to_string()))?;
@@ -270,9 +278,9 @@ async fn begin(
         let db = open(state)?;
         db.execute("DELETE FROM google_flows WHERE expires_at <= ?1", [now])?;
         db.execute(
-            "INSERT INTO google_flows (state_hash, browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![crate::digest(flow_state.as_bytes()), crate::digest(browser.as_bytes()), deployment.id, origin, nonce, verifier, intent_name, intent_value, now + FLOW_TTL_SECONDS],
+            "INSERT INTO google_flows (state_hash, browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at, return_to)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![crate::digest(flow_state.as_bytes()), crate::digest(browser.as_bytes()), deployment.id, origin, nonce, verifier, intent_name, intent_value, now + FLOW_TTL_SECONDS, return_to],
         )?;
         Ok(()) })();
     if let Err(error_value) = stored {
@@ -308,17 +316,18 @@ struct Flow {
     nonce: String,
     verifier: String,
     intent: IdentityIntent,
+    return_to: String,
 }
 
 fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &str, browser: Option<&str>, now: i64) -> std::result::Result<Flow, &'static str> {
-    let row: Option<(String, String, String, String, String, String, String, i64)> = db
+    let row: Option<(String, String, String, String, String, String, String, i64, String)> = db
         .query_row(
-            "SELECT browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at
+            "SELECT browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at, return_to
              FROM google_flows WHERE state_hash = ?1",
             [crate::digest(flow_state.as_bytes())],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?)),
 ).optional().map_err(|_| FAILED)?;
-    let Some((browser_hash, flow_deployment, flow_origin, nonce, verifier, intent, intent_value, expires_at)) = row else {
+    let Some((browser_hash, flow_deployment, flow_origin, nonce, verifier, intent, intent_value, expires_at, return_to)) = row else {
         return Err(STALE);
     };
     if expires_at <= now || flow_deployment != deployment_id || flow_origin != origin {
@@ -335,7 +344,7 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
         "invitation" => IdentityIntent::Invitation { token_hash: intent_value },
         _ => IdentityIntent::SignIn,
     };
-    Ok(Flow { nonce, verifier, intent })
+    Ok(Flow { nonce, verifier, intent, return_to })
 }
 
 async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<CallbackQuery>) -> Response {
@@ -354,7 +363,7 @@ async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query
 }
 
 async fn callback_in(state: &AppState, deployment: &Deployment, headers: &HeaderMap, query: CallbackQuery) -> Result<Response, Response> {
-    let bad_request = || login_link_page(StatusCode::BAD_REQUEST, FAILED);
+    let bad_request = || login_link_page(StatusCode::BAD_REQUEST, FAILED, "/");
     let origin = app_origin(state, headers).ok_or_else(bad_request)?;
     let flow_state = query.state.filter(|value| value.len() <= 128).ok_or_else(bad_request)?;
     let now = auth::now_seconds();
@@ -362,25 +371,26 @@ async fn callback_in(state: &AppState, deployment: &Deployment, headers: &Header
     let flow = open(state)
         .map_err(|_| FAILED)
         .and_then(|db| take_flow(&db, &flow_state, &deployment.id, &origin, browser.as_deref(), now))
-        .map_err(|message| login_link_page(StatusCode::GONE, message))?;
+        .map_err(|message| login_link_page(StatusCode::GONE, message, "/"))?;
+    let refused = |status, message: &str| login_link_page(status, message, &flow.return_to);
     if query.error.is_some() {
-        return Err(login_link_page(StatusCode::FORBIDDEN, "Google sign-in was cancelled."));
+        return Err(refused(StatusCode::FORBIDDEN, "Google sign-in was cancelled."));
     }
     let code = query.code.filter(|code| !code.is_empty() && code.len() <= 2048).ok_or_else(bad_request)?;
-    let client = enabled_client(state, deployment).ok_or_else(|| login_link_page(StatusCode::NOT_FOUND, NOT_ON))?;
+    let client = enabled_client(state, deployment).ok_or_else(|| refused(StatusCode::NOT_FOUND, NOT_ON))?;
     let google = state.accounts.google.clone();
     let redirect_uri = callback_uri(state, deployment, headers, &origin).map_err(|_| bad_request())?;
     let token = google.exchange(&client, &code, &flow.verifier, &redirect_uri).await.map_err(|failure| {
         eprintln!("Google sign-in exchange failed: {failure}");
-        login_link_page(StatusCode::BAD_GATEWAY, FAILED) })?;
+        refused(StatusCode::BAD_GATEWAY, FAILED) })?;
     let identity = google.verify(&token, &client.id, &flow.nonce, now).await
-        .map_err(|message| login_link_page(StatusCode::FORBIDDEN, message))?;
+        .map_err(|message| refused(StatusCode::FORBIDDEN, message))?;
     let email = identity.email.clone();
     let signed = match sign_in(state, deployment, flow.intent, identity).await {
         Ok(signed) => signed,
         Err(AuthError::AccountPending) => {
             let invited = accounts::invitation_pending(state, deployment, &email).await;
-            return Err(login_link_page(StatusCode::FORBIDDEN, &accounts::pending_message(state, invited)));
+            return Err(refused(StatusCode::FORBIDDEN, &accounts::pending_message(state, invited)));
         }
         Err(error_value) => {
             let status = match &error_value {
@@ -389,12 +399,12 @@ async fn callback_in(state: &AppState, deployment: &Deployment, headers: &Header
                 AuthError::AccountExists => StatusCode::CONFLICT,
                 _ => StatusCode::FORBIDDEN,
             };
-            return Err(login_link_page(status, &error_value.to_string()));
+            return Err(refused(status, &error_value.to_string()));
         }
     };
     let operation = if signed.outcome == IdentityOutcome::Created { usage::Operation::Signup } else { usage::Operation::Login };
     usage::count(&state.data_root, &deployment.id, operation);
-    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, flow.return_to.as_str())]).into_response();
     let session_cookie = crate::app_cookie_name(state, &deployment.id, headers);
     response.headers_mut().insert(header::SET_COOKIE, accounts::app_session_cookie(&session_cookie, &signed.session));
     Ok(response)
@@ -460,18 +470,19 @@ fn page_with_link(status: StatusCode, message: &str, link: &str) -> Response {
     html(status, format!("{PAGE_HEAD}{}</p><p><a href=\"{}\">Back to sign in</a></p></main></html>", escape(message), escape(link)))
 }
 
-fn login_link_page(status: StatusCode, message: &str) -> Response {
-    page_with_link(status, message, "../../login")
+fn login_link_page(status: StatusCode, message: &str, return_to: &str) -> Response {
+    let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("returnTo", return_to).finish();
+    page_with_link(status, message, &format!("../../login?{query}"))
 }
 
-pub const BUTTON: &str = r##"<a class="google" href="/_konae/auth/google/start"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#ea4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z"/><path fill="#4285f4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.4-4.7 7l7.6 5.9c4.4-4.1 6.8-10.1 6.8-17.4z"/><path fill="#fbbc05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.7 10.7l7.8-6.1z"/><path fill="#34a853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.2 0-11.5-4.2-13.4-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>Continue with Google</a><p class="or"><span>or</span></p><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);if(m)document.querySelector('a.google').href='/p/'+m[1]+'/_konae/auth/google/start'}</script>"##;
+pub const BUTTON: &str = r##"<a class="google" href="/_konae/auth/google/start"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#ea4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z"/><path fill="#4285f4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.4-4.7 7l7.6 5.9c4.4-4.1 6.8-10.1 6.8-17.4z"/><path fill="#fbbc05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.7 10.7l7.8-6.1z"/><path fill="#34a853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.2 0-11.5-4.2-13.4-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>Continue with Google</a><p class="or"><span>or</span></p><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=m?'/p/'+m[1]:'';const page=location.pathname.slice(prefix.length);const back=page==='/_konae/login'?new URLSearchParams(location.search).get('returnTo'):page+location.search+location.hash;document.querySelector('a.google').href=prefix+'/_konae/auth/google/start'+(back?'?returnTo='+encodeURIComponent(back):'')}</script>"##;
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn google_error_pages_are_not_indexed() {
-        assert_eq!(login_link_page(StatusCode::BAD_REQUEST, "Sign-in failed.").headers()["x-robots-tag"], "noindex");
+        assert_eq!(login_link_page(StatusCode::BAD_REQUEST, "Sign-in failed.", "/").headers()["x-robots-tag"], "noindex");
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
     use accounts::AccountSettings;
@@ -663,7 +674,7 @@ mod tests {
         /// authorization URL's query.
         async fn start(&self, host: &str) -> (String, HashMap<String, String>) {
             let request = Request::builder().uri(START_PATH).header(header::HOST, host).body(Body::empty()).unwrap();
-            let response = start(State(self.state.clone()), request).await;
+            let response = start(State(self.state.clone()), Query(ReturnQuery::default()), request).await;
             assert_eq!(response.status(), StatusCode::SEE_OTHER, "{}", text(response).await);
             let url = url::Url::parse(&location(&response)).unwrap();
             assert!(url.as_str().starts_with(&format!("{}/authorize?", self.base)));
@@ -754,7 +765,7 @@ mod tests {
         let shown = redirect_uris(&fixture.state, &app);
         assert_eq!(shown[1], format!("http://practice.example.com:8790{CALLBACK_PATH}"));
         let request = Request::builder().uri(START_PATH).header(header::HOST, "practice.localhost:9999").body(Body::empty()).unwrap();
-        let refused = start(State(fixture.state.clone()), request).await;
+        let refused = start(State(fixture.state.clone()), Query(ReturnQuery::default()), request).await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         assert!(text(refused).await.contains(&escape(FAILED)));
     }
@@ -775,7 +786,7 @@ mod tests {
                 request = request.header(header::COOKIE, cookie);
             }
             request.body(Body::empty()).unwrap() };
-        let started = router(fixture.state.clone()).oneshot(get("/p/spring-practice/_konae/auth/google/start".into(), None)).await.unwrap();
+        let started = router(fixture.state.clone()).oneshot(get("/p/spring-practice/_konae/auth/google/start?returnTo=%2Fnota.html%3Fid%3D12%23fin".into(), None)).await.unwrap();
         assert_eq!(started.status(), StatusCode::SEE_OTHER);
         let query: HashMap<String, String> = url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
         assert_eq!(query["redirect_uri"], callback_uri);
@@ -787,7 +798,7 @@ mod tests {
         let back = format!("/p/{}/_konae/auth/google/callback?code=path-code&state={}", app.id, query["state"]);
         let signed = router(fixture.state.clone()).oneshot(get(back, Some(flow_cookie))).await.unwrap();
         assert_eq!(signed.status(), StatusCode::SEE_OTHER, "{}", text(signed).await);
-        assert_eq!(location(&signed), format!("/p/{}/", app.id), "the app opens under its prefix");
+        assert_eq!(location(&signed), format!("/p/{}/nota.html?id=12#fin", app.id), "the person returns to the page they asked for");
         assert!(set_cookies(&signed).iter().any(|c| c.starts_with(&format!("konae_app_session_{}=", app.id))), "the session is named for the app on the shared origin");
         assert_eq!(fixture.users(&app.id), 1);
         path::turn_on_for_test(&fixture.state, &app.id, Some(path::HOME_NAME)).await;
@@ -798,6 +809,29 @@ mod tests {
         assert!(!text(page).await.contains("Continue with Google"), "the home's sign-in page offers no Google");
         let page = router(fixture.state.clone()).oneshot(get(format!("/p/{}/_konae/login", app.id), None)).await.unwrap();
         assert!(text(page).await.contains("Continue with Google"), "the path address's sign-in page does");
+    }
+
+    #[tokio::test]
+    async fn an_older_flow_store_keeps_working_and_a_cancelled_sign_in_keeps_the_page() {
+        use tower::ServiceExt;
+        let fixture = fixture(SignupMode::Open).await;
+        Connection::open(fixture.root.join(GOOGLE_DATABASE)).unwrap().execute_batch(
+            "CREATE TABLE google_flows (state_hash TEXT PRIMARY KEY, browser_hash TEXT NOT NULL, deployment_id TEXT NOT NULL,
+             app_origin TEXT NOT NULL, nonce TEXT NOT NULL, verifier TEXT NOT NULL, intent TEXT NOT NULL,
+             intent_value TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL)").unwrap();
+        let get = |uri: String, cookie: &str| Request::builder().uri(uri).header(header::HOST, APP).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let router = || crate::stack(fixture.state.clone(), Router::new());
+        let started = router().oneshot(get(format!("{START_PATH}?returnTo=%2Fnota.html%3Fid%3D12"), "")).await.unwrap();
+        assert_eq!(started.status(), StatusCode::SEE_OTHER);
+        let query: HashMap<String, String> = url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
+        let cookie = set_cookies(&started).into_iter().find(|c| c.starts_with("konae_google=")).unwrap();
+        let cancelled = router().oneshot(get(format!("{CALLBACK_PATH}?error=access_denied&state={}", query["state"]), &cookie)).await.unwrap();
+        assert_eq!(cancelled.status(), StatusCode::FORBIDDEN);
+        assert!(text(cancelled).await.contains("../../login?returnTo=%2Fnota.html%3Fid%3D12"));
+        // 0.28.0 names its columns, so it still writes here after a rollback.
+        open(&fixture.state).unwrap().execute(
+            "INSERT INTO google_flows (state_hash, browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at)
+             VALUES ('s','b','d','o','n','v','signin','',0)", []).unwrap();
     }
 
     #[tokio::test]
@@ -968,7 +1002,7 @@ mod tests {
     async fn accept_with_google(fixture: &Fixture, token: &str, person: &Person) -> Response {
         let request = Request::builder()
 .method("POST").uri(START_PATH).header(header::HOST, APP).body(Body::from(json!({"invitation": token}).to_string())).unwrap();
-        let started = start(State(fixture.state.clone()), request).await;
+        let started = start(State(fixture.state.clone()), Query(ReturnQuery::default()), request).await;
         assert_eq!(started.status(), StatusCode::OK);
         let cookie = set_cookies(&started).into_iter().next().unwrap();
         let body: Value = serde_json::from_str(&text(started).await).unwrap();
@@ -1061,7 +1095,7 @@ mod tests {
         let fixture = fixture(SignupMode::Open).await;
         let start = |state: AppState| async move {
             let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-            start(State(state), request).await };
+            start(State(state), Query(ReturnQuery::default()), request).await };
         for item in fixture.state.deployments.write().await.values_mut() {
             item.sign_in_methods = vec![SignInMethod::Password];
         }
@@ -1085,7 +1119,7 @@ mod tests {
         let app = fixture.deployment(APP).await;
         assert!(!offered(&fixture.state, &app));
         let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-        assert_eq!(start(State(fixture.state.clone()), request).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(start(State(fixture.state.clone()), Query(ReturnQuery::default()), request).await.status(), StatusCode::FORBIDDEN);
         let response = super::callback(State(fixture.state.clone()), headers(APP, None), Query(CallbackQuery {
             code: Some("code".into()), state: Some("state".into()), error: None,
         })).await;

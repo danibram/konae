@@ -1,6 +1,6 @@
 use anyhow::Result;
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
@@ -14,7 +14,9 @@ pub async fn serve_root(State(state): State<AppState>, headers: HeaderMap) -> Re
     serve_key(state, headers, "index.html".into()).await
 }
 
-pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn login_page(
+    State(state): State<AppState>, Query(back): Query<crate::app_accounts::session::ReturnQuery>, headers: HeaderMap,
+) -> Response {
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return artifact::no_app(&headers);
     };
@@ -22,7 +24,7 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
     match require_page_session(&state, &deployment, &headers).await {
-        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response(),
+        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, back.path())]).into_response(),
         Err(response) => response,
     }
 }
@@ -324,7 +326,7 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
         } else {
             ""
         },
-        r#"<p id="error" role="alert"></p><a id="forgot" href="/_konae/account">Forgot your password?</a></form></main><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=m?'/p/'+m[1]:'';document.querySelector('#forgot').href=prefix+'/_konae/account';document.querySelector('#auth').addEventListener('submit',async e=>{e.preventDefault();const path=prefix+new URL(e.submitter?.formAction||'/_konae/auth/login',location.href).pathname;const form=new FormData(e.currentTarget);const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:form.get('email'),password:form.get('password')})});const body=await response.json().catch(()=>({}));if(response.status===202){document.querySelector('#error').textContent=body.result.message;return}if(response.ok){location.replace(prefix+'/');return}document.querySelector('#error').textContent=body.error||'Sign in failed.'})}</script></html>"#,
+        r#"<p id="error" role="alert"></p><a id="forgot" href="/_konae/account">Forgot your password?</a></form></main><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=m?'/p/'+m[1]:'';document.querySelector('#forgot').href=prefix+'/_konae/account';document.querySelector('#auth').addEventListener('submit',async e=>{e.preventDefault();const path=prefix+new URL(e.submitter?.formAction||'/_konae/auth/login',location.href).pathname;const form=new FormData(e.currentTarget);const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:form.get('email'),password:form.get('password')})});const body=await response.json().catch(()=>({}));if(response.status===202){document.querySelector('#error').textContent=body.result.message;return}if(response.ok){location.reload();return}document.querySelector('#error').textContent=body.error||'Sign in failed.'})}</script></html>"#,
     ].concat();
     let mut response = Response::new(Body::from(body));
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));

@@ -23,6 +23,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - A deploy, an import or a restored backup can make a public app private and never opens a private one. The command line warns when the folder asks for a public app and the live one is private. An operator's offline restore of a copy still brings back the visibility the app had at that point.
 - **Use passkeys only** also appears on public apps, and the editor deploys changes to a public app that uses only passkeys. The server already accepted both.
 
+### Fixed
+
+- Signing in returns to the page the person asked for with every method. With a password or Google they used to land on the front page, while a passkey kept the page. A private app that uses only passkeys also keeps the page when somebody opens it at another of its addresses.
+
 ### Upgrade
 
 - Update the Kernel before the editor.

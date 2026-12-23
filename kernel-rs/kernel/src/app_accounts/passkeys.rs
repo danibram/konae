@@ -5,7 +5,7 @@ use axum::{
     Json,
     extract::{Request, State},
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
+    response::Response,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, params};
@@ -490,7 +490,9 @@ pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap
         return crate::error(StatusCode::FORBIDDEN, policy::PASSKEY_POLICY);
     };
     if !matches_host(headers, &url) {
-        return Redirect::temporary(url.as_str()).into_response();
+        // The script keeps the page and its fragment, which a redirect from here cannot see.
+        let address = url.origin().ascii_serialization();
+        return accounts::html_page(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Opening the app</title><p><a href="{address}/">Open the app</a></p><script>location.replace("{address}"+location.pathname.replace(/^\/p\/[^\/]+(?=\/)/,"")+location.search+location.hash)</script></html>"#));
     }
     accounts::html_page(
         include_str!("passkeys.html")
@@ -1044,6 +1046,28 @@ pub(crate) fn validate_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn another_address_of_the_app_opens_the_passkey_address_at_the_same_page() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-passkey-address-{}", Uuid::new_v4()));
+        let state = AppState { public_origin: "http://localhost:8790".into(), ..AppState::for_test(&root) };
+        let mut app = accounts::tests::deployment("club.localhost:8790");
+        app.url = "http://club.localhost:8790".into();
+        app.modules = crate::modules::auth_enabled_defaults();
+        app.sign_in_methods = vec![policy::SignInMethod::Passkey];
+        app.signup_policy = policy::SignupPolicy::initial();
+        let page = async |host: &'static str| {
+            let headers = HeaderMap::from_iter([(header::HOST, axum::http::HeaderValue::from_static(host))]);
+            let body = login_page(&state, &app, &headers, false).into_body();
+            String::from_utf8(axum::body::to_bytes(body, 1 << 20).await.unwrap().to_vec()).unwrap()
+        };
+        assert!(page("club.localhost:8790").await.contains("Sign in with a passkey"));
+        let moved = page("other.localhost:8790").await;
+        assert!(moved.contains(r#"location.replace("http://club.localhost:8790"+location.pathname"#), "{moved}");
+        assert!(!moved.contains("Sign in with a passkey"));
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
 
     #[test]
     fn retry_replays_revocations_only_for_the_same_account() -> Result<()> {

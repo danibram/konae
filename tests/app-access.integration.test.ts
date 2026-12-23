@@ -123,6 +123,42 @@ test("the owner makes a live app private and public without a release", async ()
   });
 }, 60_000);
 
+test("password and passkey both return to the page the person asked for", async () => {
+  await withApp("return", { visibility: "private", signInMethods: ["password", "passkey"], mode: "open" }, async (app) => {
+    const wanted = new URL("/notes.html?id=12#end", app.address).href;
+    await withDevice(async (page) => {
+      const byPassword = async (button: string) => {
+        await page.getByLabel("Email", { exact: true }).fill("ana@example.test");
+        await page.getByLabel("Password", { exact: true }).fill(password);
+        await page.getByRole("button", { name: button, exact: true }).click();
+      };
+      const landed = async () => {
+        await page.getByText("Notes", { exact: true }).waitFor();
+        expect(page.url()).toBe(wanted);
+        await page.context().clearCookies();
+      };
+      await page.goto(wanted);
+      await byPassword("Create account");
+      await landed();
+      await page.goto(new URL(`/_konae/login?returnTo=${encodeURIComponent("/notes.html?id=12#end")}`, app.address).href);
+      await byPassword("Sign in");
+      await landed();
+
+      await app.set({ signupPolicy: { mode: "open", allowlist: [], passkeys: true } });
+      await page.goto(wanted);
+      await page.reload();
+      await page.getByText("New here? Create an account without email").click();
+      await page.getByLabel("Your name").fill("Bea");
+      await page.getByRole("button", { name: "Create account with a passkey" }).click();
+      await landed();
+      await page.goto(wanted);
+      await page.reload();
+      await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+      await landed();
+    });
+  });
+}, 60_000);
+
 test("an import and a restored backup never open a private app", async () => {
   await withApp("carried", { visibility: "public", signInMethods: ["password"], mode: "open" }, async (app) => {
     const { owner, projectId } = app;
