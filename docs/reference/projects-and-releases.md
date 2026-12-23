@@ -164,7 +164,7 @@ A published app runs under the Kernel's Content Security Policy ([the architectu
 
 ### Signup Policy on the first release
 
-`signupPolicy` in `konae.json` names who may create an app account on the first release. `init` writes it beside the module state, and private templates turn auth on. An app with no policy starts with Invitation only.
+`signupPolicy` in `konae.json` names who may create an app account on the first release. `init` writes it beside the module state, and private templates turn auth on. A new app with no policy starts with Invitation only. An imported package with no policy keeps the earlier default, which is Open for a public app.
 
 Later releases keep the installed policy. The CLI warns when the folder's policy differs, then publishes without changing it. Change the policy in the editor's **Settings > Access > Sign-in**, or call `module_set` on auth with a credential that holds `manage_users`.
 

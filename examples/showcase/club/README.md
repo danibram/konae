@@ -33,7 +33,7 @@ KONAE_SHOWCASE_PORT=19472 bun run examples/showcase/club/replay.ts
 
 The replay builds the Kernel with `cargo build --offline`. The origin Kernel listens on `KONAE_SHOWCASE_PORT` (default 19470) and the destination on the next port. Both use `KONAE_MAIL_TRANSPORT=development`, and the replay reads links from each Kernel's `mailbox.jsonl`. It reports the source fixture digest separately from the active artifact release. After import, it creates new app sessions and checks both the allowed and denied rows. Set `KONAE_SHOWCASE_SCREENSHOTS` to a directory to keep a light and a dark screenshot, and `KONAE_SHOWCASE_BROWSER=0` to skip Chrome. The replay prints one `PASS` line per flow and a JSON report of every refusal it observed, and exits 0 when all of them pass.
 
-The replay passes a `Config` directly to `publishLocal`, without first writing `konae.json`. In that path the first Signup Policy comes from `project.manifest.signupPolicy`. Turning `auth` on in `modules` only enables the module and leaves its policy at the private app default, `closed`. The replay declares `invitation` in the manifest and keeps the unrelated republish refusal assertion.
+The replay passes a `Config` directly to `publishLocal`, without first writing `konae.json`. In that path the first Signup Policy comes from `project.manifest.signupPolicy`. Turning `auth` on in `modules` only enables the module and leaves its policy at the default, `invitation`. The replay declares `invitation` in the manifest and keeps the unrelated republish refusal assertion.
 
 ## Publish it yourself
 

@@ -95,6 +95,8 @@ A Deployment can answer at `<domain>/p/<id>`, and at `<domain>/p/<name>` once na
    - Its `auth` module is on.
    - The `files` module option `fileAccess` is `"app-users"`.
    - An action is not `anonymous`.
+
+   The first publish of a folder made with `konae init` turns `auth` on, even when no page uses accounts. For a public app without accounts, edit `konae.json` before that publish. Remove `signupPolicy` and `signInMethods`, and set `"modules": { "auth": { "on": false } }`. On a published app, turn `auth` off with `module_set`.
 3. **Read it back.** `path_read { projectId }` returns `enabled`, `name`, `acceptSharedOrigin` and the `addresses`. Read it back after each change.
 4. **Turn it off.** `path_set` with `enabled: false` turns the path off and frees the name. `path_clear` also removes the name and the acceptance.
 

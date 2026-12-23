@@ -52,7 +52,7 @@ rsync -a --delete --exclude node_modules --exclude .konae --exclude konae.json e
 bun run konae -- login --browser --dir /tmp/konae-site --url https://app.<domain>
 ```
 
-Before the first publish, set `visibility` to `"public"` and `signupPolicy` to `{ "mode": "closed" }` in `/tmp/konae-site/konae.json`. Then publish and load the search rows:
+Before the first publish, set `visibility` to `"public"`, remove `signupPolicy` and `signInMethods`, and set `modules` to `{ "auth": { "on": false } }` in `/tmp/konae-site/konae.json`. Then publish and load the search rows:
 
 ```sh
 bun run konae -- publish --dir /tmp/konae-site
