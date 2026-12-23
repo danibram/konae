@@ -30,7 +30,7 @@ The app's files define the database structure and access rules. The Kernel enfor
 
 - `app/schema.sql` declares the tables. At publish the Kernel changes the app's own SQLite database to match, and asks before a change deletes a table or a column.
 - `app/actions.json` defines the named Server Actions a page can call to read or write rows. Each action declares its SQL and who may call it. On a public app, an `anonymous` action can accept calls from a signed-out visitor. An `authenticated` action requires an app account.
-- `konae.json` sets the app's visibility for the first publish, which controls who can open it. After that the owner [makes the app private or public](./docs/accounts-and-access.md#make-the-app-private-or-public) without a deploy. The Signup Policy controls who can create an app account.
+- `konae.json` sets the app's visibility, which controls who can open it. The owner can also [make a published app private or public](./docs/accounts-and-access.md#make-the-app-private-or-public) without a deploy, and a publish never opens a private one. The Signup Policy controls who can create an app account.
 
 An app that needs administrators keeps a role column in its own table and checks it in the action's SQL. [Accounts and access](./docs/accounts-and-access.md) has the details.
 

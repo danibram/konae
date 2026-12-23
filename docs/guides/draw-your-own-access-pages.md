@@ -5,7 +5,7 @@ Replace Konae's sign-in, invitation and password pages in a public app with thre
 ## Before you start
 
 - **A public app.** A private app always shows Konae's pages, because nothing of the app loads before a person signs in.
-- **The `auth` module on.** **Settings > Features** lists it as App accounts, and `modules_read` reads it.
+- **App accounts on.** The first publish of an app that calls `miniapp.auth` turns on the `auth` module. `modules_read` shows its state.
 - **A way to try it.** Use `konae dev` or a published Deployment. The editor preview has one page and no accounts, so it cannot open these files.
 
 You can add one file and leave the others out. Konae keeps showing its own page for each file the app lacks.
