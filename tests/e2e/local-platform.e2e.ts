@@ -1368,7 +1368,7 @@ test("files module cannot be turned off while the app has an uploaded file", asy
   await page.goto(projectPath);
   settings = await openSettings(page, "Features");
   await settings.getByRole("switch", { name: "File storage", exact: true }).click();
-  await expect(settings.getByRole("alert")).toHaveText("The published app uses uploads or already holds uploaded files. Remove both, then turn it off.");
+  await expect(settings.getByRole("alert")).toHaveText("The published app uses uploads or already holds uploaded files. Whoever uploaded a file deletes it in the app. Once no files are left and no page uses uploads, deploy and turn it off.");
 });
 
 test("browser builds, republishes, backs up and exports a persistent app", async ({ page, context }, testInfo) => {
