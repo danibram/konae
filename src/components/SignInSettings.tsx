@@ -14,7 +14,7 @@ import { Badge, Button, Card, Field, Input, LoadingBlock, Select, Switch, Textar
 import { useModuleWrite, type PublishedModules } from "./use-published-modules";
 import "./app-access.css";
 
-type Published = { projectId: string; deploymentId: string; visibility: DeploymentVisibility; url: string; modules: PublishedModules };
+type Published = { shown: boolean; projectId: string; deploymentId: string; visibility: DeploymentVisibility; url: string; modules: PublishedModules };
 type Props = Omit<Published, "deploymentId"> & { deploymentId?: string; proposed?: InitialAccess; onDeploy: () => void; onOpenUsers: () => void };
 
 export function SignInSettings({ deploymentId, proposed, onDeploy, onOpenUsers, ...app }: Props) {
@@ -225,8 +225,8 @@ function GoogleMethod(app: Published) {
 function PasskeysOnly(app: Published) {
   const { error, notice, saving, disabled, set } = useAuthWrite(app, "personal");
   const [occupied, setOccupied] = useState(false);
-  const { deploymentId, modules } = app;
-  useEffect(() => observeRequest(listAppUsers(deploymentId, { limit: 1 }), ({ users }) => setOccupied(users.length > 0), () => setOccupied(false)), [deploymentId, modules.view]);
+  const { deploymentId, modules, shown } = app;
+  useEffect(() => shown ? observeRequest(listAppUsers(deploymentId, { limit: 1 }), ({ users }) => setOccupied(users.length > 0), () => setOccupied(false)) : undefined, [deploymentId, modules.view, shown]);
   const { personal } = signInFacts(app.modules.view!.modules.auth);
   return <Card className="access-card" role="group" aria-label="Passkeys only">
     <h3>{personal ? "Go back to email and password" : "Use passkeys only"}</h3>
