@@ -33,7 +33,7 @@ pub struct Deployment {
     pub artifact_version: String,
     pub signup_policy: SignupPolicy,
     pub sign_in_methods: Vec<SignInMethod>,
-    #[serde(default = "modules::defaults")]
+    #[serde(default = "modules::defaults", deserialize_with = "module_state")]
     pub modules: std::collections::BTreeMap<String, Value>,
 
 
@@ -62,7 +62,7 @@ pub struct Settings {
     pub contact_email: Option<String>,
     pub kernel: String,
     pub manifest: Value,
-    #[serde(default = "modules::defaults")]
+    #[serde(default = "modules::defaults", deserialize_with = "module_state")]
     pub modules: std::collections::BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub directories: Vec<String>,
@@ -122,6 +122,15 @@ pub struct ReleasedSettings {
     pub artifact_digest: Option<String>,
     #[serde(default)]
     pub released_at: Option<u64>,
+}
+
+/// Kernels before 0.29.0 saved the copy of the Signup Policy in `auth` as `closed`. SignupMode reads that word as `invitation`,
+/// so this copy does too. Otherwise the two fields of one record disagree when a restore compares them.
+fn module_state<'de, D: serde::Deserializer<'de>>(input: D) -> Result<std::collections::BTreeMap<String, Value>, D::Error> {
+    let mut modules = std::collections::BTreeMap::<String, Value>::deserialize(input)?;
+    let mode = modules.get_mut("auth").and_then(|auth| auth.pointer_mut("/signupPolicy/mode"));
+    if let Some(mode) = mode.filter(|mode| **mode == "closed") { *mode = json!("invitation"); }
+    Ok(modules)
 }
 
 /// The policy of a folder that names none. A published app keeps the one it runs with; a folder never published starts like any new app.

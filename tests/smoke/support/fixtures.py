@@ -47,7 +47,7 @@ def seed_two_apps(port, owner, *, css=False, private_beta=False, unused=0):
     seed_apps(port, owner, APPS, css=css, private_beta=private_beta, unused=unused)
 
 
-def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, record_attempts=False):
+def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, record_attempts=False, signup=None):
     for index, app_id in enumerate(apps):
         visibility = "private" if private_beta and index == 1 else "public"
         name = f"Idle startup fixture {index + 1}"
@@ -69,7 +69,7 @@ def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, rec
                 "WHERE owner_id=?1 AND idempotency_key>?2 GROUP BY idempotency_key ORDER BY idempotency_key LIMIT 50")
             files["actions.json"] = json.dumps(document)
         payload["visibility"] = visibility
-        payload["initialSignupPolicy"] = app.OPEN_SIGNUP if visibility == "public" else {
+        payload["initialSignupPolicy"] = signup or app.OPEN_SIGNUP if visibility == "public" else {
             "mode": "allowlist", "allowlist": [app.ACCOUNTS[1]]}
         payload["project"]["manifest"]["visibility"] = visibility
         payload["project"].update(id=app_id, name=name, slug=slug)

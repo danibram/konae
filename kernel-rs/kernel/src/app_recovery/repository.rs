@@ -88,7 +88,7 @@ pub(crate) async fn prepare_with_blob_change(
             reference.static_digest, reference.server_digest, previous.as_ref(),
         ).await?)
     } else { None };
-    let permissions_sha256 = permissions_digest(&settings, &installed, released)?;
+    let permissions_sha256 = permissions_digest(&settings, &installed, released, SavedAsClosed::read(root, app_id)?)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     let sources_digest = crate::sources::digest_folder(&layout::sources(root, app_id)).await?;
     let mut file_refs = modules::blob_references_in_data_dir(&layout::data(root, app_id))?;
@@ -254,7 +254,7 @@ fn validate_contents(
     ensure!(
         package.metadata["sourcesDigest"].as_str() == Some(sources_digest.as_str()),
         "Restored app sources differ from the app cut.");
-    verify_permissions(&layout::settings(staging_root, app_id), &package.metadata, &settings, &installed, released)?;
+    verify_permissions(staging_root, &package.metadata, &settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     ensure!(
         package.metadata["publishedSchemaSha256"].as_str() == Some(schema_sha256.as_str()),
@@ -511,12 +511,33 @@ fn released_at(installed: &Installed, released: &ReleasedSettings) -> u64 {
         .unwrap_or(installed.created_at)
 }
 
+/// Which Signup Policies the app's files still spell `closed`, the word that Kernels before 0.29.0 saved for `invitation`.
+/// The digest keeps the saved word, so both Kernels accept the same cut in an upgrade and in a rollback.
+#[derive(Clone, Copy, Default)]
+struct SavedAsClosed {
+    folder: bool,
+    release: bool,
+}
+
+impl SavedAsClosed {
+    fn read(root: &Path, app_id: &str) -> Result<Self> {
+        let read = |path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(path)?)?) };
+        let folder = read(layout::settings(root, app_id))?;
+        let record = read(layout::record(root, app_id))?;
+        let policy = Some(&folder["signupPolicy"]).filter(|policy| !policy.is_null())
+            .unwrap_or(&folder["modules"]["auth"]["signupPolicy"]);
+        let released = Some(&record["released"]).filter(|released| !released.is_null()).unwrap_or(&folder["released"]);
+        Ok(Self { folder: policy["mode"] == "closed", release: released["signupPolicy"]["mode"] == "closed" })
+    }
+}
+
 fn permissions_digest(
     settings: &Settings,
     installed: &Installed,
     released: &ReleasedSettings,
+    saved: SavedAsClosed,
 ) -> Result<String> {
-    let permissions = json!({
+    let mut permissions = json!({
         "actions": &installed.actions,
         "manifest": &released.manifest,
         "modules": &settings.modules,
@@ -525,6 +546,9 @@ fn permissions_digest(
         "signupPolicy": &released.signup_policy,
         "visibility": &released.visibility,
     });
+    for (closed, mode) in [(saved.folder, "/modules/auth/signupPolicy/mode"), (saved.release, "/signupPolicy/mode")] {
+        if closed && let Some(mode) = permissions.pointer_mut(mode) { *mode = json!("closed"); }
+    }
     Ok(crate::digest(&serde_json::to_vec(&permissions)?))
 }
 
@@ -532,7 +556,7 @@ const CUT_MODULES_015: &[&str] = &["actions", "auth", "calls", "documents", "fil
 const CUT_MODULES_016: &[&str] = &["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "ocr", "search", "seo"];
 
 fn verify_permissions(
-    settings_path: &Path,
+    root: &Path,
     metadata: &Value,
     settings: &Settings,
     installed: &Installed,
@@ -540,9 +564,10 @@ fn verify_permissions(
 ) -> Result<()> {
     let mismatch = "Restored permissions differ from the app cut.";
     let expected = metadata["permissionsSha256"].as_str().context(mismatch)?;
-    if permissions_digest(settings, installed, released)? == expected { return Ok(()); }
+    let saved = SavedAsClosed::read(root, &settings.id)?;
+    if permissions_digest(settings, installed, released, saved)? == expected { return Ok(()); }
 
-    let stored: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
+    let stored: Value = serde_json::from_slice(&fs::read(layout::settings(root, &settings.id))?)?;
     let recorded: Vec<String>;
     let schemas: Vec<Vec<&str>> = if let Some(value) = metadata.get("permissionModules") {
         recorded = serde_json::from_value(value.clone()).context(mismatch)?;
@@ -558,7 +583,7 @@ fn verify_permissions(
             continue;
         }
         historical.modules.retain(|name, _| schema.contains(&name.as_str()));
-        if permissions_digest(&historical, installed, released)? == expected { return Ok(()); }
+        if permissions_digest(&historical, installed, released, saved)? == expected { return Ok(()); }
     }
     anyhow::bail!("{mismatch}")
 }
@@ -1061,7 +1086,7 @@ mod tests {
                 "publishedRevision": 17,
                 "releasedAt": 17,
                 "sourcesDigest": sources_digest,
-                "permissionsSha256": permissions_digest(&persisted_settings, &installed, &released)?,
+                "permissionsSha256": permissions_digest(&persisted_settings, &installed, &released, SavedAsClosed::default())?,
                 "publishedSchemaSha256": crate::digest(schema.as_bytes()),
                 "fileStoreVersions": HashMap::<String, Option<String>>::new(),
             }),
@@ -1084,7 +1109,7 @@ mod tests {
         let mut legacy_settings = persisted_settings.clone();
         legacy_settings.modules.retain(|name, _| CUT_MODULES_015.contains(&name.as_str()));
         let mut legacy = package.clone();
-        legacy.metadata["permissionsSha256"] = json!(permissions_digest(&legacy_settings, &installed, &released)?);
+        legacy.metadata["permissionsSha256"] = json!(permissions_digest(&legacy_settings, &installed, &released, SavedAsClosed::default())?);
         let persist_legacy = |settings: &Settings, cut: &mut AppCutPackage| -> Result<()> {
             fs::write(&settings_path, serde_json::to_vec(settings)?)?;
             let entry = cut.files.iter_mut().find(|f| f.path == format!("apps/{app_id}/konae.json")).unwrap();
@@ -1096,6 +1121,38 @@ mod tests {
         persist_legacy(&legacy_settings, &mut legacy)?;
         assert!(validate_restored(root, app_id, &legacy, &replayed_database).unwrap_err().to_string().contains("permissions differ"));
         fs::write(&settings_path, &current)?;
+
+        let record = layout::record(root, app_id);
+        let recorded = fs::read(&record)?;
+        let spell_closed = |path: &Path, edit: fn(&mut Value)| -> Result<()> {
+            let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
+            edit(&mut value);
+            Ok(fs::write(path, value.to_string())?)
+        };
+        spell_closed(&settings_path, |folder| {
+            folder["signupPolicy"]["mode"] = json!("closed");
+            folder["released"]["signupPolicy"]["mode"] = json!("closed");
+        })?;
+        spell_closed(&record, |record| record["released"]["signupPolicy"]["mode"] = json!("closed"))?;
+        let mut modules_028 = persisted_settings.modules.clone();
+        modules_028.get_mut("auth").unwrap()["signupPolicy"] = json!({"allowlist": [], "mode": "closed"});
+        let digest_028 = crate::digest(json!({
+            "actions": "{}", "manifest": released.manifest, "modules": modules_028, "server": null,
+            "signInMethods": ["password"], "signupPolicy": {"allowlist": [], "mode": "closed"}, "visibility": released.visibility,
+        }).to_string().as_bytes());
+        let mut closed = package.clone();
+        for (name, path) in [("konae.json", &settings_path), (".konae/deployment.json", &record)] {
+            let entry = closed.files.iter_mut().find(|f| f.path == format!("apps/{app_id}/{name}")).unwrap();
+            (entry.size, entry.sha256) = copies::checksum_file(path)?;
+        }
+        let refused = validate_restored(root, app_id, &closed, &replayed_database).unwrap_err();
+        assert!(refused.to_string().contains("permissions differ"), "{refused}");
+        closed.metadata["permissionsSha256"] = json!(digest_028);
+        validate_restored(root, app_id, &closed, &replayed_database)?;
+        assert_eq!(permissions_digest(&persisted_settings, &installed, &released, SavedAsClosed::read(root, app_id)?)?, digest_028);
+        fs::write(&settings_path, &current)?;
+        fs::write(&record, &recorded)?;
+
         let mut incompatible = package.clone();
         incompatible.metadata["artifactVersion"] = json!("v-wrong-release");
         assert!(validate_restored(root, app_id, &incompatible, &replayed_database).is_err());

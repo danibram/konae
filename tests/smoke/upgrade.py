@@ -13,6 +13,8 @@ from support import app, assertions, fixtures, installation
 
 HERE = Path(__file__).resolve().parent
 HOST, OTHER = fixtures.HOST, fixtures.SLEEPER
+# The Kernel before 0.29.0 saved this spelling, and a newer one still reads it.
+CLOSED, CLOSED_HOST = "startup_idle_closed", "startup-idle-closed.localhost"
 install = runpy.run_path(str(HERE.parents[1] / "ops/install-editor.py"))["install"]
 verification = runpy.run_path(str(HERE.parents[1] / "ops/verify-deployment.py"))
 
@@ -84,8 +86,9 @@ def scenario(args, work, report):
             if not rows:
                 owner = fixtures.create_owner(port)
                 fixtures.seed_two_apps(port, owner)
+                fixtures.seed_apps(port, owner, [CLOSED], signup={"mode": "closed", "allowlist": []})
                 pages = {}
-                for host in (HOST, OTHER):
+                for host in (HOST, OTHER, CLOSED_HOST):
                     body = app.app_request(port, host, "/")[0]
                     assert host.split(".")[0].replace("-", "_").encode() in body
                     pages[host] = sha(body)
@@ -127,6 +130,10 @@ def scenario(args, work, report):
             assert assertions.entries(port, session) == rows
             assert assertions.entries(port, second) == []
             result["confirmed"] = len(rows)
+            if phase == "candidate":
+                # A new copy of the closed app, so the rollback opens one the candidate wrote.
+                app.call(port, fixtures.APP_HOST, "module_set",
+                         {"projectId": CLOSED, "module": "calls", "on": True}, owner, owner=True)
             stop = time.monotonic()
         result["shutdownMs"] = round((time.monotonic() - stop) * 1000)
         if phase == "candidate":
@@ -144,7 +151,7 @@ def scenario(args, work, report):
         dist.rename(work / "withheld")
         with installation.server(args.previous, env) as (port, _):
             negative = verification["diagnose"](probes(port, pages))
-            assert [r["ok"] for r in negative["checks"]] == [True, False, True], negative
+            assert [r["ok"] for r in negative["checks"]] == [True, False, True, True], negative
             report["missingBuildDetected"] = True
     report["ok"] = True
 
