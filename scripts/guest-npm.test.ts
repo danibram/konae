@@ -3,7 +3,7 @@ import dns from "node:dns/promises";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { editGuestDependencies, offlineInstallScript, prepareNpmCache } from "./guest-npm";
+import { editGuestDependencies, needsNodeForHooks, offlineInstallScript, prepareNpmCache } from "./guest-npm";
 import type { GuestRun } from "./guest-exec";
 import type { GuestDependencyRoot } from "./guest-build-job";
 
@@ -16,7 +16,7 @@ const lock = (overrides = {}) => JSON.stringify({
 const app: GuestDependencyRoot = { dir: "app", manifest, lock: lock() };
 const recipe: GuestDependencyRoot = { ...app, dir: "." };
 const signal = new AbortController().signal;
-const toolchain = { distro: "linux", tools: Buffer.from("tools"), toolchainDigest: "test-digest" };
+const toolchain = { distro: "linux", bun: Buffer.from("bun"), tools: Buffer.from("tools"), toolchainDigest: "test-digest" };
 const temporary: string[] = [];
 async function options(roots: GuestDependencyRoot[] = [app]) {
   const cacheDir = await mkdtemp(path.join(tmpdir(), "konae-guest-npm-"));
@@ -52,14 +52,40 @@ test("a static root skips npm and dependency-free lifecycle hooks run offline", 
   const hooks = { dir: "app" as const, manifest: '{"scripts":{"prepare":"node prepare.cjs"}}' };
   expect(await prepareNpmCache(await options([blank, hooks]))).toBeUndefined();
   expect(offlineInstallScript([blank])).toBe("");
-  expect(offlineInstallScript([hooks])).toContain("install --no-package-lock --offline --foreground-scripts");
+  expect(needsNodeForHooks([blank, app])).toBe(false);
+  expect(needsNodeForHooks([hooks])).toBe(true);
+  expect(offlineInstallScript([hooks])).toContain("npm run --offline --ignore-scripts prepare");
 });
 
-test("a cold cache mounts only the two roots' manifests, locks and tools and scopes each connection to npm", async () => {
+test("the registry guest receives only install metadata and never runs package scripts", async () => {
+  const root = {
+    ...app, lock: lock({ hasInstallScript: true }),
+    manifest: JSON.stringify({ ...JSON.parse(manifest), trustedDependencies: ["other"], scripts: { postinstall: "node hook.js" } }),
+  };
+  expect(needsNodeForHooks([{ ...app, lock: root.lock }])).toBe(true);
+  const config = await options([root]);
+  await prepareNpmCache({ ...config, runGuest: async request => {
+    expect(JSON.parse(new TextDecoder().decode(request.inputs["app.json"]))).toEqual({
+      dependencies: { [pkg]: "1.1.1" }, trustedDependencies: [pkg],
+    });
+    expect(request.command).toContain("--ignore-scripts");
+    expect(request.command).not.toContain("npm run");
+    return Buffer.from("archive");
+  } });
+  const offline = offlineInstallScript([root]);
+  expect(offline).toMatch(/bun install --frozen-lockfile.*--offline/);
+  expect(offline.indexOf("npm run")).toBeGreaterThan(offline.indexOf("node_modules"));
+});
+
+test("a cold cache mounts only the two roots' manifests, locks and Bun and scopes each connection to npm", async () => {
   const config = await options([recipe, app]);
   const archive = Buffer.from("complete guest archive");
   const cached = await prepareNpmCache({ ...config, runGuest: async request => {
-    expect(Object.keys(request.inputs).sort()).toEqual(["app-lock.json", "app.json", "recipe-lock.json", "recipe.json", "tools.tgz"]);
+    expect(Object.keys(request.inputs).sort()).toEqual(["app-lock.json", "app.json", "recipe-lock.json", "recipe.json"]);
+    expect(request.bun).toBe(toolchain.bun);
+    expect(request.command.match(/bun pm migrate/g)).toHaveLength(2);
+    expect(request.command.match(/bun install --frozen-lockfile.*--ignore-scripts/g)).toHaveLength(2);
+    expect(request.command).not.toContain("npm ci");
     expect(request.capture).toBe("/tmp/cache.tar.gz");
     expect(await request.net!.lookup("example.test")).toEqual([]);
     const events = { onConnect() {}, onData() {}, onDrain() {}, onEnd() {}, onClose() {} };
@@ -126,11 +152,13 @@ test("editing a legacy root accepts only an exact version and verifies both capt
 
 const distro = process.env.KONAE_TEST_NPM_DISTRO;
 const toolsPath = process.env.KONAE_TEST_NPM_TOOLS;
+const bunPath = process.env.KONAE_TEST_BUN;
 test.skipIf(!distro || !toolsPath)("real guests edit npm, fill two locks, install offline and run lifecycle hooks", async () => {
   const { runGuest } = await import("./guest-exec");
   const config = await options([]);
   const tools = await readFile(toolsPath!);
-  const common = { ...config, runGuest, toolchain: { ...toolchain, tools, distro: distro! } };
+  const bun = bunPath ? await readFile(bunPath) : (await (await import("./guest-toolchain")).loadToolchain({ profile: "bun", offline: true, signal })).bun!;
+  const common = { ...config, runGuest, toolchain: { ...toolchain, tools, bun, distro: distro! } };
   const edited = await editGuestDependencies({ ...common, edit: { root: "app", package: pkg, version: "1.0.0" } });
   const hooks = { preinstall: "node hook.cjs preinstall", postinstall: "node hook.cjs postinstall", prepare: "node hook.cjs prepare" };
   const roots = [{ ...recipe, manifest: JSON.stringify({ ...JSON.parse(recipe.manifest), scripts: hooks }) }, { dir: "app" as const, ...edited }];
@@ -143,7 +171,7 @@ test.skipIf(!distro || !toolsPath)("real guests edit npm, fill two locks, instal
   await expect(prepareNpmCache({ ...common, roots: [mismatched] })).rejects.toThrow();
   expect(await readdir(config.cacheDir)).toHaveLength(1);
   const noDeps = { dir: "." as const, manifest: JSON.stringify({ scripts: hooks }) };
-  const result = await runGuest({ distro: distro!, signal, inputs: {
+  const result = await runGuest({ distro: distro!, bun, signal, inputs: {
     "tools.tgz": tools, "cache.tar.gz": archive!, "recipe.json": Buffer.from(roots[0].manifest), "recipe-lock.json": Buffer.from(recipe.lock!),
     "app.json": Buffer.from(edited.manifest), "app-lock.json": Buffer.from(edited.lock), "hooks.json": Buffer.from(noDeps.manifest),
     "hook.cjs": Buffer.from('require("fs").appendFileSync("order",process.argv[2]+"\\n")'),
@@ -168,4 +196,4 @@ test.skipIf(!distro || !toolsPath)("real guests edit npm, fill two locks, instal
     cat order >> /tmp/result.txt
   `, capture: "/tmp/result.txt" });
   expect(Buffer.from(result!).toString()).toBe("1.1.1\n1.0.0\npreinstall\npostinstall\nprepare\n");
-}, 180000);
+}, 360000);
