@@ -1111,6 +1111,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_version_saved_with_closed_signup_matches_its_publication() -> Result<()> {
+        let root = root();
+        let id = "app_before_029";
+        seed(&root, id).await;
+        published(&root, id).await;
+        let current = capture_version(&root, id).await?;
+        assert_eq!(current.settings.signup_policy.mode, crate::SignupMode::Invitation);
+        let mut saved = serde_json::to_value(&current)?;
+        for policy in ["/settings/signupPolicy", "/settings/modules/auth/signupPolicy",
+            "/settings/released/signupPolicy", "/installed/released/signupPolicy"] {
+            saved.pointer_mut(policy).context(policy)?["mode"] = json!("closed");
+        }
+        check_candidate(&current.settings, current.installed.as_ref(), &serde_json::from_value(saved.clone())?)?;
+        saved["settings"]["modules"]["auth"]["signupPolicy"]["mode"] = json!("open");
+        assert!(check_candidate(&current.settings, current.installed.as_ref(), &serde_json::from_value(saved)?).is_err());
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn startup_accepts_only_redundant_legacy_file_access() -> Result<()> {
         let root = root();
         let id = "app_legacy_files";

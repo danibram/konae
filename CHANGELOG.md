@@ -8,7 +8,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
-- An app saved with the old **Closed** signup opens after an upgrade on an installation with object storage. The check that compares an app with its copy read `closed` as `invitation` and refused the app with "Restored permissions differ from the app cut." Rolling back to 0.28.0 works too. The tag 0.29.0 has this fault and was never published.
+- An app saved with the old **Closed** signup opens after an upgrade on an installation with object storage, and its earlier restore points can be restored. The check that compares an app with its copy read `closed` as `invitation` and refused the app with "Restored permissions differ from the app cut." Rolling back to 0.28.0 works too, except for an app that uses only passkeys once the new version has saved it: 0.28.0 accepted those only as Closed. Before that rollback, turn on email and password for the app. The tag 0.29.0 has this fault and was never published.
 
 ## [0.29.0] - 2026-12-23
 
