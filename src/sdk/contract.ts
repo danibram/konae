@@ -54,6 +54,8 @@ export type SdkModule = {
   name: string;
   title: string;
   summary: string;
+  ownerSummary: string;
+  settings: "features" | "sign-in";
   switch: boolean;
   options: SdkModuleOption[];
   permission: string;
@@ -206,6 +208,7 @@ function sdkCall(
 
 function moduleDefaults() {
   return {
+    settings: "features" as const,
     switch: true,
     options: [],
     permission: "publish",
@@ -234,6 +237,8 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       name: "auth",
       data: {"version": 1, "components": ["identity"]},
       title: "App accounts",
+      ownerSummary: "People sign in to the app with their own account.",
+      settings: "sign-in",
       summary: "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
       options: [
         { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation", "closed"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only", closed: "Closed" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains." },
@@ -243,7 +248,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         "Visibility decides who may open the app shell. It never grants data access on its own.",
         "An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.",
         "The Deployment's Signup Policy decides who may create an account: Open, Invitation only, Closed or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
-        "The owner may add Continue with Google to the sign-in page in the Users view, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
+        "The owner may add Continue with Google to the sign-in page in Settings > Access > Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
       ],
       calls: [
         sdkCall({
@@ -309,6 +314,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       name: "actions",
       data: {"version": 2, "reserved": ["__konae_schema_state", "__konae_schema_history", "__konae_notify_intents", "__konae_schedule_slots"], "components": ["database"], "migrations": ["schema-transforms", "notify-intents", "schedule-slots"]},
       title: "Data and actions",
+      ownerSummary: "The app saves and reads its own data. Almost every app needs it.",
       summary: "The only door to the database. A call names a Server Action declared in actions.json and passes its input; the Kernel authorizes the caller, binds the input and runs the action's one SQL statement, or records its Signal.",
       uses: ["actions.json", "schema.sql", "miniapp.actions"],
       declarations: [
@@ -368,7 +374,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         }),
         actionDeclaration({
           key: "notify",
-          summary: "\"notify\": { \"to\": \"owner\" or \"actor\" or { \"column\": \"<name>\" }, \"changes\": [\"<column>\", ...], \"subject\": \"<template>\", \"body\": \"<template>\" } on a mutation; \"changes\" is optional. When its statement changes a row, the Kernel queues email: to the app's contact email in konae.json, which the owner sets in App settings or with contact_email_set and a first publish from Konae fills with the owner's email when Konae knows it, to the calling account's email when that account proved it by answering a verification, invitation or recovery link, or, with to: { column }, one email to each such account of this app whose ID a changed row holds in that column, listing only that account's rows. It never sends to an address from the input or from a row: a column value is an account ID, and a value that is not a verified account of this Deployment sends nothing. The templates may use {input.<key>} for one of the action's input bindings, {actor.id}, {kernel.now} (the time of the call or run, as 2026-11-08 07:00 UTC), {changes.count} (rows changed, or the recipient's own rows with to: { column }) and, in the body only, {changes}: one line per changed row with the \"changes\" columns joined by \" · \", at most 50 lines and then \"- and <n> more\". The Kernel reads the rows back by appending its own RETURNING to the statement, so the columns belong to the table the statement changes; the author still writes no RETURNING, and the answer stays changes and lastInsertId. A value loses its line breaks, keeps 200 characters and is escaped in the HTML part. The mutation answers as it would without notify, and an email that cannot be sent never fails it: Usage counts every notice under notify as \"<action>: queued\" or \"<action>: <reason>\", and the owner reads the queue with mail_status. Scheduled runs and a call's then mutation also process notify when they change rows. They have no caller, so to owner and to { column } work and to actor records no-account. The editor preview sends no email. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
+          summary: "\"notify\": { \"to\": \"owner\" or \"actor\" or { \"column\": \"<name>\" }, \"changes\": [\"<column>\", ...], \"subject\": \"<template>\", \"body\": \"<template>\" } on a mutation; \"changes\" is optional. When its statement changes a row, the Kernel queues email: to the app's contact email in konae.json, which the owner sets in Settings > General or with contact_email_set and a first publish from Konae fills with the owner's email when Konae knows it, to the calling account's email when that account proved it by answering a verification, invitation or recovery link, or, with to: { column }, one email to each such account of this app whose ID a changed row holds in that column, listing only that account's rows. It never sends to an address from the input or from a row: a column value is an account ID, and a value that is not a verified account of this Deployment sends nothing. The templates may use {input.<key>} for one of the action's input bindings, {actor.id}, {kernel.now} (the time of the call or run, as 2026-11-08 07:00 UTC), {changes.count} (rows changed, or the recipient's own rows with to: { column }) and, in the body only, {changes}: one line per changed row with the \"changes\" columns joined by \" · \", at most 50 lines and then \"- and <n> more\". The Kernel reads the rows back by appending its own RETURNING to the statement, so the columns belong to the table the statement changes; the author still writes no RETURNING, and the answer stays changes and lastInsertId. A value loses its line breaks, keeps 200 characters and is escaped in the HTML part. The mutation answers as it would without notify, and an email that cannot be sent never fails it: Usage counts every notice under notify as \"<action>: queued\" or \"<action>: <reason>\", and the owner reads the queue with mail_status. Scheduled runs and a call's then mutation also process notify when they change rows. They have no caller, so to owner and to { column } work and to actor records no-account. The editor preview sends no email. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
             { message: "Action <name> is a query, so it cannot declare notify. Declare it on a mutation.", when: "the action is a query", source: "kernel" },
             { message: "Action <name> is a signal action, so it cannot declare notify. Declare it on a mutation.", when: "the action is a signal action", source: "kernel" },
@@ -460,6 +466,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       ...moduleDefaults(),
       name: "page",
       title: "Page address values",
+      ownerSummary: "Pages can have their own address, such as /posts/hello.",
       summary: "Values from the page address. The Kernel fills params when a declared page path answers.",
       switch: false, agentRule: "never", requires: ["actions"], uses: ["actions.json"],
       calls: [
@@ -472,8 +479,9 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       name: "files",
       data: {"version": 2, "components": ["database", "files"], "reserved": ["__konae_ftps_uploads"], "objects": "file-index"},
       title: "File storage",
+      ownerSummary: "People who are signed in can upload files.",
       summary: "Small files stored by the Kernel for one Deployment. The app can share ordinary Files uploads among its users.",
-      options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader", default: null, label: "Who can read Files uploads", help: "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader." }], agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
+      options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "What the app sets for each file", default: null, label: "Who can open uploaded files", help: "By default only the uploader opens a file, unless the app makes it public. With All signed-in users, visitors lose the public files and the app can no longer upload public ones. Files a person sends over FTPS always stay private to that person." }], agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
       declarations: [
         { key: "fileAccess", file: "module", summary: 'Set "fileAccess": "app-users" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights.' },
         { key: "destinations", file: "files.json", summary: "Name an authenticated upload query and an authenticated read query for each destination. Both bind the actor ID and receive the same input." },
@@ -604,6 +612,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       name: "calls",
       data: {"version": 1, "components": ["database"], "reserved": ["__konae_calls"], "migrations": ["calls-app-outbox"]},
       title: "Outgoing calls",
+      ownerSummary: "The app sends data to other services, such as a payment provider or a chat.",
       summary: "Calls from this app to another app or an outside service, made by the Kernel from its own process, never from the browser. There is no browser call: the page invokes the call action with miniapp.actions.call, which answers { callId, queued: true }, and the Kernel sends the request, retries it and runs the then mutation with the answer.",
       requires: ["actions"], uses: ["actions.json kind=call"],
       declarations: [
@@ -678,6 +687,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       ...moduleDefaults(),
       name: "http",
       title: "Incoming routes",
+      ownerSummary: "Other programs can send data to the app or read from it, for example with a webhook.",
       summary: "Routes on the Deployment's own host for programs and other services: a JSON endpoint, a webhook, a file a program fetches. There is no browser call; the app's own pages keep using miniapp.actions.call, and may use a file's route as an img src.",
       requires: ["actions"], uses: ["actions.json http"],
       declarations: [
@@ -713,6 +723,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       ...moduleDefaults(),
       name: "seo",
       title: "Search listing",
+      ownerSummary: "Search engines can list the app, and shared links show a title and an image.",
       summary: "Canonical addresses and page cards for HTML pages, robots.txt and a sitemap when the owner turns search listing on.",
       options: [
         { key: "canonical", type: "enum", values: ["domain", "hostname", "path"], valueLabels: { domain: "Custom domain", hostname: "Generated hostname", path: "Path address" }, defaultLabel: "Use the default address", default: null, label: "Canonical address", help: "Choose the address search engines and link previews should use." },
@@ -725,6 +736,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       name: "functions",
       data: {"version": 1, "components": ["database"], "reserved": ["__konae_function_receipts"], "migrations": ["function-receipts"]},
       title: "Server functions",
+      ownerSummary: "The app runs its own code on the server, on demand or on a schedule.",
       summary: "Run bundled JavaScript handlers on the Kernel with verified identity and named Server Actions.",
       uses: ["functions.json", "crons.json"],
       calls: [sdkCall({
@@ -754,12 +766,13 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         { message: "Server Artifact manifest does not match crons.json.", when: "the source and built cron declarations differ", source: "kernel" },
       ],
         summary: 'Declare { "version": 1, "crons": { "cleanup": { "cron": "0 8 * * 1-5", "function": "cleanup" } } }. The target names a Function with access scheduled in functions.json. The Kernel calls it with an empty POST and no app user. It passes the job ID and scheduled time in milliseconds as cron and scheduledAt query parameters. Use access scheduled on Server Actions reserved for scheduled Functions. Run a job in local test mode with konae test schedule cron:<id>.' }],
-      notes: ["A release with cron jobs enables Functions and, when a cron target names Server Actions, Actions. This applies to the first release and to updates. For HTTP Functions in an app without cron jobs, enable Functions in App settings or in the local konae.json. Authenticated functions require auth. A nonempty action allowlist requires actions. The Kernel authenticates each request, fixes its actor for that invocation, and checks every action call against it. The handler receives no session cookie, owner credential or SQL connection.", "For setup and examples, see the repository guide docs/functions.md. The editor preview does not run functions. Functions remain experimental. StarlingMonkey is the default runner. Operators can select deno_core. Workers start on demand and may stay warm until their idle timeout. Each request gets fresh JavaScript state.", "An HTTP POST handler with actions must consume the complete request body before its first awaited context.actions.call. GET may call queries only; POST actions need an Idempotency-Key of 1 to 128 visible ASCII bytes. Retry the same request with the same key; reusing it for another request is refused. An uncertain outcome can mean the action committed. An identical retry returns 409 idempotency_replay. Read current state through an authorized request that applies current row access.", "The action allowlist accepts only queries and mutations without external effects. It refuses notify, issue, signal, schedule, subscribe, HTTP routes, grants, granted access and actions targeted by an outgoing call. Responses are UTF-8 text or JSON, not binary; the runtime provides no outbound network fetch. A request body can be up to 100000000 bytes decimal, but that does not raise worker heap, action, query or response caps. Each serialized action operation is limited to 1 MiB and 64 operations per invocation. Await context.actions.call before returning. The HTTP-to-Hono stream is bounded and does not spool the whole request.", "The Kernel and runner speak konae-functions-ipc/7. Published bundles use konae-functions/1. Upgrade the Kernel, runner, and preparer together and restart the service. The app folder carries private bundles in server/. No JavaScript state outlives its request. Server Actions commit app rows together. A successful files.save persists even if a later Action fails. The runner never calls an export other than handle."],
+      notes: ["A release with cron jobs enables Functions and, when a cron target names Server Actions, Actions. This applies to the first release and to updates. For HTTP Functions in an app without cron jobs, enable Functions in Settings > Features or in the local konae.json. Authenticated functions require auth. A nonempty action allowlist requires actions. The Kernel authenticates each request, fixes its actor for that invocation, and checks every action call against it. The handler receives no session cookie, owner credential or SQL connection.", "For setup and examples, see the repository guide docs/functions.md. The editor preview does not run functions. Functions remain experimental. StarlingMonkey is the default runner. Operators can select deno_core. Workers start on demand and may stay warm until their idle timeout. Each request gets fresh JavaScript state.", "An HTTP POST handler with actions must consume the complete request body before its first awaited context.actions.call. GET may call queries only; POST actions need an Idempotency-Key of 1 to 128 visible ASCII bytes. Retry the same request with the same key; reusing it for another request is refused. An uncertain outcome can mean the action committed. An identical retry returns 409 idempotency_replay. Read current state through an authorized request that applies current row access.", "The action allowlist accepts only queries and mutations without external effects. It refuses notify, issue, signal, schedule, subscribe, HTTP routes, grants, granted access and actions targeted by an outgoing call. Responses are UTF-8 text or JSON, not binary; the runtime provides no outbound network fetch. A request body can be up to 100000000 bytes decimal, but that does not raise worker heap, action, query or response caps. Each serialized action operation is limited to 1 MiB and 64 operations per invocation. Await context.actions.call before returning. The HTTP-to-Hono stream is bounded and does not spool the whole request.", "The Kernel and runner speak konae-functions-ipc/7. Published bundles use konae-functions/1. Upgrade the Kernel, runner, and preparer together and restart the service. The app folder carries private bundles in server/. No JavaScript state outlives its request. Server Actions commit app rows together. A successful files.save persists even if a later Action fails. The runner never calls an export other than handle."],
     },
     {
       ...moduleDefaults(),
       name: "mcp",
       title: "App MCP",
+      ownerSummary: "People can connect an AI assistant that reads the data they already see in the app.",
       summary: "Expose explicitly named authenticated read-only Server Actions as app-user MCP tools.",
       requires: ["actions", "auth"],
       uses: ["actions.json mcp"],
@@ -770,6 +783,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       ...moduleDefaults(),
       name: "documents",
       title: "Documents",
+      ownerSummary: "The app creates PDF documents, such as invoices, and keeps each one unchanged.",
       summary: "Issue portable PDFs from mutation snapshots and serve them through an app-owned read rule.",
       requires: ["actions", "auth"],
       uses: ["actions.json issue and download declarations"],
@@ -787,6 +801,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       ...moduleDefaults(),
       name: "ocr",
       title: "OCR",
+      ownerSummary: "The app reads the text inside scanned images and PDFs.",
       summary: "Read text from authorized Files and File intake versions through Functions.",
       requires: ["files"],
       uses: ["functions.json ocr.scan"],
@@ -797,6 +812,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       ...moduleDefaults(),
       name: "search",
       title: "Search app data",
+      ownerSummary: "People can search the app's data by words.",
       summary: "Index selected columns for full-text search in Server Actions.",
       requires: ["actions"],
       uses: ["Server Actions that read a declared search index"],
@@ -807,6 +823,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       ...moduleDefaults(),
       name: "file-intake",
       title: "File intake",
+      ownerSummary: "Devices such as scanners and cameras send files to the app.",
       summary: "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
       requires: ["actions"],
       uses: ["file-intake.json"],

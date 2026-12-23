@@ -33,6 +33,7 @@ describe("workspace browser state", () => {
     const first = createWorkspaceProject("Reading club", []);
     const second = createWorkspaceProject("Reading club", [first]);
     expect(second.slug).toBe("reading-club-2");
-    expect(resetWorkspaceProject(first).id).toBe(first.id);
+    const open = { ...first, manifest: { ...first.manifest, visibility: "public" as const } };
+    expect(resetWorkspaceProject(open)).toMatchObject({ id: first.id, name: first.name, slug: first.slug, manifest: { visibility: "public" } });
   });
 });

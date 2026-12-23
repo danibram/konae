@@ -6,7 +6,7 @@ Pick `schedule` when the work is one SQL mutation on a fixed interval or at a da
 
 ## Before you start
 
-- **The `actions` module on.** App settings lists it under **Modules**, and `modules_read` reads it.
+- **The `actions` module on.** **Settings > Features** in the editor lists it, and `modules_read` reads it.
 - **`konae dev`, to try a run.** The editor preview refuses a scheduled action, so a run needs `konae dev` or a published Deployment.
 
 ## Steps

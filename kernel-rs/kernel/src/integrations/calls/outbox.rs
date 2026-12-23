@@ -206,6 +206,9 @@ pub(super) fn read_outbox(data_root: &Path, deployment: &str, before: i64) -> Re
     let Some(db) = crate::app_db::read_optional(&crate::layout::database(data_root, deployment))? else {
         return Ok(json!({"calls": [], "nextCursor": null}));
     };
+    if !crate::table_exists(&db, "__konae_calls")? {
+        return Ok(json!({"calls": [], "nextCursor": null}));
+    }
     Ok(crate::row_page::read(
         &db,
         "SELECT rowid, id, action, state, attempts, method, url, status, error, answer, then_action, then_state, then_message,
@@ -231,4 +234,19 @@ pub(super) fn read_outbox(data_root: &Path, deployment: &str, before: i64) -> Re
             }))
         },
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_that_never_called_a_service_lists_no_calls() {
+        let root = std::env::temp_dir().join(format!("konae-outbox-{}", uuid::Uuid::new_v4()));
+        let database = crate::layout::database(&root, "app-1");
+        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+        Connection::open(&database).unwrap().execute_batch("CREATE TABLE notes(id INTEGER PRIMARY KEY)").unwrap();
+        assert_eq!(read_outbox(&root, "app-1", i64::MAX).unwrap(), json!({"calls": [], "nextCursor": null}));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

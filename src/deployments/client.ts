@@ -67,9 +67,6 @@ export async function deployProject(project: MiniAppProject, visibility: Deploym
     confirm: confirmSchema });
 }
 
-
-
-
 export const signupModes = ["open", "invitation", "closed", "allowlist"] as const;
 export type SignupMode = (typeof signupModes)[number];
 export type SignupPolicy = { projectId: string; visibility: DeploymentVisibility; mode: SignupMode; allowlist: string[] };
@@ -82,23 +79,8 @@ export async function readPublishedAccess(projectId: string) {
   if (!deployment) throw new Error("Publish this project before reading its Signup Policy.");
   if (!auth || (auth.on && !policy?.mode)) throw new Error("Could not read the app's account settings.");
   const methods: SignInMethod[] = (auth.signInMethods as SignInMethod[] | undefined) ?? ["password"];
-  return { deployment, enabled: auth.on, methods, mode: policy?.mode, allowlist: policy?.allowlist ?? [] };
+  return { deployment, modules: read.modules, enabled: auth.on, methods, mode: policy?.mode, allowlist: policy?.allowlist ?? [] };
 }
-
-export async function readSignupPolicy(projectId: string): Promise<SignupPolicy> {
-  const { deployment, mode, allowlist } = await readPublishedAccess(projectId);
-  if (!mode) throw new Error("Publish this project before reading its Signup Policy.");
-  return { projectId, visibility: deployment.manifest.visibility, mode, allowlist };
-}
-
-
-export async function saveSignupPolicy(projectId: string, mode: SignupMode, allowlist: string[]) {
-  const current = await readModules(projectId);
-  const policy = { mode, allowlist: mode === "allowlist" ? allowlist : [] };
-  await setModule(projectId, "auth", current.modules.auth.state, undefined, { signupPolicy: policy });
-  return readSignupPolicy(projectId);
-}
-
 
 export type SignInMethod = "password" | "google" | "passkey";
 export type SignInMethods = {
@@ -110,25 +92,6 @@ export type SignInMethods = {
   redirectUris: string[];
   notice?: string;
 };
-
-export function readSignInMethods(deploymentId: string) {
-  return readModules(deploymentId).then((read) => {
-    const current = read.modules.auth?.current as Omit<SignInMethods, "deploymentId" | "methods"> | undefined;
-    const methods = read.modules.auth?.state.signInMethods as SignInMethod[] | undefined;
-    return { deploymentId, passkeyOrigin: current?.passkeyOrigin, methods: methods ?? ["password"], offered: current?.offered ?? ["password"], googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
-  });
-}
-
-export async function saveSignInMethods(deploymentId: string, google: boolean) {
-  const current = await readModules(deploymentId);
-  const existing = current.modules.auth.state.signInMethods;
-  if (Array.isArray(existing) && !existing.includes("password")) throw Error("Enable email sign-in first.");
-  const methods: SignInMethod[] = google ? ["password", "google"] : ["password"];
-  if (Array.isArray(existing) && existing.includes("passkey")) methods.push("passkey");
-  await setModule(deploymentId, "auth", current.modules.auth.state, undefined, { signInMethods: methods });
-  return readSignInMethods(deploymentId);
-}
-
 
 export async function enableAccountMethod(projectId: string, method: "password" | "passkey") {
   const { modules } = await readModules(projectId);
@@ -148,9 +111,6 @@ export const GOOGLE_CLIENT_SECRET = "google_client_secret";
 export function setGoogleClientPart(projectId: string, name: typeof GOOGLE_CLIENT_ID | typeof GOOGLE_CLIENT_SECRET, value: string) {
   return platformMcp.call<{ projectId: string; name: string; updatedAt: number }>("secret_set", { projectId, name, value, use: "google" });
 }
-
-
-
 
 export type AppUserState = "pending" | "active" | "suspended";
 export type AppUser = {
@@ -248,7 +208,7 @@ export function listAppInvitations(deploymentId: string, options: { limit?: numb
 }
 
 export function resendAppInvitation(deploymentId: string, invitationId: string, idempotencyKey: string) {
-  return platformMcp.call<{ invitationId: string; email: string; status: "invited"; expiresAt: number; delivery: InvitationDelivery }>("app_invitation_resend", { projectId: deploymentId, invitationId, idempotencyKey });
+  return platformMcp.call<{ invitationId: string; email: string; status: "invited"; expiresAt: number; delivery: InvitationDelivery | "local-mailbox"; acceptUrl?: string }>("app_invitation_resend", { projectId: deploymentId, invitationId, idempotencyKey });
 }
 
 export function revokeAppInvitation(deploymentId: string, invitationId: string) {
@@ -269,10 +229,6 @@ export function readMailStatus(refresh = false) {
   return platformMcp.call<MailStatus>("mail_status", refresh ? { refresh: true } : {});
 }
 
-
-
-
-
 export type ProjectSecret = { name: string; updatedAt: number; use: "route" | "call"; svixKey: boolean };
 
 
@@ -281,8 +237,8 @@ export async function listSecrets(projectId: string) {
   return { ...answer, secrets: answer.secrets.filter((secret): secret is ProjectSecret => secret.use !== "google") };
 }
 
-export function setSecret(projectId: string, name: string, value: string) {
-  return platformMcp.call<{ projectId: string; name: string; updatedAt: number }>("secret_set", { projectId, name, value });
+export function setSecret(projectId: string, name: string, value: string, use: "route" | "call" = "route") {
+  return platformMcp.call<{ projectId: string; name: string; updatedAt: number }>("secret_set", { projectId, name, value, ...(use === "call" ? { use } : {}) });
 }
 
 export function deleteSecret(projectId: string, name: string) {
@@ -420,6 +376,15 @@ export function setMaintenance(deploymentId: string, on: boolean, expected: bool
   return platformMcp.call<MaintenanceState>("maintenance_set", { projectId: deploymentId, on, expected });
 }
 
+
+export type PublishedFile = {
+  id: string; name: string; size: number; contentType: string | null; createdAt: number;
+  uploadedBy: string | null; uploadedByEmail: string | null;
+  visibility: "public" | "private" | "app-users" | "destination"; destination?: string;
+};
+export type PublishedFiles = { files: PublishedFile[]; nextCursor: string | null; total: number; totalBytes: number };
+export const listPublishedFiles = (deploymentId: string, cursor?: string) =>
+  platformMcp.call<PublishedFiles>("project_files_list", { projectId: deploymentId, ...(cursor ? { cursor } : {}) });
 
 export type ContactEmailState = { deploymentId: string; contactEmail: string | null; ownerNotices: string[] };
 

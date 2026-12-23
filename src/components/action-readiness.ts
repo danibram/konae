@@ -4,6 +4,8 @@ import { ownerFixes } from "../kernel/refusal";
 import { locateTopLevelLimit, unboundedQueryReason } from "../lib/query-bound";
 import { sqlTokens, type SqlToken } from "../lib/sql-tokens";
 import { byteOrder } from "../lib/size";
+import { moduleCheckOrder } from "../lib/module-state";
+import { usedModules } from "../lib/module-use";
 import type { RuntimeActionAccess } from "../deployments/manifest";
 
 export type DescribedAction = {
@@ -26,6 +28,21 @@ export function deployReadiness(
   } catch (error) {
     return { refusal: error instanceof Error ? error.message : String(error), ownerActs: false, actions: [] };
   }
+}
+
+export function modulesOff(files: Record<string, string>, modules: Record<string, { state: { on: boolean } }>): string[] {
+  const used: Record<string, boolean> = usedModules(files);
+  return ["auth", ...moduleCheckOrder].filter((name) => used[name] && modules[name]?.state.on === false);
+}
+
+export function undeclaredCalls(files: Record<string, string>, declared: { name: string }[]): string[] {
+  const names = new Set(declared.map((action) => action.name));
+  const called = new Set<string>();
+  for (const [path, source] of Object.entries(files)) {
+    if (!/\.(?:html|[cm]?[jt]sx?)$/.test(path)) continue;
+    for (const [, , name] of source.matchAll(/\bminiapp\s*\.\s*actions\s*\.\s*call\(\s*(["'`])([a-z][A-Za-z0-9.]*)\1/g)) if (!names.has(name)) called.add(name);
+  }
+  return [...called].sort(byteOrder);
 }
 
 export function namedSecrets(source: string | undefined): Map<string, { actions: string[]; route: boolean }> {
@@ -54,7 +71,7 @@ export function actionSentence(action: DescribedAction, visibility: Visibility):
   const who = only
     ? `Only its route, ${route}, runs it, for ${callerWords(only)}.`
     : `${actionWho(access, visibility)} can run it.${action.http ? ` It also answers on ${route}.` : ""}`;
-  const guard = action.guard ? ` When no row changes it refuses with "${action.guard}"` : "";
+  const guard = action.guard ? ` When no row changes it refuses with "${action.guard.replace(/\.$/, "")}"` : "";
   if (action.kind === "signal") return `${who} It records a Signal and writes no row.`;
   if (action.kind === "call") return `${who} The app sends the request it describes and writes no row itself.`;
   const actorFilter = action.statement !== undefined && actorFiltered(action.statement, action.bindings ?? []);
@@ -201,7 +218,21 @@ export function actionTitle(name: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+export function jsonErrorSpot(source: string, said: string): { action: string; index: number } | null {
+  const position = /position (\d+)/.exec(said);
+  const line = /line (\d+) column (\d+)/.exec(said);
+  const index = position ? Number(position[1])
+    : line ? source.split("\n").slice(0, Number(line[1]) - 1).reduce((total, text) => total + text.length + 1, Number(line[2]) - 1)
+      : said.includes("end of JSON") ? source.length : -1;
+  return index < 0 ? null : { action: `line ${source.slice(0, index).split("\n").length}`, index };
+}
+
+function brokenJson(source: string) {
+  try { JSON.parse(source); return null; } catch (error) { return jsonErrorSpot(source, String(error)); }
+}
+
 export function refusedSpot(source: string, refusal: string | null): { action: string; index: number; value?: { start: number; end: number } } | null {
+  if (refusal === "actions.json must contain valid JSON.") return brokenJson(source);
   const action = refusal?.match(/(?:Action|server action:?) ([A-Za-z0-9_.-]*[A-Za-z0-9_-])/)?.[1];
   if (!action) return null;
   const key = source.search(new RegExp(`"${action.replace(/\./g, "\\.")}"\\s*:`));

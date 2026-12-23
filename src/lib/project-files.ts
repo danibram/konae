@@ -9,7 +9,6 @@ export type ProjectTree = {
 
 export const protectedProjectPaths: ReadonlySet<string> = new Set(["index.html", "styles.css", "app.js"]);
 const reservedProjectPaths = new Set(["index.html", "styles.css", "app.js", "schema.sql", "actions.json", "schema-transforms.json"]);
-const optionalProtectedFiles = new Set(["schema-transforms.json"]);
 
 export function foldPath(path: string): string {
   return path.normalize("NFC").toLowerCase();
@@ -79,7 +78,7 @@ export function createDirectory(tree: ProjectTree, input: string): ProjectTree {
 
 export function createFile(tree: ProjectTree, input: string, content = ""): ProjectTree {
   const path = requirePath(input);
-  if (!optionalProtectedFiles.has(path)) requireUnreservedPath(path);
+  if (!reservedProjectPaths.has(path) || existingFile(tree.files, path)) requireUnreservedPath(path);
   requireHeldPath(path);
   requireNoFile(tree.files, path);
   const directory = existingDirectory([...tree.directories, ...directoriesForFiles(tree.files)], path);

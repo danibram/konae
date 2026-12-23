@@ -1,29 +1,29 @@
-# Recibir correo en Konae
+# Receive email in an app
 
-Este ejemplo crea `entrada.finance@inbox.konae.es` y guarda el remitente, el asunto y el texto de cada mensaje en la app `finance`. Sustituye `finance` por el ID real de tu app y los nombres DNS por los de tu instalación.
+This example creates `orders.finance@inbox.konae.es` and saves the sender, subject and text of each message in the app `finance`. Replace `finance` with your app's ID and the DNS names with those of your installation.
 
-## Antes de empezar
+## Before you start
 
-- Usa una build de Konae que incluya el receptor SMTP entrante y pueda ejecutar Functions. [Configuración del Kernel](../operate.md).
-- Ten acceso al directorio `KONAE_DATA_DIR` y a los registros DNS de tu dominio.
-- Comprueba que tu servidor tiene una IP pública y admite conexiones **entrantes** al puerto TCP 25. Si hay un router o un cortafuegos delante, abre ese puerto hasta la máquina que ejecuta Konae.
-- Prepara un certificado PEM y su clave para el nombre del servidor SMTP. Los usarás para ofrecer STARTTLS. Para la primera prueba por loopback puedes omitir los dos archivos.
+- **A Kernel that receives mail.** Use a Konae build that includes the incoming SMTP receiver and can run Functions. [Run an installation](../operate.md) covers the settings.
+- **Access to the installation.** You need the `KONAE_DATA_DIR` directory and the DNS records of your domain.
+- **An open port 25.** The server needs a public IP address and must accept **incoming** connections on TCP port 25. If a router or firewall is in front, open that port to the machine that runs Konae.
+- **A certificate.** Prepare a PEM certificate and its key for the SMTP server name. They let the server offer STARTTLS. You can skip both files for the first loopback test.
 
-## 1. Publica el receptor de la app
+## 1. Publish the receiver in the app
 
-Activa **Actions**, **Functions** y **File Intake** en la app. En una app existente, añade estas declaraciones a sus archivos. Conserva sus Functions, Actions y fuentes actuales.
+Turn on **Data and actions**, **Server functions** and **File intake** for the app. In an existing app, add these declarations to its files. Keep its current Functions, Actions and sources.
 
-En `app/file-intake.json`, vincula la dirección a la Function.
+In `app/file-intake.json`, link the address to the Function.
 
 ```json
 {
 	"version": 1,
-	"sources": [{"id": "correo", "version": 1, "email": "entrada"}],
-	"consumers": [{"id": "recibir", "source": "correo", "function": "receiveMail"}]
+	"sources": [{"id": "mail", "version": 1, "email": "orders"}],
+	"consumers": [{"id": "receive", "source": "mail", "function": "receiveMail"}]
 }
 ```
 
-En `app/functions.json`, declara el handler con acceso programado y concédele la Action que escribe el correo.
+In `app/functions.json`, declare the handler with scheduled access and grant it the Action that writes the message.
 
 ```json
 {
@@ -38,7 +38,7 @@ En `app/functions.json`, declara el handler con acceso programado y concédele l
 }
 ```
 
-Añade la tabla a `app/schema.sql`.
+Add the table to `app/schema.sql`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS inbox_messages (
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS inbox_messages (
 );
 ```
 
-Añade la Action a `app/actions.json`.
+Add the Action to `app/actions.json`.
 
 ```json
 {
@@ -70,7 +70,7 @@ Añade la Action a `app/actions.json`.
 }
 ```
 
-Crea `app/functions/receive-mail.ts`.
+Create `app/functions/receive-mail.ts`.
 
 ```ts
 import type { EmailEvent, FunctionContext } from "konae:functions";
@@ -91,11 +91,11 @@ export async function handle(request: Request, ctx: FunctionContext<"receiveMail
 }
 ```
 
-Publica la app. Usa su **ID publicado** para formar la dirección `entrada.<appId>@inbox.konae.es`. Esta tabla guarda hasta 10.000 unidades UTF-16 por campo para el asunto y el texto plano. Un mensaje sin esa parte o con remitente de sobre vacío guarda NULL en el campo correspondiente. Konae conserva el evento y sus adjuntos en el almacenamiento privado de la app.
+Publish the app. Use its **published ID** to form the address `orders.<appId>@inbox.konae.es`. The table keeps up to 10,000 UTF-16 units each for the subject and the plain text. A message without that part, or with an empty envelope sender, saves NULL in that column. Konae keeps the event and its attachments in the app's private storage.
 
-## 2. Prueba SMTP en el propio servidor
+## 2. Test SMTP on the server itself
 
-Guarda esta configuración en `$KONAE_DATA_DIR/email-intake.json`. Si el archivo ya existe, incorpora la clave `smtp` al JSON existente. Haz que el usuario del Kernel pueda leer el archivo y ponle permisos `0600`.
+Save this configuration in `$KONAE_DATA_DIR/email-intake.json`. If the file already exists, add the `smtp` key to its JSON. The Kernel's user must be able to read the file. Set its permissions to `0600`.
 
 ```json
 {
@@ -109,7 +109,7 @@ Guarda esta configuración en `$KONAE_DATA_DIR/email-intake.json`. Si el archivo
 }
 ```
 
-El Compose del repositorio usa `/data`. El de una app exportada usa `/kernel`. Con el servicio arrancado, lee el propietario de su directorio de datos e instala el JSON completo con ese UID y GID.
+The repository's Compose file uses `/data`. An exported app's Compose file uses `/kernel`. With the service running, read the owner of its data directory and install the whole JSON file with that UID and GID.
 
 ```sh
 kernel_owner=$(docker compose exec -T kernel sh -ec 'stat -c %u:%g "$KONAE_DATA_DIR"')
@@ -121,7 +121,7 @@ docker compose exec -T --user "$kernel_owner" kernel sh -ec '
 ' < email-intake.json
 ```
 
-Añade este puerto al servicio y vuelve a crearlo con tu comando de Compose habitual. El mapeo de prueba solo escucha en el propio servidor.
+Add this port to the service and recreate it with your usual Compose command. The test mapping listens only on the server itself.
 
 ```yaml
 services:
@@ -130,9 +130,9 @@ services:
       - "127.0.0.1:2525:2525/tcp"
 ```
 
-En una instalación nativa, usa `127.0.0.1:2525` como `smtp.bind` para la prueba y reinicia el Kernel.
+On a native installation, use `127.0.0.1:2525` as `smtp.bind` for the test and restart the Kernel.
 
-En el servidor, envía un mensaje de prueba con Python. Cambia el destinatario por la dirección calculada en el paso anterior.
+On the server, send a test message with Python. Change the recipient to the address from the previous step.
 
 ```python
 import email.policy
@@ -141,34 +141,34 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 message = EmailMessage()
-message["From"] = "prueba@example.invalid"
-message["To"] = "entrada.finance@inbox.konae.es"
-message["Subject"] = "Prueba de recepción en Konae"
+message["From"] = "test@example.invalid"
+message["To"] = "orders.finance@inbox.konae.es"
+message["Subject"] = "Konae receive test"
 message["Date"] = formatdate(localtime=True)
 message["Message-ID"] = make_msgid(domain="example.invalid")
-message.set_content("Konae ha recibido este mensaje.")
+message.set_content("Konae received this message.")
 
 with smtplib.SMTP("127.0.0.1", 2525, timeout=10) as smtp:
 	smtp.send_message(message)
 
-print("Konae confirmó la recepción SMTP.")
+print("Konae confirmed the SMTP delivery.")
 ```
 
-Comprueba que la app tiene una fila. Puedes consultar su base con las herramientas de propietario, o abrir una copia de lectura de la SQLite de la app y ejecutar:
+Check that the app has a row. Query its database with the owner tools, or open a read-only copy of the app's SQLite file and run:
 
 ```sql
 SELECT sender, subject, body FROM inbox_messages ORDER BY rowid DESC LIMIT 5;
 ```
 
-Para probar un mensaje solo HTML, quita la cabecera Subject del ejemplo y usa `message.set_content("<p>Prueba</p>", subtype="html")`. Envía el segundo mensaje y comprueba que su fila tiene `subject` y `body` a NULL.
+To test an HTML-only message, remove the Subject header from the example and use `message.set_content("<p>Test</p>", subtype="html")`. Send the second message and check that its row has NULL in `subject` and `body`.
 
-Para probar ambos límites, usa `message.set_content("a" * 10001)` y sustituye `smtp.send_message(message)` por `smtp.sendmail("", [message["To"]], message.as_bytes(policy=email.policy.SMTP))`. Comprueba con SQL que el remitente es NULL y que `length(body)` vale 10000.
+To test both limits, use `message.set_content("a" * 10001)` and replace `smtp.send_message(message)` with `smtp.sendmail("", [message["To"]], message.as_bytes(policy=email.policy.SMTP))`. Check with SQL that the sender is NULL and that `length(body)` is 10000.
 
-El éxito de SMTP confirma que Konae guardó el evento y encoló la Function. La fila confirma que la Function también terminó.
+A successful SMTP reply means Konae saved the event and queued the Function. The row means the Function finished too.
 
-## 3. Abre la recepción desde Internet
+## 3. Receive mail from the internet
 
-1. Coloca el certificado y la clave en `certs/` dentro de `KONAE_DATA_DIR`. Usa estos campos en el objeto `smtp`. La clave debe poder leerla el usuario del Kernel y debe tener permisos `0600`.
+1. Put the certificate and the key in `certs/` inside `KONAE_DATA_DIR`. Add these fields to the `smtp` object. The Kernel's user must be able to read the key, and the key needs `0600` permissions.
 
 	```json
 	{
@@ -177,10 +177,10 @@ El éxito de SMTP confirma que Konae guardó el evento y encoló la Function. La
 	}
 	```
 
-2. Cambia el mapeo Docker a `"25:2525/tcp"` y vuelve a crear el servicio. En una instalación nativa, redirige el TCP 25 al listener de Konae o configura `smtp.bind` en `0.0.0.0:25` si el proceso tiene permiso para abrirlo. El certificado permite que el servidor remitente negocie STARTTLS. [STARTTLS para SMTP](https://www.rfc-editor.org/rfc/rfc3207.html).
-3. Crea un registro **A** para `mx.inbox.konae.es` con la IPv4 pública del servidor. Publica **AAAA** solo si el puerto 25 también está disponible por IPv6.
-4. Crea un registro **MX** para `inbox.konae.es`, con prioridad `10` y destino `mx.inbox.konae.es`. Si usas Cloudflare para el DNS, deja el registro del servidor SMTP en **Solo DNS**. Así conservas los registros de correo de `konae.es` y usas el subdominio para Konae. [DNS para recibir correo](https://developers.cloudflare.com/dns/manage-dns-records/how-to/email-records/) · [Puerto SMTP](https://www.rfc-editor.org/rfc/rfc5321.html#section-4.5.4.2).
-5. Ejecuta las comprobaciones desde otra red con acceso saliente al puerto 25.
+2. Change the Docker mapping to `"25:2525/tcp"` and recreate the service. On a native installation, forward TCP port 25 to Konae's listener, or set `smtp.bind` to `0.0.0.0:25` if the process may open it. The certificate lets the sending server negotiate STARTTLS. [STARTTLS for SMTP](https://www.rfc-editor.org/rfc/rfc3207.html).
+3. Create an **A** record for `mx.inbox.konae.es` with the server's public IPv4 address. Publish **AAAA** only if port 25 is also open over IPv6.
+4. Create an **MX** record for `inbox.konae.es` with priority `10` and target `mx.inbox.konae.es`. On Cloudflare, leave the SMTP server's record as **DNS only**. The mail records of `konae.es` stay as they are, and Konae uses the subdomain. [DNS records for email](https://developers.cloudflare.com/dns/manage-dns-records/how-to/email-records/) · [SMTP port](https://www.rfc-editor.org/rfc/rfc5321.html#section-4.5.4.2).
+5. Run these checks from another network that allows outgoing connections to port 25.
 
 	```sh
 	dig +short MX inbox.konae.es
@@ -189,8 +189,8 @@ El éxito de SMTP confirma que Konae guardó el evento y encoló la Function. La
 		-servername mx.inbox.konae.es -verify_hostname mx.inbox.konae.es -verify_return_error
 	```
 
-6. Envía un mensaje desde tu cuenta habitual a `entrada.finance@inbox.konae.es`. Comprueba en la app el asunto y el texto del nuevo mensaje.
+6. Send a message from your usual account to `orders.finance@inbox.konae.es`. Check its subject and text in the app.
 
-Si el servidor contesta `550` al destinatario, comprueba el dominio, el alias y el ID de la app publicada. Si contesta `451` o `452`, revisa el estado de la app, la cuota y la cola. El remitente puede reintentar esos fallos temporales. Si ni siquiera conecta, revisa el MX, el cortafuegos y el puerto 25 de tu proveedor de alojamiento.
+If the server answers `550` for the recipient, check the domain, the alias and the ID of the published app. If it answers `451` or `452`, check the app's state, its quota and the queue. The sender may retry those temporary failures. If nothing connects, check the MX record, the firewall and whether your hosting provider allows port 25.
 
-Konae limita conexiones, tamaño y ritmo. Con los valores del ejemplo, el mensaje SMTP puede ocupar hasta 8 MiB y contener hasta ocho adjuntos. El evento guardado, con sus metadatos y adjuntos, también debe caber en `KONAE_FILE_MAX_BYTES`. El valor por defecto es 2 MiB. La dirección pública puede recibir spam. Los datos del remitente son información del mensaje y no prueban su identidad.
+Konae limits connections, size and rate. With the values above, an SMTP message can take up to 8 MiB and hold up to eight attachments. The saved event, with its metadata and attachments, must also fit in `KONAE_FILE_MAX_BYTES`, 2 MiB by default. A public address can receive spam. The sender's details come from the message and do not prove who sent it.

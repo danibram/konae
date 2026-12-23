@@ -27,7 +27,7 @@
 }
 .database-studio .ui-button { font-family: var(--ds-font); font-weight: 500; }
 .database-studio .ui-button.ui-button-primary { border-color: transparent; font-weight: 600; }
-.database-studio .ui-button:not(.ui-button-primary):not(.ui-button-danger):hover:not(:disabled) { background: var(--ds-subtle); color: var(--ds-text); border-color: var(--ds-stroke); }
+.database-studio .ui-button:not(.ui-button-primary):not(.ui-button-danger):hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-subtle); color: var(--ds-text); border-color: var(--ds-stroke); }
 .database-studio :is(.ui-select,.ui-input):focus { border-color: var(--ds-accent); outline: 3px solid var(--ds-accent-soft); outline-offset: 0; background: var(--ds-field); }
 .db-note { display: flex; align-items: center; gap: 7px; margin: 8px 0; padding: 4px 9px; font-size: 12px; color: var(--ds-muted); background: var(--ds-subtle); border: 1px solid var(--ds-border); border-radius: var(--ds-radius-sm); }
 .db-note svg { color: var(--ds-accent); }
@@ -214,7 +214,7 @@
   font-size: 13px;
   padding-inline: 10px;
 }
-.db-compact :is(.db-tools,.db-console,.db-pages,.db-filter) :is(.ui-button-icon,.ui-menu > .ui-button) {
+.db-compact :is(.db-tools,.db-console,.db-pages,.db-filter) .ui-button-icon {
   flex: none;
   width: 40px;
   padding-inline: 0;
@@ -260,7 +260,6 @@
 .db-compact .query-history > button { min-height: 44px; }
 .db-compact .db-schema .data-table :is(td,th) { padding-inline: 7px; }
 .db-compact .db-schema .data-table td { white-space: normal; overflow-wrap: anywhere; }
-.workshop .workbench:has(.database-studio .ui-dialog-backdrop) { z-index: 45; }
 .db-compact .ui-dialog-backdrop { top: var(--db-visible-top, 0); height: var(--db-visible-height, 100dvh); grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .db-compact .ui-dialog { max-height: 100%; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .db-compact .ui-dialog-heading { overflow: auto; max-height: 32%; padding: 18px 50px 16px 16px; overflow-wrap: anywhere; }

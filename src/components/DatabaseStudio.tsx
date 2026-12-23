@@ -4,7 +4,7 @@ import { byteSizeLabel } from "../lib/size";
 import type { DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
 import { quoteIdentifier } from "../runtime/preview-sqlite";
 import { gridQuery, type BrowseOptions } from "../runtime/database-grid";
-import { Badge, Button, Card, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, TabBar } from "./ui";
+import { Badge, Button, Card, Dialog, EmptyState, IconButton, Input, LoadingBlock, Segmented, TabBar, Outcome } from "./ui";
 import { DatabaseRows, ExportRows, cellKind, cellText } from "./DatabaseRows";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
@@ -18,6 +18,7 @@ type Props = {
   onExportDatabase: () => void;
   target?: "local" | "deployed";
   deployedLabel?: string;
+  maintenance?: boolean;
   onTargetChange?: (target: "local" | "deployed") => void;
 };
 
@@ -26,7 +27,7 @@ const defaultOptions: BrowseOptions = {};
 type Query = { id: string; initial: string };
 type HistoryItem = { sql: string; elapsedMs: number; ok: boolean };
 
-export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = "local", deployedLabel, onTargetChange }: Props) {
+export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = "local", deployedLabel, maintenance, onTargetChange }: Props) {
   const [tab, setTab] = useState<StudioTab>("data");
   const [tables, setTables] = useState<DatabaseTable[]>([]);
   const [ready, setReady] = useState(false);
@@ -186,7 +187,7 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
           options={[{ value: "deployed", label: "Live app" }, { value: "local", label: "Test rows in this browser" }]} />}
       </header>
       {live && <div className="live-database-banner"><Badge tone="warning">Live</Badge>
-        <span>Changes reach <strong>{deployedLabel || "the published app"}</strong> immediately.</span></div>}
+        <span>{maintenance ? <>The app is in maintenance, so its rows cannot change. Take it out in Settings &gt; General.</> : <>Changes reach <strong>{deployedLabel || "the published app"}</strong> immediately.</>}</span></div>}
       {error && <div role="alert" className="db-error">{error} <button onClick={refresh}>Retry</button></div>}
       <div className="db-workspace" hidden={tab === "backups"}>
         {!compact && !picking && <aside className="db-sidebar" aria-label="Database tables">
@@ -327,7 +328,7 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
         <div><small>{tables.length} table{tables.length === 1 ? "" : "s"} · {rowCount} row{rowCount === 1 ? "" : "s"}</small></div>
         {rowCount > 0 && <Button onClick={onExport}><Download size={14} /> Download rows</Button>}
       </Card>
-      {message && <div className="backup-message" role="status">{message}</div>}
+      <Outcome className="backup-message" text={message} />
       {error && <div className="backup-error" role="alert">{error}</div>}
       {supportsRestore ? (
         backups.length > 0 ? (
@@ -336,7 +337,7 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
               <li key={backup.id}>
                 <div><strong>{backup.label}</strong><small>{new Date(backup.createdAt).toLocaleString()} · {byteSizeLabel(backup.sizeBytes)}{backup.holds?.length ? ` · ${backupHolds(backup.holds)}` : ""}</small></div>
                 {restoreId === backup.id ? (
-                  <div className="backup-confirm"><span>{backup.holds?.length ? `Replace the app's ${backupHolds(backup.holds)}?` : "Replace the current database?"}</span><Button variant="danger" onClick={() => void restoreBackup()} disabled={busy}>Confirm restore</Button><Button onClick={() => setRestoreId("")} disabled={busy}>Cancel</Button></div>
+                  <div className="backup-confirm"><span>{backup.holds?.length ? `Replace the app's ${backupHolds(backup.holds)}?` : "Replace the app's rows? Accounts and uploads stay."}</span><Button variant="danger" onClick={() => void restoreBackup()} disabled={busy}>Confirm restore</Button><Button onClick={() => setRestoreId("")} disabled={busy}>Cancel</Button></div>
                 ) : <Button onClick={() => setRestoreId(backup.id)} disabled={busy}>Restore</Button>}
               </li>
             ))}

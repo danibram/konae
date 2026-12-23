@@ -1,4 +1,4 @@
-import { McpClient, McpError, platformMcp, type AgentExecution } from "../mcp/client";
+import { isUnanswered, McpClient, McpError, platformMcp, type AgentExecution } from "../mcp/client";
 import type { MiniAppProject } from "./types";
 import type { DeploymentReceipt } from "../deployments/client";
 import type { CandidateProject } from "../deployments/source-digest-identity";
@@ -10,6 +10,18 @@ export type ProjectMetadata = { id: string; name: string; slug: string; manifest
 type SourceResult = { revision: number; transfer: Parameters<McpClient["download"]>[0] | null; project?: ProjectMetadata; cancelled?: boolean };
 export type ReloadedSources = { revision: number; project: MiniAppProject | null; serverSnapshot?: string };
 export class SaveSupersededError extends Error { constructor() { super("This save was replaced by a newer draft before it reached the server."); } }
+export function isRevisionConflict(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith("Source revision conflict");
+}
+export function sameProjectSourceFiles(expected: MiniAppProject, observed: MiniAppProject) {
+  const sorted = (value: Record<string, unknown> | undefined) => JSON.stringify(Object.entries(value ?? {}).sort(([left], [right]) => left.localeCompare(right)));
+  return expected.id === observed.id
+    && expected.name === observed.name
+    && expected.slug === observed.slug
+    && sorted(expected.files) === sorted(observed.files)
+    && sorted(expected.encodings) === sorted(observed.encodings)
+    && JSON.stringify([...(expected.directories ?? [])].sort()) === JSON.stringify([...(observed.directories ?? [])].sort());
+}
 export class ProjectCreationUnconfirmed extends Error {
   constructor(options?: ErrorOptions) {
     super("The project inspection did not confirm the created project and its saved source revision. Reload Projects to check it before creating another.", options);
@@ -54,12 +66,14 @@ export class ProjectSources {
   private readonly downloads = new Map<string, Set<AbortController>>();
   private readonly unobservedCreates = new Map<string, SourceBase>();
   private readonly unobservedDeletes = new Set<string>();
+  private readonly unansweredSaves = new Map<string, SourceBase>();
 
   constructor(ownerId: string, endpoint = "/mcp", fetcher?: typeof fetch) { this.client = new McpClient(endpoint, { ownerId, fetch: fetcher }); }
 
   revision(projectId: string) { return this.sources.get(projectId)?.revision; }
   isLoaded(projectId: string) { return this.document(projectId) !== undefined; }
   hasSources(projectId: string) { return this.sources.get(projectId)?.hasSources ?? false; }
+  awaitsAnswer(projectId: string) { return this.unansweredSaves.has(projectId); }
   document(projectId: string) { return this.currentBase(projectId)?.project; }
 
   private currentBase(projectId: string): SourceBase | undefined {
@@ -310,6 +324,16 @@ export class ProjectSources {
         this.cacheSources(projectId, creation.revision, creation.project, creation.snapshot);
         if (job.snapshot === creation.snapshot) return creation.revision;
       }
+      const unanswered = this.unansweredSaves.get(projectId);
+      if (unanswered && job.expectedRevision === undefined) {
+        const observed = await this.readSavedSources(projectId, crypto.randomUUID(), controller.signal);
+        checkEpoch();
+        this.unansweredSaves.delete(projectId);
+        if (observed.project && observed.revision > unanswered.revision && sameProjectSourceFiles(unanswered.project, observed.project)) {
+          this.cacheSources(projectId, observed.revision, unanswered.project, unanswered.snapshot);
+          if (job.snapshot === unanswered.snapshot) return observed.revision;
+        }
+      }
       const saved = this.sources.get(projectId);
       const revision = job.expectedRevision ?? saved?.revision;
       if (revision === undefined) throw new ProjectCreationUnconfirmed();
@@ -329,6 +353,9 @@ export class ProjectSources {
         checkEpoch();
         this.cacheSources(projectId, result.revision, project, job.snapshot);
         return result.revision;
+      } catch (error) {
+        if (isUnanswered(error)) this.unansweredSaves.set(projectId, { revision, project, snapshot: job.snapshot });
+        throw error;
       } finally { await this.client.cancel(upload.transferId).catch(() => {}); }
     } catch (error) {
       if (job.epoch !== (this.epochs.get(projectId) ?? 0) || this.reloading.has(projectId)) throw new Error("This save was superseded by a source reload.");
@@ -340,6 +367,7 @@ export class ProjectSources {
 
   private cacheSources(projectId: string, revision: number, project: MiniAppProject, snapshot = JSON.stringify(project)) {
     this.unobservedCreates.delete(projectId);
+    this.unansweredSaves.delete(projectId);
     this.sources.set(projectId, { revision, hasSources: true, base: { revision, project, snapshot } });
   }
 
@@ -369,6 +397,7 @@ export class ProjectSources {
     if (listed.projects.some(({ project }) => project.id === projectId)) throw new Error("The Kernel still lists this project. Reload and try again.");
     this.unobservedDeletes.delete(projectId);
     this.unobservedCreates.delete(projectId);
+    this.unansweredSaves.delete(projectId);
     this.sources.delete(projectId);
   }
 

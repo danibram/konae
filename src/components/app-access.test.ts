@@ -48,7 +48,7 @@ describe("signup policy copy", () => {
       expect(sentence.slice(0, -1)).not.toContain(". ");
     }
     expect(signupModeCopy.invitation.label).toBe("Invitation only");
-    expect(signupModeCopy.closed.sentence).toContain("people you invite can still accept");
+    expect(signupModeCopy.closed.sentence).toContain("an invitation you send still works");
     expect(signupModes.filter((mode) => signupModeCopy[mode].advanced)).toEqual(["allowlist"]);
   });
 
@@ -59,7 +59,7 @@ describe("signup policy copy", () => {
   });
 
   test("a republish says the policy stays and where to change it", () => {
-    expect(republishAccessNote({ visibility: "private", mode: "invitation" }, "private")).toContain("Access > Users");
+    expect(republishAccessNote({ visibility: "private", mode: "invitation" }, "private")).toContain("Settings > Access > Sign-in");
     expect(republishAccessNote({ visibility: "public", mode: "open" }, "private")).toContain("Open signup becomes Closed");
     expect(republishAccessNote({ visibility: "public", mode: "invitation" }, "private")).not.toContain("Closed");
   });
@@ -135,7 +135,7 @@ describe("invitation state", () => {
     expect(invitationResultMessage({ email: "a@x.test", status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "failed" }).text).toContain("Resend");
     const local = invitationResultMessage({ email: "a@x.test", status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "local-mailbox", acceptUrl: "https://notes.example.test/_konae/invitation#invitation=t" });
     expect(local.tone).toBe("success");
-    expect(local.text).toContain("https://notes.example.test/_konae/invitation#invitation=t");
+    expect(local.text).toContain("Send this link");
     expect(invitationResultMessage({ email: "a@x.test", status: "already-member" }).text).toBe("Already has an active app account.");
     expect(invitationResultMessage({ email: "a@x.test", status: "suspended" }).text).toContain("Resume");
     expect(invitationResultMessage({ email: "nope", status: "invalid-email" }).tone).toBe("danger");
@@ -245,7 +245,7 @@ describe("selfInviteOutcome", () => {
     expect(selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "queued" }, { delivery: "queued" }, email)).toEqual({ sent: true, text: `Invitation sent to ${email}. Open the link in that email, choose a password, and the app opens.` });
     const local = selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "local-mailbox", acceptUrl: "https://n.test/_konae/invitation#invitation=t" }, { delivery: "queued" }, email);
     expect(local.sent).toBe(true);
-    expect(local.text).toContain("https://n.test/_konae/invitation#invitation=t");
+    expect(local.link).toBe("https://n.test/_konae/invitation#invitation=t");
   });
   test("a read-back that misses the invitation does not claim it went out", () => {
     expect(selfInviteOutcome({ email, status: "invited", invitationId: "i", expiresAt: 1, acceptable: true, delivery: "queued" }, undefined, email).sent).toBe(false);

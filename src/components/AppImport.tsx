@@ -4,6 +4,7 @@ import { importFolder, type ImportReplace, type ImportResult } from "../deployme
 import type { SchemaChange } from "../deployments/release";
 import { readAppFolder, type ImportedFolder } from "../lib/import-folder";
 import { isSignedOutError } from "./owner-session";
+import { useConfirm } from "./useConfirm";
 import { Button, Radio } from "./ui";
 
 const choices: { value: ImportReplace; label: string; help: string }[] = [
@@ -56,6 +57,19 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
     } finally { setBusy(false); }
   };
 
+  const confirm = useConfirm(onSignedOut);
+  const ask = () => {
+    if (!folder) return;
+    const other = folder.read.settings.name !== project.name;
+    const what = replace === "sources" ? "pages and rules" : replace === "data" ? "rows, accounts, files and Usage" : "pages, rules, rows, accounts, files and Usage";
+    confirm.ask({
+      title: `Replace ${project.name}?`,
+      description: `${other ? `This folder comes from another app, ${folder.read.settings.name}. ` : ""}The live app's ${what} become the ones in ${folder.name}. Konae backs up what it replaces first. The addresses, secrets, API keys and who can create an account stay as they are here.`,
+      action: other ? `Replace with ${folder.read.settings.name}` : "Replace",
+      run: () => run(),
+    });
+  };
+
   const hasData = Boolean(folder?.read.data.database);
   return <section className="domain-step" aria-label="Import" aria-busy={busy}>
     <header className="domain-heading"><Upload size={20} /><h3>Import</h3></header>
@@ -74,9 +88,9 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
           onChange={() => { setReplace(choice.value); setLosses(null); setDone(null); }}
           label={<span><strong>{choice.label}</strong> <small>{choice.help}</small></span>} />)}
       </fieldset>
-      {replace !== "sources" && <p>Accounts missing from the imported data lose access. Matching accounts keep their current passwords and passkeys. Suspended accounts stay suspended. Issue new enrollment links after import.</p>}
+      {replace !== "sources" && <p>Accounts missing from the imported data lose access. Matching accounts keep their current passwords and passkeys. Suspended accounts stay suspended. Pending invitations and enrollment links stop working, so send them again after the import.</p>}
       {replace !== "sources" && folder.read.settings.signInMethods?.includes("passkey") && <p>Passkeys work only on their original hostname. Plan how people will sign in if this app uses another address.</p>}
-      {!losses && <Button variant="primary" loading={busy} onClick={() => void run()}>Import</Button>}
+      {!losses && <Button variant="primary" loading={busy} onClick={ask}>Import</Button>}
     </>}
     {losses && <section className="domain-confirm" aria-label="Confirm data loss">
       <h4>This import deletes data</h4>
@@ -86,6 +100,7 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
         <Button variant="danger" loading={busy} onClick={() => void run(losses.confirmation ?? undefined)}>Import and delete</Button>
       </div>
     </section>}
+    {confirm.dialog}
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
     {done && <div className="domain-notice" role="status">
       <p>Imported {done.replace === "both" ? "the sources and the data" : done.replace === "sources" ? "the sources" : "the data"}. Backup "{done.backup.label}" from {new Date(done.backup.createdAt).toLocaleString()} holds what it replaced.</p>

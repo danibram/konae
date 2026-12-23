@@ -1,5 +1,5 @@
 import { SavedIcon } from "./ProjectIcon";
-import { ChevronDown, LayoutGrid } from "lucide-react";
+import { ChevronDown, LayoutGrid, Pencil } from "lucide-react";
 import type { MouseEvent } from "react";
 import { Menu } from "./ui";
 import "./project-crumb.css";
@@ -14,12 +14,13 @@ export function openPath(path: string) {
 
 const plainClick = (event: MouseEvent) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
-export function ProjectCrumb({ owner, current, projects, onProjects, onOpen, className }: {
+export function ProjectCrumb({ owner, current, projects, onProjects, onOpen, onRename, className }: {
   owner?: string;
   current: CrumbProject;
   projects: CrumbProject[];
   onProjects?: () => void;
   onOpen?: (projectId: string) => void;
+  onRename?: () => void;
   className?: string;
 }) {
   const open = onOpen ?? ((projectId: string) => openPath(`/app/${encodeURIComponent(projectId)}`));
@@ -39,6 +40,7 @@ export function ProjectCrumb({ owner, current, projects, onProjects, onOpen, cla
       triggerClassName="project-crumb-current"
       trigger={<>{owner && <SavedIcon owner={owner} {...current} />}<span>{current.name}</span><ChevronDown size={14} aria-hidden="true" /></>}
       items={[
+        ...(onRename ? [{ label: "Rename…", icon: <Pencil size={14} aria-hidden="true" />, onSelect: onRename }] : []),
         { label: "All projects", icon: <LayoutGrid size={14} aria-hidden="true" />, onSelect: home },
         ...listed.map((item, index) => ({
           label: item.name,

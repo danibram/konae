@@ -12,6 +12,16 @@ Every Deployment answers on a hostname Konae generated. You can move that name, 
 
 The generated hostname keeps answering when you add either of the others. Add a custom domain when you control the DNS for a name. Turn on a path address when you do not, and the app has no private data.
 
+## In the editor
+
+Open **Settings > Addresses** on a published app.
+
+- Under **Address**, type another name, choose **Change address** and confirm with **Move address**.
+- Under **Your own domain**, enter the hostname and choose **Add domain**. Add the TXT record it shows at your DNS provider, then choose **Check TXT record**.
+- Under **Path address**, turn the path on and give it a name. This part needs an installation with `KONAE_DOMAIN` set.
+
+The sections below do the same from an app folder or over MCP, and explain each effect.
+
 ## Before you start
 
 - **A login.** The commands run from an app folder whose `.konae/credentials.json` holds your login, or with `KONAE_MCP_TOKEN` set.
@@ -78,7 +88,7 @@ The name belongs to the installation, and the app folder does not carry it. An e
 
 ## Choose the passkey address
 
-If passkeys are on, verifying a new custom domain keeps sign-in on the generated hostname. Check the custom address over HTTPS first. Under **App settings > Addresses**, choose **Use custom domain for passkeys** and confirm the move. With MCP, call `domain_set` again with the verified `hostname` and `passkeyHost: "custom"`. Read `domain_read` and check `passkeyOrigin`.
+If passkeys are on, verifying a new custom domain keeps sign-in on the generated hostname. Check the custom address over HTTPS first. Under **Settings > Addresses**, choose **Use custom domain for passkeys** and confirm the move. With MCP, call `domain_set` again with the verified `hostname` and `passkeyHost: "custom"`. Read `domain_read` and check `passkeyOrigin`.
 
 Passkeys work only on the hostname where people registered them. [Plan how people will sign in](../reference/export-and-import.md#moving-passkeys) before switching. Select the generated address again before removing or replacing the domain.
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { cloneStarter } from "../lib/starter";
-import { actionReadout, actionSentence, actionTitle, actorFiltered, deployReadiness, namedSecrets, ownerFixes, refusedSpot } from "./action-readiness";
+import { actionReadout, actionSentence, actionTitle, actorFiltered, deployReadiness, jsonErrorSpot, modulesOff, namedSecrets, ownerFixes, refusedSpot, undeclaredCalls } from "./action-readiness";
 
 function withActions(actions: Record<string, unknown>) {
   const project = cloneStarter();
@@ -88,7 +88,7 @@ describe("who an action line names", () => {
 
   test("a guard says what it answers", () => {
     expect(actionSentence({ name: "tasks.toggle", kind: "mutation", access: "anonymous", statement: "UPDATE tasks SET done = 1 WHERE id = ?", guard: "That task is gone." }, "public"))
-      .toBe('Anyone can run it. When no row changes it refuses with "That task is gone.".');
+      .toBe('Anyone can run it. When no row changes it refuses with "That task is gone".');
   });
 });
 
@@ -143,6 +143,23 @@ describe("the Deploy dialog before release_plan", () => {
   });
 });
 
+describe("what the deploy review checks beside the actions", () => {
+  const page = { "app.js": "await miniapp.actions.call('notes.list'); await miniapp.actions.call(\"notes.add\", { title })", "README.md": "miniapp.actions.call('notes.old')" };
+
+  test("names the calls that actions.json does not declare", () => {
+    expect(undeclaredCalls(page, [{ name: "notes.list" }])).toEqual(["notes.add"]);
+    expect(undeclaredCalls(page, [])).toEqual(["notes.add", "notes.list"]);
+    expect(undeclaredCalls(page, [{ name: "notes.list" }, { name: "notes.add" }])).toEqual([]);
+  });
+
+  test("names the published modules that this version uses and are off", () => {
+    const state = (on: boolean) => ({ state: { on } });
+    expect(modulesOff(page, { actions: state(false), http: state(false) })).toEqual(["actions"]);
+    expect(modulesOff(page, { actions: state(true), http: state(false) })).toEqual([]);
+    expect(modulesOff({ "app.js": "miniapp.auth.signIn()" }, { auth: state(false), actions: state(true) })).toEqual(["auth"]);
+  });
+});
+
 describe("refusedSpot", () => {
   const source = JSON.stringify({ version: 1, actions: {
     "notes.create": { kind: "mutation", access: "authenticated", statement: "INSERT INTO notes (title) VALUES (?1)", bindings: [] },
@@ -160,6 +177,16 @@ describe("refusedSpot", () => {
     const escaped = JSON.stringify({ version: 1, actions: { "notes.list": { kind: "query", access: "authenticated", statement: 'SELECT id FROM notes WHERE title = "a"', bindings: [] } } }, null, 2);
     const spot = refusedSpot(escaped, "Action notes.list reads rows and has no LIMIT.");
     expect(JSON.parse(`"${escaped.slice(spot!.value!.start, spot!.value!.end)}"`)).toBe('SELECT id FROM notes WHERE title = "a"');
+  });
+
+  test("points at the line where the JSON breaks", () => {
+    const broken = '{\n  "version": 1,\n  "actions": {,}\n}';
+    const comma = broken.indexOf(",}");
+    expect(jsonErrorSpot(broken, `Expected property name in JSON at position ${comma} (line 3 column 15)`)).toEqual({ action: "line 3", index: comma });
+    expect(jsonErrorSpot(broken, "JSON.parse: expected property name at line 3 column 15 of the JSON data")).toEqual({ action: "line 3", index: comma });
+    expect(jsonErrorSpot("{", "Unexpected end of JSON input")).toEqual({ action: "line 1", index: 1 });
+    expect(jsonErrorSpot(broken, "JSON Parse error: Unexpected token")).toBeNull();
+    expect(refusedSpot(source, "actions.json must contain valid JSON.")).toBeNull();
   });
 
   test("says nothing when the refusal names no action in the file", () => {

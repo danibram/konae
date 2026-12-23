@@ -33,7 +33,7 @@ A first release may set any mode in `initialSignupPolicy` with `publish`. The Ke
 
 A republish keeps the policy. The one exception is a public app republished as private, which turns Open into Closed.
 
-The editor's Deploy dialog sends `initialSignupPolicy` on a first publish. After that it shows the current policy read-only. The owner changes it in Access > Users.
+The editor's Deploy dialog sends `initialSignupPolicy` on a first publish. After that it shows the current policy read-only. The owner changes it in **Settings > Access > Sign-in**.
 
 When the owner's request leaves access open for an app with accounts, an agent proposes private and `invitation`.
 
@@ -61,7 +61,7 @@ Those names take only `use: "google"`. Konae never returns the values, and no ro
 - the same on a verified custom domain;
 - `<domain>/p/<id>/_konae/auth/google/callback` while the path address is on. The name address uses this callback too, so a rename leaves it working.
 
-The editor's Users view shows the same redirect URIs, the two fields and the switch.
+**Settings > Access > Sign-in** in the editor shows the same redirect URIs, the two fields and the switch.
 
 | Situation | Answer |
 | --- | --- |
@@ -111,7 +111,7 @@ These tools take a `projectId` and need `manage_users` and the project grant. Ea
 | `app_invitation_resend` | `invitationId`, `idempotencyKey` | A new seven-day link for a pending invitation; the earlier link stops working. Refused for an accepted or revoked invitation and for an active or suspended account. |
 | `app_invitation_revoke` | `invitationId` | Ends a pending invitation. Revoking twice answers the same; an accepted invitation is refused. |
 
-The editor's Access > Users calls the same tools with the owner's session. It reuses one idempotency key when a batch is retried. While `mail_status` reports `sending: false`, it turns invite and resend off and shows the reason.
+The editor's Settings > Access > Users calls the same tools with the owner's session. It reuses one idempotency key when a batch is retried. While `mail_status` reports `sending: false`, it turns invite and resend off and shows the reason.
 
 ### Sending invitations
 

@@ -64,7 +64,7 @@ These are declarations on a Server Action, or settings next to it. [Pick the sma
 
 **Notice.** An email a mutation declares with `notify`. The Kernel queues it when the statement changes a row. It goes to the app's contact email, to the calling account, or to accounts a changed row names, and never to an address from the input.
 
-**Contact email.** The address in `konae.json` where notices to `"owner"` go. The owner sets it in App settings or with `contact_email_set`.
+**Contact email.** The address in `konae.json` where notices to `"owner"` go. The owner sets it in Settings > General or with `contact_email_set`.
 
 **Schedule.** A mutation's `"schedule"`, such as `{ "every": "15m" }` or `{ "daily": "02:00" }` in UTC. Only the Kernel's timer runs it, and the mutation takes no input.
 

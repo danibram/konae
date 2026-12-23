@@ -44,7 +44,7 @@ for (const pre of document.querySelectorAll("figure.code pre")) {
 const w = words[lang];
 const redraw = [];
 
-const here = domain === "localhost" || /^[\d.]+$/.test(domain) ? "konae.example.com" : domain;
+const here = domain === "localhost" || /^[\d.]+$/.test(domain) ? "konae.example.com" : apps;
 const hosts = () => [here, w.otherHost];
 const places = 14;
 const list = { dana: false, names: [], moved: false };

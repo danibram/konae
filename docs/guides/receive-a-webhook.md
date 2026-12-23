@@ -6,7 +6,7 @@ An HTTP route on an action fits when each request becomes one SQL statement. Whe
 
 ## Before you start
 
-- **The `http` module on.** Turn on `http` with `module_set` before a route runs, then read it back with `modules_read`. It needs `actions` on. App settings lists both under **Modules**.
+- **The `http` module on.** Turn on `http` with `module_set` before a route runs, then read it back with `modules_read`. It needs `actions` on. **Settings > Features** in the editor lists both.
 - **A table for the rows the sender writes.** The example below writes to a `status` table.
 
 ## Steps
@@ -29,7 +29,7 @@ An HTTP route on an action fits when each request becomes one SQL statement. Whe
     ```
 
     A provider such as GitHub or Stripe signs its own way. [Providers that sign their own way](#providers-that-sign-their-own-way) shows the `http` block for one.
-2. **Set the secret before you publish.** A release that signs with an unset secret is refused, and the refusal names each one. The value is 16 to 512 printable characters with no spaces. Set it in the editor's Access > Integrations view, or call `secret_set` with `projectId`, `name` and `value`. From the CLI, pipe the value in so it stays off the command line.
+2. **Set the secret before you publish.** A release that signs with an unset secret is refused, and the refusal names each one. The value is 16 to 512 printable characters with no spaces. Set it in the editor's **Settings > Connections**, or call `secret_set` with `projectId`, `name` and `value`. From the CLI, pipe the value in so it stays off the command line.
 
     ```sh
     printf '%s' "$SECRET" | bun run konae -- secret set status_webhook --dir ./my-app
@@ -92,7 +92,7 @@ To let a program of yours call a route without a signature, declare `callers` as
 "http": { "method": "POST", "path": "/api/updates", "callers": ["key"] }
 ```
 
-Then issue a key that names the action with `api_keys_create` and `projectId`, `name` and `actions`. The key is shown once. The editor's Access > Integrations view shows a curl for each route the key names.
+Then issue a key that names the action with `api_keys_create` and `projectId`, `name` and `actions`. The key is shown once. **Settings > Connections** in the editor shows a curl for each route the key names.
 
 ## What the Kernel answers
 

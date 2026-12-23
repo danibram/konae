@@ -162,7 +162,7 @@ export const es = {
   "faq.3.q": "¿Cuánto cuesta el asistente?",
   "faq.3.a": "El asistente funciona con tu propia clave de Anthropic, OpenAI u OpenRouter, y ese proveedor te cobra lo que use. Pegas la clave en el editor y se queda en tu navegador. Este sitio no da una clave ni revende llamadas al modelo.",
   "faq.4.q": "¿Cómo entro?",
-  "faq.4.a": "<a href=\"p/invitation/\" data-link=\"invite\">Pide una invitación</a> con tu correo. Quienes gestionan este sitio te envían un código, y lo usas una vez para crear tu cuenta. Para probar Konae antes, la <a href=\"#developers\">CLI</a> ejecuta una app en tu ordenador sin cuenta. También puedes montar tu propia instalación, y ahí decides tú quién entra.",
+  "faq.4.a": "<a href=\"https://konae.app/p/invitation/\" data-link=\"invite\">Pide una invitación</a> con tu correo. Quienes gestionan este sitio te envían un código, y lo usas una vez para crear tu cuenta. Para probar Konae antes, la <a href=\"#developers\">CLI</a> ejecuta una app en tu ordenador sin cuenta. También puedes montar tu propia instalación, y ahí decides tú quién entra.",
   "faq.5.q": "¿Qué pasa con mi app si me voy de este sitio?",
   "faq.5.a": "La exportas como una carpeta y la abres en otro servidor con Konae, o la ejecutas sola con Docker. Los miembros conservan su contraseña y cada dato sigue donde estaba. El acceso con Google y las claves de los servicios conectados se configuran de nuevo.",
   "faq.6.q": "¿De verdad es código abierto?",

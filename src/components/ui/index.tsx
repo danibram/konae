@@ -15,8 +15,13 @@ export type ButtonProps = ComponentProps<"button"> & {
   loading?: boolean;
 };
 
-export function Button({ variant = "secondary", size = "md", loading = false, disabled, children, className, type = "button", ref, ...props }: ButtonProps) {
-  return <button {...props} ref={ref} type={type} disabled={disabled || loading} aria-busy={loading || undefined} className={classes("ui-button", `ui-button-${variant}`, `ui-button-${size}`, className)}>{loading && <Loader2 className="spin" size={14} />}{children}</button>;
+export function Button({ variant = "secondary", size = "md", loading = false, disabled, children, className, type = "button", ref, onClick, onFocus, onBlur, ...props }: ButtonProps) {
+  const [focused, setFocused] = useState(false);
+  const off = Boolean(disabled) || loading;
+  return <button {...props} ref={ref} type={type} disabled={off && !focused} aria-disabled={off && focused || props["aria-disabled"]}
+    onFocus={(event) => { setFocused(true); onFocus?.(event); }} onBlur={(event) => { setFocused(false); onBlur?.(event); }}
+    onClick={(event) => { if (off) event.preventDefault(); else onClick?.(event); }}
+    aria-busy={loading || undefined} className={classes("ui-button", `ui-button-${variant}`, `ui-button-${size}`, className)}>{loading && <Loader2 className="spin" size={14} />}{children}</button>;
 }
 
 export function IconButton({ label, children, ...props }: Omit<ButtonProps, "size"> & { label: string; children: ReactNode }) {
@@ -66,19 +71,32 @@ export type DialogProps = {
   footer?: ReactNode;
   className?: string;
   initialFocus?: RefObject<HTMLElement | null>;
+  answerOnly?: boolean;
 };
 
-export function Dialog({ open = true, title, description, showTitle = true, onClose, children, footer, className, initialFocus }: DialogProps) {
+export function Dialog({ open = true, title, description, showTitle = true, onClose: close, children, footer, className, initialFocus, answerOnly }: DialogProps) {
+  const onClose = answerOnly ? () => {} : close;
   const dialog = useModalDialog({ open, onClose, initialFocus });
+  const entered = useRef(false);
+  const pressedBackdrop = useRef(false);
+  useEffect(() => { if (open) entered.current = false; }, [open]);
   if (!open) return null;
-  return <div className="ui-dialog-backdrop" onClick={onClose}>
-    <section className={classes("ui-dialog", className)} role="dialog" aria-modal="true" aria-label={title} ref={dialog.ref} onKeyDown={dialog.onKeyDown} onClick={(event) => event.stopPropagation()}>
-      <IconButton label={`Close ${title}`} className="ui-dialog-close" onClick={onClose}><X size={16} /></IconButton>
+  return <div className="ui-dialog-backdrop"
+    onPointerDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}
+    onClick={(event) => { if (event.target === event.currentTarget && event.detail < 2 && pressedBackdrop.current && !entered.current) onClose(); }}>
+    <section className={classes("ui-dialog", className)} role="dialog" aria-modal="true" aria-label={title} ref={dialog.ref} onKeyDown={dialog.onKeyDown} onInput={() => { entered.current = true; }}>
+      {!answerOnly && <IconButton label={`Close ${title}`} className="ui-dialog-close" onClick={onClose}><X size={16} /></IconButton>}
       {showTitle && <header className="ui-dialog-heading"><h2>{title}</h2>{description && <p>{description}</p>}</header>}
       {children}
       {footer && <footer className="ui-dialog-footer">{footer}</footer>}
     </section>
   </div>;
+}
+
+export function Outcome({ text, className = "access-note" }: { text: string; className?: string }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (text && !document.activeElement?.matches("input, textarea, select")) ref.current?.focus(); }, [text]);
+  return <p className={className} role="status" tabIndex={-1} ref={ref} hidden={!text}>{text}</p>;
 }
 
 export type SkeletonProps = { width?: number | string; height?: number | string; radius?: number | string; className?: string };
@@ -146,8 +164,8 @@ export function TabBar<T extends string>({ items, value, onChange, label, classN
   </div>;
 }
 
-export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
-  return <label className="ui-switch"><button type="button" role="switch" aria-checked={checked} disabled={disabled} onClick={() => onChange(!checked)}><span /></button><span>{label}</span></label>;
+export function Switch({ checked, onChange, label, state, disabled, describedBy }: { checked: boolean; onChange: (next: boolean) => void; label: string; state?: string; disabled?: boolean; describedBy?: string }) {
+  return <label className="ui-switch"><button type="button" role="switch" aria-checked={checked} aria-label={state ? label : undefined} aria-describedby={describedBy} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onChange(!checked); }}><span /></button><span>{state ?? label}</span></label>;
 }
 
 export function Checkbox({ label, className, ...props }: Omit<ComponentProps<"input">, "type"> & { label: ReactNode }) {

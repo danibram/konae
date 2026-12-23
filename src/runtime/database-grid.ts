@@ -22,6 +22,19 @@ export type CellEdit = {
   value: string | null;
 };
 
+type TypedColumn = { name: string; type: string; notNull: boolean; primaryKey: boolean; defaultValue: unknown };
+
+export function numberProblem(column: Pick<TypedColumn, "name" | "type">, value: unknown): string {
+  if (typeof value !== "string" || !/INT|REAL|FLOA|DOUB/i.test(column.type)) return "";
+  return value.trim() !== "" && Number.isFinite(Number(value)) ? "" : `${column.name} takes a number.`;
+}
+
+export function insertProblem(columns: TypedColumn[], values: Record<string, unknown>): string {
+  const missing = columns.filter((column) => column.notNull && !column.primaryKey && column.defaultValue === null && values[column.name] === undefined);
+  if (missing.length) return `Fill in ${missing.map((column) => column.name).join(", ")}.`;
+  return columns.map((column) => numberProblem(column, values[column.name])).find(Boolean) ?? "";
+}
+
 function predicate(filter: RowFilter, params?: string[]) {
   const name = quoteIdentifier(filter.column);
   if (filter.operator === "isNull") return name + " IS NULL";

@@ -130,6 +130,48 @@ async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Optio
     Ok(Json(json!({"result": visible})))
 }
 
+pub const OWNER_FILES_PAGE: usize = 100;
+
+pub async fn owner_files(
+    state: &AppState, deployment: &Deployment, limit: usize, cursor: Option<&str>, with_emails: bool,
+) -> anyhow::Result<Value> {
+    let after = cursor.map(|cursor| {
+        cursor.split_once('.').and_then(|(created, id)| Some((created.parse::<u64>().ok()?, id)))
+            .ok_or_else(|| anyhow::anyhow!("Pass nextCursor from the previous page as cursor."))
+    }).transpose()?;
+    let mut files = {
+        let _index = lock_published_index(state, &deployment.id).await?;
+        read_file_index(&crate::layout::files(&state.data_root, &deployment.id)).await
+            .map_err(|_| anyhow::anyhow!("The app's file list could not be read."))?
+    };
+    fn position(file: &Value) -> (u64, &str) {
+        (file["createdAt"].as_u64().unwrap_or(0), file["id"].as_str().unwrap_or(""))
+    }
+    let total = files.len();
+    let bytes = files.iter().filter_map(|file| file["size"].as_u64()).sum::<u64>();
+    files.sort_by(|a, b| position(b).cmp(&position(a)));
+    let mut rest = files.iter().filter(|file| after.is_none_or(|after| position(file) < after));
+    let page = rest.by_ref().take(limit.clamp(1, OWNER_FILES_PAGE)).collect::<Vec<_>>();
+    let next = rest.next().and(page.last()).map(|file| { let (created, id) = position(file); format!("{created}.{id}") });
+    let emails = if with_emails {
+        let owners = page.iter().filter_map(|file| file_owner(file)).map(str::to_owned).collect();
+        crate::invitations::emails(state, deployment, owners).await?
+    } else { HashMap::new() };
+    let files = page.into_iter().map(|file| {
+        let owner = file_owner(file);
+        let readers = if let Some(destination) = file[super::FILE_DESTINATION]["id"].as_str() { json!({"visibility": "destination", "destination": destination}) }
+            else if file["ownerOnly"] == true { json!({"visibility": "private"}) }
+            else if app_user_files(deployment) { json!({"visibility": "app-users"}) }
+            else { json!({"visibility": file_visibility(file)}) };
+        let mut view = json!({
+            "id": file["id"], "name": file["name"], "size": file["size"], "contentType": file["type"], "createdAt": file["createdAt"],
+            "uploadedBy": owner, "uploadedByEmail": owner.and_then(|id| emails.get(id)) });
+        view.as_object_mut().unwrap().extend(readers.as_object().unwrap().clone());
+        view
+    }).collect::<Vec<_>>();
+    Ok(json!({"files": files, "nextCursor": next, "total": total, "totalBytes": bytes}))
+}
+
 pub(super) async fn lock_published_index(
     state: &AppState, app_id: &str,
 ) -> anyhow::Result<Option<NamedLockGuard>> {

@@ -1,6 +1,7 @@
 import { Mail } from "lucide-react";
 import { useCallback, useState, type FormEvent } from "react";
 import { readContactEmail, setContactEmail, type ContactEmailState } from "../deployments/client";
+import { setSettingsDraft, useTextDraft } from "./settings-drafts";
 import { usePublishedSetting } from "./use-published-setting";
 import { Badge, Button, Field, Input, LoadingBlock } from "./ui";
 
@@ -9,17 +10,19 @@ export function missingContactSentence(state: ContactEmailState | null) {
   return `${state.ownerNotices.join(", ")} ${state.ownerNotices.length === 1 ? "sends" : "send"} a notice to the owner, but this app has no contact email, so no notice is sent.`;
 }
 
-export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: string; onSignedOut: () => void }) {
-  const [email, setEmail] = useState("");
+export function AppContactEmail({ projectId, deploymentId, onSignedOut }: { projectId: string; deploymentId: string; onSignedOut: () => void }) {
   const [notice, setNotice] = useState("");
-  const updateEmail = useCallback((value: ContactEmailState | null) => { if (value) setEmail(value.contactEmail ?? ""); }, []);
+  const forgetTyped = useCallback((_: ContactEmailState | null, source: "load" | "write") => {
+    if (source === "write") setSettingsDraft(projectId, "general", "contact-email", undefined);
+  }, [projectId]);
   const { state, busy, pending, error, errorRef, save: saveSetting, setError, retry } =
-    usePublishedSetting(deploymentId, readContactEmail, onSignedOut, { onRead: updateEmail });
+    usePublishedSetting(deploymentId, readContactEmail, onSignedOut, { onRead: forgetTyped });
+  const [email, setEmail] = useTextDraft(projectId, "general", "contact-email", state?.contactEmail ?? "");
 
   const save = (next: string | null) => {
     if (busy) return;
     setNotice("");
-    const notObserved = "The contact email does not show the change yet. Reload the app settings and check it again.";
+    const notObserved = "The contact email does not show the change yet. Reload the editor and check it again.";
     return saveSetting(
       () => setContactEmail(deploymentId, next, state?.contactEmail ?? null),
       {

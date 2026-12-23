@@ -323,7 +323,7 @@ pub(crate) fn check_method_change(
 ) -> Result<()> {
     use crate::SignInMethod::{Password, Passkey};
     if before.contains(&Password) && !after.contains(&Password) {
-        ensure!(!identity_in_use(root, id, true)?, "Keep email and password enabled while accounts or pending invitations exist. To add passkeys, select both methods.");
+        ensure!(!identity_in_use(root, id, true)?, "Keep email and password enabled while accounts or pending invitations exist. To add passkeys, keep email and password and turn on Passkeys as well.");
     }
     if before.contains(&Passkey) && !after.contains(&Passkey) {
         if let Some(db) = crate::app_db::read_optional(&crate::layout::identity(root, id))? {
@@ -332,7 +332,7 @@ pub(crate) fn check_method_change(
                 OR EXISTS(SELECT 1 FROM passkeys WHERE revoked IS NULL)
                 OR EXISTS(SELECT 1 FROM passkey_links WHERE expires > unixepoch())", [], |r| r.get::<_,bool>(0))?;
             db.verify_read()?;
-            ensure!(!needed, "Keep passkeys enabled while an account has no email, a live key or a pending link.");
+            ensure!(!needed, "Keep passkeys enabled while an account has no email, a live key or a pending link. Revoke the keys and cancel the links. An account without email always needs passkeys.");
         }
     }
     Ok(())
@@ -460,7 +460,7 @@ pub fn require_on(modules: &BTreeMap<String, Value>, module: &str) -> std::resul
     if is_on(modules, module) {
         return Ok(());
     }
-    Err(crate::refusal::refuse("module.off", format!("Module {module} is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.")))
+    Err(crate::refusal::refuse("module.off", format!("Module {module} is off. Turn it on with module_set or in Settings > Features for a published app, or in the folder's konae.json for a local run.")))
 }
 
 pub fn require_not_in_use(module: &str, used: bool) -> std::result::Result<(), crate::refusal::Refusal> {
@@ -564,7 +564,7 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
                     excluded.push(json!({"page":relative,"reason":"The page has no title."}));
                 }
             });
-            module["current"] = json!({"canonical":{"url":address.url,"reason":address.reason},"excluded":excluded});
+            module["current"] = json!({"canonical":{"url":address.url,"reason":address.reason},"listed":module["state"]["on"] == true && !crate::is_private(deployment),"excluded":excluded});
         }
         if name == "search" {
             module["current"] = json!({"indexes": deployment.manifest.get(crate::app_data::search::MANIFEST).and_then(|search| search.get("indexes")).cloned().unwrap_or_else(|| json!({}))});

@@ -119,7 +119,7 @@ The email a mutation declares with `"notify"`, queued when its statement changes
 _Avoid_: notification, alert, webhook
 
 **Contact Email**:
-The address in `konae.json` where notices to `"owner"` go. The owner sets it in App settings or with `contact_email_set`; a first publish from Konae fills it with the owner's email (ADR-0012).
+The address in `konae.json` where notices to `"owner"` go. The owner sets it in Settings > General or with `contact_email_set`; a first publish from Konae fills it with the owner's email (ADR-0012).
 _Avoid_: owner email, admin address
 
 **Schedule**:

@@ -9,10 +9,12 @@ export type AppStatusProps = {
   publishedAt?: number;
   visibility?: DeploymentVisibility;
   draftVisibility?: DeploymentVisibility;
+  maintenance?: boolean;
+  onMaintenance?: () => void;
   className?: string;
 };
 
-export function AppStatus({ url, publishedAt, visibility, draftVisibility, className }: AppStatusProps) {
+export function AppStatus({ url, publishedAt, visibility, draftVisibility, maintenance, onMaintenance, className }: AppStatusProps) {
   const publishedTime = useRelativeTime(publishedAt);
   if (!url) {
     return <span className={["app-status", className].filter(Boolean).join(" ")} data-state="draft">
@@ -20,8 +22,10 @@ export function AppStatus({ url, publishedAt, visibility, draftVisibility, class
     </span>;
   }
   const address = url.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  return <span className={["app-status", className].filter(Boolean).join(" ")} data-state="published">
-    <span className="app-status-state">Published</span>
+  return <span className={["app-status", className].filter(Boolean).join(" ")} data-state={maintenance ? "maintenance" : "published"}>
+    {maintenance && onMaintenance
+      ? <button type="button" className="app-status-state" title="Visitors see a maintenance page. Open Settings to end it." onClick={onMaintenance}>In maintenance</button>
+      : <span className="app-status-state">{maintenance ? "In maintenance" : "Published"}</span>}
     {visibility && <span className="app-status-access">
       {visibility === "private" ? "Private" : "Public"}
       {draftVisibility && visibility !== draftVisibility && <span> · {draftVisibility} on deploy</span>}

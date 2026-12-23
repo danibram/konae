@@ -177,7 +177,7 @@ const INVITATION_PAGE: &str = crate::own_page::inline_stylesheet!(
     r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Your invitation</title>"#,
     r#"<link rel="icon" href="data:,">
 <main><h1 id="title">Your invitation</h1><p id="note">Checking your invitation.</p>
-<form id="accept" hidden><label>Email <input id="email" type="email" readonly></label><label>Choose a password <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button></form>
+<form id="accept" hidden><label>Email <input id="email" type="email" readonly></label><label>Choose a password, at least 8 characters <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button></form>
 <p id="error" role="alert"></p><p><a id="signin" href="/_konae/login">Sign in instead</a></p></main>
 <script>
 const token=new URLSearchParams(location.hash.slice(1)).get('invitation');const $=s=>document.querySelector(s);const pathMatch=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=pathMatch?'/p/'+pathMatch[1]:'';$('#signin').href=prefix+'/_konae/login';
@@ -229,6 +229,20 @@ async fn off<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'stati
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| anyhow::anyhow!("The request did not complete."))?
+}
+
+pub(crate) async fn emails(state: &AppState, deployment: &Deployment, ids: std::collections::BTreeSet<String>) -> Result<std::collections::HashMap<String, String>> {
+    if ids.is_empty() || crate::modules::require_on(&deployment.modules, "auth").is_err() { return Ok(Default::default()); }
+    let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
+    let auth = store(state, deployment)?;
+    off(move || Ok(auth.read(|db| {
+        let mut query = db.prepare("SELECT email FROM app_users WHERE id=?1 AND email IS NOT NULL")?;
+        let found = ids.into_iter().filter_map(|id| match query.query_row([&id], |row| row.get(0)).optional() {
+            Ok(email) => email.map(|email| Ok((id, email))),
+            Err(cause) => Some(Err(cause)),
+        }).collect::<rusqlite::Result<_>>()?;
+        Ok(found)
+    })?)).await
 }
 
 pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, name: &str, a: &Value) -> Result<Value> {
