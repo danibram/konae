@@ -23,3 +23,16 @@ test("page params always return an object", async () => {
   expect(await runtime("[]").then((miniapp) => miniapp.page.params)).toEqual({});
   expect(await runtime('{"slug":"hello"}').then((miniapp) => miniapp.page.params)).toEqual({ slug: "hello" });
 });
+
+test("signing in opens the login page when a private app answers 401", async () => {
+  const source = await readFile(new URL("./runtime.js", import.meta.url), "utf8");
+  const opened: string[] = [];
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ error: "Sign in to use Konae MCP." }, { status: 401 })) as unknown as typeof fetch;
+  try {
+    const window: Record<string, any> = {};
+    new Function("window", "location", "document", source)(window, { pathname: "/p/demo/", assign: (url: string) => opened.push(url) }, {});
+    await window.miniapp.auth.signIn();
+  } finally { globalThis.fetch = answer; }
+  expect(opened).toEqual(["/p/demo/_konae/login"]);
+});

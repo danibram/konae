@@ -177,7 +177,7 @@ const INVITATION_PAGE: &str = crate::own_page::inline_stylesheet!(
     r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Your invitation</title>"#,
     r#"<link rel="icon" href="data:,">
 <main><h1 id="title">Your invitation</h1><p id="note">Checking your invitation.</p>
-<form id="accept" hidden><label>Email <input id="email" type="email" readonly></label><label>Choose a password <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button></form>
+<form id="accept" hidden><label>Email <input id="email" type="email" readonly></label><label>Choose a password, at least 8 characters <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button></form>
 <p id="error" role="alert"></p><p><a id="signin" href="/_konae/login">Sign in instead</a></p></main>
 <script>
 const token=new URLSearchParams(location.hash.slice(1)).get('invitation');const $=s=>document.querySelector(s);const pathMatch=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=pathMatch?'/p/'+pathMatch[1]:'';$('#signin').href=prefix+'/_konae/login';

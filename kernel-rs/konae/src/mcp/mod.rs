@@ -103,7 +103,7 @@ const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 23] = [
 const OWNER_INITIALIZE_INSTRUCTIONS: &str = "A delegated credential can access only projects that already exist; it cannot create a project. Managed installations accept build jobs through project_build. Run konae init and konae dev, then konae login --browser and konae publish. After a write, read its effect through the door named by platform_guide rules.";
 
 
-const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 2] = ["maintenance_set", "project_import"];
+const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 3] = ["maintenance_set", "project_delete", "project_import"];
 const READ_TOOLS_SUFFIX: [&str; 2] = ["_list", "_read"];
 
 
@@ -586,7 +586,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     ));
     publish_tools.push(tool(
         "maintenance_set",
-        "Put a deployment in maintenance (on true) or take it out (on false). In maintenance the app serves a maintenance page, refuses writes, signups and sign-ins, holds its email, calls and schedule, and refuses every administrative tool that would change it except maintenance_set and project_import. Moving an app with no lost write is maintenance, project_export, then an import on the other installation. Pass expected from maintenance_read to refuse a change made since that read. Requires publish. Read back with maintenance_read.",
+        "Put a deployment in maintenance (on true) or take it out (on false). In maintenance the app serves a maintenance page, refuses writes, signups and sign-ins, holds its email, calls and schedule, and refuses every administrative tool that would change it except maintenance_set, project_import and project_delete. Moving an app with no lost write is maintenance, project_export, then an import on the other installation. Pass expected from maintenance_read to refuse a change made since that read. Requires publish. Read back with maintenance_read.",
         json!({"projectId":text,"on":{"type":"boolean"},"expected":{"type":"boolean"}}),
         &["projectId", "on"],
         false,
@@ -2492,6 +2492,7 @@ mod tests {
         assert_eq!(refused.to_string(), DELETE_NAME_MISMATCH);
         assert_eq!(state.deployments.read().await.len(), 1, "a refused delete keeps the app");
 
+        kernel::maintenance::set(&state.data_root, published, true).unwrap();
         let deleted = call("project_delete", json!({"projectId": published, "name": "Notes"})).await.unwrap();
         assert_eq!(deleted["deployments"], json!([deployment.id]));
         assert!(state.deployments.read().await.is_empty(), "the address stops answering");

@@ -183,6 +183,8 @@ export class McpClient {
         ...extraHeaders,
       },
       body: JSON.stringify({ jsonrpc: "2.0", ...(!notification ? { id } : {}), method, ...(params ? { params } : {}) }),
+    }).catch((error: unknown) => {
+      throw error instanceof TypeError ? new TypeError("Konae did not answer. Check your connection and try again.", { cause: error }) : error;
     });
     if (notification && response.status === 202) return;
     const body = await response.json().catch((error: unknown) => {
