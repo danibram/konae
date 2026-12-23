@@ -168,6 +168,17 @@ test.skipIf(Bun.semver.order(Bun.version, "1.5.0") < 0)("a Function cannot depen
     .rejects.toThrow("Function hello bundle must be a self-contained ESM module exporting handle.");
 });
 
+test.skipIf(Bun.semver.order(Bun.version, "1.5.0") < 0)("a page follows the exports of a package named like a Node module", async () => {
+  const files = (exports: object) => ({
+    "node_modules/util/package.json": JSON.stringify({ exports }),
+    "node_modules/util/lib/text.js": 'export const value = "subpath";', "node_modules/util/lib/private/text.js": 'export const value = "private";' });
+  const read = (name: string) => `import { value } from "${name}"; export { value };`;
+  expect(await page(read("util/text"), files({ "./*": "./lib/*.js" }))).toBe("subpath");
+  await expect(page(read("util/private/text"), files({ "./*": "./lib/*.js", "./private/*": null }))).rejects.toThrow("util/private/text is not exported");
+  await expect(page(read("util/text"), files({ "./*": { browser: null, default: "./lib/*.js" } }))).rejects.toThrow("util/text is not exported");
+  await expect(page(read("util/text"), files({ ".": "./lib/text.js" }))).rejects.toThrow("util/text is not exported");
+});
+
 async function typeCheck(files: Record<string, string | object>, entries: string[] = []) {
   const work = await mkdtemp(path.join(tmpdir(), "konae-guest-types-"));
   try {

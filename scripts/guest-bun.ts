@@ -110,13 +110,27 @@ async function packageFile(directory: string, app: string): Promise<string | und
   }
 }
 
-function exportTarget(target: unknown, conditions: Set<string>): string | undefined {
-  if (typeof target === "string") return target;
+/** Returns undefined when no condition matches, and null when the package refuses the path. */
+function exportTarget(target: unknown, conditions: Set<string>): string | null | undefined {
+  if (typeof target === "string" || target === null) return target;
   if (!target || typeof target !== "object") return undefined;
   for (const [condition, value] of Object.entries(target)) {
     const found = conditions.has(condition) || Array.isArray(target) ? exportTarget(value, conditions) : undefined;
-    if (found) return found;
+    if (found || found === null && !Array.isArray(target)) return found;
   }
+}
+
+function exportEntry(entries: Record<string, unknown>, subpath: string): [target: unknown, match: string] {
+  if (Object.hasOwn(entries, subpath)) return [entries[subpath], ""];
+  const patterns = Object.keys(entries).filter(key => key.includes("*"))
+    .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
+  for (const key of patterns) {
+    const [start, end] = key.split("*");
+    if (subpath.length >= key.length && subpath.startsWith(start) && subpath.endsWith(end)) {
+      return [entries[key], subpath.slice(start.length, subpath.length - end.length)];
+    }
+  }
+  return [undefined, ""];
 }
 
 /** Finds the browser build of an installed package. Bun.resolveSync alone finds the one for a server. */
@@ -130,10 +144,11 @@ async function installedPackage(request: string, directory: string, app: string,
     const { browser, exports } = await manifest.json();
     if (exports) {
       const conditions = new Set(["browser", "module", "default", kind === "import-statement" || kind === "dynamic-import" ? "import" : "require"]);
-      const entries = typeof exports === "object" && Object.keys(exports).some(key => key.startsWith(".")) ? exports[subpath] : subpath === "." && exports;
-      const target = exportTarget(entries, conditions);
+      const listed = typeof exports === "object" && Object.keys(exports).some(key => key.startsWith("."));
+      const [entry, match] = exportEntry(listed ? exports : { ".": exports }, subpath);
+      const target = exportTarget(entry, conditions);
       if (!target) throw Error(`${request} is not exported by app/node_modules/${name}.`);
-      return path.join(root, target);
+      return path.join(root, target.replaceAll("*", () => match));
     }
     if (typeof browser === "string" && subpath === ".") return Bun.resolveSync(path.resolve(root, browser), root);
     const file = Bun.resolveSync("./node_modules/" + request, directory);
