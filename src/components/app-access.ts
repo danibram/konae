@@ -14,7 +14,7 @@ export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 export const signupModeCopy: Record<SignupMode, { label: string; sentence: string; advanced?: true }> = {
   open: { label: "Open", sentence: "Anyone who opens the published app can create an app account." },
   invitation: { label: "Invitation only", sentence: "Only people you invite by email can create an app account, each with a link that works once within seven days." },
-  closed: { label: "Closed", sentence: "No one can sign up, people you invite can still accept, and existing app accounts still sign in." },
+  closed: { label: "Closed", sentence: "The sign-in page says the app takes no new accounts. An invitation you send still works, and existing app accounts still sign in." },
   allowlist: { label: "Allowlist", sentence: "Only the emails and @domains you list can create an app account, and listing an address sends no invitation.", advanced: true },
 };
 
