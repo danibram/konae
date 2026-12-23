@@ -68,7 +68,7 @@ try {
     const observed = await owner.call<{ sourcesRevision: number }>("project_inspect", { projectId });
     const release = {
       project: { id: projectId, name, slug: "fixture-app-" + n, manifest: { version: 1, visibility: "public" }, files },
-      visibility: "public", initialModules: { auth: { on: true }, files: { on: true } },
+      visibility: "public", initialModules: { auth: { on: true }, files: { on: true } }, initialSignupPolicy: { mode: "open", allowlist: [] },
       artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Synthetic profile</main>" } },
     };
     const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(release)), projectId);

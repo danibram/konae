@@ -32,7 +32,7 @@ Local rehearsal and a move to another machine use the same export. A sleeping ap
 Accounts travel without sessions, email challenges, invitation tokens or entry links. Imported API keys retain their names, scopes and hashes with revocation reason `import`. Owner accounts, project records, credentials and installation mail jobs remain at the origin.
 
 - For a new app, `release_plan` checks the `initialPackage` transfers, manifest, hashes, SQLite integrity, file ownership and free space. Konae assigns the project to the importing owner. A standalone Kernel can serve the complete folder directly.
-- For an [existing app](../reference/export-and-import.md#import-into-an-existing-app), `project_import` replaces sources, data or both after a backup. `kernel import` replaces data only. Import checks the target schema, replaces rows as a set and keeps destination keys and sessions for active accounts. A public app that becomes private switches Open signup to Closed. S3-protected apps accept only data backups through `restore-backup`.
+- For an [existing app](../reference/export-and-import.md#import-into-an-existing-app), `project_import` replaces sources, data or both after a backup. `kernel import` replaces data only. Import checks the target schema, replaces rows as a set and keeps destination keys and sessions for active accounts. A public app that becomes private switches Open signup to Invitation only. S3-protected apps accept only data backups through `restore-backup`.
 
 ### Local work and cutover
 

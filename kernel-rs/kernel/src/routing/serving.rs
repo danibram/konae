@@ -1,6 +1,6 @@
 use anyhow::Result;
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
@@ -14,7 +14,9 @@ pub async fn serve_root(State(state): State<AppState>, headers: HeaderMap) -> Re
     serve_key(state, headers, "index.html".into()).await
 }
 
-pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn login_page(
+    State(state): State<AppState>, Query(back): Query<crate::app_accounts::session::ReturnQuery>, headers: HeaderMap,
+) -> Response {
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return artifact::no_app(&headers);
     };
@@ -22,8 +24,18 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
     match require_page_session(&state, &deployment, &headers).await {
-        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response(),
-        Err(response) => response,
+        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, back.path(&state, &headers))]).into_response(),
+        Err(response) => {
+            use crate::app_accounts::screens;
+            // Only the sign-in page is replaced. A limit or a storage failure keeps its answer, and a passkeys-only app
+            // opened at another address first moves to the one that holds its passkeys.
+            let elsewhere = crate::app_accounts::policy::passkeys_only(&deployment)
+                && crate::passkeys::selected_origin(&state, &deployment, &headers).is_none();
+            if response.status() != StatusCode::OK || elsewhere || back.asked_by_sign_in() { return response; }
+            let page = back.path(&state, &headers);
+            let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("returnTo", &page).finish();
+            screens::replaced(&state, &deployment, screens::SIGN_IN, &format!("?{query}")).await.unwrap_or(response)
+        }
     }
 }
 
@@ -268,7 +280,7 @@ pub(crate) async fn require_page_session(
     if authenticate_deployment(state, deployment, headers).await?.is_some() {
         return Ok(());
     }
-    if crate::app_accounts::policy::passkeys_only(deployment) { return Err(crate::passkeys::login_page(state,deployment,headers)); }
+    if crate::app_accounts::policy::passkeys_only(deployment) { return Err(crate::passkeys::login_page(state,deployment,headers,crate::app_accounts::policy::passkey_signup(deployment))); }
     Err(private_login_page(
         &deployment.project_name, &deployment.signup_policy, state.accounts.verification,
         google::offered_here(state, deployment, headers),
@@ -295,12 +307,11 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
             "Only invited people can create an account. Open the link in your invitation email.",
             false,
         ),
-        SignupMode::Closed => (
-            "This app is not accepting new accounts. Sign in with an existing account.",
-            false,
-        ),
     };
     let app = own_page::escape(app);
+    let passkey_signup = if passkeys && policy.mode == SignupMode::Open && policy.passkeys {
+        format!("<details><summary>New here? Create an account without email</summary>{}</details>", crate::passkeys::SIGNUP_FORM)
+    } else { String::new() };
     let body = [
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · "#,
         &app,
@@ -316,6 +327,7 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
                 include_str!("../app_accounts/passkeys.js"), "</script>")
         } else { "" },
         if google { google::BUTTON } else { "" },
+        &passkey_signup,
         r#"<form id="auth"><label>Email <input name="email" type="email" required autocomplete="email"></label><label>Password <input name="password" type="password" minlength="8" required autocomplete="current-password"></label><button formaction="/_konae/auth/login">Sign in</button>"#,
         if create && verified {
             r#"<button formaction="/_konae/auth/signup" formnovalidate>Create account</button>"#
@@ -324,7 +336,7 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
         } else {
             ""
         },
-        r#"<p id="error" role="alert"></p><a id="forgot" href="/_konae/account">Forgot your password?</a></form></main><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=m?'/p/'+m[1]:'';document.querySelector('#forgot').href=prefix+'/_konae/account';document.querySelector('#auth').addEventListener('submit',async e=>{e.preventDefault();const path=prefix+new URL(e.submitter?.formAction||'/_konae/auth/login',location.href).pathname;const form=new FormData(e.currentTarget);const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:form.get('email'),password:form.get('password')})});const body=await response.json().catch(()=>({}));if(response.status===202){document.querySelector('#error').textContent=body.result.message;return}if(response.ok){location.replace(prefix+'/');return}document.querySelector('#error').textContent=body.error||'Sign in failed.'})}</script></html>"#,
+        r#"<p id="error" role="alert"></p><a id="forgot" href="/_konae/account">Forgot your password?</a></form></main><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=m?'/p/'+m[1]:'';document.querySelector('#forgot').href=prefix+'/_konae/account';document.querySelector('#auth').addEventListener('submit',async e=>{e.preventDefault();const path=prefix+new URL(e.submitter?.formAction||'/_konae/auth/login',location.href).pathname;const form=new FormData(e.currentTarget);const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:form.get('email'),password:form.get('password')})});const body=await response.json().catch(()=>({}));if(response.status===202){document.querySelector('#error').textContent=body.result.message;return}if(response.ok){location.reload();return}document.querySelector('#error').textContent=body.error||'Sign in failed.'})}</script></html>"#,
     ].concat();
     let mut response = Response::new(Body::from(body));
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));

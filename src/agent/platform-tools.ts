@@ -121,9 +121,10 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
         const option = module?.options.find((item) => item.key === key) as SdkModuleOption | undefined;
         let label = option?.valueLabels?.[String(value)] ?? String(value);
         if (option?.type === "signup-policy" && value && typeof value === "object") {
-          const policy = value as { mode?: unknown; allowlist?: unknown };
+          const policy = value as { mode?: unknown; allowlist?: unknown; passkeys?: unknown };
           label = option.valueLabels?.[String(policy.mode)] ?? String(policy.mode);
           if (policy.mode === "allowlist" && Array.isArray(policy.allowlist) && policy.allowlist.length) label += ` (${policy.allowlist.join(", ")})`;
+          if (policy.passkeys === true) label += " with passkey-only accounts";
         } else if (option?.type === "sign-in-methods" && Array.isArray(value)) {
           label = value.map((method) => option.valueLabels?.[String(method)] ?? String(method)).join(" and ");
         }

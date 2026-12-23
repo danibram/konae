@@ -10,11 +10,18 @@ export function validSignInMethods(value: unknown) {
   return ['["password"]', '["password","google"]', '["passkey"]', '["password","passkey"]', '["password","google","passkey"]'].includes(JSON.stringify(value));
 }
 
+/** Folders and Kernels up to 0.28.0 call Invitation only "closed". */
+export function currentSignupMode<Mode>(mode: Mode): Exclude<Mode, "closed"> | "invitation" {
+  return mode === "closed" ? "invitation" : mode as Exclude<Mode, "closed">;
+}
+
+/** The mode of an app saved before Konae recorded one. */
+export const unrecordedSignupMode = (visibility: unknown) => visibility === "public" ? "open" as const : "invitation" as const;
+
 type ModuleCase = {
   rule: string;
   module: string;
   state?: unknown;
-  visibility?: "public" | "private";
   expected?: unknown;
   switch?: boolean;
   known?: boolean;
@@ -69,13 +76,17 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
   if (input.rule === "dependent-requires" && input.dependentState?.on === true) {
     return { code: "module.requires", message: `Module ${input.module} is required by ${input.dependent}, which is on. Turn ${input.dependent} off first.` };
   }
-  if (input.rule === "passkeys" && input.state && typeof input.state === "object" && "signInMethods" in input.state) {
-    const auth = input.state;
-    const methods = auth.signInMethods;
-    const policy = "signupPolicy" in auth ? auth.signupPolicy : null;
-    const closed = policy == null ? input.visibility === "private" : typeof policy === "object" && "mode" in policy && policy.mode === "closed";
-    if (Array.isArray(methods) && methods.includes("passkey") && !(validSignInMethods(methods) && "on" in auth && auth.on === true && (methods.includes("password") || closed))) {
-      return { code: "module.requires", message: "Turn on Auth to use passkeys. Keep signup closed when passkeys are the only method." };
+  if (input.rule === "passkeys" && input.state && typeof input.state === "object") {
+    const auth = input.state as { on?: unknown; signInMethods?: unknown; signupPolicy?: { mode?: unknown; passkeys?: unknown } | null };
+    const methods = Array.isArray(auth.signInMethods) ? auth.signInMethods : [];
+    const policy = auth.signupPolicy ?? { mode: "invitation" };
+    const on = methods.includes("passkey");
+    const signup = policy.mode === "open" && policy.passkeys === true;
+    if (on && !(validSignInMethods(methods) && auth.on === true && (methods.includes("password") || signup || currentSignupMode(policy.mode) === "invitation"))) {
+      return { code: "module.requires", message: "Turn on Auth to use passkeys. When passkeys are the only method, set signup to invitation, or to open with passkeys: true." };
+    }
+    if (policy.passkeys === true && !(on && signup)) {
+      return { code: "module.requires", message: "Turn on passkeys and set signup to open before letting people create an account with only a passkey." };
     }
   }
   if (input.rule === "private-auth" && input.requiredState?.on !== true) {
@@ -98,6 +109,7 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
   if (input.rule === "option-unknown" || input.rule === "option-invalid") {
     const option = input.options?.find((candidate) => candidate.key === input.option);
     if (!option) return { code: "module.option-unknown", message: `Unknown option ${input.option} for module ${input.module}.` };
+    if (option.type === "visibility") return { code: "module.option-invalid", message: "Module auth option visibility changes a published app and is not saved with the module. Before the first deploy, set visibility in konae.json." };
     const valid = (input.value === null && option.default === null) || (option.type === "boolean" ? typeof input.value === "boolean"
       : option.type === "string" ? typeof input.value === "string"
       : option.type === "number" ? typeof input.value === "number"
@@ -119,6 +131,7 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
 
 function isSignupPolicy(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const policy = value as { mode?: unknown; allowlist?: unknown };
-  return ["open", "invitation", "closed", "allowlist"].includes(String(policy.mode)) && Array.isArray(policy.allowlist) && policy.allowlist.every((entry) => typeof entry === "string");
+  const policy = value as { mode?: unknown; allowlist?: unknown; passkeys?: unknown };
+  return ["open", "invitation", "closed", "allowlist"].includes(String(policy.mode)) && Array.isArray(policy.allowlist) && policy.allowlist.every((entry) => typeof entry === "string")
+    && (policy.passkeys === undefined || typeof policy.passkeys === "boolean");
 }

@@ -12,7 +12,7 @@ Set the Deployment's Signup Policy, then send an invitation to each email that s
 1. **Open Settings > Access > Users.** Open the project and go to Settings > Access > Users. After a deploy with the Invitation only policy, the deploy dialog also offers **Invite people**. After a deploy of a private app with no app account, it offers **Invite yourself** first, which invites the owner's email.
 2. **Check the Signup Policy.** It is in Settings > Access > Sign-in, under **Who can create an app account**. Change it if the app needs another one. Existing accounts keep working.
 3. **Send the invitations.** Under **Invite people**, at the top, enter the email addresses and send. Invite only the people the owner asked for, because this sends email.
-4. **The person accepts.** They open the link and choose a password, and the page signs them in.
+4. **The person accepts.** They open the link, choose a password or accept with Google or a passkey, and the page signs them in.
 
 To give the account a display name, or to add a person without an email, choose **Create user** under **App accounts**. With an email, the person gets an invitation. Without one, you get a link that registers a passkey, and it turns passkeys on for the app. You cannot delete an account without email, so passkeys stay on from then on.
 
@@ -29,16 +29,15 @@ An export carries each invitation as history without its link, so the owner rese
 
 ## How it works
 
-The Signup Policy decides who may create an app account. It is one of four:
+The Signup Policy decides who may create an app account. It is one of three:
 
 - Open, anyone
 - Invitation only, only through an invitation
-- Closed, nobody signs up, though an invitation the owner sends can still be accepted
 - Allowlist, exact emails or `@domain` entries, an advanced option
 
-A public Deployment starts Open. A private one starts Closed when its first release names no policy. The editor's deploy dialog preselects Invitation only for a private app, and `konae init` writes `invitation`, so a first release from either door names it. A later publish keeps the policy, except that it turns Open into Closed when it makes the app private.
+Every new Deployment starts with Invitation only. A later publish keeps the policy, except that it turns Open into Invitation only when it makes the app private.
 
-An invitation is the owner's offer of an account in one app to one email, sent as a link that works for seven days. Accepting it sets the password and activates the account.
+An invitation is the owner's offer of an account in one app to one email, sent as a link that works for seven days. The page offers every method the app has: a password, Google or a passkey. Accepting activates the account.
 
 ## Over MCP
 
@@ -50,7 +49,7 @@ An invitation is the owner's offer of an account in one app to one email, sent a
     ```
 
     To sign in through the browser without putting the password in the shell, run `login --browser` with the same flags instead. The token lands in `<folder>/.konae/credentials.json` for an MCP client to use. Decide what it may call from `session_inspect`'s `can` map. A tool the credential lacks names the permission it needs.
-2. **Set the policy if the app needs another one.** Call `module_set` on `auth` with a `signupPolicy` option whose `mode` is `open`, `invitation`, `closed` or `allowlist`. Keep allowlist entries as an array. The Deployment's ID is the `id` in `konae.json`.
+2. **Set the policy if the app needs another one.** Call `module_set` on `auth` with a `signupPolicy` option whose `mode` is `open`, `invitation` or `allowlist`. Keep allowlist entries as an array. The Deployment's ID is the `id` in `konae.json`.
 
     ```sh
     bun run konae -- tool modules_read '{"projectId":"<id>"}' --dir <folder>
@@ -63,7 +62,7 @@ An invitation is the owner's offer of an account in one app to one email, sent a
     bun run konae -- tool app_invitations_create '{"projectId":"<id>","emails":["ana@example.com"],"idempotencyKey":"invite-ana-1"}' --dir <folder>
     ```
 
-4. **The person accepts.** They open the link and choose a password, and the page signs them in.
+4. **The person accepts.** They open the link, choose a password or accept with Google or a passkey, and the page signs them in.
 5. **Resend or revoke if needed.** `app_invitation_resend` sends a new link that replaces the earlier one. `app_invitation_revoke` ends an invitation and removes the pending account it created, if nobody used it.
 
 On the development transport, which sends no email, `app_invitations_create` and `app_invitation_resend` answer `delivery: "local-mailbox"` and the link as `acceptUrl`, once, for the owner to hand over.
@@ -79,7 +78,7 @@ The editor preview sends no email, so try invitations on one of these or on a De
 
 ## Your own app account
 
-Your owner account does not sign you in to the app. For an app without email, [create your own app account and invite people by QR code](../accounts-and-access.md#passkeys-only). For an email account, sign up, or accept an invitation, with your email like anyone else. When the app keeps roles in its own table, give yourself one with SQL. The `members` template's first owner is this statement, with your account ID from Settings > Access > Users or `app_users_list`:
+Your owner account does not sign you in to the app. For an app without email, [create your own app account and invite people by QR code](../accounts-and-access.md#passkeys-only). For an email account, invite your own email and accept it like anyone else. When the app keeps roles in its own table, give yourself one with SQL. The `members` template's first owner is this statement, with your account ID from Settings > Access > Users or `app_users_list`:
 
 ```sql
 UPDATE profiles SET role = 'owner' WHERE user_id = '<account id>';

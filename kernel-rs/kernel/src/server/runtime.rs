@@ -609,7 +609,7 @@ fn runtime_action_result(reply: crate::actions::ActionReply) -> (Result<Value>, 
 }
 
 
-pub use crate::deployments::{validate_import_release, validate_release};
+pub use crate::deployments::{keep_private, validate_import_release, validate_release};
 
 async fn counted(state: &AppState, app: &str, headers: &HeaderMap) -> bool {
     let deployment = crate::deployment_by_id(state, app).await;

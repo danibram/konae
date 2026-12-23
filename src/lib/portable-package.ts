@@ -1,4 +1,4 @@
-import { checkModuleChange, validSignInMethods } from "./module-state";
+import { checkModuleChange, unrecordedSignupMode, validSignInMethods } from "./module-state";
 
 export const packageFormat = "konae-package";
 export const packageVersion = 1;
@@ -24,7 +24,7 @@ export type PackageManifest = {
   projectId: string;
   visibility: "public" | "private";
   modules?: Record<string, { on?: boolean; [option: string]: unknown }>;
-  signupPolicy?: { mode: "open" | "allowlist" | "closed" | "invitation"; allowlist: string[] };
+  signupPolicy?: { mode: "open" | "allowlist" | "invitation"; allowlist: string[]; passkeys?: boolean };
   signInMethods?: ("password" | "google" | "passkey")[];
   publishedRevision: number;
   artifactVersion?: string | null;
@@ -50,13 +50,13 @@ export function checkPackageManifest(value: unknown): PackageManifest {
     || (path.acceptSharedOrigin !== undefined && typeof path.acceptSharedOrigin !== "boolean"))) {
     throw Error("The package manifest has an invalid path address.");
   }
-  if (manifest.signInMethods !== undefined) {
+  if (manifest.signInMethods !== undefined || manifest.signupPolicy?.passkeys) {
     const refusal = checkModuleChange({
-      rule: "passkeys", module: "auth", visibility: manifest.visibility,
-      state: { on: manifest.modules?.auth?.on, signInMethods: manifest.signInMethods, signupPolicy: manifest.signupPolicy },
+      rule: "passkeys", module: "auth",
+      state: { on: manifest.modules?.auth?.on, signInMethods: manifest.signInMethods, signupPolicy: manifest.signupPolicy ?? { mode: unrecordedSignupMode(manifest.visibility) } },
     });
     if (refusal) throw Error(refusal.message);
-    if (!validSignInMethods(manifest.signInMethods)) throw Error("Module auth option signInMethods must be a sign-in-methods.");
+    if (!manifest.signInMethods || !validSignInMethods(manifest.signInMethods)) throw Error("Module auth option signInMethods must be a sign-in-methods.");
     if (manifest.signInMethods.includes("passkey") && path?.enabled) {
       throw Error("Passkeys require an isolated app hostname.");
     }

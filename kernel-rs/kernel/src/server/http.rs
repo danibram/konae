@@ -130,6 +130,7 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
         .route("/_konae/auth/signup", post(signup))
         .route("/_konae/auth/login", post(login))
         .route("/_konae/login", get(login_page))
+        .route("/_konae/auth/options", get(crate::app_accounts::screens::options))
         .route("/_konae/fonts/{name}", get(own_page::font))
         .merge(runtime::routes())
         .merge(crate::documents::routes())

@@ -23,23 +23,28 @@ Each Deployment has a Signup Policy that decides who may create an app account. 
 | `mode` | Who may create an account |
 | --- | --- |
 | `open` | Anyone. |
-| `invitation` | Nobody signs up. An invited person creates the account from the invitation link. |
-| `closed` | Nobody signs up, and a person the owner invites can still accept. Pending invitations stay acceptable when the owner closes signup, so revoke the ones that should end. |
+| `invitation` | Only people the owner invites, from their link. Pending invitations stay acceptable when the owner leaves Open, so revoke the ones that should end. |
 | `allowlist` | Only exact emails or `@domain` entries, up to 100. A domain entry matches that domain and not its subdomains. Listing an address sends no invitation. |
 
-A public Deployment starts Open and a private one Closed.
+Every Deployment starts with `invitation` when its first release names no policy. `closed` is the name Konae 0.28.0 and earlier used for the same rule, and every door still reads it as `invitation`.
 
 A first release may set any mode in `initialSignupPolicy` with `publish`. The Kernel installs it before the app serves a request. `initialSignupPolicy` on a republish answers `Portable state can only be imported on the first deployment.`
 
-A republish keeps the policy. The one exception is a public app republished as private, which turns Open into Closed.
+A republish keeps the policy. The one exception is a public app republished as private, which turns Open into Invitation only and ends passkey-only signup.
 
 The editor's Deploy dialog sends `initialSignupPolicy` on a first publish. After that it shows the current policy read-only. The owner changes it in **Settings > Access > Sign-in**.
 
 When the owner's request leaves access open for an app with accounts, an agent proposes private and `invitation`.
 
+## Visibility
+
+`module_set { projectId, module: "auth", options: { visibility } }` takes `public` or `private`, needs `manage_users` and applies at once. `private` needs `auth` on, which the same call can set with `on: true`. Unless the call also names a `signupPolicy`, going private turns Open into Invitation only. `modules_read` answers the live value in `auth.current.visibility`. It is not part of `auth.state`, and `konae.json` refuses it under `modules.auth`.
+
+A publish, an import or a restored backup can make a public app private. None of them opens a private one: the app stays private, and the receipt says so in `manifest.visibility`.
+
 ## Sign-in methods
 
-The `auth` module's `signInMethods` option defaults to `["password"]`. An app can add Google after configuring its client. On a public or private app with Auth on and an isolated hostname, append `"passkey"` to either list to add passkeys. An app with closed signup can choose `["passkey"]` alone. [Changing methods](../guides/manage-modules.md#choose-passkeys) needs `manage_users`.
+The `auth` module's `signInMethods` option defaults to `["password"]`. An app can add Google after configuring its client. On a public or private app with Auth on and an isolated hostname, append `"passkey"` to either list to add passkeys. An app can choose `["passkey"]` alone when signup is `invitation`, or `open` with `passkeys: true`. [Changing methods](../guides/manage-modules.md#choose-passkeys) needs `manage_users`.
 
 ### Passkey accounts
 
@@ -47,7 +52,7 @@ The `auth` module's `signInMethods` option defaults to `["password"]`. An app ca
 
 A verified email user can add or remove a key in their own session after confirming their password or signing in with Google or a passkey within five minutes. Support sessions cannot do this.
 
-Only the owner's editor session can issue a ten-minute [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps. Only accounts without email support an owner reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
+Only the owner's editor session can issue an [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps. An owner can reset accounts without email, and any account in an app whose only method is passkeys. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
 
 ### The app's Google client
 
@@ -123,7 +128,7 @@ Without a mail transport the call refuses before creating anything.
 
 A retry with the same `idempotencyKey` from the same owner returns the first answer, kept seven days, and sends nothing. The same key with other arguments is refused.
 
-`acceptable` is false only when an Allowlist leaves the address out. Closed accepts an invitation, because the owner chose the person.
+`acceptable` is false only when an Allowlist leaves the address out.
 
 ### Invitation status and delivery
 
@@ -138,9 +143,9 @@ A retry with the same `idempotencyKey` from the same owner returns the first ans
 | `failed` | The mail transport refused it |
 | `not-sent` | Nothing left this installation |
 
-A tighter policy blocks new accounts only. A refused signup gets the same answer whether signup is closed or the address is not listed.
+A tighter policy blocks new accounts only. A refused signup gets the same answer whether signup is by invitation or the address is not listed.
 
-Under local verification nobody proves an email, so whoever signs up first with a listed address gets that account. Use Closed for an app that holds private data, or require verification.
+Under local verification nobody proves an email, so whoever signs up first with a listed address gets that account. Use Invitation only for an app that holds private data, or require verification.
 
 ## Verified accounts
 
@@ -148,7 +153,7 @@ Under local verification nobody proves an email, so whoever signs up first with 
 
 In required mode, signup takes only an email. The person chooses the password on the page the link opens.
 
-An account is `pending`, `active` or `suspended`. Only an active one gets a session. An account holds at most 20 sessions, and a sign-in past that ends the oldest.
+An account is `pending`, `active` or `suspended`. Only an active one gets a session. A session ends after seven days without use. Using the app renews it at most once a day, and an **Open as** session never renews. An account holds at most 20 sessions, and a sign-in past that ends the oldest.
 
 An email is a plain `local@domain`: one `@`, a dotted domain, and no spaces, control characters or any of `<>()[],;:\"`. Anything else answers `Enter a valid email address.`
 
@@ -170,13 +175,15 @@ Links carry the token in the fragment, `#verification=`, `#recovery=` or `#invit
 
 | Route | Host | Body | Result |
 | --- | --- | --- | --- |
+| `GET /_konae/auth/options` | app | | 200 `{ "result": { "password", "google", "passkey", "signup", "emailSignup", "passkeySignup", "verifiesEmail" } }`. 404 while auth is off. |
 | `POST /_konae/auth/signup` | app | `{ "email" }` | 202 `{ "result": { "status": "link-sent" } }` for every email, with the signup hint cookie. 403 when the policy refuses. |
-| `POST /_konae/auth/verify` | app | `{ "token", "password" }` | 200 with the app session cookie. Under Closed, or for an email no longer listed, 403 and the link stays usable. |
+| `POST /_konae/auth/verify` | app | `{ "token", "password" }` | 200 with the app session cookie. Under Invitation only, or for an email no longer listed, 403 and the link stays usable. |
 | `POST /_konae/auth/recover` | app | `{ "email" }` | 202 for every email. An active account gets a recovery link, a pending one a new verification link, others nothing. |
 | `POST /_konae/auth/reset` | app | `{ "token", "password" }` | 200 with a new session; every earlier session ends. |
 | `GET /_konae/account` | app | | The page links open. Without a token it offers recovery. |
 | `GET /_konae/invitation` | app | | The page an invitation link opens. It changes nothing. |
 | `POST /_konae/auth/invitation` | app | `{ "token" }` | 200 `{ "result": { "email", "app", "status" } }` with `status` `new-account`, `existing-account` or `signup-closed`. Reads only. |
+| `POST /_konae/passkeys` with `purpose: "invite"` | app | `{ "token" }`, then `{ "credential" }` | The passkey way to accept. The first call answers the challenge, the second the app session cookie. It checks the same rules as `accept` at both steps, and creates the key, the account and the session in one transaction. |
 | `POST /_konae/auth/accept` | app | `{ "token", "password" }` | 200 with the app session cookie. One transaction consumes the token, rechecks the policy and the account, sets the password and activates the account. 403 under an Allowlist without the address and for a suspended account, 409 for an active one. Every refusal keeps the token usable. |
 | `POST /_konae/owner/signup` | editor | `{ "email", "code" }`, or `"setupKey"` for the first owner | See [owner signup](#owner-signup). |
 | `POST /_konae/owner/verify`, `/_konae/owner/reset`, `/_konae/owner/recover` | editor | as above | The owners' scope. Links open `/_konae/owner/login`. |

@@ -49,7 +49,7 @@ async function exportedPackage(deploymentId: string, projectId: string) {
 test("an import replaces data, sources or both after a backup, keeps sessions, and restore brings the app back", async () => {
   const id = "import_app";
   await kernel.owner.call("project_create", { projectId: id, name: "Imported" });
-  const { receipt } = await release(kernel.owner, payload(id), id);
+  const { receipt } = await release(kernel.owner, { ...payload(id), initialSignupPolicy: { mode: "open" } }, id);
   const deploymentId = receipt.id;
   const anaCookie = await account(kernel, receipt.hostname, "signup", "ana@import.test");
   const ana = runtime(kernel, receipt.hostname, anaCookie);
@@ -154,7 +154,7 @@ test("a refused publication import removes the new Files index when the app neve
   const deploy = async (id: string) => {
     await kernel.owner.call("project_create", { projectId: id, name: "Files import" });
     const request = payload(id, schema, "previous");
-    return (await release(kernel.owner, { ...request, initialModules: { auth: { on: true }, files: { on: true } } }, id)).receipt;
+    return (await release(kernel.owner, { ...request, initialModules: { auth: { on: true }, files: { on: true } }, initialSignupPolicy: { mode: "open" } }, id)).receipt;
   };
   const from = await deploy(source);
   const to = await deploy(destination);
@@ -188,7 +188,7 @@ test("a refused publication import removes the new Files index when the app neve
 test("invalid release settings refuse before a both import changes live rows or files", async () => {
   const id = "import_invalid_contact";
   await kernel.owner.call("project_create", { projectId: id, name: "Invalid contact import" });
-  const { receipt } = await release(kernel.owner, payload(id), id);
+  const { receipt } = await release(kernel.owner, { ...payload(id), initialSignupPolicy: { mode: "open" } }, id);
   const deploymentId = receipt.id;
   const ana = runtime(kernel, receipt.hostname, await account(kernel, receipt.hostname, "signup", "invalid-contact@import.test"));
   await ana.call("actions_invoke", { name: "notes.add", input: { title: "exported row" } });

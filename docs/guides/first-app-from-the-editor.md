@@ -56,7 +56,7 @@ A Deploy dialog opened while signed out shows **Sign in to deploy** and returns 
 
 **Preview.** A proposal runs against candidate rows, uploaded files and actor state. **Discard** drops that candidate state.
 
-**Deploy.** Once the app is published the button reads **Deploy changes**. The dialog is headed **Deploy** and the app's name, and lists the address, who can open the app and what people can do. It preselects Open signup for a public app and Invitation only for a private one. When something blocks the release, the dialog shows the fix and keeps its Deploy button off. Later, change who can open the app in **Settings > Access > Rules** and who can create an account in **Settings > Access > Sign-in**. [Find an app setting](./find-a-setting.md) lists every option and when it applies.
+**Deploy.** Once the app is published the button reads **Deploy changes**. The dialog is headed **Deploy** and the app's name, and lists the address, who can open the app and what people can do. It preselects Invitation only. Choose **Open** there if anyone may create an app account. When something blocks the release, the dialog shows the fix and keeps its Deploy button off. Later, change who can open the app in **Settings > Access > Rules** and who can create an account in **Settings > Access > Sign-in**. [Find an app setting](./find-a-setting.md) lists every option and when it applies.
 
 **A deploy that deletes data.** When a republish removes a table or a column from the published database, or changes a column's type, a dialog titled **This publish deletes data** lists what goes. **Keep the data** publishes nothing. **Publish and delete** applies it.
 

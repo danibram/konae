@@ -101,7 +101,7 @@ test("adding passkeys keeps the other methods and signup policy", async () => {
 describe("first publish signup policy", () => {
   const artifact = { version: 1 as const, entrypoint: "index.html", files: { "index.html": "<main>Test</main>" } };
 
-  async function uploaded(initialSignupPolicy?: { mode: "invitation" | "closed"; allowlist: string[] }, passkeys = false) {
+  async function uploaded(initialSignupPolicy?: { mode: "invitation"; allowlist: string[] }, passkeys = false) {
     let payload: Record<string, unknown> = {};
     fakeKernel((name, args) => {
       if (name === "transfer_begin") return { transferId: "t", size: args.size, sha256: args.sha256, chunkBytes: 1 << 20 };
@@ -114,8 +114,8 @@ describe("first publish signup policy", () => {
   }
 
   test("sends the passkey method on first publish", async () => {
-    expect(await uploaded({ mode: "closed", allowlist: [] }, true)).toMatchObject({
-      visibility: "private", initialSignupPolicy: { mode: "closed" }, initialSignInMethods: ["passkey"],
+    expect(await uploaded({ mode: "invitation", allowlist: [] }, true)).toMatchObject({
+      visibility: "private", initialSignupPolicy: { mode: "invitation" }, initialSignInMethods: ["passkey"],
     });
   });
 

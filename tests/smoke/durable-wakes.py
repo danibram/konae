@@ -195,6 +195,7 @@ def published_payload():
             },
         }, "bundles": {"cronWorker": bundle},
     }
+    payload["initialSignupPolicy"] = smoke.OPEN_SIGNUP
     payload["initialModules"] = {name: {"on": True} for name in
                                  ("actions", "auth", "documents", "file-intake", "functions")}
     return payload

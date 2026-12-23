@@ -44,6 +44,7 @@ After any write through MCP or the editor, observe the effect through the same d
 | Keep a legacy FTPS intake binding | An existing installation credential bound to a published File intake source | A new app destination |
 | Every signed-in user reads every uploaded file | `files.fileAccess` set to `app-users` | Each upload as public |
 | Who may create an app account | Signup Policy and invitations | A homemade users table that bypasses Runtime Actor |
+| The app's own sign-in page | miniapp.auth and pages/auth/ | fetch to /_konae/auth |
 | An administrator inside the app | A role column in the app's own table, checked in SQL | An owner account inside the app |
 | Turn an app capability on or set its options | `modules_read` and `module_set`, then read it back with `modules_read` | A separate tool or a setting in the Capsule |
 | Be listed in search | Turn on `seo` with `module_set`, after `modules_read` | Assume a public app is listed |
@@ -82,6 +83,7 @@ These are not bugs to paper over. Say them when they matter.
 - The preview opens one `srcDoc` document in an iframe. It has no app URL or page history, so it cannot resolve declared page paths or populate `miniapp.page.params`. Try page paths on `konae dev` or a Deployment. It writes no `<head>` tags for row values. It uses the project's saved `files.fileAccess` option and does not read a published Deployment's module state, so an owner change may not reach the preview until its project state is refreshed.
 - The editor preview refuses a file over 2 MiB. A Kernel refuses at its own `KONAE_FILE_MAX_BYTES`, 2 MiB unless the operator raised it, and names the number. `konae dev` applies the same 2 MiB per file, and `KONAE_FILE_MAX_BYTES` raises it there. Its quota for all files is 1 TiB unless `KONAE_FILES_QUOTA_BYTES` names another.
 - The editor preview has no Google sign-in. `miniapp.auth.signInWithGoogle()` refuses there; try it on a published Deployment once its owner has set the app's Google client and turned Google on.
+- The editor preview has one page and no accounts, so it cannot show `pages/auth/`. `signInWithPassword` and `signUp` sign in the test person, and the passkey and email link calls refuse. Try the pages on `konae dev` or a published Deployment.
 - The editor preview writes no canonical, card, `robots.txt` or sitemap. `konae dev` writes them using the local host as the address.
 - The editor's build reads npm packages from esm.sh; `konae build` and an app folder's `npm run build` read them from `node_modules`. Both use the exact versions in `package.json`, but the bundles are not byte-identical.
 - When actions is on, the Validation Gate checks schema and `actions.json`. When files is on, it checks file access declarations. Both doors refuse a Capsule whose used module is off. When the app needs the SDK, the Gate and the standard builder check that its entry can run. [Gate and Kernel](docs/gate-and-kernel.md#what-the-gate-does-not-check) gives the conditions for that refusal. A page that names a missing file fails at build or release, not at `validate_capsule`.

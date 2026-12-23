@@ -458,7 +458,7 @@ pub fn sitemap(root: &Path, deployment: &Deployment, base: &str, lists: std::col
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
     );
     for file in files {
-        if file.eq_ignore_ascii_case("404.html") || page_files.contains(&file) {
+        if file.eq_ignore_ascii_case("404.html") || crate::app_accounts::screens::is_screen(&file) || page_files.contains(&file) {
             continue;
         }
         if let Ok(bytes) = std::fs::read(crate::layout::dist(root, &deployment.id).join(&file)) {

@@ -44,10 +44,10 @@ fn deploy_input_reads_the_initial_signup_policy() {
         "project": { "id": "app_1", "name": "App", "slug": "app", "files": {}, "manifest": {} },
         "visibility": "public",
         "artifact": { "version": 1, "entrypoint": "index.html", "files": { "index.html": "<main></main>" } },
-        "initialSignupPolicy": { "mode": "closed", "allowlist": [] }
+        "initialSignupPolicy": { "mode": "invitation", "allowlist": [] }
     })).unwrap();
 
-    assert_eq!(input.initial_signup_policy.unwrap().mode, SignupMode::Closed);
+    assert_eq!(input.initial_signup_policy.unwrap().mode, SignupMode::Invitation);
 }
 
 #[tokio::test]
@@ -212,7 +212,7 @@ async fn login_route_is_available_for_public_and_private_apps() {
     for visibility in ["public", "private"] {
         let root = std::env::temp_dir().join(format!("konae-login-{visibility}-{}", Uuid::new_v4()));
         let (state, headers) = login_test_state(&root, visibility).await;
-        let response = login_page(State(state), headers).await;
+        let response = login_page(State(state), axum::extract::Query(Default::default()), headers).await;
         assert_eq!(response.status(), StatusCode::OK, "visibility={visibility}");
         let bytes = axum::body::to_bytes(response.into_body(), 16_384).await.unwrap();
         let html = String::from_utf8(bytes.to_vec()).unwrap();
@@ -239,7 +239,7 @@ async fn signup_status(state: &AppState, headers: &HeaderMap, email: &str) -> St
 fn signup_policy_matches_exact_emails_and_whole_domains() {
     let open = SignupPolicy::default();
     assert!(open.allows("anyone@example.test"));
-    let closed = SignupPolicy::from_input(SignupMode::Closed, &[]).unwrap();
+    let closed = SignupPolicy::from_input(SignupMode::Invitation, &[]).unwrap();
     assert!(!closed.allows("anyone@example.test"));
     let invitation: SignupPolicy = serde_json::from_value(json!({"mode": "invitation"})).unwrap();
     assert!(!invitation.allows("anyone@example.test"), "Invitation only refuses every plain signup");
@@ -274,7 +274,7 @@ async fn signup_follows_the_deployment_policy() {
     let (state, headers) = login_test_state(&root, "public").await;
     assert_eq!(signup_status(&state, &headers, "open@example.test").await, StatusCode::OK);
 
-    set_policy(&state, SignupMode::Closed, &[]).await;
+    set_policy(&state, SignupMode::Invitation, &[]).await;
     assert_eq!(signup_status(&state, &headers, "closed@example.test").await, StatusCode::FORBIDDEN);
 
     set_policy(&state, SignupMode::Allowlist, &["Listed@Example.test", "@team.example"]).await;
@@ -284,7 +284,7 @@ async fn signup_follows_the_deployment_policy() {
     assert_eq!(signup_status(&state, &headers, "any@sub.team.example").await, StatusCode::FORBIDDEN);
 
     // Existing accounts still sign in when signup is closed.
-    set_policy(&state, SignupMode::Closed, &[]).await;
+    set_policy(&state, SignupMode::Invitation, &[]).await;
     let body = json!({"email": "open@example.test", "password": "correct horse battery"});
     let request = Request::builder().body(Body::from(body.to_string())).unwrap();
     assert_eq!(login(State(state.clone()), headers.clone(), request).await.status(), StatusCode::OK);
@@ -305,7 +305,7 @@ async fn operator_policy_updates_keep_saved_source_settings_across_restart() {
     tokio::fs::create_dir_all(crate::layout::dist(&root, &current.id)).await.unwrap();
     tokio::fs::write(crate::layout::dist(&root, &current.id).join("index.html"), "<main>deployed</main>").await.unwrap();
 
-    set_signup_policy(&state, &current.id, SignupMode::Closed, None).await.unwrap();
+    set_signup_policy(&state, &current.id, SignupMode::Invitation, None, false).await.unwrap();
     let saved = crate::sources::read(&root, &current.id).await.unwrap().unwrap();
     assert_eq!(saved["name"], "Unpublished draft name");
     assert_eq!(saved["manifest"]["visibility"], "private");
@@ -317,24 +317,20 @@ async fn operator_policy_updates_keep_saved_source_settings_across_restart() {
     assert_eq!(serving.manifest["visibility"], "public");
     assert_eq!(serving.modules["files"]["on"], true);
     assert!(serving.manifest.get("fileAccess").is_none());
-    assert_eq!(serving.signup_policy.mode, SignupMode::Closed);
+    assert_eq!(serving.signup_policy.mode, SignupMode::Invitation);
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
-async fn login_page_hides_account_creation_when_signup_is_closed() {
+async fn login_page_hides_account_creation_when_signup_is_by_invitation() {
     let root = TempRoot::new("konae-login-policy");
     let (state, headers) = login_test_state(&root, "private").await;
     let page = |state: AppState| {
         let headers = headers.clone();
         async move {
-            let response = login_page(State(state), headers).await;
+            let response = login_page(State(state), axum::extract::Query(Default::default()), headers).await;
             let bytes = axum::body::to_bytes(response.into_body(), 16_384).await.unwrap();
             String::from_utf8(bytes.to_vec()).unwrap() } };
-    set_policy(&state, SignupMode::Closed, &[]).await;
-    let html = page(state.clone()).await;
-    assert!(!html.contains("/_konae/auth/signup"));
-    assert!(html.contains("not accepting new accounts"));
     set_policy(&state, SignupMode::Allowlist, &["@example.test"]).await;
     let html = page(state.clone()).await;
     assert!(html.contains("/_konae/auth/signup"));
@@ -1366,10 +1362,10 @@ async fn republish_stops_serving_files_missing_from_the_new_artifact() {
 }
 
 #[tokio::test]
-async fn new_deployments_pick_a_policy_from_visibility_and_redeploys_keep_it() {
+async fn new_deployments_start_with_invitations_and_redeploys_keep_it() {
     for (visibility, expected) in [
-        ("public", SignupMode::Open),
-        ("private", SignupMode::Closed),
+        ("public", SignupMode::Invitation),
+        ("private", SignupMode::Invitation),
     ] {
         let root = TempRoot::new("konae-policy");
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
@@ -1412,11 +1408,11 @@ async fn an_operation_completes_a_legacy_applied_snapshot_from_live_files_and_da
     state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
 
     let mut operated = deployment;
-    operated.signup_policy = SignupPolicy::from_input(SignupMode::Closed, &[]).unwrap();
+    operated.signup_policy = SignupPolicy::from_input(SignupMode::Invitation, &[]).unwrap();
     persist_deployment(&state, &operated).await.unwrap();
 
     let migrated = Settings::read(&root, id).unwrap().released.unwrap();
-    assert_eq!(migrated.signup_policy.mode, SignupMode::Closed);
+    assert_eq!(migrated.signup_policy.mode, SignupMode::Invitation);
     assert!(migrated.schema_sql.contains("CREATE TABLE IF NOT EXISTS \"live notes\""));
     assert!(migrated.schema_sql.contains("CREATE INDEX IF NOT EXISTS \"live notes title\""));
     let expected_digest = crate::folder::version_of(&HashMap::from([("index.html".to_owned(), b"old applied artifact".to_vec())]));
@@ -1429,9 +1425,9 @@ async fn republishing_a_public_app_as_private_closes_an_open_signup() {
     let cases = [
         (
             "public",
-            None,
+            Some((SignupMode::Open, "")),
             "private",
-            json!({"mode": "closed", "allowlist": []}),
+            json!({"mode": "invitation", "allowlist": []}),
         ),
         (
             "public",
@@ -1446,7 +1442,7 @@ async fn republishing_a_public_app_as_private_closes_an_open_signup() {
             "private",
             json!({"mode": "open", "allowlist": []}),
         ),
-        ("private", None, "public", json!({"mode": "closed", "allowlist": []})), ];
+        ("private", None, "public", json!({"mode": "invitation", "allowlist": []})), ];
     for (first, chosen, second, expected) in cases {
         let root = TempRoot::new("konae-flip");
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
@@ -1493,7 +1489,7 @@ async fn signup_checks_input_first_and_gives_one_answer_for_closed_and_unlisted(
     assert_eq!(attempt("not-an-email", "correct horse battery").await.0, StatusCode::BAD_REQUEST);
     let refused = attempt("other@example.test", "correct horse battery").await;
     assert_eq!(refused.0, StatusCode::FORBIDDEN);
-    set_policy(&state, SignupMode::Closed, &[]).await;
+    set_policy(&state, SignupMode::Invitation, &[]).await;
     assert_eq!(attempt("listed@example.test", "correct horse battery").await, refused);
 }
 

@@ -1,3 +1,4 @@
+import { currentSignupMode } from "../lib/module-state";
 import type { BrowseOptions, CellEdit } from "../runtime/database-grid";
 import type { FtpsDestination, FtpsTransport } from "../kernel/ftps";
 import type { MiniAppProject } from "../lib/types";
@@ -27,7 +28,7 @@ export type ModuleRead = {
     switch: boolean;
     message: string | null;
     summary: string;
-    options: { key: string; type: string; values?: string[]; default: unknown; label: string; help: string }[];
+    options: { key: string; type: string; values?: string[]; default?: unknown; label: string; help: string }[];
     current?: unknown;
   }>;
 };
@@ -51,12 +52,12 @@ export function usesAppAccounts(project: Pick<MiniAppProject, "modules" | "files
   return visibility === "private" || project.modules?.auth?.on === true || sourcesUseAuth(Object.values(project.files));
 }
 
-export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp): Promise<PublishedRelease<DeploymentReceipt>> {
+export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist" | "passkeys">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp): Promise<PublishedRelease<DeploymentReceipt>> {
   const accounts = usesAppAccounts({ files: project.files, modules: initialModules ?? project.modules }, visibility);
   const policy = accounts ? initialSignupPolicy : undefined;
   const moduleStates = initialModules ? defaultModuleStates(initialModules) : undefined;
   if (moduleStates?.auth) {
-    moduleStates.auth.signupPolicy = policy ?? moduleStates.auth.signupPolicy ?? { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
+    moduleStates.auth.signupPolicy = policy ?? moduleStates.auth.signupPolicy ?? { mode: "invitation", allowlist: [] };
     moduleStates.auth.on = accounts;
   }
   const methods = moduleStates?.auth?.signInMethods;
@@ -67,19 +68,19 @@ export async function deployProject(project: MiniAppProject, visibility: Deploym
     confirm: confirmSchema });
 }
 
-export const signupModes = ["open", "invitation", "closed", "allowlist"] as const;
+export const signupModes = ["open", "invitation", "allowlist"] as const;
 export type SignupMode = (typeof signupModes)[number];
-export type SignupPolicy = { projectId: string; visibility: DeploymentVisibility; mode: SignupMode; allowlist: string[] };
+export type SignupPolicy = { projectId: string; visibility: DeploymentVisibility; mode: SignupMode; allowlist: string[]; passkeys?: boolean };
 
 export async function readPublishedAccess(projectId: string) {
   const read = await readModules(projectId);
   const auth = read.modules.auth?.state;
-  const policy = auth?.signupPolicy as { mode?: SignupMode; allowlist?: string[] } | null;
+  const policy = auth?.signupPolicy as { mode?: SignupMode | "closed"; allowlist?: string[]; passkeys?: boolean } | null;
   const { deployment } = await platformMcp.call<{ deployment: DeploymentReceipt | null }>("project_inspect", { projectId });
   if (!deployment) throw new Error("Publish this project before reading its Signup Policy.");
   if (!auth || (auth.on && !policy?.mode)) throw new Error("Could not read the app's account settings.");
   const methods: SignInMethod[] = (auth.signInMethods as SignInMethod[] | undefined) ?? ["password"];
-  return { deployment, modules: read.modules, enabled: auth.on, methods, mode: policy?.mode, allowlist: policy?.allowlist ?? [] };
+  return { deployment, modules: read.modules, enabled: auth.on, methods, mode: currentSignupMode(policy?.mode), allowlist: policy?.allowlist ?? [], passkeySignup: policy?.passkeys === true };
 }
 
 export type SignInMethod = "password" | "google" | "passkey";

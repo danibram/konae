@@ -28,7 +28,7 @@ await probe("calls", 23070, async (kit) => {
   kit.pass("A secret for calls only", `secret_set refuses the desk's value as a route secret of the tasks app ("${refusedReuse.slice(0, 54)}...") and takes it with "use": "call"; secrets_list names all three with use call, and never a value.`);
 
   const tasksSource = (await readFile(path.join(here, "tasks/actions.json"), "utf8")).replaceAll("http://desk.localhost", deskOrigin).replaceAll("http://nobody.localhost", `http://nobody.localhost:${port}`);
-  const tasks = await kit.publish(path.join(here, "tasks"), { projectId: "probe_tasks", visibility: "public", files: { "actions.json": tasksSource }, manifest: { connects: [deskOrigin] } });
+  const tasks = await kit.publish(path.join(here, "tasks"), { projectId: "probe_tasks", visibility: "public", signup: { mode: "open" }, files: { "actions.json": tasksSource }, manifest: { connects: [deskOrigin] } });
   const cookie = await kit.signup(tasks.host, "ana@calls.test");
   const ana = kit.runtime(tasks.host, cookie);
   const visitor = kit.runtime(tasks.host);

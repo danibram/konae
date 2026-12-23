@@ -368,7 +368,7 @@ def publish_app(port, cookie, app_id, *, save_draft=True):
                'files': {'schema.sql': smoke.SCHEMA, 'actions.json': json.dumps(smoke.ACTION_DOCUMENT),
                          'index.html': '<!doctype html><html><head><script type="module" src="./app.js"></script></head><body><main>Published ' + app_id + '</main></body></html>',
                          'app.js': 'document.body.dataset.ready = "true";'}}
-    release = {'project': project, 'visibility': 'public',
+    release = {'project': project, 'visibility': 'public', 'initialSignupPolicy': smoke.OPEN_SIGNUP,
                'initialModules': {'actions': {'on': True}, 'auth': {'on': True}, 'files': {'on': True}},
                'artifact': {'version': 1, 'entrypoint': 'index.html',
                             'files': {'index.html': '<main>Published ' + app_id + '</main>'}}}
@@ -911,6 +911,7 @@ def publication_import(args, root):
         model = publish_app(port, cookie, app_id, save_draft=False)
         release = model['release']
         release.pop('initialModules')
+        release.pop('initialSignupPolicy')
         release['project']['name'] = 'Imported publication'
         release['project']['files']['index.html'] = '<main>Imported publication</main>'
         release['artifact']['files']['index.html'] = '<main>Imported publication</main>'
@@ -999,6 +1000,7 @@ def publication_recovery(args, root):
             model = publish_app(port, cookie, app_id, save_draft=False)
             release = model['release']
             release.pop('initialModules')
+            release.pop('initialSignupPolicy')
             page = '<main>Publication without a response</main>'
             release['project']['name'] = 'Recovered publication'
             release['project']['files']['index.html'] = page

@@ -92,7 +92,7 @@ A Deployment can answer at `<domain>/p/<id>`, and at `<domain>/p/<name>` once na
 1. **Turn the path on.** `path_set { projectId, enabled: true, name?, acceptSharedOrigin? }` needs `publish`. A name has 3 to 40 letters, digits and hyphens and does not start or end with a hyphen. It is not a word Konae uses, such as `app` or `mcp`, and does not look like an ID. No other Deployment may hold it while its path is on.
 2. **Accept the shared origin for an app with accounts.** Every path address shares the origin `<domain>`, so any other app there can use the sessions of this app's users. An app with accounts needs `acceptSharedOrigin: true`, or the call refuses with `path.shared-origin`. An app has accounts when any of these holds:
    - It is private.
-   - Its signup is not Closed.
+   - Its `auth` module is on.
    - The `files` module option `fileAccess` is `"app-users"`.
    - An action is not `anonymous`.
 3. **Read it back.** `path_read { projectId }` returns `enabled`, `name`, `acceptSharedOrigin` and the `addresses`. Read it back after each change.

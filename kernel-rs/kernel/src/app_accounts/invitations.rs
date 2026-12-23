@@ -67,7 +67,6 @@ pub fn store(state: &AppState, deployment: &Deployment) -> Result<AuthService, A
 
 
 pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> Result<Value, AuthError> {
-    if super::policy::passkeys_only(deployment) { return Err(AuthError::InvalidChallenge); }
     state.app_recovery.allow_store_change(&deployment.id, "read app invitation challenges")
         .map_err(|_| AuthError::InvalidChallenge)?;
     let auth = store(state, deployment)?;
@@ -164,25 +163,36 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     };
-    let page = if google::offered_here(&state, &deployment, &headers) {
-        INVITATION_PAGE.replacen(
-            "<button>Accept and enter</button></form>",
-            r#"<button>Accept and enter</button><button id="google" type="button">Accept with Google</button></form>"#,
-            1,
-) } else { INVITATION_PAGE.to_owned() };
-    accounts::account_link_page(page)
+    if let Some(own) = super::screens::replaced(&state, &deployment, super::screens::INVITATION, "").await { return own; }
+    let password = !super::policy::passkeys_only(&deployment);
+    let passkey = super::passkeys::selected_origin(&state, &deployment, &headers).is_some();
+    let methods = [
+        if password { PASSWORD_ACCEPT } else { "" },
+        if google::offered_here(&state, &deployment, &headers) { r#"<button id="google" type="button">Accept with Google</button>"# } else { "" },
+        if passkey { r#"<button id="passkey" type="button">Accept with a passkey</button><p id="passkey-error" role="alert"></p>"# } else { "" },
+    ].concat();
+    let note = match (password, passkey) {
+        (true, false) => "Choose the password for your account. Accepting activates it and signs you in.",
+        (true, true) => "Choose a password, or accept with a passkey and use your fingerprint, face or device PIN instead. Accepting activates your account and signs you in.",
+        (false, false) => "This address of the app cannot create passkeys. Ask whoever invited you for a new link.",
+        (false, true) => "Confirm with your fingerprint, face or device PIN. That creates the passkey you sign in with.",
+    };
+    let script = if passkey { concat!("<script>", include_str!("passkeys.js"), "</script>") } else { "" };
+    accounts::account_link_page(INVITATION_PAGE.replace("{{methods}}", &methods).replace("{{note}}", note).replace("{{passkeys}}", script))
 }
+
+const PASSWORD_ACCEPT: &str = r#"<label>Choose a password, at least 8 characters <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button>"#;
 
 const INVITATION_PAGE: &str = crate::own_page::inline_stylesheet!(
     r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Your invitation</title>"#,
     r#"<link rel="icon" href="data:,">
 <main><h1 id="title">Your invitation</h1><p id="note">Checking your invitation.</p>
-<form id="accept" hidden><label>Email <input id="email" type="email" readonly></label><label>Choose a password, at least 8 characters <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button></form>
+<form id="accept" hidden><label>Email <input id="email" type="email" readonly></label>{{methods}}</form>
 <p id="error" role="alert"></p><p><a id="signin" href="/_konae/login">Sign in instead</a></p></main>
-<script>
+{{passkeys}}<script>
 const token=new URLSearchParams(location.hash.slice(1)).get('invitation');const $=s=>document.querySelector(s);const pathMatch=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=pathMatch?'/p/'+pathMatch[1]:'';$('#signin').href=prefix+'/_konae/login';
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const b=await r.json().catch(()=>({}));if(!r.ok)throw Error(b.error||'Request failed.');return b.result;}
-if(!token){$('#note').textContent='This page needs the link from your invitation email.';}else{history.replaceState(null,'',location.pathname);post(prefix+'/_konae/auth/invitation',{token}).then(r=>{$('#title').textContent='Join '+r.app;$('#email').value=r.email;if(r.status==='existing-account'){$('#note').textContent='This email already has an account here. Sign in with its password.';return}if(r.status==='signup-closed'){$('#note').textContent='This app is not accepting new accounts right now. Ask whoever invited you.';return}$('#note').textContent='Choose the password for your account. Accepting activates it and signs you in.';$('#accept').hidden=false;},x=>{$('#note').textContent='';$('#error').textContent=x.message});}
+if(!token){$('#note').textContent='This page needs the link from your invitation email.';}else{history.replaceState(null,'',location.pathname);post(prefix+'/_konae/auth/invitation',{token}).then(r=>{$('#title').textContent='Join '+r.app;$('#email').value=r.email;if(r.status==='existing-account'){$('#note').textContent='This email already has an account here. Sign in instead.';return}if(r.status==='signup-closed'){$('#note').textContent='This app is not accepting new accounts right now. Ask whoever invited you.';return}$('#note').textContent='{{note}}';$('#accept').hidden=false;},x=>{$('#note').textContent='';$('#error').textContent=x.message});}
 $('#google')?.addEventListener('click',async()=>{try{const r=await post(prefix+'/_konae/auth/google/start',{invitation:token});location.assign(r.location);}catch(x){$('#error').textContent=x.message}});
 $('#accept').addEventListener('submit',async e=>{e.preventDefault();try{await post(prefix+'/_konae/auth/accept',{token,password:new FormData(e.currentTarget).get('password')});location.replace(prefix+'/');}catch(x){$('#error').textContent=x.message}});
 </script></html>"#
@@ -255,9 +265,6 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
     let cursor = a["cursor"].as_str().map(str::to_owned);
     let text = |key: &str| a[key].as_str().unwrap_or_default().to_owned();
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
-    if name.starts_with("app_invitation") {
-        anyhow::ensure!(!super::policy::passkeys_only(deployment) && !state.deployments.read().await.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)), super::policy::PASSKEY_POLICY);
-    }
     let auth = Arc::new(store(state, deployment)?);
     let (inviter, target) = (inviter.to_owned(), deployment.clone());
     match name {
@@ -312,7 +319,7 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             if issued.is_empty() {
                 return Ok(response);
             }
-            let page = format!("{}/_konae/invitation", crate::domain::app_url(state, deployment));
+            let page = format!("{}/_konae/invitation", if super::policy::passkeys(deployment) { crate::domain::passkey_url(state, deployment) } else { crate::domain::app_url(state, deployment) });
             let invited_by = sender.email.clone();
             let local_mailbox = state.accounts.queue.as_ref().is_some_and(|queue| queue.local_mailbox().is_some());
             let mut outcomes: HashMap<String, &'static str> = HashMap::new();
@@ -1007,13 +1014,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closed_refuses_a_signup_and_accepts_an_owner_invitation() {
-        let fixture = fixture(SignupMode::Closed);
+    async fn invitation_only_refuses_a_signup_and_accepts_an_owner_invitation() {
+        let fixture = fixture(SignupMode::Invitation);
         assert_eq!(fixture.signup("stranger@example.test").await, StatusCode::FORBIDDEN);
         assert!(fixture.accounts_named("stranger@example.test").await.is_empty());
 
-        let created = fixture.invite(&["ana@example.test"], "closed-batch").await;
-        assert_eq!(created["policy"], "closed");
+        let created = fixture.invite(&["ana@example.test"], "invited-batch").await;
+        assert_eq!(created["policy"], "invitation");
         assert_eq!(created["results"][0]["acceptable"], true);
         assert_eq!(fixture.signup("ana@example.test").await, StatusCode::FORBIDDEN, "an invitation is not a signup");
         let token = fixture.last_token();
@@ -1025,7 +1032,7 @@ mod tests {
         assert!(has_cookie(&accepted));
         assert_eq!(fixture.accounts_named("ana@example.test").await[0].1, "active");
         assert_eq!(fixture.login("ana@example.test", PASSWORD).await, StatusCode::OK);
-        assert_eq!(fixture.signup("another@example.test").await, StatusCode::FORBIDDEN, "Closed still refuses everyone else");
+        assert_eq!(fixture.signup("another@example.test").await, StatusCode::FORBIDDEN, "Invitation only still refuses everyone else");
     }
 
     #[tokio::test]

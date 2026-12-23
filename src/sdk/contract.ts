@@ -32,6 +32,8 @@ export type SdkCall = {
   limits: string[];
   examples: SdkExample[];
   preview?: string;
+  /** The base prompt leaves the call to the module reference. */
+  referenceOnly?: true;
 };
 
 export type SdkDeclaration = {
@@ -70,12 +72,13 @@ export type SdkModule = {
 
 export type SdkModuleOption = {
   key: string;
-  type: "boolean" | "enum" | "path" | "string" | "number" | "signup-policy" | "sign-in-methods";
+  type: "boolean" | "enum" | "path" | "string" | "number" | "signup-policy" | "sign-in-methods" | "visibility";
   values?: string[];
   valueLabels?: Record<string, string>;
   defaultLabel?: string;
   valuesFrom?: "app-images";
-  default: unknown;
+  /** Absent when the option is not part of the saved module state. */
+  default?: unknown;
   label: string;
   help: string;
 };
@@ -106,6 +109,17 @@ const unreadable: SdkError = { message: "File not found.", when: "the file does 
 const badFolder: SdkError = { message: "A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.", when: "the folder is invalid", source: "kernel" };
 const fileShape = "{ id, name, type, size, visibility, createdAt, ownerId, folder, url }. folder is present for files in a logical folder. ownerId is present only on files the caller uploaded. url is the path files.url returns for the file. The Kernel serves JavaScript, HTML, XML and SVG types as application/octet-stream";
 const storedShape = "{ id, name, type, size, visibility, createdAt, ownerId, folder, url }, where url is the path files.url returns for the new file";
+
+const signedInSession = "the session as session() does: { userId, name, role: \"member\" }";
+const noPreviewPasskeys = "Refuses with \"The editor preview has no passkeys. Use the published app.\"";
+const email = { name: "email", type: "string", required: true, description: "The account's email address." };
+const returnTo = { name: "returnTo", type: "string", required: false, description: "A path inside the app, such as \"/orders.html?id=12\". An address on another origin or under /_konae opens the front page. This page by default." };
+const tooManyAttempts: SdkError = { message: "Too many sign-in attempts. Try again later.", when: "the Deployment, the client or the email reached its limit (429)", source: "kernel", status: 429, preview: null };
+const badLink: SdkError = { message: "This link is invalid, expired or already used.", when: "the link was used, replaced, revoked or is too old (410)", source: "kernel", status: 410, preview: null };
+const passkeyErrors: SdkError[] = [
+  { message: "No passkey confirmed. Try again.", when: "the person closed the device prompt or it timed out", source: "sdk", preview: ["The editor preview has no passkeys. Use the published app."] },
+  { message: "Passkey verification failed. Try again or ask the owner for a new link.", when: "the app does not offer passkeys at this address, or the passkey does not belong to an active account (403)", source: "kernel", status: 403, preview: null },
+];
 
 export const internalKernelModules = {
   usage: {
@@ -200,10 +214,10 @@ export const routeErrors: SdkError[] = [
 type OptionalCallFields = "tools" | "args" | "errors" | "limits";
 
 function sdkCall(
-  { name, signature, summary, signedOut, returns, examples, preview, tools = [], args = [], errors = [], limits = [] }:
+  { name, signature, summary, signedOut, returns, examples, preview, referenceOnly, tools = [], args = [], errors = [], limits = [] }:
     Omit<SdkCall, OptionalCallFields> & Partial<Pick<SdkCall, OptionalCallFields>>,
 ): SdkCall {
-  return { name, signature, summary, signedOut, tools, args, returns, errors, limits, examples, ...(preview === undefined ? {} : { preview }) };
+  return { name, signature, summary, signedOut, tools, args, returns, errors, limits, examples, ...(preview === undefined ? {} : { preview }), ...(referenceOnly ? { referenceOnly } : {}) };
 }
 
 function moduleDefaults() {
@@ -241,14 +255,18 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       settings: "sign-in",
       summary: "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
       options: [
-        { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation", "closed"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only", closed: "Closed" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains." },
-        { key: "signInMethods", type: "sign-in-methods", values: ["password", "google", "passkey"], valueLabels: { passkey: "Passkeys", password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require closed signup." },
+        { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains. With Open and passkeys on, passkeys: true lets anyone create an account with a name and a passkey, without email." },
+        { key: "signInMethods", type: "sign-in-methods", values: ["password", "google", "passkey"], valueLabels: { passkey: "Passkeys", password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require invitation signup, or open signup with passkeys: true." },
+        { key: "visibility", type: "visibility", values: ["private", "public"], valueLabels: { private: "Private", public: "Public" }, label: "Who can open the app", defaultLabel: "Live value", help: "Changes a published app at once, without a deploy. Private puts Konae's sign-in page in front of the app, needs auth on and turns Open signup into Invitation only. The app's files, rows and accounts stay the same. modules_read answers the live value in auth.current.visibility." },
       ], permission: "manage_users", uses: ["private deployment", "app accounts or invitations", "authenticated actions", "actor bindings"],
       notes: [
-        "Visibility decides who may open the app shell. It never grants data access on its own.",
+        "Visibility decides who may open the app shell. It never grants data access on its own. The owner changes it on the live app, and a deploy can make a public app private but never opens a private one.",
         "An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.",
-        "The Deployment's Signup Policy decides who may create an account: Open, Invitation only, Closed or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
+        "The Deployment's Signup Policy decides who may create an account: Open, Invitation only or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation and offers every method the app has, passkeys included. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
         "The owner may add Continue with Google to the sign-in page in Settings > Access > Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
+      ],
+      declarations: [
+        { key: "sign-in.html, invitation.html, password.html", file: "pages/auth/", summary: "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink." },
       ],
       calls: [
         sdkCall({
@@ -262,13 +280,56 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           preview: "Returns Alice or Bob, the preview's test accounts, with role \"member\", or the anonymous state.",
         }),
         sdkCall({
-          name: "signIn",
-          signature: "miniapp.auth.signIn()",
-          summary: "Open /_konae/login under the page's base path.",
+          name: "options",
+          referenceOnly: true,
+          signature: "miniapp.auth.options()",
+          summary: "Read which sign-in methods and which signup the app offers at this address. Draw only those in a form of your own, so it follows the owner's settings without a release.",
           signedOut: true,
+          returns: "{ password, google, passkey, signup, emailSignup, passkeySignup, verifiesEmail }. signup is \"open\", \"allowlist\" or \"invitation\"; the others are booleans. Offer signUp only with emailSignup and signUpWithPasskey only with passkeySignup. With verifiesEmail, signUp needs only the email",
+          errors: [
+            { message: "Authentication is not enabled for this app.", when: "the auth module is off", source: "kernel", preview: null },
+          ],
+          examples: [{ code: "const offered = await miniapp.auth.options();", comment: "{ password: true, google: false, passkey: true, emailSignup: true, ... }" }],
+          preview: "Answers email and password with Open signup, whatever the published app offers.",
+        }),
+        sdkCall({
+          name: "signIn",
+          signature: "miniapp.auth.signIn({ returnTo }?)",
+          summary: "Open the sign-in page, then return here or to returnTo.",
+          signedOut: true,
+          args: [returnTo],
           returns: "nothing; the page navigates away",
           examples: [{ code: "await miniapp.auth.signIn();", comment: "published login page, preview selects Alice" }],
           preview: "Signs in as Alice without leaving the page and returns her session.",
+        }),
+        sdkCall({
+          name: "signInWithPassword",
+          referenceOnly: true,
+          signature: "miniapp.auth.signInWithPassword({ email, password })",
+          summary: "Sign in from a form of the app. The page stays where it is.",
+          signedOut: true,
+          args: [email, { name: "password", type: "string", required: true, description: "What the person typed." }],
+          returns: signedInSession,
+          errors: [
+            { message: "Email or password is incorrect.", when: "no account has that email and password; the message also mentions the emailed link when this browser asked for one", source: "kernel", preview: null },
+            { message: "Confirm your email before signing in.", when: "the account is pending; the message goes on to say which link to open (403)", source: "kernel", status: 403, preview: null },
+            { message: "An invitation to this app is waiting for this email.", when: "the account is pending and was invited; the message goes on to say how to open the invitation (403)", source: "kernel", status: 403, preview: null },
+            { message: "This account is suspended.", when: "the owner suspended it (403)", source: "kernel", status: 403, preview: null },
+            tooManyAttempts,
+          ],
+          examples: [{ code: "const session = await miniapp.auth.signInWithPassword({ email, password });" }],
+          preview: "Signs in as Alice whatever the email and password.",
+        }),
+        sdkCall({
+          name: "signInWithPasskey",
+          referenceOnly: true,
+          signature: "miniapp.auth.signInWithPasskey()",
+          summary: "Ask the device for a passkey of this app and sign in. Call it from a click.",
+          signedOut: true,
+          returns: signedInSession,
+          errors: passkeyErrors,
+          examples: [{ code: "const session = await miniapp.auth.signInWithPasskey();" }],
+          preview: noPreviewPasskeys,
         }),
         sdkCall({
           name: "managePasskeys",
@@ -281,9 +342,10 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         }),
         sdkCall({
           name: "signInWithGoogle",
-          signature: "miniapp.auth.signInWithGoogle()",
-          summary: "Send the visitor to Google through /_konae/auth/google/start. It is a navigation, so connect-src does not apply; Google returns the person to the app signed in, or to a page that says why not.",
+          signature: "miniapp.auth.signInWithGoogle({ returnTo }?)",
+          summary: "Navigate to Google, so connect-src does not apply. The person returns here or to returnTo, or sees why not.",
           signedOut: true,
+          args: [returnTo],
           returns: "nothing; the page navigates away",
           errors: [
             { message: "Google sign-in is not turned on for this app.", when: "the owner has not turned Google on, or the app's Google client is not set on this installation; the start page says so", source: "kernel", preview: ["The editor preview has no Google sign-in."] },
@@ -293,6 +355,92 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           limits: ["Shares the sign-in rate limit of the Deployment."],
           examples: [{ code: "miniapp.auth.signInWithGoogle();", comment: "Continue with Google" }],
           preview: "Refuses with \"The editor preview has no Google sign-in.\" Try it on a published Deployment.",
+        }),
+        sdkCall({
+          name: "signUp",
+          referenceOnly: true,
+          signature: "miniapp.auth.signUp({ email, password })",
+          summary: "Create an account from a form of the app. Where Konae verifies email, it sends a link and the person chooses the password there.",
+          signedOut: true,
+          args: [email, { name: "password", type: "string", required: false, description: "At least 8 characters. Not used when options() says verifiesEmail." }],
+          returns: "{ status: \"signed-in\", session } or { status: \"link-sent\", message }. Show message as it is: it does not reveal whether the email already has an account",
+          errors: [
+            { message: "This app is not accepting new accounts for this email address.", when: "the Signup Policy does not admit the email", source: "kernel", preview: null },
+            { message: "Password must contain 8 to 1024 bytes.", when: "the password is too short or too long", source: "kernel", preview: null },
+            { message: "An account with that email already exists.", when: "the email is taken and Konae does not verify email", source: "kernel", preview: null },
+            tooManyAttempts,
+          ],
+          examples: [{ code: "const result = await miniapp.auth.signUp({ email, password });", comment: "{ status: \"link-sent\", message } where Konae verifies email" }],
+          preview: "Signs in as Alice and creates no account.",
+        }),
+        sdkCall({
+          name: "signUpWithPasskey",
+          referenceOnly: true,
+          signature: "miniapp.auth.signUpWithPasskey({ name })",
+          summary: "Create an account with a name and a passkey, without email. Offer it when options() says passkeySignup.",
+          signedOut: true,
+          args: [{ name: "name", type: "string", required: true, description: "The display name, up to 100 characters." }],
+          returns: signedInSession,
+          errors: [
+            { message: "This app does not let people create an account with only a passkey.", when: "the owner has not turned it on", source: "kernel", preview: ["The editor preview has no passkeys. Use the published app."] },
+            ...passkeyErrors,
+          ],
+          examples: [{ code: "const session = await miniapp.auth.signUpWithPasskey({ name });" }],
+          preview: noPreviewPasskeys,
+        }),
+        sdkCall({
+          name: "requestPasswordReset",
+          referenceOnly: true,
+          signature: "miniapp.auth.requestPasswordReset({ email })",
+          summary: "Email a link to choose a new password. The answer is the same whether or not the account exists.",
+          signedOut: true,
+          args: [email],
+          returns: "{ status: \"link-sent\", message }",
+          errors: [tooManyAttempts],
+          examples: [{ code: "const { message } = await miniapp.auth.requestPasswordReset({ email });" }],
+          preview: "Sends nothing and says so in message.",
+        }),
+        sdkCall({
+          name: "readLink",
+          referenceOnly: true,
+          signature: "miniapp.auth.readLink()",
+          summary: "Read the emailed link that opened the app's invitation or password page, and take its token out of the address bar. The link stays usable until completeLink.",
+          signedOut: true,
+          returns: "null without a link, { purpose: \"verification\" }, { purpose: \"recovery\" }, or { purpose: \"invitation\", email, app, status }, where status is \"new-account\", \"existing-account\" (offer signIn instead) or \"signup-closed\"",
+          errors: [badLink],
+          examples: [{ code: "const link = await miniapp.auth.readLink();", comment: "{ purpose: \"invitation\", email, app, status }" }],
+          preview: "Returns null.",
+        }),
+        sdkCall({
+          name: "completeLink",
+          referenceOnly: true,
+          signature: "miniapp.auth.completeLink({ method?, password? })",
+          summary: "Use the emailed link: accept the invitation, confirm the email or choose the new password. An invitation also takes method \"passkey\" or \"google\".",
+          signedOut: true,
+          args: [
+            { name: "method", type: "\"password\" | \"passkey\" | \"google\"", required: false, description: "\"password\" by default. The other two work only for an invitation." },
+            { name: "password", type: "string", required: false, description: "The password the person chooses, at least 8 characters. Required with method \"password\"." },
+          ],
+          returns: "the session as session() does; with \"google\", nothing, because the page navigates away",
+          errors: [
+            { message: "This page needs the link from the email.", when: "no emailed link opened the page", source: "sdk", preview: null },
+            { message: "This link needs a password.", when: "a verification or recovery link gets another method", source: "sdk", preview: null },
+            { message: "Name the method password, passkey or google.", when: "method is anything else", source: "sdk", preview: null },
+            badLink,
+          ],
+          examples: [{ code: "await miniapp.auth.completeLink({ password });" }],
+          preview: "Refuses with \"The editor preview has no email links. Use the published app.\"",
+        }),
+        sdkCall({
+          name: "continueToApp",
+          referenceOnly: true,
+          signature: "miniapp.auth.continueToApp()",
+          summary: "Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.",
+          signedOut: false,
+          returns: "nothing; the page navigates away",
+          errors: [{ message: "Sign in before continuing to the app.", when: "no one is signed in", source: "sdk", preview: null }],
+          examples: [{ code: "miniapp.auth.continueToApp();", comment: "after signInWithPassword on the app's sign-in page" }],
+          preview: "Does nothing.",
         }),
         sdkCall({
           name: "signOut",

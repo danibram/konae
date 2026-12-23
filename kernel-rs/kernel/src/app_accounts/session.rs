@@ -30,6 +30,53 @@ pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Respo
     }
 }
 
+/// The page a person asked for before signing in.
+#[derive(Default, Deserialize)]
+pub struct ReturnQuery {
+    #[serde(default, rename = "returnTo")]
+    return_to: Option<String>,
+}
+
+impl ReturnQuery {
+    #[cfg(test)]
+    pub fn for_test(return_to: &str) -> Self {
+        Self { return_to: Some(return_to.into()) }
+    }
+
+    pub fn path(&self, state: &AppState, headers: &HeaderMap) -> String {
+        // The home shares its origin with every path address, so `/p/` names another app there.
+        let home = crate::path::on_path_host(state, headers) && crate::path::prefix(headers).is_none();
+        self.page().map(past_sign_in).filter(|page| !home || !page.starts_with("/p/")).unwrap_or_else(|| "/".into())
+    }
+
+    /// The app's sign-in page asked for a sign-in itself, so sending the visitor back to it would loop.
+    pub fn asked_by_sign_in(&self) -> bool {
+        self.page().is_some_and(|page| super::screens::is_sign_in(&page))
+    }
+
+    fn page(&self) -> Option<String> {
+        self.return_to.as_deref().and_then(app_page)
+    }
+}
+
+/// The app's sign-in page names the page the person wanted. A signed-in person goes there.
+fn past_sign_in(page: String) -> String {
+    if !super::screens::is_sign_in(&page) { return page; }
+    let wanted = url::Url::parse("http://app.invalid").and_then(|base| base.join(&page)).ok()
+        .and_then(|page| page.query_pairs().find(|(name, _)| name == "returnTo").and_then(|(_, value)| app_page(&value)));
+    wanted.filter(|page| !super::screens::is_sign_in(page)).unwrap_or_else(|| "/".into())
+}
+
+/// Reads a path of this app as a browser would. Another origin and Konae's own routes are not pages of the app.
+fn app_page(raw: &str) -> Option<String> {
+    if raw.len() > 2048 || !raw.starts_with('/') || raw.contains('\\') || raw.chars().any(char::is_control) { return None; }
+    let base = url::Url::parse("http://app.invalid").ok()?;
+    let page = base.join(raw).ok().filter(|page| page.origin() == base.origin())?;
+    let path = &page[url::Position::BeforePath..];
+    let reserved = path.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("/_konae"));
+    (!path.starts_with("//") && !reserved).then(|| path.to_owned())
+}
+
 #[derive(Deserialize)]
 pub struct AuthInput {
     pub email: String,
@@ -82,7 +129,7 @@ pub async fn auth_request(
     if signup && state.accounts.verification == auth::Verification::Required {
         return match accounts::signup_app(state, &deployment, &input.email, client).await {
             Ok(()) => {
-                let mut response = accounts::link_sent();
+                let mut response = accounts::signup_link_sent();
                 if let Some(cookie) = accounts::signup_hint_cookie(state, &deployment, &input.email) {
                     response.headers_mut().insert(header::SET_COOKIE, cookie);
                 }
@@ -231,4 +278,30 @@ pub fn auth_error(error_value: AuthError) -> Response {
         AuthError::VerificationRequired
         | AuthError::Storage(_) | AuthError::PasswordHash => StatusCode::INTERNAL_SERVER_ERROR, };
     error(status, &error_value.to_string())
+}
+
+#[cfg(test)]
+mod return_tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_returns_only_to_a_page_of_the_app() {
+        let path = |raw: &str| ReturnQuery::for_test(raw).page().unwrap_or_else(|| "/".into());
+        for page in ["/", "/nota.html?id=12", "/nota.html?id=12#fin", "/a/b?next=//other.example"] {
+            assert_eq!(path(page), page);
+        }
+        assert_eq!(path("/caf\u{e9}"), "/caf%C3%A9");
+        assert_eq!(ReturnQuery::default().page(), None);
+        assert_eq!(past_sign_in("/auth/sign-in.html?returnTo=%2Fnota.html%3Fid%3D12".into()), "/nota.html?id=12");
+        for nested in ["/auth/sign-in", "/auth/sign-in.html?returnTo=%2F%2Fother.example", "/auth/sign-in.html?returnTo=%2Fauth%2Fsign-in.html"] {
+            assert_eq!(past_sign_in(nested.into()), "/", "{nested}");
+        }
+        let long = format!("/{}", "a".repeat(2048));
+        for refused in [
+            "", "nota.html", "https://other.example/", "//other.example", "/\\other.example", "/.//other.example", "/a/..//other.example",
+            "/%2e//other.example", "/\t/other.example", "/a\r\nset-cookie: x", "/_konae/login", "/_KONAE/login", "/a/../_konae/auth/google/start", &long,
+        ] {
+            assert_eq!(path(refused), "/", "{refused:?}");
+        }
+    }
 }
