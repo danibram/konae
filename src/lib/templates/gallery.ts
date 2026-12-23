@@ -46,6 +46,7 @@ const html = templatePage({
   purpose: "A public gallery. Signed-in people add images; every visitor sees them.",
   eyebrow: "Gallery",
   signInLabel: "Sign in to add",
+  canSignOut: true,
 }, `  <form id="upload-form" class="ui-card ui-form" hidden>
     <label class="ui-field">Title<input class="ui-input" id="title" maxlength="120" required></label>
     <label class="ui-field">Image<input class="ui-input" id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" required></label>
@@ -72,6 +73,7 @@ async function load() {
 async function start() {
 ${templateSession}
   $('#upload-form').hidden = !signedIn;
+  $('#sign-out').hidden = !signedIn;
   mine = new Set(signedIn ? (await miniapp.actions.call('photos.mine')).map(photo => photo.file_id) : []);
   await load();
 }`, `$('#upload-form').addEventListener('submit', async (event) => {
@@ -99,7 +101,7 @@ $('#photos').addEventListener('click', async (event) => {
     mine.delete(button.dataset.remove);
     await load();
   } catch (error) { showError(error); }
-});`);
+});`, { signOut: true });
 
 export const galleryTemplate: TemplateSource = {
 ...templateCatalog.gallery, files: templateFiles(html, script, schema, actions) };

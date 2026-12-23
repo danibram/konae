@@ -10,6 +10,9 @@ export type ProjectMetadata = { id: string; name: string; slug: string; manifest
 type SourceResult = { revision: number; transfer: Parameters<McpClient["download"]>[0] | null; project?: ProjectMetadata; cancelled?: boolean };
 export type ReloadedSources = { revision: number; project: MiniAppProject | null; serverSnapshot?: string };
 export class SaveSupersededError extends Error { constructor() { super("This save was replaced by a newer draft before it reached the server."); } }
+export function isRevisionConflict(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith("Source revision conflict");
+}
 export class ProjectCreationUnconfirmed extends Error {
   constructor(options?: ErrorOptions) {
     super("The project inspection did not confirm the created project and its saved source revision. Reload Projects to check it before creating another.", options);

@@ -146,6 +146,10 @@ function isRecord(value: unknown): value is Record<string, any> {
 
 function SeoStatus({ current }: { current: unknown }): ReactNode {
   if (!isRecord(current) || !isRecord(current.canonical) || typeof current.canonical.url !== "string" || typeof current.canonical.reason !== "string" || !Array.isArray(current.excluded)) return null;
+  if (current.listed === false) return <section className="feature-current" aria-label="Search listing current behavior">
+    <h4>What it does now</h4>
+    <p>This app is private, so search engines cannot list it. {settingsPath("rules")} has who can open the app.</p>
+  </section>;
   const canonical = current.canonical;
   const excluded = current.excluded.filter((page): page is { page: string; reason: string } => isRecord(page) && typeof page.page === "string" && typeof page.reason === "string");
   return <section className="feature-current" aria-label="Search listing current behavior">

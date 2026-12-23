@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Binary, Check, ChevronLeft, ChevronRight, ChevronsUpDown, Code2, Download, Hash, KeyRound, ListFilter, Pencil, Plus, RefreshCw, Table2, Trash2, Type, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { SqlValue } from "sql.js";
-import { csvRows, gridQuery, type BrowseOptions, type CellEdit, type RowFilter } from "../runtime/database-grid";
+import { csvRows, gridQuery, insertProblem, numberProblem, type BrowseOptions, type CellEdit, type RowFilter } from "../runtime/database-grid";
 import type { DatabaseAdminHost, DatabaseColumn, DatabasePage } from "../runtime/host";
 import { message } from "./access-requests";
 import { Button, Dialog, IconButton, Input, LoadingBlock, Menu, Select } from "./ui";
@@ -307,7 +307,11 @@ export function DatabaseRows({tablePicker, host, name, version, options, setOpti
     {dirty && <div className="db-changes">
       <span>{editing ? "Enter to stage · Esc to cancel" : `${edits.length} unsaved ${edits.length === 1 ? "cell" : "cells"}`}</span>
       <Button size="sm" disabled={saving} onClick={() => { discard(); refresh(); }}>Discard</Button>
-      <Button size="sm" variant="primary" loading={saving} disabled={!!editing || edits.length > 500} onClick={() => void save(() => host.updateCells(name, edits))}>{live ? "Save to live app" : "Save changes"}</Button>
+      <Button size="sm" variant="primary" loading={saving} disabled={!!editing || edits.length > 500} onClick={() => {
+        const problem = edits.map((edit) => numberProblem(columns.find((column) => column.name === edit.columnName)!, edit.value)).find(Boolean);
+        if (problem) setError(problem);
+        else void save(() => host.updateCells(name, edits));
+      }}>{live ? "Save to live app" : "Save changes"}</Button>
     </div>}
     <div className="db-scroll">
       {loading ? <LoadingBlock label="Reading table" rows={6} /> : data && <table className="db-grid">
@@ -347,7 +351,7 @@ export function DatabaseRows({tablePicker, host, name, version, options, setOpti
       onApply={next => { setEdits(next); setRowEditor(undefined); setError(""); }} />}
     {insert && <Dialog title={`Insert into ${name}`} description={live ? "This row goes straight into the live app." : "This row stays in the test database."} onClose={() => !saving && setInsert(undefined)}
       footer={<><Button disabled={saving} onClick={() => setInsert(undefined)}>Cancel</Button>
-      <Button variant="primary" loading={saving} onClick={() => void save(() => host.insertRow(name, insert))}>Insert row</Button></>}>
+      <Button variant="primary" loading={saving} onClick={() => { const problem = insertProblem(columns, insert); if (problem) setError(problem); else void save(() => host.insertRow(name, insert)); }}>Insert row</Button></>}>
       <div className="db-fields">{columns.map(col => {
         const value = Object.hasOwn(insert, col.name) ? insert[col.name] : undefined;
         const auto = col.primaryKey && col.type.toUpperCase() === "INTEGER" && columns.filter(c => c.primaryKey).length === 1;
@@ -361,7 +365,7 @@ export function DatabaseRows({tablePicker, host, name, version, options, setOpti
             const mode = e.target.value;
             setInsert(mode === "default" ? rest : { ...rest, [col.name]: mode === "null" ? null : previous ?? "" });
           }}>
-            <option value="default">Default</option><option value="value">Value</option>{!col.notNull && <option value="null">NULL</option>}
+            <option value="default">{!auto && col.notNull && col.defaultValue === null ? "Not set" : "Default"}</option><option value="value">Value</option>{!col.notNull && <option value="null">NULL</option>}
           </Select>
         </div>;
       })}{error && <p className="db-error" role="alert">{error}</p>}</div>

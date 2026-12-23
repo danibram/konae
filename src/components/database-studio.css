@@ -214,7 +214,7 @@
   font-size: 13px;
   padding-inline: 10px;
 }
-.db-compact :is(.db-tools,.db-console,.db-pages,.db-filter) :is(.ui-button-icon,.ui-menu > .ui-button) {
+.db-compact :is(.db-tools,.db-console,.db-pages,.db-filter) .ui-button-icon {
   flex: none;
   width: 40px;
   padding-inline: 0;

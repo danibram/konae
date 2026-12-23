@@ -32,7 +32,7 @@ export function IntegrationsView({ projectId, deploymentId, deploymentUrl, actio
   const routes = routeActions(actionsSource);
   return (
     <section className="access-view" aria-label="Integrations">
-      <p className="access-intro">Other programs reach this app on its HTTP routes. A service proves itself with a signature made with a secret; a program you write sends an API key. Neither is an app account or an owner.</p>
+      <p className="access-intro">Other services reach this app on its HTTP routes, and the app can call other services. Save the key or secret of a service under Secrets. Create an API key for a program you write that calls this app.</p>
       {ownerSignedOut ? <Card className="access-card"><SignedOut /></Card> : <>
         <SecretsCard projectId={projectId} actionsSource={actionsSource} onSignedOut={onSignedOut} />
         {deploymentId && deploymentUrl
@@ -125,7 +125,7 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
           </fieldset>}
         </>}
       {confirm.dialog}
-      {revealed && <Dialog title="Copy this FTP / FTPS password now" description="Konae cannot show this password again after you close this dialog." onClose={() => setRevealed(null)} footer={<Button variant="primary" onClick={() => setRevealed(null)}>I copied the password</Button>}>
+      {revealed && <Dialog answerOnly title="Copy this FTP / FTPS password now" description="Konae cannot show this password again after you close this dialog." onClose={() => setRevealed(null)} footer={<Button variant="primary" onClick={() => setRevealed(null)}>I copied the password</Button>}>
         <div className="ui-dialog-body access-reveal">
           <FtpsTransportNotice connection={revealed} />
           <CopyLine label="Host" text={revealed.host} />
@@ -153,6 +153,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   const secrets = response?.secrets ?? null;
   const [name, setName] = useTextDraft(projectId, "connections", "secret-name");
   const [value, setValue] = useTextDraft(projectId, "connections", "secret-value");
+  const [purpose, setPurpose] = useState<"route" | "call">("route");
   const [formError, setFormError] = useState("");
   const { busy: saving, run: saveCredential } = useAccessAction(onSignedOut, setFormError);
   const [notice, setNotice] = useState("");
@@ -161,6 +162,8 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
 
   const set = new Set((secrets ?? []).map((secret) => secret.name));
   const missing = [...usage.keys()].filter((secret) => !set.has(secret)).sort();
+  const declared = usage.get(name);
+  const use = declared ? declared.route ? "route" : "call" : purpose;
   const nameProblem = name ? secretNameProblem(name) : "";
   const valueProblem = value ? secretValueProblem(value) : "";
 
@@ -169,7 +172,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
     if (refusal) { setFormError(refusal); return; }
     return saveCredential(async () => {
       setNotice("");
-      await setSecret(projectId, name, value);
+      await setSecret(projectId, name, value, use);
       setNotice(`Saved ${name}. Its value cannot be read back.`);
       setName("");
       setValue("");
@@ -180,9 +183,9 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   let list: ReactNode;
   if (error) list = <div className="access-error" role="alert">{error}</div>;
   else if (!secrets || secretsPending) list = <LoadingBlock label="Loading secrets" rows={2} />;
-  else if (secrets.length === 0 && missing.length === 0) list = <p className="access-note">No signing secrets. A route that declares a signature names one in actions.json.</p>;
+  else if (secrets.length === 0 && missing.length === 0) list = <p className="access-note">No secrets yet. An action in actions.json names the secret it uses.</p>;
   else list = (
-    <ul className="access-list" aria-label="Signing secrets">
+    <ul className="access-list" aria-label="Secrets">
       {missing.map((secret) => (
         <li key={secret}>
           <code>{secret}</code>
@@ -202,7 +205,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
             ? `It is set for calls only, and a route signs with it. Publishing is refused until you replace it with a route secret of its own value.`
             : `${used ? `${usedBy(used.actions)} ` : ""}Updated ${new Date(secret.updatedAt).toLocaleDateString()}`}</small>
           <span className="access-row-actions">
-            <Button size="sm" onClick={() => { setName(secret.name); setValue(""); }}>Replace</Button>
+            <Button size="sm" onClick={() => { setName(secret.name); setValue(""); setPurpose(secret.use === "call" ? "call" : "route"); }}>Replace</Button>
             <Button size="sm" variant="ghost" aria-label={`Delete secret ${secret.name}`} onClick={() => confirm.ask({
               title: `Delete ${secret.name}?`,
               description: "Deleting it is refused while the published app signs a route with it. Senders that still sign with it get 401.",
@@ -217,14 +220,18 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   );
 
   return (
-    <Card className="access-card" role="group" aria-label="Signing secrets">
-      <h3>Signing secrets</h3>
-      <p className="access-note">A sender signs each request with the secret in the header the route declares. Konae shows names only, never values.</p>
+    <Card className="access-card" role="group" aria-label="Secrets">
+      <h3>Secrets</h3>
+      <p className="access-note">A payment provider's key goes here, and so does the secret a service signs its requests with. Use the name actions.json gives it. Konae shows names only, never values.</p>
       {list}
       <div className="access-form-row">
         <Field label="Secret name"><Input value={name} placeholder="orders_webhook" autoComplete="off" spellCheck={false} aria-invalid={Boolean(nameProblem) || undefined} onChange={(event) => { setName(event.target.value); setFormError(""); }} /></Field>
         <Field label="Secret value" help="16 to 512 printable characters without spaces."><Input type="password" value={value} autoComplete="new-password" aria-invalid={Boolean(valueProblem) || undefined} onChange={(event) => { setValue(event.target.value); setFormError(""); }} /></Field>
       </div>
+      {!declared && <Field label="Used for"><Select value={purpose} onChange={(event) => setPurpose(event.target.value === "call" ? "call" : "route")}>
+        <option value="route">Requests that reach this app</option>
+        <option value="call">Requests this app sends</option>
+      </Select></Field>}
       {(formError || nameProblem || valueProblem) && <div className="access-error" role="alert">{formError || nameProblem || valueProblem}</div>}
       <div className="access-actions">
         <Button variant="primary" size="sm" loading={saving} disabled={!name || !value} onClick={() => void save()}>Save secret</Button>
@@ -315,7 +322,7 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
       </fieldset>
       {confirm.dialog}
       {created && (
-        <Dialog title="Copy this API key now" description="Konae stores only its hash. Once this closes, nobody can show the key again." onClose={() => setCreated(null)} footer={<Button variant="primary" onClick={() => setCreated(null)}>I copied the key</Button>}>
+        <Dialog answerOnly title="Copy this API key now" description="Konae stores only its hash. Once this closes, nobody can show the key again." onClose={() => setCreated(null)} footer={<Button variant="primary" onClick={() => setCreated(null)}>I copied the key</Button>}>
           <div className="ui-dialog-body access-reveal">
             <CopyLine label="API key" text={created.key} />
             <KeyCommands keyValue={created.key} apiKey={created} routes={routes} deploymentUrl={deploymentUrl} />

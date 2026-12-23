@@ -10,7 +10,7 @@ Set the Deployment's Signup Policy, then send an invitation to each email that s
 ## Steps
 
 1. **Open Settings > Access > Users.** Open the project and go to Settings > Access > Users. After a deploy with the Invitation only policy, the deploy dialog also offers **Invite people**. After a deploy of a private app with no app account, it offers **Invite yourself** first, which invites the owner's email.
-2. **Check the Signup Policy.** It sits under **Who can create an app account**, below the invitations and **App accounts**. Change it if the app needs another one. Existing accounts keep working.
+2. **Check the Signup Policy.** It is in Settings > Access > Sign-in, under **Who can create an app account**. Change it if the app needs another one. Existing accounts keep working.
 3. **Send the invitations.** Under **Invite people**, at the top, enter the email addresses and send. Invite only the people the owner asked for, because this sends email.
 4. **The person accepts.** They open the link and choose a password, and the page signs them in.
 

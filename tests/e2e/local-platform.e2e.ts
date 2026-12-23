@@ -326,7 +326,7 @@ test("the owner workspace keeps the Projects theme when opening a Neutral app", 
   await expect(page.locator(".database-studio")).toHaveCSS("background-color", home.canvas);
   await openSettings(page, "Rules");
   await expect(page.locator(".access-card").first()).toHaveCSS("background-color", surface);
-  await fromMore(page, "Start over…");
+  await fromMore(page, "Start over from the example…");
   await expect(page.getByRole("dialog")).toHaveCSS("background-color", surface);
   await page.keyboard.press("Escape");
   await page.emulateMedia({ colorScheme: "light" });
@@ -1733,19 +1733,19 @@ test("the editor reloads clean sources and keeps a dirty draft when another tab 
   await app.fill("window.localDraft = 'keep this';");
   automatic.release();
   await expect(app).toHaveValue("window.localDraft = 'keep this';");
-  await expect(page.getByText("This app changed on another machine. Your draft is still here.")).toBeVisible();
+  await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("dirty-source-conflict.png"), fullPage: true });
 
   await page.unroute("**/mcp");
   const explicit = holdNextInspection();
-  await page.getByRole("button", { name: "Reload saved sources" }).click();
+  await page.getByRole("button", { name: "Load the saved version" }).click();
   await explicit.held;
   await app.fill("window.explicitDraft = 'keep this too';");
   explicit.release();
   await expect(app).toHaveValue("window.explicitDraft = 'keep this too';");
-  await expect(page.getByText("This app changed on another machine. Your draft is still here.")).toBeVisible();
+  await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
   await page.unroute("**/mcp");
-  await page.getByRole("button", { name: "Reload saved sources" }).click();
+  await page.getByRole("button", { name: "Load the saved version" }).click();
   await expect(app).toHaveValue(remoteFiles("newer TypeScript source")["app.js"]);
 });
 
@@ -1792,6 +1792,45 @@ test("the editor keeps edits made while a release response is pending", async ({
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.unroute("**/mcp");
   await waitForKernelSave(page);
+});
+
+test("Back returns to the previous tab and section of the same app", async ({ page }) => {
+  const projectPath = await createProject(page, `Back ${Date.now()}`, "tasks");
+  const tabs = page.getByRole("tablist", { name: "Sections" });
+  await tabs.getByRole("tab", { name: "Data", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Users", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${projectPath}#settings/users$`));
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`${projectPath}#settings/general$`));
+  await page.goBack();
+  await expect(tabs.getByRole("tab", { name: "Data", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.goBack();
+  await expect(tabs.getByRole("tab", { name: "Preview", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(new RegExp(`${projectPath}$`));
+});
+
+test("a draft open in two tabs takes the other tab's change and refuses to save over it", async ({ page }) => {
+  await createProject(page, `Two tabs ${Date.now()}`, "tasks");
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  const theirs = await openFile(other, "app.js");
+  await theirs.fill("window.fromOther = 1;");
+  await expect(other.getByText("Saving", { exact: true })).toHaveCount(0);
+  await page.bringToFront();
+  const mine = await openFile(page, "app.js");
+  await expect(mine).toHaveValue("window.fromOther = 1;", { timeout: 15_000 });
+
+  await page.route("**/mcp", (route) => (route.request().postData() ?? "").includes('"project_inspect"') ? route.abort() : route.continue());
+  await theirs.fill("window.fromOther = 2;");
+  await expect(other.getByText("Saving", { exact: true })).toHaveCount(0);
+  await mine.fill("window.mine = 1;");
+  await expect(page.getByText(/changed in another tab or through another tool/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry save" })).toHaveCount(0);
+  await page.unroute("**/mcp");
+  await page.getByRole("button", { name: "Load the saved version" }).click();
+  await expect(mine).toHaveValue("window.fromOther = 2;");
+  await other.close();
 });
 
 test("the source poll sends an expired owner session back to sign-in", async ({ page }) => {
@@ -1932,7 +1971,7 @@ test("a private Invitation only app admits the person the owner invites from Set
   await integrations.getByLabel("Secret name").fill("orders_webhook");
   await integrations.getByLabel("Secret value").fill("a-long-enough-secret-2026");
   await integrations.getByRole("button", { name: "Save secret" }).click();
-  await expect(integrations.getByRole("list", { name: "Signing secrets" })).toContainText("orders_webhook");
+  await expect(integrations.getByRole("list", { name: "Secrets" })).toContainText("orders_webhook");
   await expect(integrations).not.toContainText("a-long-enough-secret-2026");
   await expect(integrations.getByLabel("Secret value")).toHaveValue("");
   await expect(integrations.getByLabel("Secret name")).toHaveValue("");

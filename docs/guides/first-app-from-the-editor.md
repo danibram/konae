@@ -107,7 +107,7 @@ The editor preview is not a Deployment. It applies no Content Security Policy, s
 
 ## Take it with you
 
-**Export**, under **More** in the top bar, downloads the app folder as a tar with the published app's database, accounts and files. [Take the app elsewhere](./take-the-app-elsewhere.md) runs it on another machine. **Settings > Move the app** has the same export, the maintenance switch and an import of an exported folder.
+**Export**, under **More** in the top bar, downloads the app folder as a tar with the published app's database, accounts and files. [Take the app elsewhere](./take-the-app-elsewhere.md) runs it on another machine. **Settings > Move the app** has the same export and an import of an exported folder.
 
 ## Read next
 
