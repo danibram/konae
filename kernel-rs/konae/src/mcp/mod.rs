@@ -3140,8 +3140,9 @@ mod tests {
                     assert!(signed_out.contains(tool), "{label} is open to signed-out visitors but {tool} is not");
                 }
             } else {
+                // continueToApp calls no tool. The SDK refuses it itself.
                 assert!(
-                    tools.iter().any(|tool| !signed_out.contains(tool)),
+                    tools.is_empty() || tools.iter().any(|tool| !signed_out.contains(tool)),
                     "{label} needs a session, so one of its tools must be refused to signed-out visitors");
             }
         }
