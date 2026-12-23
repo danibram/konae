@@ -60,6 +60,7 @@ test("an access screen of the app returns to the page the person wanted, and nev
   expect(await signInFrom(`${screen}#end`, (auth) => auth.continueToApp(), true)).toEqual(["/_konae/login", "/note.html?id=12", "#end"]);
   expect(await signInFrom(screen, (auth) => auth.signInWithGoogle())).toEqual(["/_konae/auth/google/start", "/note.html?id=12"]);
   expect(await signInFrom(screen)).toEqual(["/_konae/login", screen]);
+  expect(await signInFrom("/auth/sign-in.html", (auth) => auth.signIn({ returnTo: "/orders.html?n=1" }))).toEqual(["/_konae/login", "/auth/sign-in.html?returnTo=%2Forders.html%3Fn%3D1"]);
   expect(await signInFrom("/auth/invitation.html#invitation=secret")).toEqual(["/_konae/login", "/"]);
   expect(await signInFrom("/auth/invitation.html#invitation=secret", (auth) => auth.continueToApp(), true)).toEqual(["/_konae/login", "/"]);
   expect(await signInFrom("/join.html#invitation=the-apps-own-code")).toEqual(["/_konae/login", "/join.html", "#invitation=the-apps-own-code"]);

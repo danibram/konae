@@ -101,7 +101,8 @@ describe("the SDK contract", () => {
   test("names authentication-required on every call a signed-out visitor cannot make", () => {
     for (const module of sdkContract.modules) {
       for (const call of module.calls.filter((call) => !call.signedOut)) {
-        expect(call.errors.map((error) => error.message)).toContain("authentication-required");
+        const refusal = call.name === "continueToApp" ? "Sign in before continuing to the app." : "authentication-required";
+        expect(call.errors.map((error) => error.message)).toContain(refusal);
       }
     }
   });

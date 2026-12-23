@@ -225,6 +225,7 @@
     const here = screen && !(screen === 'sign-in' && path === '/_konae/login') ? askedPage()
       : page + location.search;
     const google = path !== '/_konae/login';
+    if (returnTo !== undefined && screen === 'sign-in' && !google) returnTo = page.split('?')[0] + '?returnTo=' + encodeURIComponent(returnTo);
     const fragment = returnTo === undefined && !openedLink() && !here.includes('#') ? location.hash : '';
     const route = google && fragment.startsWith('#/') ? fragment : '';
     return base + path + '?returnTo=' + encodeURIComponent((returnTo ?? here) + route) + (google ? '' : fragment);
