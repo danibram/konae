@@ -82,7 +82,7 @@ import type { Motif } from "./components/project-motif";
 import { ProjectDashboard } from "./components/ProjectDashboard";
 import { NotFound } from "./components/NotFound";
 import { deployProject, HostedDatabaseClient, readModuleStates, type DeploymentReceipt } from "./deployments/client";
-import { McpError, observeAgentCall, platformMcp, type AgentExecution } from "./mcp/client";
+import { isMcpTransportError, McpError, observeAgentCall, platformMcp, type AgentExecution } from "./mcp/client";
 import { checkFunctionCandidate } from "./mcp/function-candidate";
 import type { DurableEffectReceipt } from "./agent/durable-storage";
 import { readReleaseFacts } from "./deployments/release-facts";
@@ -269,6 +269,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const pendingSaves = useRef(0);
   const failedSave = useRef(false);
   const failedProjects = useRef(new Set<string>());
+  const unanswered = useRef(false);
+  const unsavedDraft = () => {
+    const { id } = projectRef.current;
+    const saved = serverSnapshots.current.get(id);
+    return routeRef.current.screen === "editor" && sources.isLoaded(id) && saved !== undefined && saved !== JSON.stringify(projectRef.current);
+  };
   const [saveAttempt, setSaveAttempt] = useState(0);
   workspaceRef.current = { projects, project, deployments, publishing };
 
@@ -278,8 +284,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, []);
 
   useEffect(() => {
-    const saveWorkspaceOnPageExit = () => {
+    const saveWorkspaceOnPageExit = (event: Event) => {
       const current = workspaceRef.current;
+      if (event.type === "beforeunload" && (pendingSaves.current > 0 || failedProjects.current.size > 0 || unsavedDraft())) event.preventDefault();
       try { persistWorkspace(projectsWithCurrentDraft(current), current.project.id, current.deployments, workspaceStorage); } catch {}
       sources.cancelAll();
     };
@@ -437,6 +444,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           if (error instanceof SaveSupersededError) return;
           failedSave.current = true;
           failedProjects.current.add(item.id);
+          unanswered.current = isMcpTransportError(error);
           setSaveError(errorText(error));
           if (isRevisionConflict(error) && projectRef.current.id === item.id) setSourceConflict(true);
         }).finally(() => {
@@ -563,6 +571,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setSaveAttempt((value) => value + 1);
   };
 
+  const failedOffline = Boolean(saveError) && failedProjects.current.size > 0 && !sourceConflict;
+  useEffect(() => {
+    if (!failedOffline) return;
+    window.addEventListener("online", retrySave);
+    const timer = unanswered.current ? window.setInterval(retrySave, 10_000) : undefined;
+    return () => { window.removeEventListener("online", retrySave); window.clearInterval(timer); };
+  }, [failedOffline, saveAttempt]);
+
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const action = shortcutFor({
@@ -663,7 +679,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const current = projectRef.current;
       const tree = { files: current.files, directories: current.directories, encodings: current.encodings };
       const next = kind === "rename" ? renamePath(tree, selectedPath, path)
-        : kind === "file" ? createFile(tree, path) : createDirectory(tree, path);
+        : kind === "file" ? createFile(tree, path, normalizeProjectPath(path) === "actions.json" ? emptyActionSource : "") : createDirectory(tree, path);
       const destination = normalizeProjectPath(path) ?? (kind === "rename" ? selectedPath : "");
       setProject({ ...current, ...next, updatedAt: Date.now() });
       if (kind === "file") selectFile(destination);
@@ -2094,7 +2110,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const reveal = show;
 
   const openRefusal = () => {
-    const source = projectRef.current.files["actions.json"] ?? emptyActionSource;
+    const current = projectRef.current;
+    const source = current.files["actions.json"] ?? emptyActionSource;
+    if (current.files["actions.json"] === undefined) setProject({ ...current, ...createFile(current, "actions.json", emptyActionSource), updatedAt: Date.now() });
     const spot = refusedSpot(source, actionReadout(source, projectRef.current.manifest.visibility).refusal);
     selectFile("actions.json");
     reveal("code");
@@ -2139,6 +2157,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const bi = fileLead.indexOf(b);
     return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi) || a.localeCompare(b);
   });
+  const fixedFile = protectedProjectPaths.has(selectedPath) ? `Every app has ${selectedPath}, so it cannot be renamed or deleted` : undefined;
   const canEditSelection = Boolean(selectedPath) && !protectedProjectPaths.has(selectedPath) && selectedPath !== ACTION_CONTRACT_MARKDOWN;
 
   const search = compact && !treeEdit ? fileSearch.trim().toLowerCase() : "";
@@ -2157,8 +2176,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         {compact && <strong>Project files</strong>}
         <button id="explorer-new-file" aria-label="New file" title="New file" onClick={() => startNewEntry("file")}><FilePlus2 size={12} /></button>
         <button aria-label="New folder" title="New folder" onClick={() => startNewEntry("folder")}><FolderPlus size={12} /></button>
-        <button aria-label="Rename selected path" title="Rename selected path" disabled={!canEditSelection} onClick={startRename}><Pencil size={12} /></button>
-        <button aria-label="Delete selected path" title="Delete selected path" disabled={!canEditSelection} onClick={() => setPendingDelete(selectedPath)}><Trash2 size={12} /></button>
+        <button aria-label="Rename selected path" title={fixedFile ?? "Rename selected path"} disabled={!canEditSelection} onClick={startRename}><Pencil size={12} /></button>
+        <button aria-label="Delete selected path" title={fixedFile ?? "Delete selected path"} disabled={!canEditSelection} onClick={() => setPendingDelete(selectedPath)}><Trash2 size={12} /></button>
       </div>
       {treeEdit && <div className="explorer-create" key={treeInput}>
         <label htmlFor={treeInput}>{renaming ? `New path for ${selectedPath}` : treeEdit.kind === "file" ? "File path" : "Folder path"}</label>
@@ -2441,7 +2460,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             role={saveError ? "alert" : "status"}
           >
             {saveError ? <CircleAlert size={12} /> : <RefreshCw size={12} className="spin" />}
-            {saveError ? "Not saved" : "Saving"}
+            {saveError ? unanswered.current ? "Not saved. No answer from Konae, trying again." : "Not saved" : "Saving"}
           </span>}
           {saveError && !sourceConflict && <Button onClick={retrySave} disabled={pendingSaves.current > 0}>Retry save</Button>}
         </div>
@@ -2558,6 +2577,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         onTestAccounts={() => { closeDeployDialog(); testAsAlice(); }}
         onEditAuth={() => { setDeployOpen(false); openSettings("rules"); }}
         onOpenActions={() => { setDeployOpen(false); openRefusal(); }}
+        onOpenFeatures={() => { setDeployOpen(false); openSettings("features"); }}
         onOpenUsers={() => { setDeployOpen(false); setInviteFocus((count) => count + 1); openSettings("users"); }}
         onOpenIntegrations={() => { setDeployOpen(false); openSettings("connections"); }}
       />}

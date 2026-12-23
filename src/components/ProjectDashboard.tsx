@@ -181,10 +181,10 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
         modelConnected={modelConnected}
         takenNames={entries.map((entry) => entry.name)}
         onClose={() => setCreating(null)}
+        saving={savingProject}
         onCreate={(name, template, description, design, motif) => {
-          setCreating(null);
           setSavingProject(true);
-          void onCreateProject(name, template, description, design, motif).finally(() => setSavingProject(false));
+          void onCreateProject(name, template, description, design, motif).finally(() => { setSavingProject(false); setCreating(null); });
         }}
       />}
       <ToastRegion toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((item) => item.id !== id))} />
@@ -238,7 +238,8 @@ function ProjectCard({ owner, entry, draftVisibility, onOpen, onCopy, onDelete, 
   </li>;
 }
 
-function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose, onCreate }: {
+function NewProjectDialog({ initialTemplate, modelConnected, takenNames, saving, onClose, onCreate }: {
+  saving: boolean;
   initialTemplate: TemplateId | null;
   modelConnected: boolean | undefined;
   takenNames: readonly string[];
@@ -261,22 +262,24 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
   const baseName = name.trim() || nameFromDescription(description) || chosen?.name || (template === "scratch" ? "Untitled app" : "");
   const finalName = baseName ? uniqueName(baseName, takenNames) : "";
   const create = () => {
+    if (saving) return;
     setTried(true);
     if (template === null) { setShowTemplates(true); describe.current?.focus(); return; }
     onCreate(finalName || "Untitled app", template, described || undefined, design, motif);
   };
   const modelNote = !described ? "Templates run without an AI model. Connect one in Describe to ask for changes."
     : chosen ? `No model is connected, so the app starts from the ${chosen.name} template. What you ${described ? "wrote" : "write"} waits in Describe until you connect one.`
-      : `No model is connected, so the app starts as a private list${described ? " with what you wrote at the top" : ""}. ${described ? "Your words also wait" : "What you write waits"} in Describe until you connect one.`;
+      : "No model is connected, so nothing builds what you wrote yet. The app starts as a private list and your words wait in Describe until you connect one. A template below may be closer to what you want.";
   return <Dialog
     open
     className="new-project"
     title="New project"
+    answerOnly={saving}
     initialFocus={describe}
     onClose={onClose}
     footer={<>
-      <Button onClick={onClose}>Cancel</Button>
-      <Button variant="primary" type="submit" form="new-project">Create <ArrowRight size={14} aria-hidden="true" /></Button>
+      <Button disabled={saving} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" type="submit" form="new-project" loading={saving}>Create <ArrowRight size={14} aria-hidden="true" /></Button>
     </>}
   >
     <form id="new-project" className="new-project-body" onSubmit={(event) => { event.preventDefault(); create(); }}>
@@ -305,7 +308,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
         <small>The icon stays in this browser.</small>
       </div>}
       <AppDesignPicker value={design} onChange={setDesign} />
-      <details className="ui-disclosure new-project-more" open={showTemplates} onToggle={(event) => setShowTemplates(event.currentTarget.open)}>
+      <details className="ui-disclosure new-project-more" open={showTemplates || modelConnected === false && Boolean(described) && picked === null} onToggle={(event) => setShowTemplates(event.currentTarget.open)}>
         <summary>Start from a template instead{chosen && <span className="new-project-chosen">{chosen.name}</span>}</summary>
         <fieldset className="new-project-templates">
           <legend className="sr-only">Start from</legend>

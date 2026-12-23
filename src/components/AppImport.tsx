@@ -64,7 +64,7 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
     const what = replace === "sources" ? "pages and rules" : replace === "data" ? "rows, accounts, files and Usage" : "pages, rules, rows, accounts, files and Usage";
     confirm.ask({
       title: `Replace ${project.name}?`,
-      description: `${other ? `This folder comes from another app, ${folder.read.settings.name}. ` : ""}The live app's ${what} become the ones in ${folder.name}. Konae backs up what it replaces first.`,
+      description: `${other ? `This folder comes from another app, ${folder.read.settings.name}. ` : ""}The live app's ${what} become the ones in ${folder.name}. Konae backs up what it replaces first. The addresses, secrets, API keys and who can create an account stay as they are here.`,
       action: other ? `Replace with ${folder.read.settings.name}` : "Replace",
       run: () => run(),
     });

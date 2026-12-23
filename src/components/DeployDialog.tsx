@@ -8,11 +8,12 @@ import { PersonalEnrollment } from "./PersonalEnrollment";
 import { missingContactSentence } from "./AppContactEmail";
 import { readDomain } from "../deployments/domains";
 import type { DeploymentVisibility } from "../deployments/manifest";
-import { actionSentence, actionTitle, deployReadiness, ownerFixes, type ReleaseFacts } from "./action-readiness";
+import { actionSentence, actionTitle, deployReadiness, modulesOff, ownerFixes, undeclaredCalls, type ReleaseFacts } from "./action-readiness";
 import { hintOf, refusalCodes, type RefusalCode } from "../kernel/refusal";
 import type { MiniAppProject } from "../lib/types";
 import type { OwnerSession } from "./owner-session";
 import { accessEffect, accountChoice, firstPublishAccess, type AccountChoice, type FirstAccessChoice, type InitialAccess, firstPublishModes, mailReadiness, methodLabel, republishAccessNote, selfInviteOutcome, signupModeCopy, visibilityCopy } from "./app-access";
+import { listTitles } from "./module-needs";
 import { Alert, Button, Dialog, Radio, Select } from "./ui";
 import "./app-access.css";
 
@@ -41,6 +42,7 @@ type Props = {
   onOpenIntegrations?: () => void;
   onOpenContactEmail?: () => void;
   onOpenActions?: () => void;
+  onOpenFeatures?: () => void;
   unchanged?: boolean | null;
   ownerEmail?: string | null;
 };
@@ -97,7 +99,7 @@ function setsSecret(code: string | undefined): boolean {
   return code !== undefined && refusalCodes().includes(code as RefusalCode) && hintOf(code as RefusalCode).tool === "secret_set";
 }
 
-export function DeployDialog({ managedBuild, access, onAccess, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onReadback, onObserved, onSignedOut, onTestAccounts, onEditAuth, current = null, onOpenUsers, isFormTemplate, onOpenIntegrations, onOpenContactEmail, onOpenActions, unchanged = null, ownerEmail }: Props) {
+export function DeployDialog({ managedBuild, access, onAccess, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onReadback, onObserved, onSignedOut, onTestAccounts, onEditAuth, current = null, onOpenUsers, isFormTemplate, onOpenIntegrations, onOpenContactEmail, onOpenFeatures, onOpenActions, unchanged = null, ownerEmail }: Props) {
   const republish = Boolean(current);
   const visibility = republish || managedBuild ? project.manifest.visibility : access.visibility;
   const initial = republish ? undefined : firstPublishAccess(project, visibility, { ...access, managed: !!managedBuild });
@@ -111,6 +113,8 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
   const signedOut = session.state === "signed-out";
   const facts = useReleaseFacts(project.id, current?.id, session.state === "signed-in");
   const { refusal, ownerActs, actions } = deployReadiness(project, facts);
+  const off = republish && live ? modulesOff(project.files, live.modules) : [];
+  const undeclared = refusal ? [] : undeclaredCalls(project.files, actions);
   const errorRef = useRef<HTMLDivElement>(null);
   const signupPolicyId = useId();
   const address = current?.url.replace(/^https?:\/\//, "").replace(/\/$/, "");
@@ -137,7 +141,7 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
           <Button
             variant="primary"
             className="deploy-confirm"
-            disabled={refusal !== null || incompatible || republish && !live || Boolean(managedBuild && !managedBuild.artifactDigest)}
+            disabled={refusal !== null || off.length > 0 || incompatible || republish && !live || Boolean(managedBuild && !managedBuild.artifactDigest)}
             aria-disabled={publishing || undefined}
             aria-busy={publishing || undefined}
             onClick={() => { if (!publishing && !refusal) onDeploy(visibility, republish || managedBuild ? undefined : initial); }}
@@ -160,6 +164,12 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
           {managedBuild && (managedBuild.artifactDigest
             ? <p className="publish-note">Reviewed artifact <code style={{ overflowWrap: "anywhere" }}>{managedBuild.artifactDigest}</code></p>
             : <Alert tone="warning" action={<Button size="sm" onClick={managedBuild.onOpenBuilds}>Build console</Button>}>Build the current candidate and open its review before publishing.</Alert>)}
+          {undeclared.length > 0 && <Alert tone="warning" title="Part of the app will not work" action={onOpenActions && <Button size="sm" onClick={onOpenActions}>Open actions.json</Button>}>
+            The page calls {undeclared.join(", ")}, and actions.json does not declare {undeclared.length === 1 ? "it" : "them"}.
+          </Alert>}
+          {off.length > 0 && <Alert tone="danger" title={`${listTitles(off)} ${off.length === 1 ? "is" : "are"} off`} action={onOpenFeatures && <Button size="sm" onClick={onOpenFeatures}>Open Features</Button>}>
+            This version uses {off.length === 1 ? "it" : "them"}, so Konae refuses the deploy until you turn {off.length === 1 ? "it" : "them"} on.
+          </Alert>}
           {refusal ? (
             <Alert tone="danger" title="Deploy is refused" action={ownerActs
               ? onOpenIntegrations && <Button size="sm" onClick={onOpenIntegrations}>Open Connections</Button>

@@ -11,6 +11,19 @@ export const sourcesUseCalls = sourceDetector("calls");
 export const sourcesUseMcp = sourceDetector("mcp");
 export const sourcesUseDocuments = sourceDetector("documents");
 
+export function usedModules(files: Record<string, string>) {
+  const destinations = files["files.json"] !== undefined;
+  return {
+    files: sourcesUseFiles(Object.values(files)) || destinations,
+    actions: sourcesUseActions(files) || destinations || files["search.json"] !== undefined,
+    http: sourcesUseHttp(files),
+    calls: sourcesUseCalls(files),
+    mcp: sourcesUseMcp(files),
+    documents: sourcesUseDocuments(files),
+    "file-intake": files["file-intake.json"] !== undefined,
+  };
+}
+
 const inspectSourceUse = function sdkRequired(
   modules: ModuleSwitches, sources: Sources, visibility?: string, module: ModuleUse | undefined = undefined,
 ): boolean {

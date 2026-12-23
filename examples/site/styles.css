@@ -132,19 +132,19 @@
   box-shadow: none;
   transition: background 120ms ease, color 120ms ease, translate 80ms ease, box-shadow 80ms ease;
 }
-.ui-button:not(.ui-button-primary):not(.ui-button-ghost):not(.ui-button-danger):hover:not(:disabled) {
+.ui-button:not(.ui-button-primary):not(.ui-button-ghost):not(.ui-button-danger):hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--ds-text);
   color: var(--ds-surface);
   box-shadow: none;
 }
-.ui-button-primary:active:not(:disabled) { translate: var(--ds-press) var(--ds-press); box-shadow: none; }
+.ui-button-primary:active:not(:disabled, [aria-disabled="true"]) { translate: var(--ds-press) var(--ds-press); box-shadow: none; }
 .ui-button-primary {
   border-color: var(--ds-stroke);
   background: var(--ds-accent);
   color: var(--ds-on-accent);
   box-shadow: var(--ds-shadow);
 }
-.ui-button-primary:hover:not(:disabled) { background: var(--ds-accent-hover); color: var(--ds-on-accent); box-shadow: var(--ds-shadow-sm); }
+.ui-button-primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-accent-hover); color: var(--ds-on-accent); box-shadow: var(--ds-shadow-sm); }
 .ui-button-ghost {
   border-color: transparent;
   background: transparent;
@@ -157,20 +157,20 @@
   font-size: 11px;
   letter-spacing: .06em;
 }
-.ui-button-ghost:hover:not(:disabled) { background: transparent; color: var(--ds-orange); }
-.ui-button-ghost:active:not(:disabled) { translate: none; box-shadow: none; }
+.ui-button-ghost:hover:not(:disabled, [aria-disabled="true"]) { background: transparent; color: var(--ds-orange); }
+.ui-button-ghost:active:not(:disabled, [aria-disabled="true"]) { translate: none; box-shadow: none; }
 .ui-button-danger {
   color: var(--ds-danger);
   border-color: var(--ds-danger);
   background: var(--ds-danger-soft);
 }
-.ui-button-danger:hover:not(:disabled) { background: var(--ds-danger-soft); }
+.ui-button-danger:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-danger-soft); }
 @media (prefers-color-scheme: dark) {
-  .ui-button-danger:hover:not(:disabled) { background: var(--ds-danger-soft); }
+  .ui-button-danger:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-danger-soft); }
 }
 .ui-button-sm { min-height: 32px; padding: 0 10px; font-size: 11px; }
 .ui-button-icon, .ui-button.ui-button-icon { width: 32px; min-height: 32px; padding: 0; flex-shrink: 0; text-decoration: none; border: 1px solid var(--ds-stroke); background: var(--ds-field); color: var(--ds-text); box-shadow: none; }
-.ui-button:disabled {
+.ui-button:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.4;
   color: var(--ds-text);
   background: var(--ds-surface);
@@ -335,8 +335,8 @@
 @media (prefers-reduced-motion: reduce) {
   .ui-toast, .ui-progress > span, .ui-switch > button > span, .ui-donut-slice { animation: none; transition: none; }
 }
-.ui-button[aria-busy="true"]:disabled { opacity: 1; cursor: progress; }
-.ui-button-primary[aria-busy="true"]:disabled { background: var(--ds-accent); color: var(--ds-on-accent); }
+.ui-button[aria-busy="true"]:is(:disabled, [aria-disabled="true"]) { opacity: 1; cursor: progress; }
+.ui-button-primary[aria-busy="true"]:is(:disabled, [aria-disabled="true"]) { background: var(--ds-accent); color: var(--ds-on-accent); }
 .ui-page { width: min(680px, calc(100% - 40px)); margin: 0 auto; padding: 32px 0 56px; color: var(--ds-text); font-family: var(--ds-font); }
 .ui-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
 .ui-page-header > div:first-child { min-width: 0; }
@@ -398,17 +398,17 @@
 .ui-pre > figcaption { padding: 6px 12px; border-bottom: 1px solid var(--ds-border); background: var(--ds-subtle); color: var(--ds-muted); font: 600 11px/1.4 var(--ds-mono); letter-spacing: .06em; text-transform: var(--ds-label-case); }
 .ui-pre > pre { margin: 0; padding: 12px; overflow-x: auto; font: 400 12.5px/1.6 var(--ds-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 :root .ui-button { font-family: var(--ds-font); font-weight: 560; font-size: 13px; letter-spacing: 0; min-height: 34px; padding: 0 12px; }
-:root .ui-button:not(.ui-button-primary):not(.ui-button-ghost):not(.ui-button-danger):hover:not(:disabled) { background: var(--ds-subtle); color: var(--ds-text); box-shadow: var(--ds-shadow-sm); }
+:root .ui-button:not(.ui-button-primary):not(.ui-button-ghost):not(.ui-button-danger):hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-subtle); color: var(--ds-text); box-shadow: var(--ds-shadow-sm); }
 :root .ui-button-primary { background: var(--ds-accent); color: var(--ds-on-accent); border-color: var(--ds-accent); box-shadow: none; }
-:root .ui-button-primary:hover:not(:disabled) { background: var(--ds-accent-hover); color: var(--ds-on-accent); box-shadow: none; }
+:root .ui-button-primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-accent-hover); color: var(--ds-on-accent); box-shadow: none; }
 :root .ui-button-ghost { text-decoration: none; font: 560 13px/1.3 var(--ds-font); letter-spacing: 0; color: var(--ds-muted); }
-:root .ui-button-ghost:hover:not(:disabled) { background: var(--ds-subtle); color: var(--ds-text); }
+:root .ui-button-ghost:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-subtle); color: var(--ds-text); }
 :root .ui-button-danger { background: transparent; }
-:root .ui-button-danger:hover:not(:disabled) { background: var(--ds-danger-soft); }
+:root .ui-button-danger:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-danger-soft); }
 :root .ui-button-sm { min-height: 28px; padding: 0 9px; font-size: 12px; }
 :root .ui-button-icon, :root .ui-button.ui-button-icon { background: var(--ds-surface); border-color: var(--ds-line); box-shadow: none; }
-:root .ui-button-icon:hover, :root .ui-button.ui-button-icon:hover:not(:disabled) { background: var(--ds-subtle); }
-:root .ui-button:disabled { box-shadow: none; }
+:root .ui-button-icon:hover, :root .ui-button.ui-button-icon:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ds-subtle); }
+:root .ui-button:is(:disabled, [aria-disabled="true"]) { box-shadow: none; }
 :root .ui-button:not(.ui-button-primary):not(.ui-button-ghost):not(.ui-button-danger):not(.ui-button-icon) { border-color: var(--ds-line); }
 :root .ui-input, :root .ui-select, :root .ui-textarea { box-shadow: none; font-size: 13px; background: var(--ds-field); border-color: var(--ds-stroke); }
 @media (max-width: 600px) {

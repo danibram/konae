@@ -217,8 +217,8 @@
 @container (max-width: 460px) { .ui-donut-body { grid-template-columns: 1fr; justify-items: center; } .ui-donut-body > div { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .ui-toast, .ui-progress > span, .ui-switch > button > span, .ui-donut-slice { animation: none; transition: none; } }
 
-.ui-button[aria-busy="true"]:disabled { opacity: 1; cursor: progress; }
-.ui-button-primary[aria-busy="true"]:disabled { background: var(--ds-accent); color: var(--ds-on-accent); }
+.ui-button[aria-busy="true"]:is(:disabled, [aria-disabled="true"]) { opacity: 1; cursor: progress; }
+.ui-button-primary[aria-busy="true"]:is(:disabled, [aria-disabled="true"]) { background: var(--ds-accent); color: var(--ds-on-accent); }
 
 .ui-page { width: min(680px, calc(100% - 40px)); margin: 0 auto; padding: 32px 0 56px; color: var(--ds-text); font-family: var(--ds-font); }
 .ui-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 28px; }

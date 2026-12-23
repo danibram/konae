@@ -1,6 +1,6 @@
 import { platformAccessHref } from "./owner-session";
 import { Copy, KeyRound, Plus } from "lucide-react";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   createApiKey, createFtpsDevice, deleteSecret, ftpsWriteThenReadBack, listApiKeys, listFtpsCredentials, listSecrets,
   revokeApiKey, revokeFtpsCredential, rotateFtpsDevice, setSecret,
@@ -16,6 +16,7 @@ import { useConfirm } from "./useConfirm";
 import "./app-access.css";
 
 type Props = {
+  modulesView?: unknown;
   projectId: string;
   deploymentId?: string;
   deploymentUrl?: string;
@@ -26,7 +27,7 @@ function SignedOut() {
   return <p className="access-note">Sign in with <a href={platformAccessHref(window.location.pathname)}>owner sign-in</a> to manage signing secrets and API keys.</p>;
 }
 
-export function IntegrationsView({ projectId, deploymentId, deploymentUrl, actionsSource }: Props) {
+export function IntegrationsView({ modulesView, projectId, deploymentId, deploymentUrl, actionsSource }: Props) {
   const [ownerSignedOut, setOwnerSignedOut] = useState(false);
   const onSignedOut = useCallback(() => setOwnerSignedOut(true), []);
   const routes = routeActions(actionsSource);
@@ -36,7 +37,7 @@ export function IntegrationsView({ projectId, deploymentId, deploymentUrl, actio
       {ownerSignedOut ? <Card className="access-card"><SignedOut /></Card> : <>
         <SecretsCard projectId={projectId} actionsSource={actionsSource} onSignedOut={onSignedOut} />
         {deploymentId && deploymentUrl
-          ? <><ApiKeysCard deploymentId={deploymentId} deploymentUrl={deploymentUrl} routes={routes} onSignedOut={onSignedOut} /><FtpsCard deploymentId={deploymentId} onSignedOut={onSignedOut} /></>
+          ? <><ApiKeysCard modulesView={modulesView} deploymentId={deploymentId} deploymentUrl={deploymentUrl} routes={routes} onSignedOut={onSignedOut} /><FtpsCard deploymentId={deploymentId} onSignedOut={onSignedOut} /></>
           : <EmptyState icon={<KeyRound size={24} />} title="API keys need a published app" description="A key belongs to one published app and calls its routes. Deploy the app, then create a key here." />}
       </>}
     </section>
@@ -105,10 +106,10 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
                       <Button size="sm" variant="ghost" disabled={saving} onClick={() => confirm.ask({
                         title: `Revoke ${credential.label}?`,
                         description: "This device will no longer be able to upload with this credential.",
-                        action: "Revoke credential",
+                        action: "Revoke credential", done: `Revoked ${credential.label}.`,
                         run: async () => {
+                          setNotice("");
                           await syncListed(() => revokeFtpsCredential(deploymentId, credential.credentialId), () => {});
-                          setNotice(`Revoked ${credential.label}.`);
                         },
                       })}>Revoke</Button>
                     </span>
@@ -209,7 +210,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
             <Button size="sm" variant="ghost" aria-label={`Delete secret ${secret.name}`} onClick={() => confirm.ask({
               title: `Delete ${secret.name}?`,
               description: "Deleting it is refused while the published app signs a route with it. Senders that still sign with it get 401.",
-              action: "Delete secret",
+              action: "Delete secret", done: `Deleted ${secret.name}.`,
               run: async () => { await deleteSecret(projectId, secret.name); reload(); },
             })}>Delete</Button>
           </span>
@@ -246,7 +247,7 @@ function usedBy(actions: string[]): string {
   return `${actions.join(", ")} ${actions.length === 1 ? "uses" : "use"} it.`;
 }
 
-function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { deploymentId: string; deploymentUrl: string; routes: RouteAction[]; onSignedOut: () => void }) {
+function ApiKeysCard({ modulesView, deploymentId, deploymentUrl, routes, onSignedOut }: { modulesView: unknown; deploymentId: string; deploymentUrl: string; routes: RouteAction[]; onSignedOut: () => void }) {
   const read = useCallback(() => listApiKeys(deploymentId), [deploymentId]);
   const { list, pending: keysPending, error, reload } = useAccessList(read, onSignedOut);
   const keys = list?.keys ?? null;
@@ -255,6 +256,7 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
   const [files, setFiles] = useState<FileVisibility[]>([]);
   const [formError, setFormError] = useState("");
   const { busy: creating, run: saveCredential } = useAccessAction(onSignedOut, setFormError);
+  useEffect(() => setFormError(""), [modulesView]);
   const [created, setCreated] = useState<(ApiKey & { key: string }) | null>(null);
   const confirm = useConfirm(onSignedOut);
 
@@ -292,7 +294,7 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
                 <Button size="sm" variant="ghost" aria-label={`Revoke key ${key.name}`} onClick={() => confirm.ask({
                   title: `Revoke ${key.name}?`,
                   description: "Every program that sends this key gets 401 from now on. A revoked key cannot come back.",
-                  action: "Revoke key",
+                  action: "Revoke key", done: `Revoked ${key.name}.`,
                   run: async () => { await revokeApiKey(deploymentId, key.keyId); reload(); },
                 })}>Revoke</Button>
               </div>

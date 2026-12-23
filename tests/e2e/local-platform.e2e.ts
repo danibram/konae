@@ -1200,7 +1200,6 @@ test("the agent enables Data and actions after the Gate blocks a static app prop
   const name = "Static action proposal";
   await page.getByRole("textbox", { name: "What should it do?", exact: true }).fill("A static page with a greeting.");
   await page.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
-  await page.getByText("Start from a template instead", { exact: true }).click();
   await page.getByRole("radio", { name: /No template/ }).check();
   const projectSaved = page.waitForResponse((response) => {
     const body = response.request().postData() ?? "";
@@ -1833,6 +1832,47 @@ test("a draft open in two tabs takes the other tab's change and refuses to save 
   await page.getByRole("button", { name: "Load the saved version" }).click();
   await expect(mine).toHaveValue("window.fromOther = 2;");
   await other.close();
+});
+
+test("an edit made without an answer from Konae is saved once it answers", async ({ page, context }) => {
+  const id = (await createProject(page, `No answer ${Date.now()}`, "tasks")).split("/").at(-1)!;
+  const editor = await openFile(page, "app.js");
+  await context.setOffline(true);
+  await editor.fill("window.kept = 1;");
+  await expect(page.getByText("Not saved. No answer from Konae, trying again.")).toBeVisible();
+  const asks = () => page.evaluate(() => { const leave = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(leave); return leave.defaultPrevented; });
+  expect(await asks()).toBe(true);
+  await context.setOffline(false);
+  await expect.poll(async () => (await readSavedSources(page, id)).files["app.js"], { timeout: 20_000 }).toBe("window.kept = 1;");
+  await expect(page.getByText(/^Not saved/)).toHaveCount(0);
+  expect(await asks()).toBe(false);
+});
+
+test("a double click creates one project, and a click outside keeps a description", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New project" }).dblclick();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const name = `Double ${Date.now()}`;
+  await dialog.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
+  await dialog.getByRole("textbox", { name: "What should it do?", exact: true }).fill("A list for two.");
+  await page.mouse.click(10, 300);
+  await expect(dialog.getByRole("textbox", { name: "What should it do?", exact: true })).toHaveValue("A list for two.");
+  await dialog.getByRole("button", { name: /^Create/ }).dblclick();
+  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(name, { exact: true })).toBeVisible({ timeout: 30_000 });
+});
+
+test("the deploy dialog names actions the page calls once actions.json is gone, and creates it again", async ({ page }) => {
+  await createProject(page, `Missing actions ${Date.now()}`, "tasks");
+  await showSection(page, "Files");
+  const explorer = await openExplorer(page);
+  await explorer.getByRole("button", { name: /^actions\.json/ }).click();
+  await page.getByRole("button", { name: "Delete selected path" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("banner").getByRole("button", { name: "Deploy", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /^Deploy / });
+  await expect(dialog.getByText(/The page calls .*, and actions\.json does not declare them\./)).toBeVisible();
+  await dialog.getByRole("button", { name: "Open actions.json" }).click();
+  await expect(page.getByRole("textbox", { name: /actions\.json/ })).toHaveValue('{"version":1,"actions":{}}');
 });
 
 test("the source poll sends an expired owner session back to sign-in", async ({ page }) => {

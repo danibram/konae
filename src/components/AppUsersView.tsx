@@ -9,7 +9,8 @@ import {
 import {
   batchKey, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signInFacts,
   userStateView, MAX_INVITATION_BATCH, type PendingBatch } from "./app-access";
-import { Badge, Button, Card, EmptyState, Field, LoadingBlock, Select, Textarea } from "./ui";
+import { Badge, Button, Card, EmptyState, Field, LoadingBlock, Outcome, Select, Textarea } from "./ui";
+import { CopyLine } from "./IntegrationsView";
 import { useTextDraft } from "./settings-drafts";
 import { useAccessList } from "./use-access-list";
 import { message, observeRequest, signedOut, useAccessAction } from "./access-requests";
@@ -130,7 +131,7 @@ function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited,
         </Button>
         {!mailReady && <span id={reasonId} className="access-disabled-reason">Off: {mailReason}</span>}
       </div>
-      {results.length > 0 && (
+      <div role="status">{results.length > 0 && (
         <ul className="access-results" aria-label="Invitation results">
           {results.map((result) => {
             const view = invitationResultMessage(result);
@@ -138,7 +139,7 @@ function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited,
               {result.status === "invited" && result.acceptUrl && <div className="access-invite-link"><code>{result.acceptUrl}</code><CopyButton label={`Copy the invitation link for ${result.email}`} value={result.acceptUrl} /></div>}</li>;
           })}
         </ul>
-      )}
+      )}</div>
     </Card>
   );
 }
@@ -151,6 +152,7 @@ function InvitationList({ deploymentId, localMailbox, mailReady, mailReason, cha
   const [loadingMore, setLoadingMore] = useState(false);
   const [resending, setResending] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
+  const [newLink, setNewLink] = useState("");
   const confirm = useConfirm(onSignedOut);
   const reasonId = useId();
 
@@ -172,9 +174,14 @@ function InvitationList({ deploymentId, localMailbox, mailReady, mailReason, cha
     const key = resending[invitation.invitationId] ?? `resend-${crypto.randomUUID()}`;
     setResending((current) => ({ ...current, [invitation.invitationId]: key }));
     setNotice("");
+    setNewLink("");
     try {
-      await resendAppInvitation(deploymentId, invitation.invitationId, key);
-      setNotice(`Sent a new link to ${invitation.email}. The earlier link no longer works.`);
+      const { acceptUrl, delivery } = await resendAppInvitation(deploymentId, invitation.invitationId, key);
+      setNotice(acceptUrl
+        ? `No email left the server. Send this new link to ${invitation.email} yourself. The earlier link no longer works.`
+        : delivery === "queued" ? `Sent a new link to ${invitation.email}. The earlier link no longer works.`
+          : `The email to ${invitation.email} did not leave, and the earlier link no longer works. Wait a minute and resend it.`);
+      setNewLink(acceptUrl ?? "");
       setResending(({ [invitation.invitationId]: _, ...rest }) => rest);
       onChanged();
     } catch (cause) {
@@ -206,8 +213,8 @@ function InvitationList({ deploymentId, localMailbox, mailReady, mailReason, cha
                   {view.canRevoke && <Button size="sm" variant="ghost" aria-label={`Revoke invitation to ${invitation.email}`} onClick={() => confirm.ask({
                     title: "Revoke this invitation?",
                     description: `The link sent to ${invitation.email} stops working. You can invite the address again later.`,
-                    action: "Revoke invitation",
-                    run: async () => { await revokeAppInvitation(deploymentId, invitation.invitationId); onChanged(); },
+                    action: "Revoke invitation", done: `Revoked the invitation to ${invitation.email}.`,
+                    run: async () => { setNotice(""); setNewLink(""); await revokeAppInvitation(deploymentId, invitation.invitationId); onChanged(); },
                   })}>Revoke</Button>}
                 </td>
               </tr>
@@ -227,7 +234,8 @@ function InvitationList({ deploymentId, localMailbox, mailReady, mailReason, cha
       {!mailReady && rows && rows.length > 0 && <span id={reasonId} className="sr-only">Resend is off: {mailReason}</span>}
       {body}
       {error && rows && <div className="access-error" role="alert">{error}</div>}
-      <p className="access-note" role="status">{notice}</p>
+      <Outcome text={notice} />
+      {newLink && <CopyLine label="Invitation link" text={newLink} />}
       {next && <Button size="sm" loading={loadingMore} onClick={() => void more()}>Show more invitations</Button>}
       {confirm.dialog}
     </Card>
@@ -310,8 +318,10 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
   const confirm = useConfirm(onSignedOut);
 
   const resume = async (user: AppUser) => {
+    setInbox("");
     try {
-      await resumeAppUser(deploymentId, user.userId);
+      const { state } = await resumeAppUser(deploymentId, user.userId);
+      setInbox(state === "active" ? `${user.name ?? user.email} can sign in again.` : `${user.name ?? user.email} is no longer suspended. They still have to accept an invitation, so send a new one.`);
       reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
@@ -344,7 +354,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
       {rows && rows.length > 0 && <p className="access-note">Two people can share a name, so each account shows its ID.{!personal && " Open as signs you in as that person, and Konae writes it to the installation's audit log."}</p>}
       {isFormTemplate && <p className="access-note">Choose an active account to read the form inbox. Receiving email notifications does not grant access.</p>}
       {isFormTemplate && list?.inboxError && <p role="alert">{list.inboxError} <Button size="sm" onClick={reload}>Retry</Button></p>}
-      {inbox && <p role="status">{inbox}</p>}
+      <Outcome text={inbox} />
       {error && <div className="access-error" role="alert">{error}</div>}
       {!rows || accountsPending ? <LoadingBlock label="Loading app accounts" rows={4} /> : rows.length === 0 ? (
         <p className="access-note">{filter ? `No ${userStateView[filter].label.toLowerCase()} app accounts.` : "No app accounts yet. People appear here once they sign up or you invite them."}</p>
@@ -374,7 +384,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
                       : <Button size="sm" variant="ghost" aria-label={`Suspend ${user.name ?? user.email}`} onClick={() => confirm.ask({
                         title: "Suspend this app account?",
                         description: `${user.name ?? user.email} · ${user.userId} will be signed out and cannot sign in until you resume the account. Their data and roles stay.`,
-                        action: "Suspend app account",
+                        action: "Suspend app account", done: `${user.name ?? user.email} is suspended.`,
                         run: async () => { await suspendAppUser(deploymentId, user.userId); reload(); },
                       })}>Suspend</Button>}
                   </td>

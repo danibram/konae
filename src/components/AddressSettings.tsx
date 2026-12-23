@@ -10,7 +10,7 @@ import { CopyButton } from "./CopyButton";
 import { setSettingsDraft, useTextDraft } from "./settings-drafts";
 import { usePublishedSetting } from "./use-published-setting";
 import { isSignedOutError } from "./owner-session";
-import { Badge, Button, EmptyState, Field, Input, LoadingBlock, Switch } from "./ui";
+import { Badge, Button, EmptyState, Field, Input, LoadingBlock, Switch, Outcome } from "./ui";
 import { message as errorText } from "./access-requests";
 import "./settings.css";
 
@@ -230,7 +230,7 @@ function GeneratedAddressName({ projectId, deploymentId, url, usesPasskeys, uses
     </form>
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
     {unobserved && !confirming && <Button disabled={disabled} loading={busy} onClick={() => void move()}>Retry loading</Button>}
-    {notice && <p className="domain-notice" role="status">{notice}</p>}
+    <Outcome className="domain-notice" text={notice} />
     {confirming && <section className="domain-confirm" aria-label="Confirm address change" tabIndex={-1} ref={confirmationRef}>
       <h4>Move this app to {wanted}?</h4>
       <p>{url} will redirect to the new address, and no other app can take it. People sign in again there. A service that calls the app's HTTP routes needs the new address.</p>

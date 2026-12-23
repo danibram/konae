@@ -11,7 +11,7 @@ import { releaseRefusal, type ReleaseFacts } from "./release-check";
 import { hintOf, ownerFixes, refusalOf } from "../kernel/refusal";
 import { checkSearchSchema, previewSearchUnavailable } from "../kernel/search";
 import { checkModuleChange, checkModuleRequirements, moduleCheckOrder } from "../lib/module-state";
-import { sdkRequired, sourcesUseActions, sourcesUseAuth, sourcesUseCalls, sourcesUseDocuments, sourcesUseFiles, sourcesUseHttp, sourcesUseMcp } from "../lib/module-use";
+import { sdkRequired, sourcesUseAuth, sourcesUseFiles, usedModules } from "../lib/module-use";
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
 import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions } from "../kernel/file-intake";
@@ -98,13 +98,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     const { value: ftpsDeclaration } = ftp;
     const { value: fileDestinations } = destinations;
     const filesCall = sourcesUseFiles(Object.values(files));
-    const used = {
-      files: filesCall || fileDestinations !== undefined,
-      actions: sourcesUseActions(files) || fileDestinations !== undefined || files[SEARCH_FILE] !== undefined,
-      http: sourcesUseHttp(files),
-      calls: sourcesUseCalls(files),
-      mcp: sourcesUseMcp(files),
-      documents: sourcesUseDocuments(files), "file-intake": intakeDeclaration !== undefined };
+    const used = usedModules(files);
     const usesFtpsMember = Object.values(ftpsDeclaration?.destinations ?? {}).some((destination) => destination.kind === "member");
     for (const module of moduleCheckOrder) {
       if (!used[module as keyof typeof used] && !(usesFtpsMember && module === "files")) continue;

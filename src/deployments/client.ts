@@ -82,7 +82,7 @@ export async function readPublishedAccess(projectId: string) {
   if (!deployment) throw new Error("Publish this project before reading its Signup Policy.");
   if (!auth || (auth.on && !policy?.mode)) throw new Error("Could not read the app's account settings.");
   const methods: SignInMethod[] = (auth.signInMethods as SignInMethod[] | undefined) ?? ["password"];
-  return { deployment, enabled: auth.on, methods, mode: policy?.mode, allowlist: policy?.allowlist ?? [] };
+  return { deployment, modules: read.modules, enabled: auth.on, methods, mode: policy?.mode, allowlist: policy?.allowlist ?? [] };
 }
 
 export async function readSignupPolicy(projectId: string): Promise<SignupPolicy> {
@@ -248,7 +248,7 @@ export function listAppInvitations(deploymentId: string, options: { limit?: numb
 }
 
 export function resendAppInvitation(deploymentId: string, invitationId: string, idempotencyKey: string) {
-  return platformMcp.call<{ invitationId: string; email: string; status: "invited"; expiresAt: number; delivery: InvitationDelivery }>("app_invitation_resend", { projectId: deploymentId, invitationId, idempotencyKey });
+  return platformMcp.call<{ invitationId: string; email: string; status: "invited"; expiresAt: number; delivery: InvitationDelivery | "local-mailbox"; acceptUrl?: string }>("app_invitation_resend", { projectId: deploymentId, invitationId, idempotencyKey });
 }
 
 export function revokeAppInvitation(deploymentId: string, invitationId: string) {
