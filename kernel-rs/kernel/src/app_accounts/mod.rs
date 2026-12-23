@@ -6,6 +6,7 @@ pub mod invitations;
 
 pub mod passkeys;
 pub(crate) mod policy;
+pub(crate) mod screens;
 pub(crate) mod session;
 mod identity;
 

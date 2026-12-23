@@ -84,7 +84,7 @@ export function renderPromptSection(contract: SdkContract = sdkContract): string
   const lines = ["# The miniapp SDK", "", absentSentence(contract.absent), "", "Before using an SDK module or a declaration, read its reference with read. References are available without an owner session."];
   for (const module of contract.modules) {
     lines.push("", `${sdkReferencePath(module)}: ${module.summary}`);
-    for (const call of module.calls) lines.push(`${call.signature}: ${call.summary} Returns ${call.returns}.`);
+    for (const call of module.calls.filter((call) => !call.referenceOnly)) lines.push(`${call.signature}: ${call.summary} Returns ${call.returns}.`);
   }
   return lines.join("\n");
 }

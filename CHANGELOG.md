@@ -11,6 +11,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - **Settings > Access > Sign-in** can let people create an account with only a passkey. They choose a name on the app's sign-in page and confirm on their device, without email or password. The option is off until the owner turns it on, needs signup set to **Open**, and works beside email sign-in or as the only method. Agents set it with `signupPolicy.passkeys`, and it travels with an export.
 - An emailed invitation can be accepted with a passkey when the app offers them, as well as with a password or Google. An app that uses only passkeys can now invite people by email too.
 - **Settings > Access > Rules** makes a published app private or public at once, without a deploy. Private puts Konae's sign-in page in front of the app and leaves its files, rows and accounts as they are. Agents use the `visibility` option of `module_set` on `auth`.
+- A public app can draw its own sign-in, invitation and password pages. `miniapp.auth` has a call for each step: `options`, `signInWithPassword`, `signInWithPasskey`, `signUp`, `signUpWithPasskey`, `requestPasswordReset`, `readLink`, `completeLink` and `continue`. A page at `pages/auth/sign-in.html`, `pages/auth/invitation.html` or `pages/auth/password.html` takes the place of Konae's. Private apps keep Konae's pages.
 
 ### Changed
 
@@ -25,7 +26,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
-- Signing in returns to the page the person asked for with every method. With a password or Google they used to land on the front page, while a passkey kept the page. A private app that uses only passkeys also keeps the page when somebody opens it at another of its addresses.
+- Signing in returns to the page the person asked for with every method. With a password or Google they used to land on the front page, while a passkey kept the page. A private app that uses only passkeys also keeps the page when somebody opens it at another of its addresses. `miniapp.auth.signIn()` and `signInWithGoogle()` come back to the page that called them, or to the `returnTo` they name.
 
 ### Upgrade
 

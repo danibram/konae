@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright";
 import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ const files = { "index.html": "<!doctype html><title>Workspace</title><main>Work
 const appPage = /<main>(Workspace|Notes)<\/main>/;
 type User = { userId: string; email: string | null; state: string; passkeys: unknown[] };
 
-async function withApp(name: string, access: { visibility: "public" | "private"; signInMethods: string[]; mode: string }, run: (app: Awaited<ReturnType<typeof publish>>) => Promise<void>) {
+async function withApp(name: string, access: { visibility: "public" | "private"; signInMethods: string[]; mode: string; files?: Record<string, string> }, run: (app: Awaited<ReturnType<typeof publish>>) => Promise<void>) {
   const data = await mkdtemp(join(tmpdir(), `konae-${name}-`));
   const kernel = await startKernel({ data, port: 25500 + Math.floor(Math.random() * 400), setupKey: `${name}-setup-secret-value`, ownerEmail: `${name}@owner.test` });
   try {
@@ -23,16 +24,17 @@ async function withApp(name: string, access: { visibility: "public" | "private";
   }
 }
 
-async function publish(kernel: Kernel, data: string, projectId: string, access: { visibility: "public" | "private"; signInMethods: string[]; mode: string }) {
+async function publish(kernel: Kernel, data: string, projectId: string, access: { visibility: "public" | "private"; signInMethods: string[]; mode: string; files?: Record<string, string> }) {
   const { owner } = kernel;
+  const sources = access.files ?? files;
   await owner.call("project_create", { projectId, name: "Workspace" });
   const deploy = async (visibility: "public" | "private", first = false) => (await release(owner, {
-    project: { id: projectId, name: "Workspace", slug: projectId, manifest: { version: 1, visibility }, files },
+    project: { id: projectId, name: "Workspace", slug: projectId, manifest: { version: 1, visibility }, files: sources },
     visibility, ...(first ? {
       initialModules: { auth: { on: true } }, initialSignupPolicy: { mode: access.mode },
       ...(access.signInMethods.includes("passkey") ? { initialSignInMethods: access.signInMethods } : {}),
     } : {}),
-    artifact: { version: 1, entrypoint: "index.html", files },
+    artifact: { version: 1, entrypoint: "index.html", files: sources },
   }, projectId)).receipt;
   const address = new URL((await deploy(access.visibility, true)).url);
   type Auth = { state: { signupPolicy: { mode: string } }; current: { visibility: string } };
@@ -140,7 +142,7 @@ test("password and passkey both return to the page the person asked for", async 
       await page.goto(wanted);
       await byPassword("Create account");
       await landed();
-      await page.goto(new URL(`/_konae/login?returnTo=${encodeURIComponent("/notes.html?id=12#end")}`, app.address).href);
+      await page.goto(new URL(`/_konae/login?returnTo=${encodeURIComponent("/notes.html?id=12")}#end`, app.address).href);
       await byPassword("Sign in");
       await landed();
 
@@ -155,6 +157,101 @@ test("password and passkey both return to the page the person asked for", async 
       await page.reload();
       await page.getByRole("button", { name: "Sign in with a passkey" }).click();
       await landed();
+    });
+  });
+}, 60_000);
+
+const screen = (body: string, script: string) => `<!doctype html><title>Own screen</title><main>${body}<p id="say"></p></main><script src="/runtime.js"></script><script type="module">const auth = miniapp.auth; const $ = (id) => document.getElementById(id); const say = (text) => { $("say").textContent = text; }; const run = (id, act) => { $(id).onclick = () => act().catch((error) => say(error.message)); }; ${script}</script>`;
+const ownScreens = {
+  "runtime.js": readFileSync(new URL("../src/mcp/runtime.js", import.meta.url), "utf8"),
+  "auth/sign-in.html": screen(`<h1>Our door</h1><p id="offer"></p><input id="email" aria-label="Email"><input id="password" aria-label="Password" type="password"><input id="name" aria-label="Name"><button id="in">Enter</button><button id="up">Join</button><button id="key">Enter with a passkey</button><button id="newkey">Join with a passkey</button>`,
+    `const typed = () => ({ email: $("email").value, password: $("password").value });
+     $("offer").textContent = JSON.stringify(await auth.options());
+     run("in", async () => { await auth.signInWithPassword(typed()); auth.continue(); });
+     run("up", async () => { const result = await auth.signUp(typed()); if (result.status === "signed-in") auth.continue(); else say(result.message); });
+     run("key", async () => { await auth.signInWithPasskey(); auth.continue(); });
+     run("newkey", async () => { await auth.signUpWithPasskey({ name: $("name").value }); auth.continue(); });`),
+  "auth/invitation.html": screen(`<h1>Our welcome</h1><p id="who"></p><input id="password" aria-label="Password" type="password"><button id="accept">Accept</button><button id="key">Accept with a passkey</button>`,
+    `const link = await auth.readLink().catch((error) => { say(error.message); return null; });
+     $("who").textContent = JSON.stringify(link);
+     run("accept", async () => { say(JSON.stringify(await auth.completeLink({ password: $("password").value }))); });
+     run("key", async () => { say(JSON.stringify(await auth.completeLink({ method: "passkey" }))); });`),
+  "auth/password.html": screen(`<h1>Our reset</h1><p id="who"></p>`, `$("who").textContent = JSON.stringify(await auth.readLink());`),
+};
+
+test("a public app draws its own sign-in and password screens", async () => {
+  await withApp("screens", { visibility: "public", signInMethods: ["password", "passkey"], mode: "open", files: { ...files, ...ownScreens } }, async (app) => {
+    const at = (route: string) => new URL(route, app.address).href;
+    await app.set({ signupPolicy: { mode: "open", allowlist: [], passkeys: true } });
+    await withDevice(async (page) => {
+      const says = (text: string) => page.locator("#say", { hasText: text }).waitFor();
+      const arrives = async () => { await page.getByText("Notes", { exact: true }).waitFor(); expect(page.url()).toBe(at("/notes.html?id=12#end")); };
+      const door = async () => { await page.context().clearCookies(); await page.goto(at("/_konae/login?returnTo=%2Fnotes.html%3Fid%3D12#end")); await page.getByText("Our door").waitFor(); };
+      await door();
+      await page.locator("#offer", { hasText: "passkeySignup" }).waitFor();
+      expect(JSON.parse((await page.locator("#offer").textContent())!)).toEqual({ password: true, google: false, passkey: true, signup: "open", passkeySignup: true, verifiesEmail: false });
+      await page.getByLabel("Email").fill("ana@example.test");
+      await page.getByLabel("Password").fill("short");
+      await page.getByRole("button", { name: "Join", exact: true }).click();
+      await says("Password must contain 8 to 1024 bytes.");
+      await page.getByLabel("Password").fill(password);
+      await page.getByRole("button", { name: "Join", exact: true }).click();
+      await arrives();
+      await door();
+      await page.getByLabel("Email").fill("ana@example.test");
+      await page.getByLabel("Password").fill("not her password");
+      await page.getByRole("button", { name: "Enter", exact: true }).click();
+      await says("Email or password is incorrect.");
+      await page.getByLabel("Password").fill(password);
+      await page.getByRole("button", { name: "Enter", exact: true }).click();
+      await arrives();
+      await door();
+      await page.getByLabel("Name").fill("Bea");
+      await page.getByRole("button", { name: "Join with a passkey" }).click();
+      await arrives();
+      await door();
+      await page.getByRole("button", { name: "Enter with a passkey" }).click();
+      await arrives();
+      await page.goto(at("/auth/sign-in.html"));
+      expect(await page.evaluate("miniapp.auth.session()")).toMatchObject({ name: "Bea", role: "member" });
+
+      await page.context().clearCookies();
+      await page.goto(at("/_konae/login?returnTo=%2Fauth%2Fsign-in.html"));
+      await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
+      await page.goto(at("/_konae/account"));
+      await page.getByText("Our reset").waitFor();
+      await page.locator("#who", { hasText: "null" }).waitFor();
+
+    });
+  });
+}, 60_000);
+
+test("a public app draws its own invitation screen, and Konae takes over when the app is private", async () => {
+  await withApp("welcome", { visibility: "public", signInMethods: ["password", "passkey"], mode: "invitation", files: { ...files, ...ownScreens } }, async (app) => {
+    const at = (route: string) => new URL(route, app.address).href;
+    await withDevice(async (page) => {
+      const says = (text: string) => page.locator("#say", { hasText: text }).waitFor();
+      for (const [email, button] of [["cara@example.test", "Accept"], ["dan@example.test", "Accept with a passkey"]]) {
+        await page.context().clearCookies();
+        const url = (await app.invite(email)).acceptUrl!;
+        expect(url).toContain("/_konae/invitation#invitation=");
+        await page.goto("about:blank");
+        await page.goto(url);
+        await page.getByText("Our welcome").waitFor();
+        await page.locator("#who", { hasText: email }).waitFor();
+        expect(page.url()).toBe(at("/auth/invitation.html"));
+        await page.getByLabel("Password").fill(password);
+        await page.getByRole("button", { name: button, exact: true }).click();
+        await says(email);
+      }
+
+      await app.set({ visibility: "private" });
+      await page.context().clearCookies();
+      await page.goto(at("/notes.html"));
+      await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
+      const url = (await app.invite("eva@example.test")).acceptUrl!;
+      await page.goto(url);
+      await page.getByRole("heading", { name: "Join Workspace" }).waitFor();
     });
   });
 }, 60_000);

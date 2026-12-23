@@ -154,6 +154,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 {"need": "Keep a legacy FTPS intake binding", "use": "An existing installation credential bound to a published File intake source", "not": "A new app destination"},
                 {"need": "Every signed-in user reads every uploaded file", "use": "files.fileAccess set to app-users", "not": "Each upload as public"},
                 {"need": "Who may create an app account", "use": "Signup Policy and invitations", "not": "A homemade users table that bypasses Runtime Actor"},
+                {"need": "The app's own sign-in page", "use": "miniapp.auth and pages/auth/", "not": "fetch to /_konae/auth"},
                 {"need": "An administrator inside the app", "use": "A role column in the app's own table, checked in SQL", "not": "An owner account inside the app"},
                 {"need": "Turn an app capability on or set its options", "use": "modules_read and module_set, then read it back with modules_read", "not": "A separate tool or a setting in the Capsule"},
                 {"need": "Be listed in search", "use": "Turn on seo with module_set, after modules_read", "not": "Assume a public app is listed"},
