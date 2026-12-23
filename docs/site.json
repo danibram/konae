@@ -6,7 +6,7 @@
     { "section": "Start", "pages": [
       { "page": "README.md", "label": "Overview" },
       "what-konae-offers.md",
-      { "page": "guides/first-app-from-the-editor.md", "label": "First app in the editor" },
+      { "page": "guides/first-app-from-the-editor.md", "label": "Make your first app from the editor" },
       { "page": "guides/edit-files-with-the-cli.md", "label": "First app with the CLI" },
       "concepts.md"
     ] },

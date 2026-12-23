@@ -12,6 +12,16 @@ Every Deployment answers on a hostname Konae generated. You can move that name, 
 
 The generated hostname keeps answering when you add either of the others. Add a custom domain when you control the DNS for a name. Turn on a path address when you do not, and the app has no private data.
 
+## In the editor
+
+Open **Settings > Addresses** on a published app.
+
+- Under **Address**, type another name, choose **Change address** and confirm with **Move address**.
+- Under **Your own domain**, enter the hostname and save it. The section shows the TXT record to add at your DNS provider and checks it.
+- Under **Path address**, turn the path on and give it a name. This part needs an installation with `KONAE_DOMAIN` set.
+
+The sections below do the same from an app folder or over MCP, and explain each effect.
+
 ## Before you start
 
 - **A login.** The commands run from an app folder whose `.konae/credentials.json` holds your login, or with `KONAE_MCP_TOKEN` set.

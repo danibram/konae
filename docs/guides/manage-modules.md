@@ -1,8 +1,16 @@
 # Manage app modules
 
-A module turns an app capability on and holds its options. Read modules with `modules_read`, change one with `module_set`, then read it back.
+A module turns an app capability on and holds its options. The editor calls them features and lists them in **Settings > Features**. Read modules with `modules_read`, change one with `module_set`, then read it back.
 
 Server Actions, accounts and capabilities such as Documents and App MCP have module switches. FTP / FTPS uses app destinations and an installation listener. [What Konae offers](../what-konae-offers.md#turn-a-piece-on) explains when to use each capability.
+
+## In the editor
+
+1. Open **Settings > Features** on a published app and find the feature.
+2. Turn its switch on. If it needs another feature, the editor offers to turn on both.
+3. Set its options, if it has any, and save them.
+
+The change applies to the live app without a deploy. If a draft uses a feature that is off, the deploy dialog names it and opens this section. The rest of this page covers the same change over MCP.
 
 ## Before you start
 
