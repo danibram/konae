@@ -8,7 +8,7 @@ An owner wants to sign in on a new browser and find the same projects. Someone r
 
 Offer passkeys alongside passwords for existing native Konae accounts. Keep [owner admission and email verification](0003-an-account-proves-its-email-before-it-holds-a-session.md) intact. A passkey signs the person into the same owner ID. It cannot create an owner or prove an email address.
 
-Check the editor's exact origin at registration and sign-in. Use its hostname as the WebAuthn relying party ID. Keep owner credentials in the installation's `konae.sqlite`. The [private app passkey proposal](0023-passkeys-for-private-apps.md) has its own enrollment flow. App accounts, challenges, credentials and sessions stay separate.
+Check the editor's exact origin at registration and sign-in. Use its hostname as the WebAuthn relying party ID. Keep owner credentials in the installation's `konae.sqlite`. [Passkeys for the people who use an app](0023-passkeys-for-private-apps.md) have their own enrollment flow. App accounts, challenges, credentials and sessions stay separate.
 
 Leave [Clerk installations](../clerk-owner-access.md) on Clerk. The first release covers native accounts. A later proposal can cover verified access for Clerk owners without enabling a second way around Clerk admission.
 
