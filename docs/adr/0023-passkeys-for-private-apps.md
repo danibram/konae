@@ -8,23 +8,31 @@ Someone who builds a private app for personal use should be able to open it with
 
 ### The app chooses how its users sign in
 
-The app controls which methods it offers. Each account owns its credentials. For a public or private app with Auth on and an isolated hostname, allow `["passkey"]`, `["password","passkey"]` and `["password","google","passkey"]`. Preserve email and Google sign-in and the existing signup policy when adding passkeys. Only the exclusive mode requires closed signup. Keep the top-level `signInMethods` field in `konae.json` as [ADR-0015](0015-an-app-turns-on-the-modules-it-uses.md) specifies.
+The app controls which methods it offers. Each account owns its credentials. For a public or private app with Auth on and an isolated hostname, allow `["passkey"]`, `["password","passkey"]` and `["password","google","passkey"]`. Preserve email and Google sign-in and the existing signup policy when adding passkeys. The exclusive mode requires invitation signup, or open signup where [people enroll themselves](#an-open-app-can-let-people-enroll-themselves). Keep the top-level `signInMethods` field in `konae.json` as [ADR-0015](0015-an-app-turns-on-the-modules-it-uses.md) specifies.
 
 An owner can add a passkey without migrating existing accounts. Refuse removing password sign-in while accounts or invitations exist. Refuse removing passkeys while a user has no email, a key remains active or a registration link is live. A user without email never gains password recovery or impersonation by joining a mixed app. Owner sign-in to Konae stays unchanged.
 
 ### The owner authorizes enrollment and the user creates the passkey
 
-Use a single App accounts list with Create user and a Manage dialog per row. An optional email uses the invitation flow and preserves email verification. For an active account the owner can issue an addition link. The Kernel checks a live session for that same ID at both the start and end of registration. It rejects impersonation sessions. A new addition link cancels the previous one without ending normal sessions.
+Use a single App accounts list with Create user and a Manage dialog per row. An optional email uses the invitation flow and preserves email verification. The invitation page offers a passkey wherever the app does, and the Kernel consumes the invitation and stores the key in one transaction. This works in an app whose only method is passkeys. For an active account the owner can issue an addition link. The Kernel checks a live session for that same ID at both the start and end of registration. It rejects impersonation sessions. A new addition link cancels the previous one without ending normal sessions.
 
 For a new user without email:
 
-1. In Access > Users the owner chooses a display name and starts enrollment. The Kernel reserves a pending app account and issues a short-lived, single-use enrollment link for that account and app origin. Opening the link alone grants no session.
+1. In Access > Users the owner chooses a display name and starts enrollment. The Kernel reserves a pending app account and issues a single-use enrollment link for that account and app origin. It lasts seven days, like an emailed invitation, because the pending account holds no data. A link that adds or replaces a key on an account in use lasts ten minutes. Opening the link alone grants no session.
 2. The link opens a Kernel page on the app's own host. The person confirms creation with their authenticator. The Kernel verifies registration, consumes the authorization and activates the account in one transaction. Cancellation leaves the owner free to restart enrollment for the same ID.
 3. A private app prompts signed-out visitors before serving a page. A public app serves its pages to everyone and can link to `/_konae/login` for sign-in. A verified assertion issues the usual app session. The user returns to the requested private page or to the app root after explicit sign-in.
 
 An email account uses its existing UUID as the WebAuthn user handle. A user without email has a stable ID, a separate opaque WebAuthn handle and a display name. Multiple credentials can belong to it. An account created this way has no email, no usable password and no email verification timestamp. This narrows [ADR-0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) to accounts that use email for verification. Switching verification modes must leave passkey accounts alone. [Account notices](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md) skip recipients without verified addresses.
 
 Server Actions still authorize the Runtime Actor by `actor.id`. A name grants no permissions. The owner's Konae session cannot open the app. Disable "Open as" and `kernel enter` for accounts without email so they cannot bypass the passkey requirement.
+
+### An open app can let people enroll themselves
+
+We added this on 2026-12-23. An owner who wants anyone to join should not have to issue each link by hand. `signupPolicy.passkeys` lets a visitor create an account without email. It is off by default, so an upgrade changes no published app. It requires signup mode `open` and passkeys among the sign-in methods. Invitation and allowlist modes depend on an email, so they refuse it.
+
+The Kernel chooses the account ID and WebAuthn handle and keeps them in the challenge with the name the visitor typed. It creates the account, its credential and its session in one transaction when the authenticator answers, so an abandoned attempt leaves no account. It checks the policy again at that moment. These accounts follow the same rules as the ones an owner enrolls.
+
+Nothing proves who the visitor is, so one person can create several accounts. The Kernel limits attempts per client address and refuses new accounts of this kind once the identity database is half full, which leaves room for sign-ins. No operation deletes an app account yet, so an app that reaches that point stays there.
 
 ### Each app has its own WebAuthn scope
 

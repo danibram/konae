@@ -1,3 +1,4 @@
+import { visibilityAfterDeploy } from "./manifest";
 import type { MiniAppProject } from "../lib/types";
 import type { DeploymentRecord } from "./manifest";
 
@@ -24,7 +25,7 @@ export function accessNotDeployed(project: Draft, deployment: Compared | null | 
   if (!deployment) return false;
   if (project.metadataOnly) {
     const { visibility } = project.metadataOnly;
-    return visibility !== undefined && visibility !== deployment.manifest.visibility;
+    return visibility !== undefined && visibilityAfterDeploy(deployment.manifest.visibility, visibility) !== deployment.manifest.visibility;
   }
   if (deployment.actions !== undefined) {
     const source = project.files["actions.json"];
@@ -32,8 +33,7 @@ export function accessNotDeployed(project: Draft, deployment: Compared | null | 
       try { if (Object.keys(JSON.parse(deployment.actions)?.actions ?? {}).length > 0) return true; } catch { return true; }
     } else if (source !== deployment.actions) return true;
   }
-  if (project.manifest.visibility !== deployment.manifest.visibility) return true;
-  return false;
+  return visibilityAfterDeploy(deployment.manifest.visibility, project.manifest.visibility) !== deployment.manifest.visibility;
 }
 
 export function sameAsDeployed(project: Draft, deployment: Compared | null | undefined, digest: string | null): boolean | null {

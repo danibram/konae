@@ -650,19 +650,24 @@ async fn restore_backup_held(
     if let Some(incoming) = &incoming {
         package::require_volume_space(&state.data_root, incoming.size() * 2, "restore this backup")?;
     }
+    let restore_rules = if purpose == RestorePurpose::Requested {
+        publication.as_ref().map(|backup| {
+            let settings: Settings = serde_json::from_value(backup.release["settings"].clone())?;
+            let record: Installed = serde_json::from_value(backup.release["installed"].clone())?;
+            let mut app = settings.deployment(record, &state.public_origin);
+            app.sign_in_methods.clone_from(&deployment.sign_in_methods);
+            app.signup_policy.clone_from(&deployment.signup_policy);
+            if crate::is_private(deployment) {
+                app.manifest["visibility"] = json!("private");
+                ensure!(crate::modules::is_on(&app.modules, "auth"), "This backup is from when the app had no accounts, and the app is private now, so nobody could sign in. Make the app public before you restore it.");
+            }
+            crate::app_accounts::policy::validate_app(&app)?;
+            crate::path::check_shared_sessions(state, deployment, &app)?;
+            Ok::<_, anyhow::Error>(app)
+        }).transpose()? } else { None };
     let before = if purpose == RestorePurpose::Requested {
         backup_held(state, deployment, "Before restore", &holds).await? } else { Value::Null };
     if let Some(incoming) = incoming {
-        let restore_rules = if purpose == RestorePurpose::Requested {
-            publication.as_ref().map(|backup| {
-                let settings: Settings = serde_json::from_value(backup.release["settings"].clone())?;
-                let record: Installed = serde_json::from_value(backup.release["installed"].clone())?;
-                let mut app = settings.deployment(record, &state.public_origin);
-                app.sign_in_methods.clone_from(&deployment.sign_in_methods);
-                app.signup_policy.clone_from(&deployment.signup_policy);
-                crate::app_accounts::policy::validate_app(&app)?;
-                Ok::<_, anyhow::Error>(app)
-            }).transpose()? } else { None };
         replace_held_with_access(state, restore_rules.as_ref().unwrap_or(deployment), incoming, None, purpose, local_identity).await?;
     }
     if let Some(saved) = saved.filter(|value| !value.is_null() || purpose == RestorePurpose::Rollback) {
@@ -698,6 +703,11 @@ async fn restore_source_release(
         settings.signup_policy = current.signup_policy.clone();
         settings.sign_in_methods = current.sign_in_methods.clone();
         settings.contact_email = current.contact_email.clone();
+        if crate::is_private(current) {
+            restored.manifest["visibility"] = json!("private");
+            "private".clone_into(&mut settings.visibility);
+            if let Some(snapshot) = settings.released.as_mut() { "private".clone_into(&mut snapshot.visibility); }
+        }
         if let Some(snapshot) = settings.released.as_mut() {
             snapshot.signup_policy = current.signup_policy.clone();
             snapshot.sign_in_methods = current.sign_in_methods.clone();

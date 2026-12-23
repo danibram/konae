@@ -1,3 +1,4 @@
+import { currentSignupMode } from "./module-state";
 import appBuildSupportSource from "./app-build-support";
 
 
@@ -25,7 +26,7 @@ import { appTypeScriptConfig } from "./typecheck-app.mjs";
 
 export type FolderEntry = { path: string; contents: string | Uint8Array };
 
-export type SignupPolicy = { mode: "open" | "invitation" | "closed" | "allowlist"; allowlist?: string[] };
+export type SignupPolicy = { mode: "open" | "invitation" | "allowlist"; allowlist?: string[]; passkeys?: boolean };
 
 
 export type AppSettings = {
@@ -57,7 +58,7 @@ export const KERNEL_VERSION: string = version;
 export function defaultModuleStates(existing: AppSettings["modules"] = {}): AppSettings["modules"] {
   return Object.fromEntries(sdkContract.modules.filter((module) => module.switch && existing?.[module.name] !== undefined).map((module) => [module.name, Object.assign(
     { on: false },
-    Object.fromEntries(module.options.map((option) => [option.key, option.default])),
+    Object.fromEntries(module.options.flatMap((option) => "default" in option ? [[option.key, option.default]] : [])),
     existing[module.name] ?? {})]));
 }
 
@@ -65,9 +66,10 @@ export function settingsForFolder(settings: AppSettings): AppSettings {
   const modules = defaultModuleStates(settings.modules);
   const auth = modules?.auth;
   if (auth) {
+    const policy = settings.signupPolicy ?? auth.signupPolicy as SignupPolicy | undefined;
     settings = {
       ...settings,
-      signupPolicy: settings.signupPolicy ?? auth.signupPolicy as SignupPolicy | undefined ?? { mode: settings.visibility === "public" ? "open" : "closed", allowlist: [] },
+      signupPolicy: policy ? { ...policy, mode: currentSignupMode(policy.mode) } : { mode: "invitation", allowlist: [] },
       signInMethods: settings.signInMethods ?? auth.signInMethods as AppSettings["signInMethods"] ?? ["password"],
     };
     modules!.auth = { on: auth.on };
@@ -275,7 +277,7 @@ Outside Konae, the Kernel's commands manage the app. Each refuses with the same 
 - \`kernel users [--state pending|active|suspended]\`: the app accounts, with their IDs.
 - \`kernel invite <email>...\`: email each person an invitation. It needs a mail transport.
 - \`kernel suspend <user id>\`, \`kernel resume <user id>\`: end an account's sessions and keep it out, or let it back in.
-- \`kernel signup-policy open|invitation|closed|allowlist [<email or @domain>...]\`: who may create an account.
+- \`kernel signup-policy open [--passkeys]|invitation|allowlist [<email or @domain>...]\`: who may create an account.
 - \`kernel api-key create <name> --action <name>... [--files public|private]...\`, \`kernel api-key list\`, \`kernel api-key revoke <key id>\`: keys for the app's HTTP routes and files. The key appears once.
 - \`kernel secret set <name> [--use route|call|google]\`, with the value on standard input, and \`kernel secret list\`.
 - \`kernel sql "<statement>"\`: run SQL on \`data/database.sqlite\`.

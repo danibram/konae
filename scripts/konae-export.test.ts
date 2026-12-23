@@ -171,7 +171,7 @@ async function exportServer(refuse = false, extraEntries: { path: string; conten
   const digest = async (bytes: Uint8Array) => Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
   const manifest = {
     format: "konae-package", version: 1, packageId: "package-1", createdAt: 1, deploymentId: "offline_export", projectId: "offline_export",
-    visibility: "private", signupPolicy: { mode: "closed", allowlist: [] }, publishedRevision: 3,
+    visibility: "private", signupPolicy: { mode: "invitation", allowlist: [] }, publishedRevision: 3,
     contents: [{ name: "database", size: database.length, sha256: await digest(database) }, { name: "files", size: filesTar.length, sha256: await digest(filesTar) }], excluded: [],
   };
   const bodies: Record<string, Uint8Array> = { database, files: filesTar, folder: folderArchive };

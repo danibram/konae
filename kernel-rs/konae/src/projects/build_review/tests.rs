@@ -35,10 +35,10 @@ fn existing_app_contributes_access_without_its_accounts_or_contact_addresses() {
 #[test]
 fn making_the_candidate_private_closes_signup_as_it_will_at_publish() {
     let mut existing = published("public");
-    existing.signup_policy = kernel::SignupPolicy::initial("public");
+    existing.signup_policy = kernel::SignupPolicy::default();
     let review = payload(candidate("private"), Some(&existing));
     assert_eq!(review["visibility"], "private");
-    assert_eq!(review["initialSignupPolicy"]["mode"], "closed");
+    assert_eq!(review["initialSignupPolicy"]["mode"], "invitation");
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn a_change_to_access_invalidates_the_running_review() {
     app.manifest["visibility"] = json!("public");
     assert_ne!(access_digest(Some(&app)), previous);
     app.manifest["visibility"] = json!("private");
-    app.signup_policy.mode = kernel::SignupMode::Closed;
+    app.signup_policy.mode = kernel::SignupMode::Invitation;
     assert_ne!(access_digest(Some(&app)), previous);
     assert_ne!(access_digest(None), previous);
 }

@@ -20,9 +20,11 @@ The default `local` mode permits unverified signup for development without mail.
 
 ### Admission
 
-The Kernel checks Signup Policy in the account transaction. Public apps default to Open and private apps to Closed. Invitation only requires an invitation. Closed blocks self-signup and its pending verifications. Owners can still invite under Open, Invitation only or Closed. An Allowlist requires a matching address or domain even for invitations.
+On 2026-12-23 we merged Closed into Invitation only. Both refused self-signup and accepted an invitation, so the owner had to choose between two names for one rule. The Kernel reads `closed` as `invitation`, and an app saved without a policy keeps the default it had.
 
-An invitation creates a pending account. It cannot reactivate a suspended account or replace an active account. Closing signup leaves outstanding invitations valid until expiry or revocation. After export a pending invitation needs a new link. Managing app users, invitations and signup requires `manage_users`.
+The Kernel checks Signup Policy in the account transaction. New apps start with Invitation only, which requires an invitation and blocks self-signup and its pending verifications. Owners can also invite under Open. An Allowlist requires a matching address or domain even for invitations.
+
+An invitation creates a pending account. It cannot reactivate a suspended account or replace an active account. Leaving Open keeps outstanding invitations valid until expiry or revocation. An invitation activates the account with any method the app offers, because the link already proves the address. After export a pending invitation needs a new link. Managing app users, invitations and signup requires `manage_users`.
 
 Konae admits owners separately. The setup key works only before the first owner or invitation code exists. An operator can issue a single-use hashed code. Creating the owner consumes the code in the same transaction. A taken email also consumes a valid code. Without a valid code the response reveals no account state. The code grants admission and the account still follows the verification policy. See [Owner signup](../reference/accounts.md#owner-signup).
 

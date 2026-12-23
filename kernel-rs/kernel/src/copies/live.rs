@@ -209,6 +209,10 @@ async fn activate(
             && candidate.released_at == current.released_at,
         "Live restore requires the same publication and hostname. Use offline restore for a different release."
     );
+    ensure!(
+        !crate::is_private(&current) || crate::is_private(&candidate),
+        "This point is from when the app was public, and the app is private now. Live restore does not open a private app."
+    );
     drop(handle);
     ensure!(
         tokio::task::spawn_blocking(crate::usage::drain).await?,

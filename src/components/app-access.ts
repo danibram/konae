@@ -1,3 +1,4 @@
+import { currentSignupMode } from "../lib/module-state";
 import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
 import { usesAppAccounts } from "../deployments/client";
 import type { CandidateProject } from "../deployments/source-digest-identity";
@@ -14,25 +15,20 @@ export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 export const signupModeCopy: Record<SignupMode, { label: string; sentence: string; advanced?: true }> = {
   open: { label: "Open", sentence: "Anyone who opens the published app can create an app account." },
   invitation: { label: "Invitation only", sentence: "Only people you invite by email can create an app account, each with a link that works once within seven days." },
-  closed: { label: "Closed", sentence: "The sign-in page says the app takes no new accounts, but an invitation you send still works and existing app accounts still sign in." },
   allowlist: { label: "Allowlist", sentence: "Only the emails and @domains you list can create an app account, and listing an address sends no invitation.", advanced: true },
 };
 
-export const firstPublishModes: SignupMode[] = ["invitation", "open", "closed"];
-
-export function defaultSignupMode(visibility: DeploymentVisibility): SignupMode {
-  return visibility === "private" ? "invitation" : "open";
-}
+export const firstPublishModes: SignupMode[] = ["invitation", "open"];
 
 export type InitialAccess = {
-  signupPolicy: Pick<SignupPolicy, "mode" | "allowlist">;
+  signupPolicy: Pick<SignupPolicy, "mode" | "allowlist" | "passkeys">;
   signInMethods: SignInMethod[];
 };
 
 export type AccountChoice = "email" | "optional" | "personal";
 
-export function firstPublishAccess(project: CandidateProject, visibility: DeploymentVisibility, options: { mode?: SignupMode; choice?: AccountChoice; managed?: boolean } = {}): InitialAccess | undefined {
-  const { mode, choice, managed } = options;
+export function firstPublishAccess(project: CandidateProject, visibility: DeploymentVisibility, options: { mode?: SignupMode; choice?: AccountChoice } = {}): InitialAccess | undefined {
+  const { mode, choice } = options;
   const settings = project.initialSettings;
   const modules = { ...project.modules, ...settings?.modules };
   const auth = modules.auth;
@@ -41,15 +37,17 @@ export function firstPublishAccess(project: CandidateProject, visibility: Deploy
   if (!settings?.signupPolicy && !usesAppAccounts({ files: project.files, modules }, visibility)) return;
   if (choice === "personal") {
     if (visibility !== "private") throw new Error("Passkeys alone require a private app.");
-    return { signupPolicy: { mode: "closed", allowlist: [] }, signInMethods: ["passkey"] };
+    return { signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["passkey"] };
   }
-  const closedByDefault = visibility === "private" && (managed || accountChoice(methods) === "personal");
-  const signupMode = mode ?? policy?.mode ?? (closedByDefault ? "closed" : defaultSignupMode(visibility));
+  const signupMode = mode ?? currentSignupMode(policy?.mode) ?? "invitation";
   const signInMethods: SignInMethod[] = choice === undefined ? methods : ["password"];
   if (choice && methods.includes("google")) signInMethods.push("google");
   if (choice === "optional") signInMethods.push("passkey");
   return {
-    signupPolicy: { mode: signupMode, allowlist: signupMode === "allowlist" ? policy?.allowlist ?? [] : [] },
+    signupPolicy: {
+      mode: signupMode, allowlist: signupMode === "allowlist" ? policy?.allowlist ?? [] : [],
+      ...(signupMode === "open" && policy?.passkeys && signInMethods.includes("passkey") ? { passkeys: true } : {}),
+    },
     signInMethods,
   };
 }
@@ -66,14 +64,17 @@ export function methodLabel(methods: SignInMethod[]) {
 export function signInFacts(auth: ModuleRead["modules"][string] | undefined) {
   const methods = (auth?.state.signInMethods as SignInMethod[] | undefined) ?? ["password"];
   const current = auth?.current as Partial<Pick<SignInMethods, "passkeyOrigin" | "googleClient" | "redirectUris" | "notice">> | undefined;
-  const policy = auth?.state.signupPolicy as Pick<SignupPolicy, "mode" | "allowlist"> | null | undefined;
+  const saved = auth?.state.signupPolicy as InitialAccess["signupPolicy"] | null | undefined;
+  const policy = saved && { ...saved, mode: currentSignupMode(saved.mode) };
   return {
     methods, policy, personal: accountChoice(methods) === "personal", passkeyOrigin: current?.passkeyOrigin,
     googleClient: current?.googleClient ?? { clientIdSet: false, clientSecretSet: false }, redirectUris: current?.redirectUris ?? [], notice: current?.notice };
 }
 
-export function accessEffect(visibility: DeploymentVisibility, mode: SignupMode, personal: boolean) {
-  if (personal) return "Only people you enroll can enter. Each person confirms a passkey on their device. No email or password is required.";
+export function accessEffect(visibility: DeploymentVisibility, { mode, passkeys }: Pick<SignupPolicy, "mode" | "passkeys">, personal: boolean) {
+  if (personal && mode === "open" && passkeys) return `Anyone can create an account with a name and a passkey${visibility === "private" ? ", and then open this private app" : ""}. No email or password is required.`;
+  if (personal && visibility === "public") return "Anyone can open the page. Only people you enroll get an account, with a passkey on their device. No email or password is required.";
+  if (personal) return "Only people you invite can enter. Each person confirms a passkey on their device. No password is required.";
   if (visibility === "private" && mode === "open") return "Anyone can create an app account and then open this private app.";
   if (visibility === "public" && mode === "invitation") return "Anyone can open the page. Only people you invite by email can create an app account.";
   return signupModeCopy[mode].sentence;
@@ -85,10 +86,10 @@ export const visibilityCopy: Record<DeploymentVisibility, { label: string; sente
 
 export function republishAccessNote(current: { visibility: DeploymentVisibility; mode?: SignupMode }, next: DeploymentVisibility): string {
   if (current.visibility === "public" && next === "private" && current.mode === "open") {
-    return `This publish makes the app private, so Open signup becomes Closed. Invite people or change the policy in ${settingsPath("sign-in")} afterwards.`;
+    return `This publish makes the app private, so Open signup becomes Invitation only. Invite people or change the policy in ${settingsPath("sign-in")} afterwards.`;
   }
-  if (current.visibility !== next) {
-    return `This publish makes the app ${next}. Signup stays the same. Change it in ${settingsPath("sign-in")}.`;
+  if (current.visibility === "public" && next === "private") {
+    return `This publish makes the app private. Signup stays the same. Change it in ${settingsPath("sign-in")}.`;
   }
   return `Publishing again keeps the current signup rules. Change them in ${settingsPath("sign-in")}. Who can open the app is set in ${settingsPath("rules")}.`;
 }

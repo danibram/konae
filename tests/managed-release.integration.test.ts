@@ -10,7 +10,7 @@ import { readAppFolder, sourcesPayload } from "../src/lib/import-folder";
 import { applyReviewedPlan, type ReviewedReleasePlan } from "../src/deployments/release";
 import type { PackageManifest } from "../src/lib/portable-package";
 import { McpClient, checksum, type Transfer } from "../src/mcp/client";
-import { account, appFetch, buildKernel, release, runtime, startKernel, type Kernel } from "./kernel-harness";
+import { account, appFetch, buildKernel, release, runtime, setSignupPolicy, startKernel, type Kernel } from "./kernel-harness";
 import { compileRegistryFixture, create, inspect, projectFixture, reviewed, save } from "./fixtures/managed-release/build";
 import { pullLocal } from "../scripts/pull";
 import { readManagedCandidate } from "../scripts/managed-release";
@@ -387,6 +387,7 @@ async function exportFolder(kernel: Kernel, projectId: string) {
 
 async function move(build: Reviewed, active: Receipt) {
   const writer = "writer@managed.test";
+  await setSignupPolicy(source.owner, active.id, { mode: "open" });
   const cookie = await account(source, active.hostname, "signup", writer);
   const add = runtime(source, active.hostname, cookie);
   await add.call("actions_invoke", { name: "notes.add", input: { title: "before export" } });

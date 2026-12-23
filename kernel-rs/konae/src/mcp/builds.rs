@@ -199,13 +199,12 @@ fn validate_candidate(project: &Value, id: &str, modules: &Value) -> Result<()> 
         }
         if let Some(value) = initial.get("signupPolicy") {
             let policy: kernel::SignupPolicy = serde_json::from_value(value.clone())?;
-            kernel::SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
+            policy.normalized().map_err(anyhow::Error::msg)?;
         }
         if let Some(value) = initial.get("signInMethods") {
             let methods: Vec<kernel::SignInMethod> = serde_json::from_value(value.clone())?;
-            let visibility = project["manifest"]["visibility"].as_str().unwrap_or("private");
             let policy = initial.get("signupPolicy").cloned().map(serde_json::from_value)
-                .transpose()?.unwrap_or_else(|| kernel::SignupPolicy::initial(visibility));
+                .transpose()?.unwrap_or_else(kernel::SignupPolicy::initial);
             kernel::app_accounts::check_methods(
                 &methods,
                 initial["modules"]["auth"]["on"] != false,

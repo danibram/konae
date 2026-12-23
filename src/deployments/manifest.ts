@@ -50,3 +50,8 @@ export function normalizeManifest(value: unknown): CapsuleManifest {
     ...(candidate.routing === "pages" || candidate.routing === "spa" ? { routing: candidate.routing } : {}),
 ...(connects ? { connects } : {}) };
 }
+
+/** What a deploy of the draft leaves live. A deploy never opens a private app. */
+export function visibilityAfterDeploy(live: DeploymentVisibility | undefined, draft: DeploymentVisibility): DeploymentVisibility {
+  return live === "private" ? "private" : draft;
+}

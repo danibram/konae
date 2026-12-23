@@ -206,9 +206,21 @@ pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     write_record(state, id, None).await
 }
 
+/// Refuses to add accounts, privacy or open signup to an app whose path shares its origin, unless the owner accepted that.
+pub fn check_shared_sessions(state: &AppState, before: &Deployment, after: &Deployment) -> std::result::Result<(), Refusal> {
+    let shares = read_record(state, &after.id).is_some_and(|record| record.needs_shared_origin_acceptance(after));
+    let opens = |app: &Deployment| app.signup_policy.mode == crate::SignupMode::Open;
+    let adds = !has_accounts(before) || (is_private(after) && !is_private(before)) || (opens(after) && !opens(before));
+    if !shares || !adds { return Ok(()); }
+    Err(refuse(
+        "path.shared-origin",
+        "This app has a path address, which shares its origin with other apps, and this change lets people keep sessions there. Turn the path off, or call path_set with acceptSharedOrigin true, then try again.".to_owned(),
+    ))
+}
+
 pub fn has_accounts(deployment: &Deployment) -> bool {
     is_private(deployment) || crate::files::app_user_files(deployment)
-        || deployment.signup_policy.mode != SignupMode::Closed || actions_need_accounts(&deployment.actions)
+        || crate::modules::is_on(&deployment.modules, "auth") || actions_need_accounts(&deployment.actions)
 }
 
 fn actions_need_accounts(actions: &str) -> bool {
@@ -227,7 +239,7 @@ fn shared_origin(domain: &str) -> Refusal {
     refuse(
         "path.shared-origin",
         format!(
-            "This app has accounts or is private, so a path address on {domain} shares its origin with the home and every other app there. Any other app on {domain}, including other owners' apps, can use the sessions of this app's users. The app's own hostname keeps its sessions on its own origin. Set acceptSharedOrigin to true to accept this, or close signup, keep every action anonymous and use per-file visibility so the app has no sessions to share."
+            "This app has accounts or is private, so a path address on {domain} shares its origin with the home and every other app there. Any other app on {domain}, including other owners' apps, can use the sessions of this app's users. The app's own hostname keeps its sessions on its own origin. Set acceptSharedOrigin to true to accept this, or turn App accounts off, keep every action anonymous and use per-file visibility so the app has no sessions to share."
         ),
     )
 }
@@ -441,21 +453,35 @@ mod tests {
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = test_state(&root, Some("https://konae.es"));
         let app = publish(&state, "plain").await;
-        assert_eq!(app.signup_policy.mode, SignupMode::Open);
-        assert!(has_accounts(&app));
+        assert_eq!(app.signup_policy.mode, SignupMode::Invitation);
 
         let mut closed = app.clone();
         closed.manifest["visibility"] = json!("public");
-        closed.signup_policy.mode = SignupMode::Closed;
-        assert!(!has_accounts(&closed), "public, signup Closed and only anonymous actions");
+        closed.modules.get_mut("auth").unwrap()["on"] = json!(false);
+        assert!(!has_accounts(&closed), "public, accounts off and only anonymous actions");
 
         let mut shared_files = closed.clone();
         shared_files.modules.get_mut("files").unwrap()["fileAccess"] = json!("app-users");
         assert!(has_accounts(&shared_files));
 
         let mut invitation = closed.clone();
+        invitation.modules.get_mut("auth").unwrap()["on"] = json!(true);
         invitation.signup_policy.mode = SignupMode::Invitation;
         assert!(has_accounts(&invitation), "signup by invitation is an account");
+
+        let path = |accept_shared_origin| Record { enabled: true, name: None, accept_shared_origin };
+        assert!(check_shared_sessions(&state, &closed, &invitation).is_ok(), "no path, nothing shared");
+        write_record(&state, &app.id, Some(&path(false))).await.unwrap();
+        assert_eq!(check_shared_sessions(&state, &closed, &invitation).unwrap_err().code, "path.shared-origin");
+        assert!(check_shared_sessions(&state, &invitation, &invitation).is_ok(), "an app that already had accounts keeps changing its options");
+        let mut closing = invitation.clone();
+        closing.manifest["visibility"] = json!("private");
+        assert!(check_shared_sessions(&state, &invitation, &closing).is_err(), "going private needs the acceptance too");
+        let mut opening = invitation.clone();
+        opening.signup_policy.mode = SignupMode::Open;
+        assert!(check_shared_sessions(&state, &invitation, &opening).is_err(), "so does open signup");
+        write_record(&state, &app.id, Some(&path(true))).await.unwrap();
+        assert!(check_shared_sessions(&state, &closed, &invitation).is_ok());
 
         let mut private = closed.clone();
         private.manifest["visibility"] = json!("private");
@@ -736,6 +762,7 @@ mod tests {
     async fn the_session_cookie_on_a_path_address_names_its_deployment() {
         let root = scratch("cookie").await;
         let (state, first, second) = two_path_apps(&root).await;
+        crate::app_accounts::policy::set_signup_policy(&state, &first.id, SignupMode::Open, None, false).await.unwrap();
         let signup = call(
             &state,
             "POST",

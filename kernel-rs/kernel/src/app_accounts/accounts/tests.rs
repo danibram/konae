@@ -296,7 +296,7 @@ async fn verification_rechecks_the_policy_and_a_refusal_keeps_the_link() {
     let fixture = fixture(Verification::Required, true);
     assert_eq!(app_signup(&fixture, APP_HOST, "person@example.test").await.status(), StatusCode::ACCEPTED);
     let (_, token) = fixture.last_link();
-    fixture.set_policy(SignupMode::Closed).await;
+    fixture.set_policy(SignupMode::Invitation).await;
     let closed = app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, PASSWORD).await;
     assert_eq!(closed.status(), StatusCode::FORBIDDEN);
     assert!(cookie_of(&closed).is_none());

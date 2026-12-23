@@ -300,7 +300,7 @@ pub(crate) async fn plan(
     mcp::owned_project(state, owner, &project, "publish")?;
     let _guard = kernel::AppLock::Project.acquire(state, &project, true).await;
     let (_, revision) = mcp::owned_project(state, owner, &project, "publish")?;
-    let (input, review, expires, artifact_sha256) = if let Some(id) = transfer {
+    let (mut input, review, expires, artifact_sha256) = if let Some(id) = transfer {
         let input = release_input(state, principal, id, sources_id, None).await?;
         anyhow::ensure!(!crate::builds::managed() || publish_from_folder(&input), NEEDS_REVIEW);
         let sha = transfers::transfer(state, principal, &json!({"transferId":id}))?["sha256"].clone();
@@ -313,6 +313,7 @@ pub(crate) async fn plan(
         ).await?;
         let sha = json!(build.review.artifact_digest);
         (build.input, Some(build.review), build.expires_at.min(now_ms() + 900_000), sha) };
+    kernel::runtime::keep_private(state, &mut input).await;
     let package_id = input.initial_package.as_ref().map(|package| package.manifest.package_id.as_str());
     if let Some(package_id) = package_id
         && let Some(replay) = confirmed_package_plan(state, owner, &input.project.id, package_id)?
@@ -552,7 +553,7 @@ async fn import_into_catalogue(
                     && upload["direction"] == "upload"
                     && upload["projectId"] == project.as_str(),
                 "Completed upload for this project required.");
-            let input = release_input(
+            let mut input = release_input(
                 state,
                 principal,
                 transfer_id,
@@ -560,6 +561,7 @@ async fn import_into_catalogue(
                 a["artifactTransferId"].as_str(),
 ).await?;
             anyhow::ensure!(input.project.id == project, "The release belongs to another project.");
+            kernel::runtime::keep_private(state, &mut input).await;
             let against = match &package {
                 Some(package) => package.database_path()?,
                 None => None,

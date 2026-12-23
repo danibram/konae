@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { currentSignupMode } from "../src/lib/module-state";
 import { withScratchDirectory } from "./build-scratch";
 import { chmod, cp, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync, watch } from "node:fs";
@@ -56,35 +57,38 @@ type Project = { id: string; name: string; slug: string; manifest: Record<string
 
 
 type Config = { url?: string; project: Project; contactEmail?: string; modules?: AppSettings["modules"]; settings?: AppSettings };
-type SignupMode = "open" | "invitation" | "closed" | "allowlist";
-export type SignupPolicy = { mode: SignupMode; allowlist: string[] };
+type SignupMode = "open" | "invitation" | "allowlist";
+export type SignupPolicy = { mode: SignupMode; allowlist: string[]; passkeys?: boolean };
 
-const SIGNUP_MODES: readonly SignupMode[] = ["open", "invitation", "closed", "allowlist"];
-const MODE_LABELS: Record<SignupMode, string> = { open: "Open", invitation: "Invitation only", closed: "Closed", allowlist: "Allowlist" };
+const SIGNUP_MODES: readonly SignupMode[] = ["open", "invitation", "allowlist"];
+const MODE_LABELS: Record<SignupMode, string> = { open: "Open", invitation: "Invitation only", allowlist: "Allowlist" };
 
 export const INIT_SIGNUP_POLICY = { mode: "invitation" } as const;
 
 
 export function manifestSignupPolicy(manifest: Record<string, unknown>): SignupPolicy | undefined {
-  const value = manifest.signupPolicy as { mode?: unknown; allowlist?: unknown } | undefined;
+  const value = manifest.signupPolicy as { mode?: unknown; allowlist?: unknown; passkeys?: unknown } | undefined;
   if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || !SIGNUP_MODES.includes(value.mode as SignupMode)) {
-    throw Error('konae.json signupPolicy.mode must be "open", "invitation", "closed" or "allowlist".');
+  if (!value || typeof value !== "object" || !SIGNUP_MODES.includes(currentSignupMode(value.mode) as SignupMode)) {
+    throw Error('konae.json signupPolicy.mode must be "open", "invitation" or "allowlist".');
   }
   const allowlist = value.allowlist ?? [];
   if (!Array.isArray(allowlist) || !allowlist.every((entry) => typeof entry === "string")) {
     throw Error("konae.json signupPolicy.allowlist must be a list of emails and @domains.");
   }
-  return { mode: value.mode as SignupMode, allowlist };
+  if (value.passkeys !== undefined && typeof value.passkeys !== "boolean") {
+    throw Error("konae.json signupPolicy.passkeys must be true or false.");
+  }
+  return { mode: currentSignupMode(value.mode) as SignupMode, allowlist, ...(value.passkeys ? { passkeys: true } : {}) };
 }
 
 function describePolicy(policy: SignupPolicy) {
-  return policy.mode === "allowlist" ? `Allowlist (${policy.allowlist.join(", ") || "empty"})` : MODE_LABELS[policy.mode];
+  return policy.mode === "allowlist" ? `Allowlist (${policy.allowlist.join(", ") || "empty"})` : MODE_LABELS[policy.mode] + (policy.passkeys ? " with passkey-only accounts" : "");
 }
 
 export function signupPolicyWarning(wanted: SignupPolicy, current: SignupPolicy): string | undefined {
   const entries = (policy: SignupPolicy) => policy.allowlist.map((entry) => entry.trim().toLowerCase()).filter(Boolean).sort().join("\n");
-  if (wanted.mode === current.mode && (wanted.mode !== "allowlist" || entries(wanted) === entries(current))) return undefined;
+  if (wanted.mode === current.mode && !wanted.passkeys === !current.passkeys && (wanted.mode !== "allowlist" || entries(wanted) === entries(current))) return undefined;
   return `konae.json asks for signup ${describePolicy(wanted)}, but this app has ${describePolicy(current)}. A publish sets the policy only on the first release and never changes who may join afterwards. Change it in the editor's Settings > Access > Sign-in, or use module_set on auth with a credential that holds manage_users.`;
 }
 
@@ -484,7 +488,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
   checkSourceFiles(sourcePayload);
   checkArtifact(prepared.artifact);
   const identity = { id: project.id, name: project.name, slug: project.slug, manifest: project.manifest };
-  const initialSignupPolicy = wanted ? { mode: wanted.mode, allowlist: wanted.allowlist } : undefined;
+  const initialSignupPolicy = wanted;
   checkRelease(new TextEncoder().encode(JSON.stringify({ project: identity, visibility: manifest.visibility ?? "private", artifact: prepared.artifact, ...(prepared.serverArtifact ? { serverArtifact: prepared.serverArtifact } : {}), ...(initialSignupPolicy ? { initialSignupPolicy } : {}), initialSignInMethods, ...(config.contactEmail ? { contactEmail: config.contactEmail } : {}), initialModules })));
   let first = false;
   const fingerprint = await fingerprintSourceTree(sourcePayload);
@@ -554,10 +558,13 @@ export async function publishLocal(root: string, config: Config, token: string, 
   if (!first && Object.keys(config.modules ?? {}).length > 0) {
     warn("konae.json modules apply only to the first publish. This release keeps the Deployment's module state. Read it with modules_read and change it with module_set.");
   }
+  if (!first && config.project.manifest.visibility === "public" && (receipt as { manifest?: { visibility?: string } }).manifest?.visibility === "private") {
+    warn("konae.json asks for a public app, but this app is private and stays private. A publish never opens a private app. Change it in the editor's Settings > Access > Rules, or use module_set on auth with options { visibility: \"public\" } and a credential that holds manage_users.");
+  }
   if (!first && wanted) {
-    const inspected = await client.call<{ deployment?: { signupPolicy?: { mode: SignupMode; allowlist?: string[] } } | null }>("project_inspect", { projectId: project.id }).catch(() => undefined);
+    const inspected = await client.call<{ deployment?: { signupPolicy?: { mode: SignupMode; allowlist?: string[]; passkeys?: boolean } } | null }>("project_inspect", { projectId: project.id }).catch(() => undefined);
     const current = inspected?.deployment?.signupPolicy;
-    const warning = current?.mode && signupPolicyWarning(wanted, { mode: current.mode, allowlist: current.allowlist ?? [] });
+    const warning = current?.mode && signupPolicyWarning(wanted, { ...current, mode: currentSignupMode(current.mode), allowlist: current.allowlist ?? [] });
     if (warning) warn(warning);
   }
   if (!first && config.contactEmail) {
@@ -1600,11 +1607,11 @@ export async function main() {
       if (shuttingDown) return;
       if (feed) await writeFile(devSession, JSON.stringify({ events: feed.url }), { mode: 0o600 });
       if (shuttingDown) return;
-      const policy = settings.signupPolicy?.mode ?? (settings.visibility === "private" ? "closed" : "open");
+      const policy = currentSignupMode(settings.signupPolicy?.mode ?? "invitation");
       if (settings.signInMethods?.includes("passkey")) {
         const envFile = path.join(folder, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
-        console.log("Stop dev before registering a local passkey. Run this command, restart dev, then open the link within 10 minutes.");
+        console.log("Stop dev before registering a local passkey. Run this command, restart dev, then open the link within 7 days.");
         console.log(`  env $(cat ${envFile}) ${kernel.binary} passkey enroll "Dani" --app ${settings.id}`);
       }
       if (policy !== "open" && (!settings.signInMethods || settings.signInMethods.includes("password"))) {

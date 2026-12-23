@@ -45,9 +45,9 @@ pub enum SignupMode {
     #[default]
     Open,
 
+    #[serde(alias = "closed")]
     Invitation,
     Allowlist,
-    Closed,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,10 +57,15 @@ pub struct SignupPolicy {
 
     #[serde(default)]
     pub allowlist: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passkeys: bool,
 }
 
 pub const PASSKEY_POLICY: &str =
-    "Turn on Auth to use passkeys. Keep signup closed when passkeys are the only method.";
+    "Turn on Auth to use passkeys. When passkeys are the only method, set signup to invitation, or to open with passkeys: true.";
+pub const PASSKEY_SIGNUP_POLICY: &str =
+    "Turn on passkeys and set signup to open before letting people create an account with only a passkey.";
 fn mixed(methods: &[SignInMethod]) -> bool {
     use SignInMethod::*;
     matches!(methods, [Password, Passkey] | [Password, Google, Passkey])
@@ -74,18 +79,30 @@ pub fn passkeys_only(app: &Deployment) -> bool {
     app.sign_in_methods == [SignInMethod::Passkey]
 }
 
+pub fn passkey_signup(app: &Deployment) -> bool {
+    crate::modules::is_on(&app.modules, "auth")
+        && passkeys(app)
+        && app.signup_policy.mode == SignupMode::Open
+        && app.signup_policy.passkeys
+}
+
 pub fn check_passkeys(
     methods: &Value,
     auth: bool,
-    closed: bool,
+    policy: &SignupPolicy,
 ) -> Result<(), crate::refusal::Refusal> {
-    if methods
+    let on = methods
         .as_array()
-        .is_some_and(|values| values.iter().any(|item| item == "passkey"))
-        && !(auth && ((methods == &json!(["passkey"]) && closed)
+        .is_some_and(|values| values.iter().any(|item| item == "passkey"));
+    let signup = policy.mode == SignupMode::Open && policy.passkeys;
+    if on
+        && !(auth && ((methods == &json!(["passkey"]) && (signup || policy.mode == SignupMode::Invitation))
             || serde_json::from_value::<Vec<SignInMethod>>(methods.clone()).is_ok_and(|m| mixed(&m))))
     {
         return Err(crate::refusal::refuse("module.requires", PASSKEY_POLICY));
+    }
+    if policy.passkeys && !(on && signup) {
+        return Err(crate::refusal::refuse("module.requires", PASSKEY_SIGNUP_POLICY));
     }
     Ok(())
 }
@@ -98,7 +115,7 @@ pub fn check_methods(
     check_passkeys(
         &json!(methods),
         auth,
-        policy.mode == SignupMode::Closed,
+        policy,
     )?;
     sign_in_methods_from_input(methods).map_err(anyhow::Error::msg)?;
     Ok(())
@@ -120,22 +137,21 @@ pub const MAX_ALLOWLIST_ENTRIES: usize = 100;
 pub const SIGNUP_REFUSED: &str = "This app is not accepting new accounts for this email address.";
 
 impl SignupPolicy {
-    pub fn initial(visibility: &str) -> Self {
-        Self {
-            mode: if visibility == "public" {
-                SignupMode::Open
-            } else {
-                SignupMode::Closed
-            },
-            allowlist: Vec::new(),
-        }
+    pub fn initial() -> Self {
+        Self { mode: SignupMode::Invitation, ..Self::default() }
+    }
+
+    /// The policy of a folder saved before Konae wrote one.
+    pub fn unrecorded(visibility: &str) -> Self {
+        if visibility == "public" { Self::default() } else { Self::initial() }
     }
 
     pub fn for_republish(&self, was_private: bool, visibility: &str) -> Self {
         if !was_private && visibility == "private" && self.mode == SignupMode::Open {
             Self {
-                mode: SignupMode::Closed,
+                mode: SignupMode::Invitation,
                 allowlist: self.allowlist.clone(),
+                passkeys: false,
             }
         } else {
             self.clone()
@@ -168,13 +184,17 @@ impl SignupPolicy {
                 allowlist.push(entry);
             }
         }
-        Ok(Self { mode, allowlist })
+        Ok(Self { mode, allowlist, passkeys: false })
+    }
+
+    pub fn normalized(&self) -> std::result::Result<Self, String> {
+        Ok(Self { passkeys: self.passkeys, ..Self::from_input(self.mode, &self.allowlist)? })
     }
 
     pub fn allows(&self, email: &str) -> bool {
         match self.mode {
             SignupMode::Open => true,
-            SignupMode::Invitation | SignupMode::Closed => false,
+            SignupMode::Invitation => false,
             SignupMode::Allowlist => {
                 let Ok(email) = auth::normalize_email(email) else {
                     return false;
@@ -194,10 +214,13 @@ impl SignupPolicy {
 }
 
 pub fn signup_policy_value(deployment: &Deployment) -> Value {
-    json!({"deploymentId":deployment.id,"visibility":if is_private(deployment) { "private" } else { "public" },"mode":deployment.signup_policy.mode,"allowlist":deployment.signup_policy.allowlist})
+    let mut value = json!(deployment.signup_policy);
+    value["deploymentId"] = json!(deployment.id);
+    value["visibility"] = json!(if is_private(deployment) { "private" } else { "public" });
+    value
 }
 
-pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, entries: Option<Vec<String>>) -> Result<Value> {
+pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, entries: Option<Vec<String>>, passkeys: bool) -> Result<Value> {
     state.app_recovery.allow_store_change(id, "change the app signup policy")?;
     let served = |deployments: &HashMap<String, Deployment>| {
         find_project_deployment(deployments, id).ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))
@@ -207,7 +230,7 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
     let mut updated = served(&*state.deployments.read().await)?;
     let previous = updated.signup_policy.mode;
     let entries = entries.as_deref().unwrap_or(&updated.signup_policy.allowlist);
-    updated.signup_policy = SignupPolicy::from_input(mode, entries).map_err(anyhow::Error::msg)?;
+    updated.signup_policy = SignupPolicy { passkeys, ..SignupPolicy::from_input(mode, entries).map_err(anyhow::Error::msg)? };
     validate_app(&updated)?;
     persist_deployment(state, &updated).await?;
     crate::deployments::register_deployment(state, &updated).await;
@@ -219,6 +242,24 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
 mod tests {
     use super::*;
 
+    #[test]
+    fn making_an_open_app_private_ends_passkey_signup() {
+        let open = SignupPolicy { passkeys: true, ..SignupPolicy::default() };
+        assert_eq!(open.normalized().unwrap(), open);
+        assert_eq!(open.for_republish(false, "private"), SignupPolicy::initial());
+        assert_eq!(open.for_republish(true, "private"), open);
+        assert_eq!(json!(SignupPolicy::default()), json!({"mode":"open","allowlist":[]}));
+    }
+
+    #[test]
+    fn a_policy_saved_as_closed_reads_as_invitation() {
+        let saved: SignupPolicy = serde_json::from_value(json!({"mode":"closed","allowlist":[]})).unwrap();
+        assert_eq!(saved, SignupPolicy::initial());
+        assert_eq!(json!(saved)["mode"], "invitation");
+        assert_eq!(SignupPolicy::unrecorded("public").mode, SignupMode::Open);
+        assert_eq!(SignupPolicy::unrecorded("private"), SignupPolicy::initial());
+    }
+
     #[tokio::test]
     async fn changing_only_the_mode_preserves_the_allowlist_read_under_the_project_lock() -> Result<()> {
         let fixture = crate::accounts::tests::fixture(auth::Verification::Local, false);
@@ -228,7 +269,7 @@ mod tests {
             .map_err(anyhow::Error::msg)?;
         state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
         let project = crate::AppLock::Project.acquire(state, &deployment.project_id, true).await;
-        let change = set_signup_policy(state, &deployment.id, SignupMode::Closed, None);
+        let change = set_signup_policy(state, &deployment.id, SignupMode::Invitation, None, false);
         tokio::pin!(change);
         assert!(tokio::time::timeout(std::time::Duration::from_millis(25), &mut change).await.is_err());
 
@@ -237,10 +278,10 @@ mod tests {
         drop(project);
         let saved = change.await?;
         assert_eq!(saved["previousMode"], "allowlist");
-        assert_eq!(saved["mode"], "closed");
+        assert_eq!(saved["mode"], "invitation");
         assert_eq!(saved["allowlist"], json!(["@new.example"]));
         let settings = crate::Settings::read(&state.data_root, &deployment.id)?;
-        assert_eq!(settings.signup_policy.mode, SignupMode::Closed);
+        assert_eq!(settings.signup_policy.mode, SignupMode::Invitation);
         assert_eq!(settings.signup_policy.allowlist, ["@new.example"]);
         Ok(())
     }

@@ -80,6 +80,7 @@ async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_dig
     settings.manifest = crate::sources::manifest_without_runtime(&settings.manifest);
     let mut released = released_settings(deployment);
     if released.schema_sql.trim().is_empty() { released.schema_sql = recovered.schema_sql; }
+    if released.visibility != recovered.visibility { settings.visibility.clone_from(&released.visibility); }
     released.schema_transforms = match schema_transforms {
         SchemaTransforms::Preserve => released.schema_transforms.or(recovered.schema_transforms),
         SchemaTransforms::Replace(replacement) => replacement.map(str::to_owned),

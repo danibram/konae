@@ -71,7 +71,7 @@ pub(super) fn prepare_candidate(
     let package_policy = input
 .initial_package.as_ref().and_then(|package| package.manifest.signup_policy.as_ref());
     let initial_signup_policy = match input.initial_signup_policy.as_ref().or(package_policy) {
-        Some(policy) => match SignupPolicy::from_input(policy.mode, &policy.allowlist) {
+        Some(policy) => match policy.normalized() {
             Ok(policy) => Some(policy),
             Err(message) => return failed(FailureKind::Invalid, &message),
         },
@@ -121,7 +121,10 @@ pub(super) fn prepare_candidate(
                 .signup_policy
                 .for_republish(is_private(item), &input.visibility),
             None => {
-                initial_signup_policy.unwrap_or_else(|| SignupPolicy::initial(&input.visibility))
+                initial_signup_policy.unwrap_or_else(|| match &input.initial_package {
+                    Some(_) => SignupPolicy::unrecorded(&input.visibility),
+                    None => SignupPolicy::initial(),
+                })
             }
         },
         sign_in_methods: match existing {

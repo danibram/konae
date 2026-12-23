@@ -21,7 +21,7 @@ export function SignInSettings({ deploymentId, proposed, onDeploy, onOpenUsers, 
   if (!deploymentId) return <Card className="access-card" role="group" aria-label="First deploy">
     <h3>You choose this when you deploy</h3>
     {proposed ? <dl className="settings-facts">
-      <div><dt>Who can create an account</dt><dd>{accountChoice(proposed.signInMethods) === "personal" ? "" : `${signupModeCopy[proposed.signupPolicy.mode].label}. `}{accessEffect(app.visibility, proposed.signupPolicy.mode, accountChoice(proposed.signInMethods) === "personal")}</dd></div>
+      <div><dt>Who can create an account</dt><dd>{accountChoice(proposed.signInMethods) === "personal" ? "" : `${signupModeCopy[proposed.signupPolicy.mode].label}. `}{accessEffect(app.visibility, proposed.signupPolicy, accountChoice(proposed.signInMethods) === "personal")}</dd></div>
       <div><dt>How people sign in</dt><dd>{methodLabel(proposed.signInMethods)}</dd></div>
     </dl> : <p className="access-note">Nothing in this app needs an account, so the first deploy leaves accounts off.</p>}
     {proposed && <p className="access-note">Deploy starts with these choices and lets you change them. Afterwards they live here.</p>}
@@ -37,7 +37,7 @@ export function SignInSettings({ deploymentId, proposed, onDeploy, onOpenUsers, 
   return <div className="access-view" role="region" aria-label="Sign-in">
     <AccountsSwitch {...published} />
     {auth.state.on && <>
-      {!personal && <SignupPolicyControl {...published} onOpenUsers={onOpenUsers} />}
+      <SignupPolicyControl {...published} onOpenUsers={onOpenUsers} />
       <Card className="access-card" role="group" aria-label="How people sign in">
         <h3>How people sign in</h3>
         <ul className="feature-list">
@@ -46,7 +46,7 @@ export function SignInSettings({ deploymentId, proposed, onDeploy, onOpenUsers, 
           {!personal && <GoogleMethod {...published} />}
         </ul>
       </Card>
-      {(personal || app.visibility === "private") && <PasskeysOnly {...published} />}
+      <PasskeysOnly {...published} />
     </>}
   </div>;
 }
@@ -80,34 +80,44 @@ function AccountsSwitch(app: Published) {
   </Card>;
 }
 
+type SignupDraft = { mode: SignupMode; entries: string; passkeys: boolean };
+
 function SignupPolicyControl({ onOpenUsers, ...app }: Published & { onOpenUsers: () => void }) {
   const { error, notice, saving, disabled, set, clear } = useAuthWrite(app, "policy");
-  const { policy } = signInFacts(app.modules.view!.modules.auth);
-  const live = { mode: policy?.mode ?? "closed" as SignupMode, entries: (policy?.allowlist ?? []).join("\n") };
-  const [draft, setDraft] = useSettingsDraft<{ mode: SignupMode; entries: string }>(app.projectId, "sign-in", "policy");
+  const { policy, methods, personal } = signInFacts(app.modules.view!.modules.auth);
+  const live: SignupDraft = { mode: policy?.mode ?? "invitation", entries: (policy?.allowlist ?? []).join("\n"), passkeys: policy?.passkeys === true };
+  const [draft, setDraft] = useSettingsDraft<SignupDraft>(app.projectId, "sign-in", "policy");
   const { mode, entries } = draft ?? live;
+  const passkeys = mode === "open" && (personal || (draft ?? live).passkeys);
   const listOf = (text: string) => [...new Set(text.split(/[\n,]/).map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
-  const change = (next: { mode: SignupMode; entries: string }) => {
-    const same = next.mode === live.mode && (next.mode !== "allowlist" || next.entries === live.entries);
+  const change = (next: SignupDraft) => {
+    const same = next.mode === live.mode && (next.mode !== "allowlist" || next.entries === live.entries) && (next.mode !== "open" || next.passkeys === live.passkeys);
     setDraft(same ? undefined : next);
     clear();
   };
   const save = async () => {
-    const saved = await set({ signupPolicy: { mode, allowlist: mode === "allowlist" ? listOf(entries) : [] } }, undefined, "Saved. The live app uses it now.");
+    const saved = await set({
+      signupPolicy: { mode, allowlist: mode === "allowlist" ? listOf(entries) : [], ...(passkeys ? { passkeys } : {}) },
+      ...(passkeys && !methods.includes("passkey") ? { signInMethods: [...methods, "passkey"] } : {}),
+    }, undefined, "Saved. The live app uses it now.");
     if (saved) setDraft(undefined);
   };
 
   return <Card className="access-card" role="group" aria-label="Who can join">
-    <Field label="Who can create an app account" help={accessEffect(app.visibility, mode, false)}>
-      <Select value={mode} disabled={disabled} onChange={(event) => change({ mode: event.target.value as SignupMode, entries })}>
-        {signupModes.filter((value) => !signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
-        <optgroup label="Advanced">
+    <Field label="Who can create an app account" help={accessEffect(app.visibility, { mode, passkeys }, personal)}>
+      <Select value={mode} disabled={disabled} onChange={(event) => change({ mode: event.target.value as SignupMode, entries, passkeys })}>
+        {signupModes.filter((value) => personal ? value === "open" || value === "invitation" : !signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
+        {!personal && <optgroup label="Advanced">
           {signupModes.filter((value) => signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
-        </optgroup>
+        </optgroup>}
       </Select>
     </Field>
+    {mode === "open" && !personal && <div>
+      <Switch label="Let people create an account with only a passkey" checked={passkeys} disabled={disabled} describedBy="passkey-signup-help" onChange={(next) => change({ mode, entries, passkeys: next })} />
+      <p id="passkey-signup-help" className="access-note">They choose a name and confirm with their fingerprint, face or device PIN. Konae asks for no email, so if they lose every passkey only you can let them back in. After the first such account, passkeys have to stay on.</p>
+    </div>}
     {mode === "allowlist" && <Field label="Allowed emails and domains" help="One per line, for example ana@example.com or @example.com. Up to 100 entries. Without verified email, whoever signs up first with a listed address gets it.">
-      <Textarea rows={4} value={entries} disabled={disabled} aria-invalid={Boolean(error) || undefined} onChange={(event) => change({ mode, entries: event.target.value })} />
+      <Textarea rows={4} value={entries} disabled={disabled} aria-invalid={Boolean(error) || undefined} onChange={(event) => change({ mode, entries: event.target.value, passkeys })} />
     </Field>}
     {mode === "allowlist" && listOf(entries).length === 0 && <p className="access-mail" role="status"><TriangleAlert size={15} /><span>The list is empty, so nobody new can create an account.</span></p>}
     {draft && <div className="settings-actions">
@@ -116,7 +126,7 @@ function SignupPolicyControl({ onOpenUsers, ...app }: Published & { onOpenUsers:
       <span>Not saved yet</span>
     </div>}
     <SettingResult error={error} notice={notice} />
-    <p className="access-note">Accounts and pending invitations stay as they are when you change this. {mode === "invitation" && <button type="button" className="link-button" onClick={onOpenUsers}>Invite people</button>}</p>
+    <p className="access-note">{personal ? "Accounts" : "Accounts and pending invitations"} stay as they are when you change this. {mode === "invitation" && <button type="button" className="link-button" onClick={onOpenUsers}>Invite people</button>}</p>
   </Card>;
 }
 
@@ -131,20 +141,21 @@ function PasswordMethod({ personal }: { personal: boolean }) {
 
 function PasskeyMethod(app: Published) {
   const { error, notice, disabled, set } = useAuthWrite(app, "passkeys");
-  const { methods, personal, passkeyOrigin } = signInFacts(app.modules.view!.modules.auth);
+  const { methods, policy, personal, passkeyOrigin } = signInFacts(app.modules.view!.modules.auth);
+  const signup = policy?.passkeys === true;
   const on = methods.includes("passkey");
   const origin = (passkeyOrigin || app.url).replace(/\/$/, "");
   const next = (allow: boolean): SignInMethod[] => allow ? [...methods, "passkey"] : methods.filter((method) => method !== "passkey");
   return <li className="feature">
     <header>
-      <div><h3>Passkeys</h3><p>{personal ? "The only way to sign in to this app." : "People who already have an account can also sign in with their fingerprint, face or device PIN."}</p></div>
+      <div><h3>Passkeys</h3><p>{personal ? "The only way to sign in to this app." : signup ? "People can create an account and sign in with their fingerprint, face or device PIN." : "People who already have an account can also sign in with their fingerprint, face or device PIN."}</p></div>
       {personal ? <Badge tone="success">On</Badge>
-        : <Switch label="Passkeys" state={on ? "On" : "Off"} checked={on} disabled={disabled} onChange={(allow) => void set({ signInMethods: next(allow) }, undefined, allow ? "Passkeys are on. People add one after they sign in." : "Passkeys are off. People sign in with their password.")} />}
+        : <Switch label="Passkeys" state={on ? "On" : "Off"} checked={on} disabled={disabled} onChange={(allow) => void set({ signInMethods: next(allow), ...(signup ? { signupPolicy: { mode: policy!.mode, allowlist: policy!.allowlist } } : {}) }, undefined, "Saved.")} />}
     </header>
-    <SettingResult error={error} notice={notice} />
+    <SettingResult error={error} notice={notice && !personal ? on ? "Passkeys are on in the live app." : "Passkeys are off. People sign in with their password." : ""} />
     {on && <p className="access-note">A passkey works only on the address where the person created it. This app uses {origin}.</p>}
     {on && !personal && <>
-      <p className="access-note">People add their passkey on this page, after confirming their email.</p>
+      <p className="access-note">People with an email account add their passkey on this page, after confirming their email.</p>
       <CopyLine label="Account settings page" text={`${origin}/_konae/passkeys`} />
     </>}
   </li>;
@@ -225,17 +236,20 @@ function GoogleMethod(app: Published) {
 function PasskeysOnly(app: Published) {
   const { error, notice, saving, disabled, set } = useAuthWrite(app, "personal");
   const [occupied, setOccupied] = useState(false);
+  const [, setPolicyDraft] = useSettingsDraft<SignupDraft>(app.projectId, "sign-in", "policy");
   const { deploymentId, modules, shown } = app;
   useEffect(() => shown ? observeRequest(listAppUsers(deploymentId, { limit: 1 }), ({ users }) => setOccupied(users.length > 0), () => setOccupied(false)) : undefined, [deploymentId, modules.view, shown]);
-  const { personal } = signInFacts(app.modules.view!.modules.auth);
+  const { personal, policy } = signInFacts(app.modules.view!.modules.auth);
+  const signup = policy?.passkeys === true;
+  const withoutSignup = { mode: policy?.mode ?? "invitation", allowlist: policy?.allowlist ?? [] };
   return <Card className="access-card" role="group" aria-label="Passkeys only">
     <h3>{personal ? "Go back to email and password" : "Use passkeys only"}</h3>
     <p className="access-note">{personal
       ? "People then sign in with an email and a password. You can change this only before the app has its first account, because an account without email always needs passkeys."
-      : "Only people you enroll can enter, without email or password. This closes signup and turns off Google. You can change it only while the app has no accounts and no pending invitations, on its own HTTPS address or a localhost subdomain."}</p>
-    <div className="settings-actions"><Button loading={saving} disabled={disabled || occupied} aria-describedby={occupied ? "personal-occupied" : undefined} onClick={() => void (personal
-      ? set({ signInMethods: ["password"] }, undefined, "People now sign in with email and password.")
-      : set({ signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } }, undefined, "Passkeys are now the only way to sign in."))}>{personal ? "Use email and password" : "Use passkeys only"}</Button>{occupied && <span id="personal-occupied">Off, because this app already has accounts.</span>}</div>
+      : (signup ? "People create their account with a passkey, without email or password. This turns off Google." : "Only people you invite get an account, and they sign in with a passkey. This turns off Google.") + " You can change it only while the app has no accounts and no pending invitations, on its own HTTPS address or a localhost subdomain."}</p>
+    <div className="settings-actions"><Button loading={saving} disabled={disabled || occupied} aria-describedby={occupied ? "personal-occupied" : undefined} onClick={async () => { if (await (personal
+      ? set({ signInMethods: ["password"], ...(signup ? { signupPolicy: withoutSignup } : {}) }, undefined, "People now sign in with email and password.")
+      : set({ signInMethods: ["passkey"], signupPolicy: signup ? policy : { mode: "invitation", allowlist: [] } }, undefined, "Passkeys are now the only way to sign in."))) setPolicyDraft(undefined); }}>{personal ? "Use email and password" : "Use passkeys only"}</Button>{occupied && <span id="personal-occupied">Off, because this app already has accounts.</span>}</div>
     <SettingResult error={error} notice={notice} />
   </Card>;
 }

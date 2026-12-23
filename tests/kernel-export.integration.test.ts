@@ -23,7 +23,7 @@ const actions = { version: 1, actions: {
 const schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL);";
 const payload = (id: string) => ({
   project: { id, name: "Carried", slug: "carried", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": schema, "actions.json": JSON.stringify(actions) } },
-  visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Carried</main>" } } });
+  visibility: "public", initialSignupPolicy: { mode: "open" }, artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Carried</main>" } } });
 
 beforeAll(async () => {
   await buildKernel();
@@ -169,8 +169,8 @@ test("an exported app runs on the Kernel and keeps offline operator changes afte
   expect(twice.code).not.toBe(0);
   expect(twice.error).toContain("This account is not suspended.");
 
-  expect(JSON.parse((await command("signup-policy", "closed")).output)).toMatchObject({ mode: "closed", previousMode: "open" });
-  expect(JSON.parse(await readFile(path.join(folder, "konae.json"), "utf8")).signupPolicy.mode).toBe("closed");
+  expect(JSON.parse((await command("signup-policy", "closed")).output)).toMatchObject({ mode: "invitation", previousMode: "open" });
+  expect(JSON.parse(await readFile(path.join(folder, "konae.json"), "utf8")).signupPolicy.mode).toBe("invitation");
   let refused = 0;
   for (let attempt = 0; attempt < 30 && refused === 0; attempt++) {
     const response = await appFetch(app, hostname, "/_konae/auth/signup", { method: "POST", headers: { "x-forwarded-for": freshClient() }, body: JSON.stringify({ email: `late${attempt}@carried.test`, password }) });
@@ -227,7 +227,7 @@ test("a legacy export starts on a fresh Kernel without its record, and distingui
   const draftSchema = `${appliedSchema} CREATE TABLE IF NOT EXISTS draft_marker(id INTEGER PRIMARY KEY);`;
   const request = {
     project: { id, name: "Applied legacy app", slug: "legacy-portable", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": appliedSchema, "actions.json": appliedActions } },
-    visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<h1>Applied artifact</h1>" } } };
+    visibility: "public", initialSignupPolicy: { mode: "open" }, artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<h1>Applied artifact</h1>" } } };
   await konae.owner.call("project_create", { projectId: id, name: "Applied legacy app" });
   const { receipt } = await release(konae.owner, request, id);
   const sourceCookie = await account(konae, receipt.hostname, "signup", "writer@legacy.test");
@@ -250,7 +250,7 @@ test("a legacy export starts on a fresh Kernel without its record, and distingui
   await writeFile(path.join(folder, ".konae", "sources.json"), JSON.stringify({
     name: "Draft legacy app", slug: "draft-legacy", directories: [], updatedAt: 8, manifest: { version: 1, visibility: "private" } }));
 
-  await setSignupPolicy(konae.owner, id, { mode: "closed" });
+  await setSignupPolicy(konae.owner, id, { mode: "invitation" });
   const migratedSettings = JSON.parse(await readFile(settingsPath, "utf8"));
   expect(migratedSettings.released.schemaSql).toContain('CREATE TABLE IF NOT EXISTS "live notes"');
   expect(migratedSettings.released.schemaSql).toContain('CREATE INDEX IF NOT EXISTS "live notes by title"');

@@ -109,9 +109,9 @@ konae login --dir /tmp/my-app --url http://localhost:4173 --manage-users --expor
 
 ## Visibility and signup
 
-`publish` deploys the app as private unless `konae.json` sets `visibility` to `"public"`. `signupPolicy` sets who may create an app account on the first release. A later publish that names another policy warns and changes nothing.
+`publish` deploys the app as private unless `konae.json` sets `visibility` to `"public"`. `signupPolicy` sets who may create an app account on the first release. A later publish that names another policy warns and changes nothing. One with `visibility` set to `"private"` closes a public app. One with `"public"` never opens a private app; it warns and leaves it private.
 
-To change the policy or invite someone after that, call the owner tools below. They need `manage_users`, so log in with `--manage-users`. `projectId` is the `id` in `konae.json`. `mode` is `open`, `invitation`, `closed` or `allowlist`, and `allowlist` takes exact emails or `@domain` entries.
+To change the policy or invite someone after that, call the owner tools below. They need `manage_users`, so log in with `--manage-users`. `projectId` is the `id` in `konae.json`. `mode` is `open`, `invitation` or `allowlist`, and `allowlist` takes exact emails or `@domain` entries.
 
 ```sh
 konae tool modules_read '{"projectId":"app_..."}' --dir /tmp/my-app

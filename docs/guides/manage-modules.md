@@ -46,7 +46,9 @@ For a published app, read `modules_read` and pass the full `modules.auth.state` 
 | --- | --- |
 | Keep email sign-in and add passkeys | `{"signInMethods":["password","passkey"]}` |
 | Keep email and Google sign-in and add passkeys | `{"signInMethods":["password","google","passkey"]}` |
-| Start with only passkeys, without accounts or pending invitations | `{"signInMethods":["passkey"],"signupPolicy":{"mode":"closed","allowlist":[]}}` |
+| Start with only passkeys, without accounts or pending invitations | `{"signInMethods":["passkey"],"signupPolicy":{"mode":"invitation","allowlist":[]}}` |
+| Let anyone create an account with only a passkey, beside email sign-in | `{"signInMethods":["password","passkey"],"signupPolicy":{"mode":"open","allowlist":[],"passkeys":true}}` |
+| Let anyone create an account, with passkeys as the only method | `{"signInMethods":["passkey"],"signupPolicy":{"mode":"open","allowlist":[],"passkeys":true}}` |
 
 This change needs `manage_users`. Read `modules_read` again and check the methods, policy and `auth.current.passkeyOrigin`. The owner [manages enrollment in App accounts](../accounts-and-access.md#manage-passkeys-in-app-accounts). An agent cannot obtain enrollment links.
 

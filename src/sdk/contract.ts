@@ -70,12 +70,13 @@ export type SdkModule = {
 
 export type SdkModuleOption = {
   key: string;
-  type: "boolean" | "enum" | "path" | "string" | "number" | "signup-policy" | "sign-in-methods";
+  type: "boolean" | "enum" | "path" | "string" | "number" | "signup-policy" | "sign-in-methods" | "visibility";
   values?: string[];
   valueLabels?: Record<string, string>;
   defaultLabel?: string;
   valuesFrom?: "app-images";
-  default: unknown;
+  /** Absent when the option is not part of the saved module state. */
+  default?: unknown;
   label: string;
   help: string;
 };
@@ -241,13 +242,14 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       settings: "sign-in",
       summary: "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
       options: [
-        { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation", "closed"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only", closed: "Closed" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains." },
-        { key: "signInMethods", type: "sign-in-methods", values: ["password", "google", "passkey"], valueLabels: { passkey: "Passkeys", password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require closed signup." },
+        { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains. With Open and passkeys on, passkeys: true lets anyone create an account with a name and a passkey, without email." },
+        { key: "signInMethods", type: "sign-in-methods", values: ["password", "google", "passkey"], valueLabels: { passkey: "Passkeys", password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require invitation signup, or open signup with passkeys: true." },
+        { key: "visibility", type: "visibility", values: ["private", "public"], valueLabels: { private: "Private", public: "Public" }, label: "Who can open the app", defaultLabel: "Live value", help: "Changes a published app at once, without a deploy. Private puts Konae's sign-in page in front of the app, needs auth on and turns Open signup into Invitation only. The app's files, rows and accounts stay the same. modules_read answers the live value in auth.current.visibility." },
       ], permission: "manage_users", uses: ["private deployment", "app accounts or invitations", "authenticated actions", "actor bindings"],
       notes: [
-        "Visibility decides who may open the app shell. It never grants data access on its own.",
+        "Visibility decides who may open the app shell. It never grants data access on its own. The owner changes it on the live app, and a deploy can make a public app private but never opens a private one.",
         "An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.",
-        "The Deployment's Signup Policy decides who may create an account: Open, Invitation only, Closed or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
+        "The Deployment's Signup Policy decides who may create an account: Open, Invitation only or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation and offers every method the app has, passkeys included. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
         "The owner may add Continue with Google to the sign-in page in Settings > Access > Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
       ],
       calls: [

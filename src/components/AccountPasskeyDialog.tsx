@@ -25,6 +25,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
   const [notice, setNotice] = useState("");
   const [invitation, setInvitation] = useState("");
   const [error, setError] = useState("");
+  const [newAccount, setNewAccount] = useState(false);
   const [busy, setBusy] = useState(false);
   const credentials = user?.credentials ?? [];
   const active = credentials.filter(key => !key.revoked);
@@ -60,6 +61,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
       const url = await managePasskey(deploymentId, action, user?.userId ?? name.trim(), {
         key, confirm: String(form?.get("confirm") ?? ""), password: String(form?.get("password") ?? ""),
       });
+      setNewAccount(action === "enroll" || action === "restart");
       setLink(url);
     } catch (cause) {
       setError(message(cause));
@@ -80,7 +82,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
       {link && <>
         <p>{link.includes("#add=")
           ? "Sign in to the app with this account, then open the link in the same browser."
-          : "Anyone with this link can register a passkey for this account. Share it privately."} The link works once and expires in 10 minutes.</p>
+          : "Anyone with this link can register a passkey for this account. Share it privately."} The link works once and expires in {newAccount ? "7 days" : "10 minutes"}.</p>
         <a className="ui-button ui-button-primary ui-button-md" href={link} target="_blank" rel="noreferrer">
           <KeyRound size={15} /> Create passkey on {new URL(link).hostname}
         </a>
@@ -97,9 +99,9 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
           <Input type="email" autoComplete="off" value={email} onChange={event => setEmail(event.target.value)} />
         </Field>
         {invite ? <>
-          {needsEmail && <p>This will enable email and password sign-in alongside passkeys. Signup stays closed.</p>}
+          {needsEmail && <p>This will enable email and password sign-in alongside passkeys. Only people you invite can join.</p>}
           <p className="access-note">{mailReady
-            ? "The user must accept the email invitation before adding a passkey."
+            ? needsKeys ? "The link in the email lets them choose a password." : "The link in the email lets them choose a password or create a passkey."
             : "Set up mail to send invitations, or leave the email blank."}</p>
         </> : needsKeys && <p className="access-note">Passkeys are off in this app. Creating this user turns them on for everyone, and they stay on while an account signs in only with a passkey. To keep them off, enter an email.</p>}
         <Button type="submit" variant="primary" loading={busy} disabled={!name.trim() || (invite && !mailReady)}>

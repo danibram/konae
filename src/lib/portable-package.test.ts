@@ -7,7 +7,7 @@ const manifest = () => ({
 
 describe("package manifests", () => {
   test.each(["public", "private"])("a %s app can carry passkeys with Auth on", visibility => {
-    const keys = { ...manifest(), visibility, signInMethods: ["passkey"], modules: { auth: { on: true } }, signupPolicy: { mode: "closed" } };
+    const keys = { ...manifest(), visibility, signInMethods: ["passkey"], modules: { auth: { on: true } }, signupPolicy: { mode: "invitation" } };
     for (const signInMethods of [["password", "passkey"], ["password", "google", "passkey"]]) {
       expect(checkPackageManifest({ ...keys, signInMethods, signupPolicy: { mode: "invitation" } }).signInMethods).toEqual(signInMethods);
     }
@@ -22,10 +22,19 @@ describe("package manifests", () => {
     expect(checkPackageManifest({ ...keys, path: { enabled: false } }).signInMethods).toEqual(["passkey"]);
     expect(checkPackageManifest({ ...manifest(), signInMethods: ["password"], path: { enabled: true } }).signInMethods).toEqual(["password"]);
     const implicit = { ...keys, signupPolicy: undefined };
-    if (visibility === "public") expect(() => checkPackageManifest(implicit)).toThrow("Keep signup closed");
+    if (visibility === "public") expect(() => checkPackageManifest(implicit)).toThrow("set signup to invitation, or to open");
     else expect(checkPackageManifest(implicit).signInMethods).toEqual(["passkey"]);
     for (const change of [{ signupPolicy: { mode: "open" } }, { modules: {} }, { signInMethods: ["passkey", "google"] }]) {
-      expect(() => checkPackageManifest({ ...keys, ...change })).toThrow("Turn on Auth to use passkeys. Keep signup closed when passkeys are the only method.");
+      expect(() => checkPackageManifest({ ...keys, ...change })).toThrow("Turn on Auth to use passkeys. When passkeys are the only method, set signup to invitation, or to open with passkeys: true.");
+    }
+  });
+
+  test("a package carries passkey signup only with open signup and passkeys", () => {
+    const signupPolicy = { mode: "open", allowlist: [], passkeys: true };
+    const app = { ...manifest(), modules: { auth: { on: true } }, signupPolicy };
+    expect(checkPackageManifest({ ...app, signInMethods: ["passkey"] }).signupPolicy).toEqual(signupPolicy as never);
+    for (const change of [{}, { signInMethods: ["password"] }, { signInMethods: ["password", "passkey"], signupPolicy: { ...signupPolicy, mode: "invitation" } }]) {
+      expect(() => checkPackageManifest({ ...app, ...change })).toThrow("Turn on passkeys and set signup to open");
     }
   });
 

@@ -51,7 +51,7 @@ async function release(id: string, files: Record<string, string>) {
   const project = { id, name: id, slug: id.replaceAll("_", "-"), manifest: { version: 1, visibility: "public" } };
   const initialModules = (await owner.call<any>("project_inspect", { projectId: id })).deployment ? undefined : { auth: { on: true }, files: { on: true } };
   const transfer = await owner.upload(new TextEncoder().encode(JSON.stringify({
-    project: { ...project, files }, visibility: "public", ...(initialModules ? { initialModules } : {}),
+    project: { ...project, files }, visibility: "public", ...(initialModules ? { initialModules, initialSignupPolicy: { mode: "open" } } : {}),
     artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Usage</main>" } } })), id);
   try {
     const observed = await owner.call<{ sourcesRevision: number }>("project_inspect", { projectId: id });
