@@ -156,6 +156,7 @@ describe("what the deploy review checks beside the actions", () => {
     const state = (on: boolean) => ({ state: { on } });
     expect(modulesOff(page, { actions: state(false), http: state(false) })).toEqual(["actions"]);
     expect(modulesOff(page, { actions: state(true), http: state(false) })).toEqual([]);
+    expect(modulesOff({ "app.js": "miniapp.auth.signIn()" }, { auth: state(false), actions: state(true) })).toEqual(["auth"]);
   });
 });
 

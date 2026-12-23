@@ -45,9 +45,11 @@ test("seo controls listing, cards, discovery files and canonical validators", as
   const off = await appFetch(kernel, deployment.hostname, "/");
   expect(off.headers.get("x-robots-tag")).toBe("noindex");
   const offState = await kernel.owner.call<any>("modules_read", { projectId: deployment.id });
+  expect(offState.modules.seo.current.listed).toBe(false);
   await kernel.owner.call("module_set", { projectId: deployment.id, module: "seo", on: true, options: { image: "card.png" }, expected: offState.modules.seo.state });
   const readback = await kernel.owner.call<any>("modules_read", { projectId: deployment.id });
   expect(readback.modules.seo.state.on).toBe(true);
+  expect(readback.modules.seo.current.listed).toBe(true);
   expect(readback.modules.seo.current.canonical.url).toBe(deployment.url);
   await kernel.owner.call("module_set", { projectId: deployment.id, module: "seo", options: { canonical: "domain" }, expected: readback.modules.seo.state });
   const domainChoice = await kernel.owner.call<any>("modules_read", { projectId: deployment.id });

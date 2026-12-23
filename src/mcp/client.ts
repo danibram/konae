@@ -40,6 +40,10 @@ export function isMcpTransportError(error: unknown) {
     || error instanceof Error && "code" in error && typeof error.code === "string" && transportCodes.has(error.code);
 }
 
+export function isUnanswered(error: unknown) {
+  return isMcpTransportError(error) || error instanceof McpError && [502, 503, 504].includes(error.status ?? 0);
+}
+
 export async function cancelTransfers(client: Pick<McpClient, "cancel">, transfers: readonly Transfer[], onError?: (error: unknown) => void) {
   for (const { transferId } of transfers) await client.cancel(transferId).catch((error: unknown) => onError?.(error));
 }

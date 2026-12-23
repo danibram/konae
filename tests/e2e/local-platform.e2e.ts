@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { expect, test, type Page } from "playwright/test";
 import { sdkContract } from "../../src/sdk/contract";
 import { McpClient, McpError } from "../../src/mcp/client";
-import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, openSettings, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
+import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, openSettings, isFullSourceRead, logoutOwner, mcpClientFor, openExplorer, openFile, providerReply, publish, readSavedSources, saveFixtureSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
 import { publishProject, readRelease } from "../../src/deployments/release";
 
 const runCommand = promisify(execFile);
@@ -1873,6 +1873,35 @@ test("the deploy dialog names actions the page calls once actions.json is gone, 
   await expect(dialog.getByText(/The page calls .*, and actions\.json does not declare them\./)).toBeVisible();
   await dialog.getByRole("button", { name: "Open actions.json" }).click();
   await expect(page.getByRole("textbox", { name: /actions\.json/ })).toHaveValue('{"version":1,"actions":{}}');
+});
+
+test("another app opens without the first one's conflict, and Back returns to its Settings section", async ({ page }) => {
+  const second = `Second ${Date.now()}`;
+  await createProject(page, second, "tasks");
+  const first = `First ${Date.now()}`;
+  const firstPath = await createProject(page, first, "tasks");
+  const mine = await openFile(page, "app.js");
+  const id = firstPath.split("/").at(-1)!;
+  const saved = await readSavedSources(page, id);
+  await page.route("**/mcp", (route) => (route.request().postData() ?? "").includes('"project_inspect"') ? route.abort() : route.continue());
+  await saveFixtureSources(page, id, saved.revision, { ...saved, files: { ...saved.files, "app.js": "window.theirs = 1;" } });
+  await mine.fill("window.mine = 1;");
+  const conflict = page.getByText(/changed in another tab or through another tool/);
+  await expect(conflict).toBeVisible();
+  await page.unroute("**/mcp");
+  await openSettings(page, "Users");
+  await expect(page).toHaveURL(new RegExp(`${firstPath}#settings/users$`));
+
+  await page.getByRole("banner").locator(".project-crumb-current").click();
+  await page.getByRole("menuitem", { name: new RegExp(second) }).click();
+  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(second, { exact: true })).toBeVisible();
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByRole("banner").getByText("Not saved")).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(first, { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Settings", exact: true }).getByRole("heading", { level: 2, name: "Users", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${firstPath}#settings/users$`));
+  await expect(conflict).toBeVisible();
 });
 
 test("the source poll sends an expired owner session back to sign-in", async ({ page }) => {

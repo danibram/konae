@@ -32,7 +32,7 @@ export function deployReadiness(
 
 export function modulesOff(files: Record<string, string>, modules: Record<string, { state: { on: boolean } }>): string[] {
   const used: Record<string, boolean> = usedModules(files);
-  return moduleCheckOrder.filter((name) => used[name] && modules[name]?.state.on === false);
+  return ["auth", ...moduleCheckOrder].filter((name) => used[name] && modules[name]?.state.on === false);
 }
 
 export function undeclaredCalls(files: Record<string, string>, declared: { name: string }[]): string[] {

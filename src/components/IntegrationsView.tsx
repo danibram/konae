@@ -154,7 +154,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   const secrets = response?.secrets ?? null;
   const [name, setName] = useTextDraft(projectId, "connections", "secret-name");
   const [value, setValue] = useTextDraft(projectId, "connections", "secret-value");
-  const [purpose, setPurpose] = useState<"route" | "call">("route");
+  const [purpose, setPurpose] = useTextDraft(projectId, "connections", "secret-purpose", "route");
   const [formError, setFormError] = useState("");
   const { busy: saving, run: saveCredential } = useAccessAction(onSignedOut, setFormError);
   const [notice, setNotice] = useState("");
@@ -164,7 +164,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   const set = new Set((secrets ?? []).map((secret) => secret.name));
   const missing = [...usage.keys()].filter((secret) => !set.has(secret)).sort();
   const declared = usage.get(name);
-  const use = declared ? declared.route ? "route" : "call" : purpose;
+  const use = (declared ? declared.route : purpose === "route") ? "route" : "call";
   const nameProblem = name ? secretNameProblem(name) : "";
   const valueProblem = value ? secretValueProblem(value) : "";
 
@@ -177,6 +177,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
       setNotice(`Saved ${name}. Its value cannot be read back.`);
       setName("");
       setValue("");
+      setPurpose("route");
       reload();
     });
   };
