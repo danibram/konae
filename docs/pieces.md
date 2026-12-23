@@ -44,7 +44,7 @@ The app folder is the app: `konae.json`, `app/`, `dist/` and `data/` with its da
 
 - `guard`, `notify`, `schedule`, `signal`, `http` and `kind: call` are on [Server Actions](./server-actions.md).
 - A server function in `functions.json`, `crons.json` and scheduled Function access are on [Server functions](./functions.md). The cron part is [Run a function on a cron schedule](./functions.md#run-a-function-on-a-cron-schedule).
-- Signup Policy, invitations and roles kept by the app are on [Accounts and access](./accounts-and-access.md).
+- Signup Policy, invitations and roles kept by the app are on [Accounts and access](./accounts-and-access.md). [Draw your own access pages](./guides/draw-your-own-access-pages.md) has a complete sign-in, invitation and password page to copy.
 - [Manage app modules](./guides/manage-modules.md) covers `modules_read` and `module_set` in the editor, over the owner's MCP and before the first publish.
 - [Documents](./documents.md), [App MCP tools](./mcp-app-tools.md) and [File intake](./file-intake.md) describe their app declarations and how to verify them. [FTPS](./ftps.md) covers app destinations, credentials, the installation listener and the legacy File intake binding.
 - `miniapp.files` and the `files.fileAccess` module option, which the owner sets with `module_set`, are in the [upload files](./guides/upload-files.md) guide.

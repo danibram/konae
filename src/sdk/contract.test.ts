@@ -232,6 +232,18 @@ describe("the rendered readers", () => {
     expect(after[renderedPaths.docs]).toContain(exampleNote);
   });
 
+  test("the sign-in page example is in every reference and stays out of the base prompt", () => {
+    const example = sdkContract.modules.find((module) => module.name === "auth")!.declarations[0].example;
+    expect(example.map((part) => part.file)).toEqual(["pages/auth/sign-in.html", "app.js"]);
+    const guide = JSON.parse(renderAll()[renderedPaths.guide]);
+    expect(guide.modules[0].declarations[0].example).toEqual(example);
+    for (const { code } of example) {
+      expect(renderSdkReferences()["/reference/sdk/auth.md"]).toContain(code);
+      expect(renderAll()[renderedPaths.docs]).toContain(code);
+      expect(buildSystemPrompt(cloneStarter())).not.toContain(code);
+    }
+  });
+
   test("editing the contract changes every reader", () => {
     const before = renderAll();
     const after = renderAll(withExtraCall());

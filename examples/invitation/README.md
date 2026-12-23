@@ -41,15 +41,15 @@ bun run konae -- init --dir /tmp/konae-invitation --name "Invitation"
 rm -rf /tmp/konae-invitation/app && cp -R examples/invitation /tmp/konae-invitation/app
 ```
 
-Before the first publish, set `visibility` to `"public"` and `signupPolicy` to `{ "mode": "closed" }` in `/tmp/konae-invitation/konae.json`. Then publish and give it the path name:
+Before the first publish, set `visibility` to `"public"` in `/tmp/konae-invitation/konae.json`. Then publish and give it the path name:
 
 ```sh
 bun run konae -- publish --dir /tmp/konae-invitation
 ```
 
 ```text
-path_set  { deploymentId, enabled: true, name: "invitation" }
+path_set  { deploymentId, enabled: true, name: "invitation", acceptSharedOrigin: true }
 path_read { deploymentId }
 ```
 
-The app has no accounts, so `path_set` needs no `acceptSharedOrigin`.
+Nobody signs in to this app, but its page calls the SDK, so its accounts are on and `path_set` needs `acceptSharedOrigin: true`. See [Path address](../../docs/reference/addresses.md#path-address).

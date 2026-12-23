@@ -18,9 +18,17 @@ Password sign-in verifies the hash outside the write lock and checks the credent
 
 The default `local` mode permits unverified signup for development without mail. Switching to `required` moves unverified accounts to pending and revokes their sessions once per switch. Without a working [mail sender](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md), signup and recovery in required mode return 503. Active users can still sign in.
 
+### Session lifetime
+
+An app session ends after seven days without use. We changed this on 2026-12-23, because a session used to end seven days after sign-in and signed out people who opened the app every day. The Kernel writes the new end in the background, at most once a day, so opening a page does not wait for that write. A session that has ended cannot come back. The Kernel's record decides the end, and the cookie lives longer than the record.
+
+An owner's "Open as" session never renews, because it acts as somebody else. Owner sessions in the editor keep a fixed end, seven days after sign-in and one hour with Clerk.
+
 ### Admission
 
-On 2026-12-23 we merged Closed into Invitation only. Both refused self-signup and accepted an invitation, so the owner had to choose between two names for one rule. The Kernel reads `closed` as `invitation`, and an app saved without a policy keeps the default it had.
+On 2026-12-23 we merged Closed into Invitation only. Both refused self-signup and accepted an invitation, so the owner had to choose between two names for one rule. The Kernel reads `closed` as `invitation`.
+
+On the same day Invitation only became the policy of every new app. Public apps used to start with Open, so a public app with accounts let strangers join before its owner had chosen that. Published apps keep their policy. A published app or an imported package that names no policy also keeps the old default, which is Open when it is public and Invitation only when it is private.
 
 The Kernel checks Signup Policy in the account transaction. New apps start with Invitation only, which requires an invitation and blocks self-signup and its pending verifications. Owners can also invite under Open. An Allowlist requires a matching address or domain even for invitations.
 

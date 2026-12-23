@@ -104,7 +104,7 @@ The Kernel checks the copy as a release and brings the local `data/database.sqli
 
 **Which Kernel.** From a checkout, `dev` uses that checkout's Kernel binary and builds it with Cargo if absent. The compiled CLI downloads the Kernel release for its version and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary.
 
-**Local passkeys.** For an [app with passkeys](./guides/manage-modules.md#choose-passkeys), `dev` prints the local enrollment command. Apps that allow password sign-in keep their email test flow. Start once to prepare the folder. Stop the server, run the printed command and restart with the same hostname and port. Open the returned link within ten minutes and confirm on your device.
+**Local passkeys.** For an [app with passkeys](./guides/manage-modules.md#choose-passkeys), `dev` prints the local enrollment command. Apps that allow password sign-in keep their email test flow. Start once to prepare the folder. Stop the server, run the printed command and restart with the same hostname and port. Open the returned link within seven days and confirm on your device.
 
 For a standalone Kernel, use the same data directory and origin as the server. Stop it before running these commands. Add `--app <app-id>` when the installation serves multiple apps.
 
@@ -245,7 +245,9 @@ Konae snapshots `app/` and builds in a disposable Linux guest. A successful buil
 
 Konae mounts the verified Bun 1.5.0 executable at `/opt/konae/bin/bun` when the Unkernel build guest boots. The mount is read-only. You can prepare the toolchain for offline use with `konae build-profile --verify-toolchain`.
 
-The standard build runs `bun check` and bundles pages and Functions with Bun, including their npm imports. If you supply `app/tsconfig.json`, Konae checks its referenced projects and includes declared Function entries even when `include` only covers the page.
+The standard build runs `bun check` and bundles pages and Functions with Bun, including their npm imports. If you supply `app/tsconfig.json`, Konae checks its referenced projects and includes declared Function entries even when `include` only covers the page. The type check uses TypeScript 7. If a project names an option that version removed, Konae checks it with the closest option that remains. For example, `moduleResolution: "node"` is checked as `"bundler"`, and `target: "ES5"` as `"es2015"`. Your file does not change.
+
+A page cannot import a Node.js module such as `fs` or `node:path`. The build stops and names the file. A page can import an npm package with the same name once it is installed, and a package can replace the module through the `browser` field of its `package.json`.
 
 When the Capsule declares npm dependencies, commit its `package-lock.json` in version 2 or 3 format. A guest with access to the public npm registry converts that lock to a temporary `bun.lock` and runs `bun install --frozen-lockfile --ignore-scripts`. The app folder keeps its original lock. A second guest without Internet access runs `bun install --offline --frozen-lockfile` from the cache. Root lifecycle hooks and custom recipes still run through `npm run`. A custom recipe chooses its own bundler.
 
@@ -522,7 +524,7 @@ It talks to `--url` or the installation `login` saved, as `publish` does, with t
 | --- | --- | --- |
 | `id` | Every time. It names the project and its Deployment. | No tool. |
 | `name`, `slug`, `manifest` | Every time, as the project's record. | Edit the file and publish. The hostname is not in this file. `hostname_set` moves it. |
-| `visibility` | Every time, with the release plan. | Edit the file and publish. |
+| `visibility` | Every time, with the release plan. A publish can make a public app private. It never opens a private app, and warns instead. | `module_set` on `auth` with the `visibility` option, or **Settings > Access > Rules**. Both [apply at once](./accounts-and-access.md#make-the-app-private-or-public). |
 | `signupPolicy` | On the first release only. A later publish that names another policy warns and changes nothing. | `module_set` on `auth` |
 | `contactEmail` | On the first release only. Later publishes keep the Deployment's address and warn when the folder names another one. | `contact_email_set` |
 | `signInMethods` | On the first release only. Later publishes keep the Deployment's methods. | `module_set` on `auth` |
