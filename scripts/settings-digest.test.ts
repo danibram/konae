@@ -37,7 +37,7 @@ test("a hand edit to an auth option remains dirty", () => {
   const local = {
     ...remote,
     modules: {
-      auth: { on: true, signupPolicy: { mode: "closed", allowlist: [] } },
+      auth: { on: true, signupPolicy: { mode: "invitation", allowlist: [] } },
       files: { on: true, fileAccess: null }, seo: { on: false, canonical: null, image: null } } };
   expect(settingsMatchAfterLocalModuleDecision(local, remote)).toBe(false);
 });

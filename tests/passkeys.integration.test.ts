@@ -138,7 +138,7 @@ test("a private account enrolls once and returns to a private page by discoverab
       visibility: "private",
       initialModules: { files: { on: true } },
       initialSignInMethods: ["passkey"],
-      initialSignupPolicy: { mode: "closed" },
+      initialSignupPolicy: { mode: "invitation" },
       artifact: { version: 1, entrypoint: "index.html", files },
     };
     const { receipt } = await release(owner, releaseInput, projectId);
@@ -236,13 +236,6 @@ test("a private account enrolls once and returns to a private page by discoverab
     });
     expect(delegated.status).toBe(403);
     await expect(owner.call("app_user_enter", { projectId, userId: link.userId })).rejects.toThrow();
-    await expect(
-      owner.call("app_invitations_create", {
-        projectId,
-        emails: ["visitor@keys.test"],
-        idempotencyKey: "invite-visitor",
-      }),
-    ).rejects.toThrow();
     expect(await kernel.mailbox()).toHaveLength(0);
     const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
     try {
@@ -427,7 +420,7 @@ test("a private account enrolls once and returns to a private page by discoverab
           imported,
         );
         expect(await owner.call("modules_read", { projectId: imported })).toMatchObject({
-          modules: { auth: { state: { signInMethods: ["passkey"], signupPolicy: { mode: "closed" } } } },
+          modules: { auth: { state: { signInMethods: ["passkey"], signupPolicy: { mode: "invitation" } } } },
         });
         expect(await owner.call("app_users_list", { projectId: imported })).toMatchObject({
           users: expect.arrayContaining([
@@ -687,9 +680,9 @@ test("cold start upgrades legacy identity stores and fences changes against emai
       ).receipt;
     };
     const legacy = await publish("legacy", "open");
-    const empty = await publish("empty", "closed");
-    const concurrent = await publish("concurrent", "closed");
-    const publicApp = await publish("publickeys", "closed", "public");
+    const empty = await publish("empty", "invitation");
+    const concurrent = await publish("concurrent", "invitation");
+    const publicApp = await publish("publickeys", "invitation", "public");
     const email = "existing@keys.test";
     const cookie = await account(kernel, legacy.hostname, "signup", email);
     const before = await runtime(kernel, legacy.hostname, cookie).call<{ userId: string }>("auth_session", {});
@@ -698,7 +691,7 @@ test("cold start upgrades legacy identity stores and fences changes against emai
         .modules.auth.state;
     const change = async (projectId: string, options: object) =>
       owner.call("module_set", { projectId, module: "auth", expected: await read(projectId), options });
-    const keys = { signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } };
+    const keys = { signInMethods: ["passkey"], signupPolicy: { mode: "invitation", allowlist: [] } };
     await kernel.stop();
     for (const id of [legacy.id, empty.id]) {
       useLegacySchema(data, id);
@@ -748,7 +741,7 @@ test("cold start upgrades legacy identity stores and fences changes against emai
       await owner.cancel(saved.transfer.transferId);
     }
     expect(await saveDraft("private", 2)).toMatchObject({ revision: 3 });
-    await expect(change(empty.id, { signupPolicy: { mode: "open", allowlist: [] } })).rejects.toThrow("signup closed");
+    await expect(change(empty.id, { signupPolicy: { mode: "open", allowlist: [] } })).rejects.toThrow("set signup to invitation");
     expect((await read(empty.id)).signInMethods).toEqual(["passkey"]);
     const enroll = await fetch(kernel.url + "/_konae/owner/passkeys", {
       method: "POST",
@@ -1018,3 +1011,112 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
     await rm(data, { recursive: true, force: true });
   }
 }, 90000);
+
+test.each([["password", "passkey"], ["passkey"]])("a visitor creates an account with only a passkey while the app allows it: %s %s", async (...signInMethods) => {
+  const data = await mkdtemp(join(tmpdir(), "konae-passkey-signup-"));
+  const kernel = await startKernel({
+    data, port: 25000 + Math.floor(Math.random() * 400),
+    setupKey: "passkey-signup-setup-secret", ownerEmail: "signup@owner.test",
+  });
+  const browser = await chromium.launch({ executablePath: process.env.KONAE_TEST_CHROMIUM });
+  try {
+    const { owner } = kernel;
+    const projectId = "openkeys";
+    await owner.call("project_create", { projectId, name: "Open" });
+    const files = { "index.html": '<!doctype html><main>Workspace</main><a href="/_konae/login">Sign in</a>' };
+    const { receipt } = await release(owner, {
+      project: { id: projectId, name: "Open", slug: projectId, manifest: { version: 1, visibility: "public" }, files },
+      visibility: "public", initialModules: { auth: { on: true } }, initialSignupPolicy: { mode: "open" },
+      artifact: { version: 1, entrypoint: "index.html", files },
+    }, projectId);
+    const address = new URL(receipt.url);
+    type User = { userId: string; displayName?: string; email: string | null; state: string };
+    const users = async () => (await owner.call<{ users: User[] }>("app_users_list", { projectId })).users;
+    const auth = async () => (await owner.call<{ modules: { auth: { state: object } } }>("modules_read", { projectId })).modules.auth.state;
+    const set = async (options: object) => owner.call("module_set", { projectId, module: "auth", expected: await auth(), options });
+    const post = (body: object, cookie = "") => appFetch(kernel, address.host, "/_konae/passkeys", {
+      method: "POST", headers: { origin: address.origin, cookie }, body: JSON.stringify(body),
+    });
+    const open = { mode: "open", allowlist: [], passkeys: true };
+    const closed = { mode: "invitation", allowlist: [] };
+
+    await expect(set({ signupPolicy: open })).rejects.toThrow("Turn on passkeys and set signup to open");
+    await set({ signInMethods: ["password", "passkey"] });
+    expect((await post({ purpose: "signup", name: "Early" })).status).toBe(403);
+    await set({ signInMethods, signupPolicy: open });
+    expect(await auth()).toMatchObject({ signInMethods, signupPolicy: open });
+    await expect(set({ signInMethods: ["password"] })).rejects.toThrow("Turn on passkeys and set signup to open");
+    for (const name of ["", "   ", "x".repeat(101), "a\nb"]) expect((await post({ purpose: "signup", name })).status).toBe(400);
+    expect(await users()).toEqual([]);
+
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+      protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+      isUserVerified: true, automaticPresenceSimulation: true,
+    } });
+    const session = async () => {
+      await page.getByText("Workspace", { exact: true }).waitFor();
+      const cookie = (await page.context().cookies(address.href)).find(item => item.name.endsWith("app_session"))!;
+      return runtime(kernel, address.host, cookie.name + "=" + cookie.value);
+    };
+    const signUp = async (name: string) => {
+      await page.goto(address.origin + "/_konae/login");
+      if (signInMethods.includes("password")) await page.getByText("New here? Create an account without email").click();
+      await page.getByLabel("Your name").fill(name);
+      await page.getByRole("button", { name: "Create account with a passkey" }).click();
+    };
+    await page.goto(address.origin + "/_konae/login");
+    expect(await page.locator('input[name="email"]').count()).toBe(signInMethods.includes("password") ? 1 : 0);
+    await signUp("Ana");
+    const created = await session();
+    const [ana] = await users();
+    expect(ana).toMatchObject({ displayName: "Ana", email: null, state: "active" });
+    expect(await created.call("auth_session", {})).toMatchObject({ userId: ana.userId, name: "Ana", role: "member" });
+    await created.call("auth_logout", {});
+    await page.goto(address.origin + "/_konae/login");
+    await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+    const returning = await session();
+    expect(await returning.call("auth_session", {})).toMatchObject({ userId: ana.userId });
+    await returning.call("auth_logout", {});
+
+    await cdp.send("WebAuthn.clearCredentials", { authenticatorId });
+    await page.route("**/_konae/passkeys", async (route: Route) => {
+      if (route.request().postDataJSON()?.credential) await set({ signupPolicy: closed });
+      await route.continue();
+    });
+    await signUp("Late");
+    await page.getByText("This app does not let people create an account with only a passkey.").waitFor();
+    await page.unroute("**/_konae/passkeys");
+    expect(await users()).toHaveLength(1);
+    expect((await post({ purpose: "signup", name: "Forged" })).status).toBe(403);
+    await page.goto(address.origin + "/_konae/login");
+    expect(await page.locator("#passkey-signup").count()).toBe(0);
+    expect(await page.getByText("New here? Create an account without email").count()).toBe(0);
+
+    await set({ signupPolicy: open });
+    const started = await post({ purpose: "signup", name: "Swap" });
+    expect(started.status).toBe(200);
+    const challenge = started.headers.get("set-cookie")!.split(";")[0];
+    const { options } = await started.json() as { options: { challenge: string } };
+    const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge: options.challenge, origin: address.origin })).toString("base64url");
+    for (const purpose of ["register", "login"]) {
+      const forged = { id: "a", rawId: "a", type: "public-key", response: { clientDataJSON } };
+      expect((await post({ purpose, credential: forged }, challenge)).status).toBe(403);
+    }
+    expect(await users()).toHaveLength(1);
+
+    const exported = await owner.call<{ manifest: PackageManifest; downloads: Record<string, Transfer>; folder: Transfer }>("project_export", { projectId });
+    for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(transfer.transferId);
+    expect(exported.manifest).toMatchObject({ signInMethods, signupPolicy: open });
+    await kernel.stop();
+    await kernel.start();
+    expect(await auth()).toMatchObject({ signInMethods, signupPolicy: open });
+  } finally {
+    await browser.close();
+    await kernel.stop();
+    await rm(data, { recursive: true, force: true });
+  }
+}, 60000);

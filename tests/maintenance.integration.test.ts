@@ -48,7 +48,7 @@ test("an owner puts an app in maintenance, where it serves its page, refuses wri
   expect(write.status).toBe(503);
   expect(await write.json()).toEqual({ error: "This app is in maintenance. It accepts no writes, signups, recovery, administrative changes or email until it comes out of maintenance.", maintenance: true });
 
-  await expect(setSignupPolicy(kernel.owner, receipt.id, { mode: "closed" })).rejects.toThrow("This app is in maintenance.");
+  await expect(setSignupPolicy(kernel.owner, receipt.id, { mode: "invitation" })).rejects.toThrow("This app is in maintenance.");
   await expect(release(kernel.owner, payload(id), id)).rejects.toThrow("This app is in maintenance.");
   await expect(kernel.owner.call("database_execute", { projectId: receipt.id, operation: "sql", input: { sql: "DELETE FROM notes" } })).rejects.toThrow("This app is in maintenance.");
   const enroll = await fetch(kernel.url + "/_konae/owner/passkeys", {

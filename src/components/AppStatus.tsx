@@ -28,7 +28,7 @@ export function AppStatus({ url, publishedAt, visibility, draftVisibility, maint
       : <span className="app-status-state">{maintenance ? "In maintenance" : "Published"}</span>}
     {visibility && <span className="app-status-access">
       {visibility === "private" ? "Private" : "Public"}
-      {draftVisibility && visibility !== draftVisibility && <span> · {draftVisibility} on deploy</span>}
+      {visibility === "public" && draftVisibility === "private" && <span> · private on deploy</span>}
     </span>}
     <a className="app-status-address" href={url} target="_blank" rel="noopener" title={`Open ${address} in a new tab`}>
       <span>{address}</span><ArrowUpRight size={12} aria-hidden="true" />

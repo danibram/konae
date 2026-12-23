@@ -474,16 +474,23 @@ pub fn require_not_in_use(module: &str, used: bool) -> std::result::Result<(), c
     Err(crate::refusal::refuse("module.in-use", message))
 }
 
+/// Saved module state never holds visibility. A release and the live app do, so a copy here could disagree with them.
+const LIVE_VISIBILITY: &str = "Module auth option visibility changes a published app and is not saved with the module. Before the first deploy, set visibility in konae.json.";
+
 fn check_option(module: &str, description: &Value, key: &str, value: &Value) -> std::result::Result<(), crate::refusal::Refusal> {
     let Some(option) = description["options"].as_array().into_iter().flatten().find(|item| item["key"].as_str() == Some(key)) else {
         return Err(crate::refusal::refuse("module.option-unknown", format!("Unknown option {key} for module {module}.")));
     };
+    if option["type"] == "visibility" {
+        return Err(crate::refusal::refuse("module.option-invalid", LIVE_VISIBILITY));
+    }
     let valid = (value.is_null() && option.get("default").is_some_and(Value::is_null)) || match option["type"].as_str() {
         Some("boolean") => value.is_boolean(),
         Some("string") => value.is_string(),
         Some("number") => value.is_number(),
         Some("enum") => option["values"].as_array().into_iter().flatten().any(|candidate| candidate == value),
-        Some("signup-policy") => value.is_null() || (matches!(value["mode"].as_str(), Some("open" | "invitation" | "closed" | "allowlist")) && value["allowlist"].as_array().is_some_and(|items| items.iter().all(Value::is_string))),
+        Some("signup-policy") => value.is_null() || (matches!(value["mode"].as_str(), Some("open" | "invitation" | "closed" | "allowlist")) && value["allowlist"].as_array().is_some_and(|items| items.iter().all(Value::is_string))
+            && value.get("passkeys").is_none_or(Value::is_boolean)),
         Some("sign-in-methods") => serde_json::from_value::<Vec<crate::SignInMethod>>(value.clone())
             .is_ok_and(|methods| crate::sign_in_methods_from_input(&methods).is_ok_and(|canonical| canonical == methods)),
         Some("path") => value.is_null() || value.as_str().is_some_and(crate::safe_relative_path),
@@ -554,6 +561,7 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
             "permission": description["permission"],
             "agentRule": description["agentRule"],
         });
+        if name == "auth" { module["current"] = json!({"visibility": if crate::is_private(deployment) { "private" } else { "public" }}); }
         if name == "seo" {
             let address = crate::seo::address(state, deployment);
             let root = crate::layout::dist(&state.data_root, &deployment.id);
@@ -627,13 +635,16 @@ pub async fn set_for_app(
         if let Some((path, _, after)) = &search_change
             && after.active() { crate::app_data::search::synchronize(path, after)?;
         }
+        let before = deployment.clone();
         deployment.modules = settings.modules;
+        deployment.manifest["visibility"] = json!(settings.visibility);
         deployment.signup_policy = settings.signup_policy;
         deployment.sign_in_methods = settings.sign_in_methods;
         crate::app_accounts::policy::validate_app(&deployment)?;
         if crate::app_accounts::policy::passkeys(&deployment) {
             ensure!(!crate::path::read_record(state,id).is_some_and(|p| p.enabled), "Turn off the shared path before enabling passkeys.");
         }
+        crate::path::check_shared_sessions(state, &before, &deployment)?;
         if let Err(failure) = Box::pin(crate::deployments::persist_deployment_in_switch(state, &deployment, &switch)).await {
             if let Some((path, before, after)) = search_change
                 && after.active()
@@ -688,6 +699,7 @@ fn prepare_change(
         complete(&mut settings.modules);
         settings.signup_policy.clone_from(&deployment.signup_policy);
         settings.sign_in_methods.clone_from(&deployment.sign_in_methods);
+        settings.visibility = if crate::is_private(deployment) { "private" } else { "public" }.to_owned();
         settings.sync_auth_options();
     }
     let id = settings.id.as_str();
@@ -723,6 +735,7 @@ fn prepare_change(
         }
         current["on"] = json!(on);
     }
+    let mut requested_visibility = None;
     if let Some(options) = options {
         let incoming = options.as_object().ok_or_else(|| anyhow!("Module options must be an object."))?;
         for (key, value) in incoming {
@@ -732,17 +745,31 @@ fn prepare_change(
                 settings.sign_in_methods = methods;
                 continue;
             }
+            if module == "auth" && key == "visibility" && deployment.is_some() {
+                let visibility = value.as_str().filter(|value| matches!(*value, "public" | "private")).ok_or_else(|| {
+                    crate::refusal::refuse("module.option-invalid", "Module auth option visibility must be one of public, private.")
+                })?;
+                requested_visibility = Some(visibility.to_owned());
+                continue;
+            }
             check_option(module, description, key, value)?;
             if module == "auth" && key == "signupPolicy" {
                 if value.is_null() { continue; }
                 let policy: crate::SignupPolicy = serde_json::from_value(value.clone())?;
-                settings.signup_policy = crate::SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
+                settings.signup_policy = policy.normalized().map_err(anyhow::Error::msg)?;
                 continue;
             }
             current[key] = value.clone();
         }
     }
     settings.modules.insert(module.to_owned(), current);
+    if let Some(visibility) = requested_visibility {
+        if visibility == "private" { check_private_auth(is_on(&settings.modules, "auth"))?; }
+        if options.is_none_or(|options| options["signupPolicy"].is_null()) {
+            settings.signup_policy = settings.signup_policy.for_republish(settings.visibility == "private", &visibility);
+        }
+        settings.visibility = visibility;
+    }
     settings.check_draft_access()?;
     settings.sync_auth_options();
     Ok(settings)
@@ -1015,6 +1042,59 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn visibility_changes_the_live_app_and_a_release_never_opens_it() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-visibility-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let state = crate::AppState::for_test(&root);
+        let id = "app_visibility";
+        let release = |visibility: &str| -> crate::DeployInput {
+            serde_json::from_value(json!({
+                "project":{"id":id,"name":"Published","slug":"visibility","manifest":{"version":1,"visibility":visibility},"files":{"index.html":"<p>published</p>"}},
+                "visibility":visibility,
+                "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>published</p>"}}
+            })).unwrap()
+        };
+        let live = async || crate::find_project_deployment(&*state.deployments.read().await, id).unwrap();
+        crate::runtime::response_value(crate::deploy_input(&state, release("public")).await).await?;
+        let version = live().await.artifact_version;
+
+        let off = set_for_app(&state, id, "auth", None, Some(&json!({"visibility":"private"})), None).await.unwrap_err();
+        assert!(off.to_string().contains("A private app requires auth"));
+        assert!(set_for_app(&state, id, "auth", Some(true), Some(&json!({"visibility":"hidden"})), None).await.is_err());
+        assert!(!crate::is_private(&live().await));
+
+        set_for_app(&state, id, "auth", Some(true), Some(&json!({"signupPolicy":{"mode":"open","allowlist":[]}})), None).await?;
+        let mut draft = crate::sources::read(&root, id).await?.unwrap();
+        draft["files"]["index.html"] = json!("draft page");
+        crate::sources::write(&root, id, &draft).await?;
+        let changed = set_for_app(&state, id, "auth", None, Some(&json!({"visibility":"private"})), None).await?;
+        assert!(changed["state"].get("visibility").is_none(), "an older Kernel refuses an option it does not know");
+        let app = live().await;
+        assert!(crate::is_private(&app));
+        assert_eq!(app.signup_policy.mode, crate::SignupMode::Invitation, "a private app does not keep open signup by accident");
+        assert_eq!(app.artifact_version, version, "nothing was released");
+        assert_eq!(read(&state, &app)["modules"]["auth"]["current"]["visibility"], "private");
+        assert!(crate::is_private(crate::load_deployments(&root, "http://localhost").await?.values().next().unwrap()));
+        let saved = crate::sources::read(&root, id).await?.unwrap();
+        assert_eq!(saved["manifest"]["visibility"], "private");
+        assert_eq!(saved["files"]["index.html"], "draft page");
+
+        set_for_app(&state, id, "auth", None, Some(&json!({"signupPolicy":{"mode":"open","allowlist":[]},"visibility":"private"})), None).await?;
+        assert_eq!(live().await.signup_policy.mode, crate::SignupMode::Open, "an explicit policy wins");
+        crate::runtime::response_value(crate::deploy_input(&state, release("public")).await).await?;
+        assert!(crate::is_private(&live().await), "a folder that was public before cannot reopen the app");
+        assert_eq!(Settings::read(&root, id)?.visibility, "private");
+
+        set_for_app(&state, id, "auth", None, Some(&json!({"visibility":"public"})), None).await?;
+        assert!(!crate::is_private(&live().await));
+        assert_eq!(live().await.signup_policy.mode, crate::SignupMode::Open);
+        crate::runtime::response_value(crate::deploy_input(&state, release("private")).await).await?;
+        assert!(crate::is_private(&live().await), "a release can still close the app");
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
     #[test]
     fn completing_settings_preserves_disabled_unknown_module_state() {
         let saved = json!({"on": false, "futureOption": {"value": 4}});
@@ -1043,11 +1123,12 @@ mod tests {
                 "known" => check_known(module, case["known"] == true),
                 "on" => require_on(&BTreeMap::from([(module.to_owned(), case["state"].clone())]), module),
                 "passkeys" => {
-                    let closed = case["state"]["signupPolicy"]["mode"].as_str().map_or_else(
-                        || crate::SignupPolicy::initial(case["visibility"].as_str().unwrap()).mode == crate::SignupMode::Closed,
-                        |mode| mode == "closed",
-                    );
-                    crate::app_accounts::policy::check_passkeys(&case["state"]["signInMethods"], case["state"]["on"] == true, closed)
+                    let policy = if case["state"]["signupPolicy"].is_null() {
+                        crate::SignupPolicy::initial()
+                    } else {
+                        serde_json::from_value(case["state"]["signupPolicy"].clone()).unwrap()
+                    };
+                    crate::app_accounts::policy::check_passkeys(&case["state"]["signInMethods"], case["state"]["on"] == true, &policy)
                 }
                 "private-auth" => check_private_auth(case["requiredState"]["on"] == true),
                 "requires" => check_requires(module, case["required"].as_str().unwrap(), case["requiredState"]["on"] == true),

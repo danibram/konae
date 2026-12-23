@@ -100,7 +100,7 @@ try {
   assert.equal(benSignup.status, 200, JSON.stringify(benSignup.body));
   const outsider = await signup("pat@elsewhere.example");
   const subdomain = await signup("sam@sub.office.example");
-  await setSignupPolicy(owner, deploymentId, { mode: "closed", allowlist: [] });
+  await setSignupPolicy(owner, deploymentId, { mode: "invitation", allowlist: [] });
   const closed = await signup("cara@office.example");
   const loginWhileClosed = await fetch(`${url}/_konae/auth/login`, {
     method: "POST", headers: { host, "content-type": "application/json", "x-forwarded-for": freshAddress() },

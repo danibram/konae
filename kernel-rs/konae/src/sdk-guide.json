@@ -5,9 +5,18 @@
   "summary": "window.miniapp is the only host surface a Capsule has, in the editor preview and on every Deployment. Each module is a namespace on it. A published call is one or more MCP tool calls to the runtime endpoint, /_konae/mcp under the page's base path, on the host the page loaded from, the Deployment's generated hostname or its custom domain, with that host's app session cookie. The base path is /p/<id-or-name> when the page's address starts with /p/<segment>, and empty otherwise. On a Deployment the page's Content Security Policy refuses inline event handlers, fetches to other origins, WebAssembly, eval and new Function; the editor preview applies no policy.",
   "examples": [
     "const session = await miniapp.auth.session();",
+    "const offered = await miniapp.auth.options();",
     "await miniapp.auth.signIn();",
+    "const session = await miniapp.auth.signInWithPassword({ email, password });",
+    "const session = await miniapp.auth.signInWithPasskey();",
     "miniapp.auth.managePasskeys()",
     "miniapp.auth.signInWithGoogle();",
+    "const result = await miniapp.auth.signUp({ email, password });",
+    "const session = await miniapp.auth.signUpWithPasskey({ name });",
+    "const { message } = await miniapp.auth.requestPasswordReset({ email });",
+    "const link = await miniapp.auth.readLink();",
+    "await miniapp.auth.completeLink({ password });",
+    "miniapp.auth.continueToApp();",
     "await miniapp.auth.signOut();",
     "const rows = await miniapp.actions.call(\"tasks.list\");",
     "await miniapp.actions.call(\"tasks.create\", { title });",
@@ -62,12 +71,18 @@
       "summary": "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
       "switch": true,
       "notes": [
-        "Visibility decides who may open the app shell. It never grants data access on its own.",
+        "Visibility decides who may open the app shell. It never grants data access on its own. The owner changes it on the live app, and a deploy can make a public app private but never opens a private one.",
         "An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.",
-        "The Deployment's Signup Policy decides who may create an account: Open, Invitation only, Closed or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
+        "The Deployment's Signup Policy decides who may create an account: Open, Invitation only or an Allowlist. Under Invitation only, the sign-in page offers no account creation; invited people accept from the link in their email, which opens /_konae/invitation and offers every method the app has, passkeys included. On an installation whose development transport sends no email, the owner's invitation call answers that link as acceptUrl, once, for the owner to hand over. A pending person who signs in with the right password, or with Google, is told that an invitation is waiting.",
         "The owner may add Continue with Google to the sign-in page in Settings > Access > Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on."
       ],
-      "declarations": [],
+      "declarations": [
+        {
+          "key": "sign-in.html, invitation.html, password.html",
+          "file": "pages/auth/",
+          "summary": "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink."
+        }
+      ],
       "calls": [
         {
           "call": "miniapp.auth.session",
@@ -83,14 +98,110 @@
           "limits": []
         },
         {
-          "call": "miniapp.auth.signIn",
-          "signature": "miniapp.auth.signIn()",
-          "summary": "Open /_konae/login under the page's base path.",
+          "call": "miniapp.auth.options",
+          "signature": "miniapp.auth.options()",
+          "summary": "Read which sign-in methods and which signup the app offers at this address. Draw only those in a form of your own, so it follows the owner's settings without a release.",
           "signedOut": true,
           "tools": [],
           "args": [],
+          "returns": "{ password, google, passkey, signup, emailSignup, passkeySignup, verifiesEmail }. signup is \"open\", \"allowlist\" or \"invitation\"; the others are booleans. Offer signUp only with emailSignup and signUpWithPasskey only with passkeySignup. With verifiesEmail, signUp needs only the email",
+          "errors": [
+            {
+              "message": "Authentication is not enabled for this app.",
+              "when": "the auth module is off",
+              "source": "kernel"
+            }
+          ],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.signIn",
+          "signature": "miniapp.auth.signIn({ returnTo }?)",
+          "summary": "Open the sign-in page, then return here or to returnTo.",
+          "signedOut": true,
+          "tools": [],
+          "args": [
+            {
+              "name": "returnTo",
+              "type": "string",
+              "required": false,
+              "description": "A path inside the app, such as \"/orders.html?id=12\". An address on another origin or under /_konae opens the front page. This page by default."
+            }
+          ],
           "returns": "nothing; the page navigates away",
           "errors": [],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.signInWithPassword",
+          "signature": "miniapp.auth.signInWithPassword({ email, password })",
+          "summary": "Sign in from a form of the app. The page stays where it is.",
+          "signedOut": true,
+          "tools": [],
+          "args": [
+            {
+              "name": "email",
+              "type": "string",
+              "required": true,
+              "description": "The account's email address."
+            },
+            {
+              "name": "password",
+              "type": "string",
+              "required": true,
+              "description": "What the person typed."
+            }
+          ],
+          "returns": "the session as session() does: { userId, name, role: \"member\" }",
+          "errors": [
+            {
+              "message": "Email or password is incorrect.",
+              "when": "no account has that email and password; the message also mentions the emailed link when this browser asked for one",
+              "source": "kernel"
+            },
+            {
+              "message": "Confirm your email before signing in.",
+              "when": "the account is pending; the message goes on to say which link to open (403)",
+              "source": "kernel"
+            },
+            {
+              "message": "An invitation to this app is waiting for this email.",
+              "when": "the account is pending and was invited; the message goes on to say how to open the invitation (403)",
+              "source": "kernel"
+            },
+            {
+              "message": "This account is suspended.",
+              "when": "the owner suspended it (403)",
+              "source": "kernel"
+            },
+            {
+              "message": "Too many sign-in attempts. Try again later.",
+              "when": "the Deployment, the client or the email reached its limit (429)",
+              "source": "kernel"
+            }
+          ],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.signInWithPasskey",
+          "signature": "miniapp.auth.signInWithPasskey()",
+          "summary": "Ask the device for a passkey of this app and sign in. Call it from a click.",
+          "signedOut": true,
+          "tools": [],
+          "args": [],
+          "returns": "the session as session() does: { userId, name, role: \"member\" }",
+          "errors": [
+            {
+              "message": "No passkey confirmed. Try again.",
+              "when": "the person closed the device prompt or it timed out",
+              "source": "sdk"
+            },
+            {
+              "message": "Passkey verification failed. Try again or ask the owner for a new link.",
+              "when": "the app does not offer passkeys at this address, or the passkey does not belong to an active account (403)",
+              "source": "kernel"
+            }
+          ],
           "limits": []
         },
         {
@@ -106,11 +217,18 @@
         },
         {
           "call": "miniapp.auth.signInWithGoogle",
-          "signature": "miniapp.auth.signInWithGoogle()",
-          "summary": "Send the visitor to Google through /_konae/auth/google/start. It is a navigation, so connect-src does not apply; Google returns the person to the app signed in, or to a page that says why not.",
+          "signature": "miniapp.auth.signInWithGoogle({ returnTo }?)",
+          "summary": "Navigate to Google, so connect-src does not apply. The person returns here or to returnTo, or sees why not.",
           "signedOut": true,
           "tools": [],
-          "args": [],
+          "args": [
+            {
+              "name": "returnTo",
+              "type": "string",
+              "required": false,
+              "description": "A path inside the app, such as \"/orders.html?id=12\". An address on another origin or under /_konae opens the front page. This page by default."
+            }
+          ],
           "returns": "nothing; the page navigates away",
           "errors": [
             {
@@ -132,6 +250,188 @@
           "limits": [
             "Shares the sign-in rate limit of the Deployment."
           ]
+        },
+        {
+          "call": "miniapp.auth.signUp",
+          "signature": "miniapp.auth.signUp({ email, password })",
+          "summary": "Create an account from a form of the app. Where Konae verifies email, it sends a link and the person chooses the password there.",
+          "signedOut": true,
+          "tools": [],
+          "args": [
+            {
+              "name": "email",
+              "type": "string",
+              "required": true,
+              "description": "The account's email address."
+            },
+            {
+              "name": "password",
+              "type": "string",
+              "required": false,
+              "description": "At least 8 characters. Not used when options() says verifiesEmail."
+            }
+          ],
+          "returns": "{ status: \"signed-in\", session } or { status: \"link-sent\", message }. Show message as it is: it does not reveal whether the email already has an account",
+          "errors": [
+            {
+              "message": "This app is not accepting new accounts for this email address.",
+              "when": "the Signup Policy does not admit the email",
+              "source": "kernel"
+            },
+            {
+              "message": "Password must contain 8 to 1024 bytes.",
+              "when": "the password is too short or too long",
+              "source": "kernel"
+            },
+            {
+              "message": "An account with that email already exists.",
+              "when": "the email is taken and Konae does not verify email",
+              "source": "kernel"
+            },
+            {
+              "message": "Too many sign-in attempts. Try again later.",
+              "when": "the Deployment, the client or the email reached its limit (429)",
+              "source": "kernel"
+            }
+          ],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.signUpWithPasskey",
+          "signature": "miniapp.auth.signUpWithPasskey({ name })",
+          "summary": "Create an account with a name and a passkey, without email. Offer it when options() says passkeySignup.",
+          "signedOut": true,
+          "tools": [],
+          "args": [
+            {
+              "name": "name",
+              "type": "string",
+              "required": true,
+              "description": "The display name, up to 100 characters."
+            }
+          ],
+          "returns": "the session as session() does: { userId, name, role: \"member\" }",
+          "errors": [
+            {
+              "message": "This app does not let people create an account with only a passkey.",
+              "when": "the owner has not turned it on",
+              "source": "kernel"
+            },
+            {
+              "message": "No passkey confirmed. Try again.",
+              "when": "the person closed the device prompt or it timed out",
+              "source": "sdk"
+            },
+            {
+              "message": "Passkey verification failed. Try again or ask the owner for a new link.",
+              "when": "the app does not offer passkeys at this address, or the passkey does not belong to an active account (403)",
+              "source": "kernel"
+            }
+          ],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.requestPasswordReset",
+          "signature": "miniapp.auth.requestPasswordReset({ email })",
+          "summary": "Email a link to choose a new password. The answer is the same whether or not the account exists.",
+          "signedOut": true,
+          "tools": [],
+          "args": [
+            {
+              "name": "email",
+              "type": "string",
+              "required": true,
+              "description": "The account's email address."
+            }
+          ],
+          "returns": "{ status: \"link-sent\", message }",
+          "errors": [
+            {
+              "message": "Too many sign-in attempts. Try again later.",
+              "when": "the Deployment, the client or the email reached its limit (429)",
+              "source": "kernel"
+            }
+          ],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.readLink",
+          "signature": "miniapp.auth.readLink()",
+          "summary": "Read the emailed link that opened the app's invitation or password page, and take its token out of the address bar. The link stays usable until completeLink.",
+          "signedOut": true,
+          "tools": [],
+          "args": [],
+          "returns": "null without a link, { purpose: \"verification\" }, { purpose: \"recovery\" }, or { purpose: \"invitation\", email, app, status }, where status is \"new-account\", \"existing-account\" (offer signIn instead) or \"signup-closed\"",
+          "errors": [
+            {
+              "message": "This link is invalid, expired or already used.",
+              "when": "the link was used, replaced, revoked or is too old (410)",
+              "source": "kernel"
+            }
+          ],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.completeLink",
+          "signature": "miniapp.auth.completeLink({ method?, password? })",
+          "summary": "Use the emailed link: accept the invitation, confirm the email or choose the new password. An invitation also takes method \"passkey\" or \"google\".",
+          "signedOut": true,
+          "tools": [],
+          "args": [
+            {
+              "name": "method",
+              "type": "\"password\" | \"passkey\" | \"google\"",
+              "required": false,
+              "description": "\"password\" by default. The other two work only for an invitation."
+            },
+            {
+              "name": "password",
+              "type": "string",
+              "required": false,
+              "description": "The password the person chooses, at least 8 characters. Required with method \"password\"."
+            }
+          ],
+          "returns": "the session as session() does; with \"google\", nothing, because the page navigates away",
+          "errors": [
+            {
+              "message": "This page needs the link from the email.",
+              "when": "no emailed link opened the page",
+              "source": "sdk"
+            },
+            {
+              "message": "This link needs a password.",
+              "when": "a verification or recovery link gets another method",
+              "source": "sdk"
+            },
+            {
+              "message": "Name the method password, passkey or google.",
+              "when": "method is anything else",
+              "source": "sdk"
+            },
+            {
+              "message": "This link is invalid, expired or already used.",
+              "when": "the link was used, replaced, revoked or is too old (410)",
+              "source": "kernel"
+            }
+          ],
+          "limits": []
+        },
+        {
+          "call": "miniapp.auth.continueToApp",
+          "signature": "miniapp.auth.continueToApp()",
+          "summary": "Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.",
+          "signedOut": false,
+          "tools": [],
+          "args": [],
+          "returns": "nothing; the page navigates away",
+          "errors": [
+            {
+              "message": "Sign in before continuing to the app.",
+              "when": "no one is signed in",
+              "source": "sdk"
+            }
+          ],
+          "limits": []
         },
         {
           "call": "miniapp.auth.signOut",

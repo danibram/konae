@@ -74,6 +74,10 @@ The editor preview refuses a file over 2 MiB. A Kernel refuses at its own `KONAE
 
 The editor preview has no Google sign-in, and `miniapp.auth.signInWithGoogle()` refuses there. Try it on a published Deployment once its owner has set the app's Google client and turned Google on. [Accounts and access](./accounts-and-access.md#sign-in-with-google) says how.
 
+## Access screens
+
+The editor preview has one page and no accounts. `signInWithPassword` and `signUp` sign in the test person, `options` always offers email and password, and the passkey and email link calls refuse. Try `pages/auth/` on `konae dev` or a published Deployment.
+
 ## npm packages
 
 The editor's build fetches npm packages from esm.sh. `konae build` and an app folder's `npm run build` read them from `node_modules`. Both use the exact versions in `package.json`. The bundles are not byte-identical, because esm.sh transforms packages for its CDN.

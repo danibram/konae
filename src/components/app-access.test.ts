@@ -7,7 +7,7 @@ import googleCases from "../../kernel-rs/kernel/src/google-client-cases.json";
 import { ownerFixes } from "../kernel/refusal";
 import { McpError } from "../mcp/client";
 import {
-  accountChoice, accessEffect, firstPublishAccess, apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, defaultSignupMode, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
+  accountChoice, accessEffect, firstPublishAccess, apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
   mailReadiness, parseEmailBatch, republishAccessNote, routeActions, routeCurl, secretProblem, secretUsage, signupModeCopy,
   userStateView, visibilityCopy, selfInviteOutcome } from "./app-access";
 
@@ -48,20 +48,21 @@ describe("signup policy copy", () => {
       expect(sentence.slice(0, -1)).not.toContain(". ");
     }
     expect(signupModeCopy.invitation.label).toBe("Invitation only");
-    expect(signupModeCopy.closed.sentence).toContain("an invitation you send still works");
+    expect(signupModeCopy.invitation.sentence).toContain("Only people you invite");
     expect(signupModes.filter((mode) => signupModeCopy[mode].advanced)).toEqual(["allowlist"]);
   });
 
-  test("a first publish proposes Invitation only for a private app and Open for a public one", () => {
-    expect(defaultSignupMode("private")).toBe("invitation");
-    expect(defaultSignupMode("public")).toBe("open");
+  test("a first publish proposes Invitation only for every app that has accounts", () => {
+    for (const visibility of ["private", "public"] as const) {
+      expect(firstPublishAccess({ files: { "app.js": "miniapp.auth.session()" } }, visibility)?.signupPolicy).toEqual({ mode: "invitation", allowlist: [] });
+    }
     expect(firstPublishModes).not.toContain("allowlist");
   });
 
   test("a republish says the policy stays and where to change it", () => {
     expect(republishAccessNote({ visibility: "private", mode: "invitation" }, "private")).toContain("Settings > Access > Sign-in");
-    expect(republishAccessNote({ visibility: "public", mode: "open" }, "private")).toContain("Open signup becomes Closed");
-    expect(republishAccessNote({ visibility: "public", mode: "invitation" }, "private")).not.toContain("Closed");
+    expect(republishAccessNote({ visibility: "public", mode: "open" }, "private")).toContain("Open signup becomes Invitation only");
+    expect(republishAccessNote({ visibility: "public", mode: "invitation" }, "private")).not.toContain("Open signup");
   });
 
   test("speaks of app accounts and never of creating an app when it means joining one", () => {
@@ -260,15 +261,15 @@ describe("first deployment access", () => {
     expect(firstPublishAccess(page, "public")).toBeUndefined();
     expect(firstPublishAccess(page, "private")).toEqual({ signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["password"] });
     expect(firstPublishAccess(page, "public", { mode: "open" })).toBeUndefined();
-    expect(firstPublishAccess({ ...page, modules: { auth: { on: true } } }, "public")?.signupPolicy.mode).toBe("open");
+    expect(firstPublishAccess({ ...page, modules: { auth: { on: true } } }, "public")?.signupPolicy.mode).toBe("invitation");
   });
 
-  test("personal enrollment closes signup, disables password and stays private", () => {
-    expect(firstPublishAccess(clients, "private", { mode: "open", choice: "personal" })).toEqual({ signupPolicy: { mode: "closed", allowlist: [] }, signInMethods: ["passkey"] });
+  test("personal enrollment turns signup into invitations, disables password and stays private", () => {
+    expect(firstPublishAccess(clients, "private", { mode: "open", choice: "personal" })).toEqual({ signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["passkey"] });
     expect(() => firstPublishAccess(clients, "public", { mode: "open", choice: "personal" })).toThrow("private");
     expect(accountChoice(["passkey"])).toBe("personal");
-    expect(accessEffect("private", "closed", true)).toContain("enroll");
-    expect(accessEffect("private", "open", false)).toContain("Anyone can create");
+    expect(accessEffect("private", { mode: "invitation" }, true)).toContain("Only people you invite");
+    expect(accessEffect("private", { mode: "open" }, false)).toContain("Anyone can create");
   });
 
   test("a public app with accounts keeps its invitations and existing sign-in methods", () => {
@@ -276,13 +277,22 @@ describe("first deployment access", () => {
     expect(firstPublishAccess(google, "public", { mode: "invitation", choice: "optional" })).toEqual({ signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["password", "google", "passkey"] });
     expect(firstPublishAccess(google, "public")?.signInMethods).toEqual(["password", "google"]);
     expect(accountChoice(["password", "passkey"])).toBe("optional");
-    expect(accessEffect("public", "invitation", false)).toContain("Anyone can open");
+    expect(accessEffect("public", { mode: "invitation" }, false)).toContain("Anyone can open");
+  });
+
+  test("a first publish keeps passkey signup only while signup is open and passkeys are on", () => {
+    const policy = { mode: "open" as const, allowlist: [], passkeys: true };
+    const app = { ...clients, initialSettings: { signupPolicy: policy, signInMethods: ["password" as const, "passkey" as const] } };
+    expect(firstPublishAccess(app, "public")?.signupPolicy).toEqual(policy);
+    expect(firstPublishAccess(app, "public", { mode: "invitation" })?.signupPolicy).toEqual({ mode: "invitation", allowlist: [] });
+    expect(firstPublishAccess(app, "public", { choice: "email" })?.signupPolicy).toEqual({ mode: "open", allowlist: [] });
+    expect(accessEffect("private", policy, true)).toContain("Anyone can create an account with a name and a passkey");
   });
 
   test("a reviewed private build keeps the Kernel default unless the candidate sets signup", () => {
-    expect(firstPublishAccess(clients, "private", { managed: true })?.signupPolicy.mode).toBe("closed");
+    expect(firstPublishAccess(clients, "private")?.signupPolicy.mode).toBe("invitation");
     const reviewed = { ...clients, initialSettings: { signupPolicy: { mode: "open" as const } } };
-    expect(firstPublishAccess(reviewed, "private", { managed: true })?.signupPolicy.mode).toBe("open");
+    expect(firstPublishAccess(reviewed, "private")?.signupPolicy.mode).toBe("open");
   });
 
   test("custom signup policies survive a first publish", () => {

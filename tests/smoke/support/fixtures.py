@@ -69,8 +69,8 @@ def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, rec
                 "WHERE owner_id=?1 AND idempotency_key>?2 GROUP BY idempotency_key ORDER BY idempotency_key LIMIT 50")
             files["actions.json"] = json.dumps(document)
         payload["visibility"] = visibility
-        if visibility == "private":
-            payload["initialSignupPolicy"] = {"mode": "allowlist", "allowlist": [app.ACCOUNTS[1]]}
+        payload["initialSignupPolicy"] = app.OPEN_SIGNUP if visibility == "public" else {
+            "mode": "allowlist", "allowlist": [app.ACCOUNTS[1]]}
         payload["project"]["manifest"]["visibility"] = visibility
         payload["project"].update(id=app_id, name=name, slug=slug)
         payload["project"]["files"]["index.html"] = f"<!doctype html><main>{app_id}</main>"

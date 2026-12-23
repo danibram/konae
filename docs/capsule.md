@@ -10,6 +10,7 @@ app/
 ├── about.html        # every .html at the root is a page
 ├── 404.html          # answers an unknown path under the default routing
 ├── pages/            # more pages, published without the prefix
+│   └── auth/         # optional, the app's own sign-in, invitation and password pages
 ├── public/           # published as they are
 ├── styles.css
 ├── app.js            # or src/main.ts, src/main.tsx

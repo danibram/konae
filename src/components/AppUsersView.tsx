@@ -43,16 +43,16 @@ export function AppUsersView({ projectId, appName, ownerEmail, deploymentUrl, is
   const [changed, setChanged] = useState(0);
   const onChanged = useCallback(() => setChanged((value) => value + 1), []);
   const auth = modules.view?.modules.auth;
-  const { methods, personal, passkeyOrigin } = signInFacts(auth);
+  const { methods, policy, personal, passkeyOrigin } = signInFacts(auth);
   const accountsOn = auth?.state.on === true;
 
   useEffect(() => {
-    if (!deploymentId || !accountsOn || personal) return;
+    if (!deploymentId || !accountsOn) return;
     return observeRequest(readMailStatus(), setMail, (cause) => {
       if (signedOut(cause)) onSignedOut();
       setMailError(message(cause));
     });
-  }, [deploymentId, accountsOn, personal, onSignedOut]);
+  }, [deploymentId, accountsOn, onSignedOut]);
 
   if (!deploymentId) return <EmptyState className="settings-empty" icon={<Users size={24} />} title="No app accounts yet" description="People can have accounts once the app is published. Deploy it, then invite people and manage their accounts here." action={<Button variant="primary" onClick={onDeploy}>Deploy</Button>} />;
   if (!auth) return modules.error
@@ -66,13 +66,12 @@ export function AppUsersView({ projectId, appName, ownerEmail, deploymentUrl, is
       <p className="settings-note">People you invite can use {appName}. They get no access to this editor.{ownerEmail && <> You manage it as {ownerEmail}.</>}{deploymentUrl && <> <a href={deploymentUrl} target="_blank" rel="noreferrer">Open the app</a></>}</p>
       {personal ? <Card className="access-card">
         <h3>Invite without email</h3>
-        <p className="access-note">Only people you invite can join. Each person creates their own passkey on the app's site.</p>
+        <p className="access-note">{policy?.passkeys ? "Anyone can also create an account from the app's sign-in page." : "Only people you invite can join."} Each person creates their own passkey on the app's site.</p>
         <PersonalEnrollment key={deploymentId} deploymentId={deploymentId} onChanged={onChanged} onSignedOut={onSignedOut} />
-      </Card> : <>
-        {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
-        <InviteForm projectId={projectId} deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} onCreateUser={() => setDialog("create")} />
-        <InvitationList deploymentId={deploymentId} localMailbox={mail?.transport === "development"} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
-      </>}
+      </Card> : null}
+      {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
+      <InviteForm projectId={projectId} deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} onCreateUser={personal ? undefined : () => setDialog("create")} />
+      <InvitationList deploymentId={deploymentId} localMailbox={mail?.transport === "development"} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
       {dialog && <AccountPasskeyDialog deploymentId={deploymentId} signIn={{ methods }} mailReady={readiness.ready}
         user={dialog === "create" ? undefined : dialog} onClose={() => setDialog(undefined)}
         onChanged={() => { onChanged(); modules.reload(); }} />}
@@ -81,7 +80,7 @@ export function AppUsersView({ projectId, appName, ownerEmail, deploymentUrl, is
   );
 }
 
-function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited, onSignedOut, onCreateUser, focusRequest = 0 }: { onCreateUser: () => void; projectId: string; deploymentId: string; mailReady: boolean; mailReason: string; onInvited: () => void; onSignedOut: () => void; focusRequest?: number }) {
+function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited, onSignedOut, onCreateUser, focusRequest = 0 }: { onCreateUser?: () => void; projectId: string; deploymentId: string; mailReady: boolean; mailReason: string; onInvited: () => void; onSignedOut: () => void; focusRequest?: number }) {
   const [text, setText] = useTextDraft(projectId, "users", "invite");
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -119,8 +118,8 @@ function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited,
     : "One address per line or separated by commas. Each person gets a link to create an app account; it works once and expires after seven days.";
 
   return (
-    <Card className="access-card" role="group" aria-label="Invite people">
-      <h3>Invite people</h3>
+    <Card className="access-card" role="group" aria-label={onCreateUser ? "Invite people" : "Invite by email"}>
+      <h3>{onCreateUser ? "Invite people" : "Invite by email"}</h3>
       <Field label="Email addresses" help={help}>
         <Textarea ref={fieldRef} rows={3} value={text} aria-invalid={batch.tooMany || undefined} placeholder="ana@example.com" onChange={(event) => setText(event.target.value)} />
       </Field>
@@ -130,7 +129,7 @@ function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited,
           <Send size={13} /> {batch.emails.length > 1 ? `Invite ${batch.emails.length} people` : "Send invitation"}
         </Button>
         {!mailReady && <span id={reasonId} className="access-disabled-reason">Off: {mailReason}</span>}
-        <button type="button" className="link-button" onClick={onCreateUser}>Invite somebody without email</button>
+        {onCreateUser && <button type="button" className="link-button" onClick={onCreateUser}>Invite somebody without email</button>}
       </div>
       <div role="status">{results.length > 0 && (
         <ul className="access-results" aria-label="Invitation results">

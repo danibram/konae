@@ -50,7 +50,7 @@ describe("preview document", () => {
   test("offers a Capsule exactly the SDK a Deployment offers", () => {
     const preview = sdkSurfaceOf(createPreviewDocument(project));
     expect(preview).toEqual(sdkSurfaceOf(createHostedArtifact({ body: "", styles: "", script: "" }).files["index.html"]));
-    expect(preview).toEqual(["actions.call", "auth.managePasskeys", "auth.session", "auth.signIn", "auth.signInWithGoogle", "auth.signOut", "files.delete", "files.list", "files.update", "files.upload", "files.url", "functions.call", "page.params", "page.url"]);
+    expect(preview).toEqual(["actions.call", "auth.completeLink", "auth.continueToApp", "auth.managePasskeys", "auth.options", "auth.readLink", "auth.requestPasswordReset", "auth.session", "auth.signIn", "auth.signInWithGoogle", "auth.signInWithPasskey", "auth.signInWithPassword", "auth.signOut", "auth.signUp", "auth.signUpWithPasskey", "files.delete", "files.list", "files.update", "files.upload", "files.url", "functions.call", "page.params", "page.url"]);
   });
 
   test("keeps a closing script tag inside app.js from ending the script element", () => {

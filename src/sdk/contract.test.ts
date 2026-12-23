@@ -88,7 +88,7 @@ describe("the SDK contract", () => {
   test("lists each module and call once, with a signature and an example that name it", () => {
     const calls = contractCallNames();
     expect(new Set(calls).size).toBe(calls.length);
-    expect(calls).toEqual(["auth.session", "auth.signIn", "auth.managePasskeys", "auth.signInWithGoogle", "auth.signOut", "actions.call", "page.params", "page.url", "files.list", "files.upload", "files.url", "files.update", "files.delete", "functions.call"]);
+    expect(calls).toEqual(["auth.session", "auth.options", "auth.signIn", "auth.signInWithPassword", "auth.signInWithPasskey", "auth.managePasskeys", "auth.signInWithGoogle", "auth.signUp", "auth.signUpWithPasskey", "auth.requestPasswordReset", "auth.readLink", "auth.completeLink", "auth.continueToApp", "auth.signOut", "actions.call", "page.params", "page.url", "files.list", "files.upload", "files.url", "files.update", "files.delete", "functions.call"]);
     for (const module of sdkContract.modules) {
       for (const call of module.calls) {
         const name = `miniapp.${module.name}.${call.name}`;
@@ -101,7 +101,8 @@ describe("the SDK contract", () => {
   test("names authentication-required on every call a signed-out visitor cannot make", () => {
     for (const module of sdkContract.modules) {
       for (const call of module.calls.filter((call) => !call.signedOut)) {
-        expect(call.errors.map((error) => error.message)).toContain("authentication-required");
+        const refusal = call.name === "continueToApp" ? "Sign in before continuing to the app." : "authentication-required";
+        expect(call.errors.map((error) => error.message)).toContain(refusal);
       }
     }
   });
@@ -248,7 +249,9 @@ describe("the rendered readers", () => {
     const prompt = buildSystemPrompt(cloneStarter());
     expect(sdkPromptSection).toBe(renderPromptSection());
     expect(prompt).toContain(sdkPromptSection);
-    expect(drift(namedCalls(prompt))).toEqual(agreed);
+    const unnamed = sdkContract.modules.flatMap((module) => module.calls.filter((call) => call.referenceOnly).map((call) => `${module.name}.${call.name}`));
+    expect(drift(namedCalls(prompt))).toEqual({ notInContract: [], missing: unnamed.sort() });
+    expect(namedCalls(renderSdkReferences()["/reference/sdk/auth.md"])).toEqual(expect.arrayContaining(unnamed));
   });
 
   test("the prompt, guide and docs carry every module and the agent read-back rule", () => {
@@ -281,7 +284,7 @@ describe("the published SDK prefixes every Kernel URL with the page's base path"
   async function sdkOn(pathname: string) {
     const requested: string[] = [];
     const assigned: string[] = [];
-    const location = { pathname, assign: (url: string) => assigned.push(url) };
+    const location = { pathname, search: "", hash: "", assign: (url: string) => assigned.push(url) };
     const window: { miniapp?: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>> } = {};
     const original = globalThis.fetch;
     globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -306,7 +309,7 @@ describe("the published SDK prefixes every Kernel URL with the page's base path"
     expect(home.fileUrl).toBe("/_konae/files/file-1");
     expect(home.requested.length).toBeGreaterThan(0);
     expect(home.requested.every((url) => url === "/_konae/mcp")).toBe(true);
-    expect(home.assigned).toEqual(["/_konae/login"]);
+    expect(home.assigned).toEqual(["/_konae/login?returnTo=%2F"]);
   });
 
   test("a path address uses its /p/<segment> prefix for the endpoint, the file address and sign-in", async () => {
@@ -315,7 +318,7 @@ describe("the published SDK prefixes every Kernel URL with the page's base path"
       expect(onPath.fileUrl).toBe("/p/notes/_konae/files/file-1");
       expect(onPath.requested.length).toBeGreaterThan(0);
       expect(onPath.requested.every((url) => url === "/p/notes/_konae/mcp")).toBe(true);
-      expect(onPath.assigned).toEqual(["/p/notes/_konae/login"]);
+      expect(onPath.assigned).toEqual([`/p/notes/_konae/login?returnTo=${encodeURIComponent(pathname.slice("/p/notes".length) || "/")}`]);
     }
   });
 

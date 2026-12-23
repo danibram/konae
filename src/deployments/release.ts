@@ -51,7 +51,7 @@ export type ReleaseContents = {
   artifact: CarriedFiles & { serverArtifact?: ServerArtifact };
   serverArtifact?: ServerArtifact;
   initialSignInMethods?: string[];
-  initialSignupPolicy?: { mode: string; allowlist: string[] };
+  initialSignupPolicy?: { mode: string; allowlist: string[]; passkeys?: boolean };
   initialModules?: Record<string, unknown>;
   contactEmail?: string;
   observedSourcesRevision?: number;

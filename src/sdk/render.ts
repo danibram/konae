@@ -84,7 +84,7 @@ export function renderPromptSection(contract: SdkContract = sdkContract): string
   const lines = ["# The miniapp SDK", "", absentSentence(contract.absent), "", "Before using an SDK module or a declaration, read its reference with read. References are available without an owner session."];
   for (const module of contract.modules) {
     lines.push("", `${sdkReferencePath(module)}: ${module.summary}`);
-    for (const call of module.calls) lines.push(`${call.signature}: ${call.summary} Returns ${call.returns}.`);
+    for (const call of module.calls.filter((call) => !call.referenceOnly)) lines.push(`${call.signature}: ${call.summary} Returns ${call.returns}.`);
   }
   return lines.join("\n");
 }
@@ -175,7 +175,7 @@ export function renderDocs(contract: SdkContract = sdkContract): string {
     lines.push("", `Owner control: ${module.switch ? "the owner can change this module with module_set" : "on and not switchable yet"}. Permission: \`${module.permission}\`. Build agent: ${module.agentRule === "after-owner-confirms" ? "waits for owner confirmation" : "cannot change it"}.`);
     if (module.options.length) {
       lines.push("", "| Option | Type | Default | Help |", "| --- | --- | --- | --- |");
-      for (const option of module.options) lines.push(`| \`${option.key}\` (${cell(option.label)}) | \`${option.type}\`${option.values ? `: ${option.values.map((value) => `\`${value}\` (${cell(option.valueLabels?.[value] ?? value)})`).join(", ")}` : ""} | ${option.default === null ? cell(option.defaultLabel ?? "Default") : `\`${String(option.default)}\``} | ${cell(option.help)} |`);
+      for (const option of module.options) lines.push(`| \`${option.key}\` (${cell(option.label)}) | \`${option.type}\`${option.values ? `: ${option.values.map((value) => `\`${value}\` (${cell(option.valueLabels?.[value] ?? value)})`).join(", ")}` : ""} | ${option.default === null || option.default === undefined ? cell(option.defaultLabel ?? "Default") : `\`${String(option.default)}\``} | ${cell(option.help)} |`);
     }
     if (module.notes.length) lines.push("", ...module.notes.map((note) => `- ${escapeProse(note)}`));
     for (const declaration of module.declarations) {

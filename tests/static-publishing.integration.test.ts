@@ -126,7 +126,7 @@ test("the Konae home without its docs builds and publishes with only Search list
   const settingsPath = path.join(folder, "konae.json");
   const localSettings = JSON.parse(await readFile(settingsPath, "utf8"));
   localSettings.visibility = "public";
-  localSettings.signupPolicy = { mode: "closed", allowlist: [] };
+  localSettings.signupPolicy = { mode: "invitation", allowlist: [] };
   localSettings.manifest = { version: 1, visibility: "public", routing: "pages" };
   await writeFile(settingsPath, JSON.stringify(localSettings, null, 2));
   const built = await buildLocal(folder);

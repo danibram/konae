@@ -88,7 +88,7 @@ function payload(id: string, visibility: "public" | "private" = "public") {
         "notes.create": { kind: "mutation", access: "authenticated", statement: "INSERT INTO notes(title,user_id) VALUES(?1,?2)", bindings: [{ source: "input", key: "title", type: "string", maxLength: 100 }, { source: "actor", field: "id" }] },
         "notes.count": { kind: "query", access: "anonymous", statement: "SELECT COUNT(*) AS total FROM notes", bindings: [] },
       } }),
-    } }, visibility, initialModules: { auth: { on: true }, files: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>MCP proof</main>" } },
+    } }, visibility, initialModules: { auth: { on: true }, files: { on: true } }, ...(visibility === "public" ? { initialSignupPolicy: { mode: "open" } } : {}), artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>MCP proof</main>" } },
   };
 }
 
@@ -97,7 +97,7 @@ async function release(id: string, visibility: "public" | "private" = "public", 
   const request = payload(id, visibility);
   if (initialModules) request.initialModules = initialModules;
   if (files) request.project.files = files;
-  if ((await alice.call<any>("project_inspect", { projectId: id })).deployment) delete (request as any).initialModules;
+  if ((await alice.call<any>("project_inspect", { projectId: id })).deployment) { delete (request as any).initialModules; delete (request as any).initialSignupPolicy; }
   const transfer = await alice.upload(new TextEncoder().encode(JSON.stringify(request)), id);
   const observed = await alice.call<{ sourcesRevision: number }>("project_inspect", { projectId: id });
   const plan = await alice.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });
@@ -793,8 +793,8 @@ describe("authenticated MCP", () => {
     } finally { await client.close(); }
   });
 
-  test("an export carries closed and allowlist signup policies", async () => {
-    for (const mode of ["closed", "allowlist"]) {
+  test("an export carries invitation and allowlist signup policies", async () => {
+    for (const mode of ["invitation", "allowlist"]) {
       const sourceId = `policy_source_${mode}`;
       const { receipt: source } = await release(sourceId);
       const member = await appUser(source.hostname, "existing@app.test");
@@ -815,7 +815,7 @@ describe("authenticated MCP", () => {
     await release(id, "private");
     const exported = await exportApp(receipt.id);
     expect(exported.manifest.visibility).toBe("private");
-    expect(exported.manifest.signupPolicy.mode).toBe("closed");
+    expect(exported.manifest.signupPolicy.mode).toBe("invitation");
     expect(inspected.deployment.manifest.visibility).toBe("public");
   });
 
@@ -1200,8 +1200,8 @@ describe("authenticated MCP", () => {
     const member = await appUser(receipt.hostname, "first@app.test");
     expect(await loginPage(receipt.hostname)).toContain("/_konae/auth/signup");
 
-    await setPolicy(alice, receipt.id, { mode: "closed", allowlist: [] });
-    expect(await alice.call<any>("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "closed" } } });
+    await setPolicy(alice, receipt.id, { mode: "invitation", allowlist: [] });
+    expect(await alice.call<any>("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "invitation" } } });
     expect((await signup(receipt.hostname, "late@app.test")).status).toBe(403);
     const closedPage = await loginPage(receipt.hostname);
     expect(closedPage).not.toContain("/_konae/auth/signup");
@@ -1310,7 +1310,7 @@ describe("authenticated MCP", () => {
     expect((await manager.call<{ invitations: Array<{ status: string }> }>("app_invitations_list", { projectId: receipt.id })).invitations[0].status).toBe("accepted");
     await manager.call("app_user_suspend", { projectId: receipt.id, userId: users.users[0].userId });
     await expect(member.call("auth_session")).rejects.toThrow();
-    expect(await setPolicy(manager, receipt.id, { mode: "closed", allowlist: [] })).toMatchObject({ mode: "closed" });
+    expect(await setPolicy(manager, receipt.id, { mode: "invitation", allowlist: [] })).toMatchObject({ mode: "invitation" });
 
     const audit = new Database(path.join(root, "konae.sqlite"), { readwrite: true });
     const rows = audit.query("SELECT tool, target, ok FROM audit WHERE tool LIKE 'app_%' AND target = ?1").all(receipt.id) as Array<{ tool: string; ok: number }>;
@@ -1346,9 +1346,9 @@ describe("authenticated MCP", () => {
     expect(crossOrigin.status).toBe(403);
   });
 
-  test("private apps start closed and refuse anonymous visitors", async () => {
+  test("private apps start with invitations and refuse anonymous visitors", async () => {
     const { receipt } = await release("private_proof", "private");
-    expect(await alice.call("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "closed" }, manifest: { visibility: "private" } } });
+    expect(await alice.call("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "invitation" }, manifest: { visibility: "private" } } });
     expect((await signup(receipt.hostname, "visitor@app.test")).status).toBe(403);
     expect(await loginPage(receipt.hostname)).not.toContain("/_konae/auth/signup");
     const anonymous = await fetch(`${url}/_konae/mcp`, { method: "POST", headers: { host: receipt.hostname, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
@@ -1363,11 +1363,11 @@ describe("authenticated MCP", () => {
     const { receipt } = await release("visibility_flip_proof");
     expect(await alice.call("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "open" }, manifest: { visibility: "public" } } });
     await release("visibility_flip_proof", "private");
-    expect(await alice.call("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "closed" }, manifest: { visibility: "private" } } });
+    expect(await alice.call("project_inspect", { projectId: receipt.id })).toMatchObject({ deployment: { signupPolicy: { mode: "invitation" }, manifest: { visibility: "private" } } });
     expect((await signup(receipt.hostname, "stranger@app.test")).status).toBe(403);
   });
 
-  test("signup answers the same for closed and unlisted addresses", async () => {
+  test("signup answers the same for uninvited and unlisted addresses", async () => {
     const { receipt } = await release("signup_oracle_proof");
     await setPolicy(alice, receipt.id, { mode: "allowlist", allowlist: ["listed@app.test"] });
     const attempt = async (email: string, pw: string) => {
@@ -1379,7 +1379,7 @@ describe("authenticated MCP", () => {
     expect(await attempt("unlisted@app.test", "x")).toEqual(listedWeak);
     const unlisted = await attempt("unlisted@app.test", password);
     expect(unlisted.status).toBe(403);
-    await setPolicy(alice, receipt.id, { mode: "closed", allowlist: [] });
+    await setPolicy(alice, receipt.id, { mode: "invitation", allowlist: [] });
     expect(await attempt("listed@app.test", password)).toEqual(unlisted);
   });
 

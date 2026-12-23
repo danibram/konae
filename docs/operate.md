@@ -508,6 +508,8 @@ konae restore --live --app "$APP_ID" --copy "$INSTALLATION_POINT" --from "$COPY_
 
 The Kernel stages and verifies the point, checks the current build, takes a fresh safety copy, then drains the selected app. It compares all four confirmed histories and source versions with the state before the safety copy. A change cancels activation. Arrange a quiet period for that app before retrying. Other apps can keep serving. The selected app may queue requests or time out during the swap.
 
+Live restore refuses a point from when the app was public if the app is private now. An offline restore brings back the visibility and signup of its point, so check both before people return.
+
 Save the returned safety copy ID. Confirm the selected app's page, a new sign-in, a known row and a private file. Check a sibling app with its original session. If the command loses its connection, inspect the Kernel and the app before repeating it. If the Kernel reports that activation paused the app, resolve the storage error and restart the Kernel to resume the durable restore record. An interruption can still require an installation restart.
 
 #### What restore refuses and checks

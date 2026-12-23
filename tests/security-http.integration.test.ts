@@ -45,7 +45,7 @@ beforeAll(async () => {
   await client.call("project_create", { projectId: project.id, name: project.name });
   const transfer = await client.upload(new TextEncoder().encode(JSON.stringify({
     project: { ...project, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);", "actions.json": '{"version":1,"actions":{}}' } },
-    visibility: "public", initialModules: { auth: { on: true }, files: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Public shell</main>" } },
+    visibility: "public", initialSignupPolicy: { mode: "open" }, initialModules: { auth: { on: true }, files: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Public shell</main>" } },
   })), project.id);
   try {
     const observed = await client.call<{ sourcesRevision: number }>("project_inspect", { projectId: project.id });
@@ -128,7 +128,7 @@ async function publish(id: string, visibility: "public" | "private", files: Reco
   await client.call("project_create", { projectId: id, name: id });
   const transfer = await client.upload(new TextEncoder().encode(JSON.stringify({
     project: { ...project, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);", "actions.json": '{"version":1,"actions":{}}' } },
-    visibility, initialModules: { auth: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files } })), id);
+    visibility, initialSignupPolicy: { mode: "open" }, initialModules: { auth: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files } })), id);
   try {
     const observed = await client.call<{ sourcesRevision: number }>("project_inspect", { projectId: id });
     const plan = await client.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });

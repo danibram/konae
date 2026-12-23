@@ -160,6 +160,77 @@
     return { status, data };
   }
 
+  async function account(path, input) {
+    const response = await fetch(base + path, {
+      method: input ? 'POST' : 'GET', credentials: 'same-origin',
+      ...(input && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw responseError(response, body, 'The account request failed.');
+    return body.result ?? body;
+  }
+
+  async function session() {
+    try { return await call('auth_session'); }
+    catch (error) { if (error.status === 401) return { userId: 'anonymous', name: 'Anonymous', role: 'anonymous' }; throw error; }
+  }
+
+  function entered() {
+    connected = undefined;
+    return session();
+  }
+
+  async function passkey(purpose, input = {}) {
+    let step = await account('/_konae/passkeys', { ...input, purpose });
+    while (step.options) {
+      const create = step.purpose !== 'login';
+      let credential;
+      try {
+        credential = create
+          ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(step.options) })
+          : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(step.options) });
+      } catch (error) {
+        throw error.name === 'NotAllowedError' ? Error('No passkey confirmed. Try again.') : error;
+      }
+      step = await account('/_konae/passkeys', { purpose: step.purpose, credential: credential.toJSON() });
+    }
+    return entered();
+  }
+
+  function accessScreen() {
+    return /^\/auth\/(sign-in|invitation|password)(\.html)?$/.exec(location.pathname.slice(base.length))?.[1];
+  }
+
+  let emailLink;
+  function openedLink() {
+    if (emailLink) return emailLink;
+    if (!['invitation', 'password'].includes(accessScreen())) return null;
+    const fragment = new URLSearchParams(location.hash.slice(1));
+    const purpose = ['invitation', 'verification', 'recovery'].find(name => fragment.get(name));
+    if (!purpose) return null;
+    emailLink = { purpose, token: fragment.get(purpose) };
+    history.replaceState(history.state, '', location.pathname + location.search);
+    return emailLink;
+  }
+
+  function askedPage() {
+    return new URLSearchParams(location.search).get('returnTo') || '/';
+  }
+
+  // An access screen is not a page to return to. The sign-in screen names itself so the Kernel shows its own page.
+  // The browser carries the fragment through the sign-in page. Google drops it, so only a client route is sent.
+  function signInAddress(path, returnTo) {
+    const page = location.pathname.slice(base.length) || '/';
+    const screen = accessScreen();
+    const here = screen && !(screen === 'sign-in' && path === '/_konae/login') ? askedPage()
+      : page + location.search;
+    const google = path !== '/_konae/login';
+    if (returnTo !== undefined && screen === 'sign-in' && !google) returnTo = page.split('?')[0] + '?returnTo=' + encodeURIComponent(returnTo);
+    const fragment = returnTo === undefined && !openedLink() && !here.includes('#') ? location.hash : '';
+    const route = google && fragment.startsWith('#/') ? fragment : '';
+    return base + path + '?returnTo=' + encodeURIComponent((returnTo ?? here) + route) + (google ? '' : fragment);
+  }
+
   window.miniapp = {
     functions: { call: callFunction },
     page: {
@@ -178,20 +249,54 @@
     },
     actions: { call: async (name, input = {}) => {
       try { return await call('actions_invoke', { name, input }); }
-      catch (error) { if (error.status === 401) location.assign(base + '/_konae/login'); throw error; }
+      catch (error) { if (error.status === 401) location.assign(signInAddress('/_konae/login')); throw error; }
     } },
     auth: {
-      session: async () => {
-        try { return await call('auth_session'); }
-        catch (error) { if (error.status === 401) return { userId: 'anonymous', name: 'Anonymous', role: 'anonymous' }; throw error; }
-      },
-      signIn: async () => {
+      session,
+      options: () => account('/_konae/auth/options'),
+      signIn: async (options) => {
         try { await call('auth_session'); }
         catch (error) { if (error.status !== 401) throw error; }
-        location.assign(base + '/_konae/login');
+        location.assign(signInAddress('/_konae/login', options?.returnTo));
       },
+      signInWithPassword: async ({ email, password }) => {
+        await account('/_konae/auth/login', { email, password });
+        return entered();
+      },
+      signInWithPasskey: () => passkey('login'),
       managePasskeys: () => { location.assign(base + '/_konae/passkeys'); },
-      signInWithGoogle: () => { location.assign(base + '/_konae/auth/google/start'); },
+      signInWithGoogle: (options) => { location.assign(signInAddress('/_konae/auth/google/start', options?.returnTo)); },
+      signUp: async ({ email, password }) => {
+        const answer = await account('/_konae/auth/signup', { email, password });
+        return answer.status === 'link-sent' ? answer : { status: 'signed-in', session: await entered() };
+      },
+      signUpWithPasskey: ({ name }) => passkey('signup', { name }),
+      requestPasswordReset: ({ email }) => account('/_konae/auth/recover', { email }),
+      readLink: async () => {
+        const link = openedLink();
+        if (link?.purpose !== 'invitation') return link && { purpose: link.purpose };
+        return { ...await account('/_konae/auth/invitation', { token: link.token }), purpose: link.purpose };
+      },
+      completeLink: async ({ method = 'password', password } = {}) => {
+        const link = openedLink();
+        if (!link) throw Error('This page needs the link from the email.');
+        const { purpose, token } = link;
+        if (method !== 'password' && purpose !== 'invitation') throw Error('This link needs a password.');
+        if (method === 'google') {
+          location.assign((await account('/_konae/auth/google/start', { invitation: token })).location);
+          return;
+        }
+        if (method !== 'password' && method !== 'passkey') throw Error('Name the method password, passkey or google.');
+        const signedIn = method === 'passkey' ? await passkey('invite', { token }) : await account({
+          invitation: '/_konae/auth/accept', verification: '/_konae/auth/verify', recovery: '/_konae/auth/reset',
+        }[purpose], { token, password }).then(entered);
+        emailLink = undefined;
+        return signedIn;
+      },
+      continueToApp: async () => {
+        if ((await session()).role === 'anonymous') throw Error('Sign in before continuing to the app.');
+        location.assign(base + '/_konae/login?returnTo=' + encodeURIComponent(askedPage()) + (openedLink() ? '' : location.hash));
+      },
       signOut: async () => {
         const result = await call('auth_logout');
         connected = undefined;

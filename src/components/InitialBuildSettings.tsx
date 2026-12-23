@@ -11,7 +11,7 @@ type Props = {
 
 export function InitialBuildSettings({ project, onChange }: Props) {
   const { manifest, initialSettings } = project;
-  const access = firstPublishAccess(project, manifest.visibility, { managed: true });
+  const access = firstPublishAccess(project, manifest.visibility);
   const choice = access && accountChoice(access.signInMethods);
   const personal = choice === "personal";
   const functions = initialSettings?.modules?.functions ?? project.modules?.functions;
@@ -20,7 +20,7 @@ export function InitialBuildSettings({ project, onChange }: Props) {
     onChange({ manifest: { ...manifest, visibility }, initialSettings });
   }
   function changeAccess(options: { mode?: SignupMode; choice?: AccountChoice }) {
-    const next = firstPublishAccess(project, manifest.visibility, { ...options, managed: true });
+    const next = firstPublishAccess(project, manifest.visibility, options);
     if (!next) return;
     const modules = { ...project.modules, ...initialSettings?.modules };
     modules.auth = { ...modules.auth, on: true };
@@ -50,7 +50,7 @@ export function InitialBuildSettings({ project, onChange }: Props) {
             {access.signupPolicy.mode === "allowlist" && <option value="allowlist">Allowlist</option>}
           </Select>
         </Field>}
-        <Field label="How people sign in" help={accessEffect(manifest.visibility, access.signupPolicy.mode, personal)}>
+        <Field label="How people sign in" help={accessEffect(manifest.visibility, access.signupPolicy, personal)}>
           <Select value={choice} onChange={(event) => changeAccess({ choice: event.target.value as AccountChoice })}>
             <option value="email">Email and password</option>
             <option value="optional">Email and password with optional passkeys</option>
