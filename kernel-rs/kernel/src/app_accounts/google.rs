@@ -89,7 +89,7 @@ pub fn requested_sign_in_methods(
     requested: &Value,
 ) -> Result<Vec<SignInMethod>, crate::refusal::Refusal> {
     use crate::refusal::refuse;
-    super::policy::check_passkeys(requested, true, true)?;
+    super::policy::check_passkeys(requested, true, &crate::SignupPolicy::initial())?;
     let requested = serde_json::from_value::<Vec<SignInMethod>>(requested.clone())
         .map_err(|_| refuse("signin.methods-invalid", "Name the methods as password and google."))?;
     let methods = crate::sign_in_methods_from_input(&requested)
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(open.sign_in(APP, &ANA).await.status(), StatusCode::SEE_OTHER);
         let list = fixture(SignupMode::Allowlist).await;
         assert_eq!(list.sign_in(APP, &BEA).await.status(), StatusCode::SEE_OTHER);
-        for mode in [SignupMode::Allowlist, SignupMode::Closed, SignupMode::Invitation] {
+        for mode in [SignupMode::Allowlist, SignupMode::Invitation, SignupMode::Invitation] {
             let fixture = fixture(mode).await;
             let refused = fixture.sign_in(APP, &ANA).await;
             assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{mode:?}");
@@ -911,14 +911,14 @@ mod tests {
         let closed = fixture(SignupMode::Open).await;
         assert_eq!(closed.sign_in(APP, &ANA).await.status(), StatusCode::SEE_OTHER);
         for item in closed.state.deployments.write().await.values_mut() {
-            item.signup_policy = SignupPolicy::from_input(SignupMode::Closed, &[]).unwrap();
+            item.signup_policy = SignupPolicy::from_input(SignupMode::Invitation, &[]).unwrap();
         }
         assert_eq!(closed.sign_in(APP, &ANA).await.status(), StatusCode::SEE_OTHER);
     }
 
     #[tokio::test]
     async fn a_password_account_is_signed_in_by_google_with_the_same_email() {
-        let fixture = fixture(SignupMode::Closed).await;
+        let fixture = fixture(SignupMode::Invitation).await;
         let user_id = fixture.password_account(APP, "Ana@Gmail.com").await;
         let signed = fixture.sign_in(APP, &ANA).await;
         assert_eq!(signed.status(), StatusCode::SEE_OTHER, "{}", text(signed).await);
@@ -935,7 +935,7 @@ mod tests {
         let moved = crate::layout::identity(&fixture.root, &other.id);
         fixture.identity(&app.id).execute("VACUUM INTO ?1", [moved.to_string_lossy().as_ref()]).unwrap();
         for item in fixture.state.deployments.write().await.values_mut() {
-            item.signup_policy = SignupPolicy::from_input(SignupMode::Closed, &[]).unwrap();
+            item.signup_policy = SignupPolicy::from_input(SignupMode::Invitation, &[]).unwrap();
         }
         let (cookie, query) = fixture.start(OTHER).await;
         assert_eq!(query["client_id"], OTHER_CLIENT);

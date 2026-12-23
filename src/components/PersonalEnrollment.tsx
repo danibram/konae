@@ -15,6 +15,12 @@ type Props = {
   account?: AppUser;
 };
 
+function timeLeft(seconds: number) {
+  if (seconds > 86_400) return `${Math.ceil(seconds / 86_400)} days`;
+  if (seconds > 3_600) return `${Math.ceil(seconds / 3_600)} hours`;
+  return `${Math.ceil(seconds / 60)} min`;
+}
+
 async function readAccount(projectId: string, userId: string) {
   const page = await listAppUsers(projectId, { userId });
   const account = page.users.find((item) => item.userId === userId);
@@ -146,7 +152,7 @@ export function PersonalEnrollment({ deploymentId: projectId, onChanged, onSigne
     {link && <div className="access-keys">
       <strong>{link.name} · {new URL(link.url).host}</strong>
       {!account && <small>Account ID <code>{link.userId}</code></small>}
-      <p className="access-note">Anyone with this link can take control of this account. It works once and expires in {Math.ceil(seconds / 60)} min.</p>
+      <p className="access-note">Anyone with this link can take control of this account. It works once and expires in {timeLeft(seconds)}.</p>
       {!compact && <QRCodeSVG value={link.url} size={184} marginSize={4} title="Scan to register a passkey" />}
       <div className="access-actions">
         <a target="_blank" rel="noreferrer" href={link.url}>Open on this device</a>

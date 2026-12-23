@@ -82,7 +82,7 @@ pub async fn auth_request(
     if signup && state.accounts.verification == auth::Verification::Required {
         return match accounts::signup_app(state, &deployment, &input.email, client).await {
             Ok(()) => {
-                let mut response = accounts::link_sent();
+                let mut response = accounts::signup_link_sent();
                 if let Some(cookie) = accounts::signup_hint_cookie(state, &deployment, &input.email) {
                     response.headers_mut().insert(header::SET_COOKIE, cookie);
                 }

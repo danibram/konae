@@ -89,7 +89,18 @@ enum ReleaseEntry<'a> {
     },
 }
 
-async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEntry<'_>) -> ReleaseResult {
+/// A release or an import can close an app and never opens one. Its owner may have made it private after the folder was last read.
+pub async fn keep_private(state: &AppState, input: &mut DeployInput) {
+    let live = find_project_deployment(&*state.deployments.read().await, &input.project.id);
+    if !live.is_some_and(|app| crate::is_private(&app)) { return; }
+    if input.visibility == "public" {
+        input.visibility = "private".to_owned();
+        input.project.manifest["visibility"] = Value::String("private".to_owned());
+    }
+    if let Some(released) = &mut input.initial_released { released.visibility = "private".to_owned(); }
+}
+
+async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: ReleaseEntry<'_>) -> ReleaseResult {
     let (validation, project, import) = match entry {
         ReleaseEntry::Publish(project) => (ReleaseValidation::Publish, project, None),
         ReleaseEntry::HeldImport => (ReleaseValidation::HeldImport, None, None),
@@ -125,6 +136,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         ReleaseValidation::Publish => Some(crate::AppLock::Publication.acquire(state, &input.project.id, true).await),
         ReleaseValidation::HeldImport => None,
     };
+    keep_private(state, &mut input).await;
     let validated = validate_candidate(state, &input, None, validation).await.map_err(ReleaseFailure::invalid_candidate)?;
     let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
     let (hostname, _taking) = match existing.as_ref() {
@@ -136,6 +148,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         .unwrap_or_else(|| deployment_url(&state.public_origin, &hostname));
     let candidate = super::candidate::prepare_candidate(input, validated, existing.as_ref(), hostname, url, storage)?;
     let deployment = &candidate.deployment;
+    if let Some(live) = &existing && let Err(refusal) = crate::path::check_shared_sessions(state, live, deployment) { return refused(&refusal); }
     let input = &candidate.input;
     let id = deployment.id.clone();
     let artifact_version = &deployment.artifact_version;

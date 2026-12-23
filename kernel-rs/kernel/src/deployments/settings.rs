@@ -124,6 +124,14 @@ pub struct ReleasedSettings {
     pub released_at: Option<u64>,
 }
 
+/// The policy of a folder that names none. A published app keeps the one it runs with; a folder never published starts like any new app.
+fn published_policy(root: &Path, id: &str, settings: &Settings) -> SignupPolicy {
+    if let Some(released) = &settings.released { return released.signup_policy.clone(); }
+    let Ok(record) = std::fs::read(layout::record(root, id)) else { return SignupPolicy::initial() };
+    serde_json::from_slice::<Installed>(&record).ok().and_then(|installed| installed.released)
+        .map_or_else(|| SignupPolicy::unrecorded(&settings.visibility), |released| released.signup_policy)
+}
+
 pub(crate) fn released_settings(deployment: &Deployment) -> ReleasedSettings {
     let mut manifest = deployment.manifest.clone();
     if let Some(object) = manifest.as_object_mut() { object.remove("visibility"); object.remove("runtime"); }
@@ -155,7 +163,7 @@ impl Settings {
             id: id.into(),
             name: name.into(),
             slug: slug.into(),
-            signup_policy: SignupPolicy::initial(&visibility),
+            signup_policy: SignupPolicy::initial(),
             visibility,
             sign_in_methods: default_sign_in_methods(),
             contact_email: None,
@@ -220,7 +228,7 @@ impl Settings {
         settings.signup_policy = match raw.get("signupPolicy").filter(|value| !value.is_null()) {
             Some(value) => serde_json::from_value(value.clone())?,
             None if !nested_policy.is_null() => serde_json::from_value(nested_policy)?,
-            None => SignupPolicy::initial(&settings.visibility),
+            None => published_policy(root, id, &settings),
         };
         settings.sign_in_methods = match raw.get("signInMethods").filter(|value| value.is_array()) {
             Some(value) => serde_json::from_value(value.clone())?,
@@ -305,4 +313,31 @@ pub fn is_private(deployment: &Deployment) -> bool {
         .get("visibility")
         .and_then(Value::as_str)
         != Some("public")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SignupMode;
+
+    #[test]
+    fn a_folder_without_a_policy_starts_by_invitation_and_a_published_one_keeps_its_own() {
+        let root = std::env::temp_dir().join(format!("konae-folder-policy-{}", uuid::Uuid::new_v4()));
+        let id = "app_policy";
+        std::fs::create_dir_all(layout::private(&root, id)).unwrap();
+        let mut folder = serde_json::to_value(Settings::new(id, "Policy", id, &json!({"visibility":"public"}))).unwrap();
+        folder.as_object_mut().unwrap().remove("signupPolicy");
+        folder["modules"]["auth"] = json!({"on": true});
+        std::fs::write(layout::settings(&root, id), folder.to_string()).unwrap();
+        let mode = || Settings::read(&root, id).unwrap().signup_policy.mode;
+        assert_eq!(mode(), SignupMode::Invitation);
+
+        let mut record = json!({"hostname":"policy.localhost","createdAt":1,"actions":"{}","artifactVersion":"v1"});
+        std::fs::write(layout::record(&root, id), record.to_string()).unwrap();
+        assert_eq!(mode(), SignupMode::Open, "a public app published before policies were recorded had open signup");
+        record["released"] = json!({"name":"Policy","slug":id,"visibility":"public","signupPolicy":{"mode":"closed","allowlist":[]},"signInMethods":["password"],"manifest":{}});
+        std::fs::write(layout::record(&root, id), record.to_string()).unwrap();
+        assert_eq!(mode(), SignupMode::Invitation);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

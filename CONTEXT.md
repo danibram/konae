@@ -89,11 +89,11 @@ A Deployment whose `konae.json` says `"public"`. A visitor without a session may
 _Avoid_: public database
 
 **Private Deployment**:
-A Deployment with any other visibility, or none. Its shell, assets and runtime endpoint need an app session; an HTTP route still answers the callers it declares (ADR-0002). A new app is private unless its template is made for visitors.
+A Deployment with any other visibility, or none. Its shell, assets and runtime endpoint need an app session; an HTTP route still answers the callers it declares (ADR-0002). A new app is private unless its template is made for visitors. The owner changes visibility on the live Deployment, and a publish can close an app but never opens a private one.
 _Avoid_: password-protected app
 
 **Signup Policy**:
-The rule for who may create an app account: Open, Allowlist, Invitation only or Closed. It is the `signupPolicy` option of `auth`, changed with `module_set` and the `manage_users` permission (ADR-0002, ADR-0003, ADR-0015).
+The rule for who may create an app account: Open, Allowlist or Invitation only. It is the `signupPolicy` option of `auth`, changed with `module_set` and the `manage_users` permission (ADR-0002, ADR-0003, ADR-0015).
 _Avoid_: invite list, access grant
 
 **Sign-in Methods**:
@@ -137,7 +137,7 @@ The Kernel's daily totals for one Deployment: sessions, page views, actions, fun
 _Avoid_: analytics, telemetry, audit, metric
 
 **Invitation**:
-The owner's offer of an account in one app to one email, sent as a seven-day challenge. Open, Invitation only and Closed accept it; an Allowlist still has to list the address (ADR-0003).
+The owner's offer of an account in one app to one email, sent as a seven-day challenge. Open and Invitation only accept it; an Allowlist still has to list the address (ADR-0003).
 _Avoid_: invite code (that admits an owner), allowlist entry
 
 **Entering as a User**:

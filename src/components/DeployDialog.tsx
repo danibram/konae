@@ -1,3 +1,4 @@
+import { visibilityAfterDeploy } from "../deployments/manifest";
 import { message, observeRequest } from "./access-requests";
 import { ExternalLink, KeyRound, Rocket, Send } from "lucide-react";
 import { Loader2 } from "lucide-react";
@@ -103,13 +104,13 @@ function setsSecret(code: string | undefined): boolean {
 
 export function DeployDialog({ managedBuild, access, onAccess, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onReadback, onObserved, onSignedOut, onTestAccounts, onEditAuth, current = null, onOpenUsers, isFormTemplate, onOpenIntegrations, onOpenContactEmail, onOpenSettings, onOpenActions, unchanged = null, ownerEmail }: Props) {
   const republish = Boolean(current);
-  const visibility = republish || managedBuild ? project.manifest.visibility : access.visibility;
-  const initial = republish ? undefined : firstPublishAccess(project, visibility, { ...access, managed: !!managedBuild });
+  const visibility = republish || managedBuild ? visibilityAfterDeploy(current?.manifest.visibility, project.manifest.visibility) : access.visibility;
+  const initial = republish ? undefined : firstPublishAccess(project, visibility, access);
   const signupMode = initial?.signupPolicy.mode;
   const method = initial && accountChoice(initial.signInMethods);
   const personal = method === "personal";
   const { live, notice } = usePublishedPolicy(republish && !deployment ? current?.id : undefined, onObserved);
-  const incompatible = visibility === "public" && (republish ? live?.enabled && accountChoice(live.methods) === "personal" : personal);
+  const incompatible = !republish && visibility === "public" && personal && !initial?.signupPolicy.passkeys;
   const chooseVisibility = (next: DeploymentVisibility) => onAccess({ visibility: next });
   const owner = ownerEmail || (session.state === "signed-in" ? session.ownerId : null);
   const signedOut = session.state === "signed-out";
@@ -201,12 +202,12 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
                 {republish && live && <div>
                   <dt>Live accounts</dt>
                   <dd>{!live.enabled ? "App accounts are off." : <>
-                    {methodLabel(live.methods)}. {live.mode && accessEffect(live.deployment.manifest.visibility, live.mode, accountChoice(live.methods) === "personal")}
+                    {methodLabel(live.methods)}. {live.mode && accessEffect(live.deployment.manifest.visibility, { mode: live.mode, passkeys: live.passkeySignup }, accountChoice(live.methods) === "personal")}
                   </>}</dd>
                 </div>}
                 {managedBuild && initial && <div>
                   <dt>Reviewed settings</dt>
-                  <dd>{methodLabel(initial.signInMethods)}. {accessEffect(visibility, initial.signupPolicy.mode, personal)}</dd>
+                  <dd>{methodLabel(initial.signInMethods)}. {accessEffect(visibility, initial.signupPolicy, personal)}</dd>
                 </div>}
                 {!republish && !managedBuild && initial && signupMode && <>
                   {!personal && <div>
@@ -216,7 +217,7 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
                         {firstPublishModes.map((mode) => <option key={mode} value={mode}>{signupModeCopy[mode].label}</option>)}
                         {firstPublishAccess(project, visibility)?.signupPolicy.mode === "allowlist" && <option value="allowlist">Allowlist</option>}
                       </Select>
-                      <p id={`${signupPolicyId}-help`} className="publish-note">{accessEffect(visibility, signupMode, false)}</p>
+                      <p id={`${signupPolicyId}-help`} className="publish-note">{accessEffect(visibility, initial.signupPolicy, false)}</p>
                     </dd>
                   </div>}
                   <div>
@@ -228,7 +229,7 @@ export function DeployDialog({ managedBuild, access, onAccess, project, deployme
                         {(visibility === "private" || personal) && <option value="personal">Passkeys only · invite without email</option>}
                       </Select>
                       {initial.signInMethods.includes("google") && <p className="publish-note">Google sign-in stays enabled.</p>}
-                      {personal && <p className="publish-note">{accessEffect(visibility, signupMode, true)} Signup stays closed. To reset lost passkeys, confirm your Konae password or sign in to Konae again.</p>}
+                      {personal && <p className="publish-note">{accessEffect(visibility, initial.signupPolicy, true)} To reset lost passkeys, confirm your Konae password or sign in to Konae again.</p>}
                       {method === "optional" && <p className="publish-note">After verifying their email, people can add a passkey to the same account.</p>}
                       {method !== "email" && <p className="publish-note">Passkeys need a dedicated HTTPS address or a localhost subdomain.</p>}
                     </dd>
@@ -352,7 +353,7 @@ function PublishedState({ deployment, owner, isFormTemplate, onObserved, ownerEm
     {notice}
     {live && <p className="receipt-policy">{isPrivate ? "Private. People sign in before the app loads." : "Public. Anyone with the link can open it."}{" "}
       {!live.enabled ? "App accounts are off." : <>
-        {personal ? "Passkeys only. You choose who can join." : <>
+        {personal ? `Passkeys only. ${live.passkeySignup ? "Anyone can create an account with a name and a passkey." : "You choose who can join."}` : <>
           {live.mode && `New app accounts: ${signupModeCopy[live.mode].label}. `}{methodLabel(live.methods)}.
         </>}
       </>}
@@ -367,7 +368,7 @@ function PublishedState({ deployment, owner, isFormTemplate, onObserved, ownerEm
     </p>}
     {first?.noAccounts && personal && <PersonalEnrollment compact deploymentId={deployment.id} onChanged={reload} onSignedOut={onSignedOut} />}
     {live?.enabled && isFormTemplate && onOpenUsers && <p className="publish-note">
-      Choose an active app account to read messages. Email notifications do not grant inbox access.{" "}
+      Reading the messages needs an app account{live.mode === "invitation" ? ", so invite whoever answers them" : ""}. Then give that account access to the inbox. Email notifications do not grant it.{" "}
       <button type="button" className="link-button" onClick={onOpenUsers}>Choose who reads the inbox</button>
     </p>}
     {copied && <p role="status" className="publish-note">{copied}</p>}

@@ -383,7 +383,7 @@ describe("konae CLI", () => {
       const manifest = { format: "konae-package", version: 1, packageId: "pkg_baseline", createdAt: 1, deploymentId: "dep_test", projectId: "app_test", visibility: "private", publishedRevision: 1, contents: [component("database", remoteBytes), component("identity", identityBytes), component("files", filesBytes)], excluded: [] };
       await writeFile(path.join(pull, "pull.json"), JSON.stringify({ manifest, from: "http://localhost", at: 1, sourceBaseline: { packageId: "pkg_old", sourceDigest: "old-source-digest", sourcesRevision: 8, capturedAt: 1 } }));
 
-      await expect(rehearsePulledSnapshot(folder, { id: "app_test", name: "Candidate", slug: "candidate", visibility: "private", signupPolicy: { mode: "closed" }, signInMethods: ["password"], kernel: "test", manifest: {} }, async (scratch, snapshot) => {
+      await expect(rehearsePulledSnapshot(folder, { id: "app_test", name: "Candidate", slug: "candidate", visibility: "private", signupPolicy: { mode: "invitation" }, signInMethods: ["password"], kernel: "test", manifest: {} }, async (scratch, snapshot) => {
         expect(scratch).not.toBe(folder);
         expect(await readFile(path.join(scratch, "app/schema.sql"), "utf8")).toContain("tasks");
         expect(await readFile(path.join(scratch, "dist/index.html"), "utf8")).toBe("candidate build");
@@ -932,15 +932,15 @@ describe("konae CLI", () => {
     expect(calls.map((call) => call.name)).not.toContain("project_create");
   });
 
-  test("a first release keeps the folder's passkey method and closed signup", async () => {
+  test("a first release keeps the folder's passkey method and invitation signup", async () => {
     await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
     const config = configOf({
       id: "app_test", name: "Test", slug: "test", manifest: {}, kernel: "test", visibility: "private",
-      modules: { auth: { on: true } }, signupPolicy: { mode: "closed", allowlist: [] }, signInMethods: ["passkey"],
+      modules: { auth: { on: true } }, signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["passkey"],
     }, origin());
     await publishLocal(directory, config, "token");
     expect(releaseUpload()).toMatchObject({
-      initialSignupPolicy: { mode: "closed" }, initialSignInMethods: ["passkey"], visibility: "private",
+      initialSignupPolicy: { mode: "invitation" }, initialSignInMethods: ["passkey"], visibility: "private",
     });
   });
 
@@ -1343,7 +1343,7 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
 
   test("a republish sends no policy and warns, without failing, when the app has another", async () => {
     await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
-    answers.project_inspect = { deployment: { id: "dep_1", signupPolicy: { mode: "closed", allowlist: [] } } };
+    answers.project_inspect = { deployment: { id: "dep_1", signupPolicy: { mode: "open", allowlist: [] } } };
     const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: { signupPolicy: { mode: "invitation" } } } };
     const warnings: string[] = [];
 
@@ -1354,10 +1354,10 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
     expect(releaseUpload()).not.toHaveProperty("initialModules");
     expect(calls.find((call) => call.name === "project_inspect")!.arguments).toEqual({ projectId: "app_test" });
     expect(warnings).toEqual([
-      "konae.json asks for signup Invitation only, but this app has Closed. A publish sets the policy only on the first release and never changes who may join afterwards. Change it in the editor's Settings > Access > Sign-in, or use module_set on auth with a credential that holds manage_users.",
+      "konae.json asks for signup Invitation only, but this app has Open. A publish sets the policy only on the first release and never changes who may join afterwards. Change it in the editor's Settings > Access > Sign-in, or use module_set on auth with a credential that holds manage_users.",
     ]);
 
-    for (const answer of [{ mode: "invitation", allowlist: ["kept@example.test"] }, undefined]) {
+    for (const answer of [{ mode: "invitation", allowlist: ["kept@example.test"] }, { mode: "closed", allowlist: [] }, undefined]) {
       warnings.length = 0;
       answers.project_inspect = { deployment: { id: "dep_1", ...(answer ? { signupPolicy: answer } : {}) } };
       expect((await publishLocal(directory, config, "token", (message) => warnings.push(message))).url).toBe("http://test.localhost/");
@@ -1373,8 +1373,14 @@ await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>
 
   test("a signup policy konae.json cannot hold is refused before anything is sent", async () => {
     expect(manifestSignupPolicy({})).toBeUndefined();
-    expect(manifestSignupPolicy({ signupPolicy: { mode: "closed" } })).toEqual({ mode: "closed", allowlist: [] });
-    expect(() => manifestSignupPolicy({ signupPolicy: { mode: "members" } })).toThrow('konae.json signupPolicy.mode must be "open", "invitation", "closed" or "allowlist"');
+    expect(manifestSignupPolicy({ signupPolicy: { mode: "invitation" } })).toEqual({ mode: "invitation", allowlist: [] });
+    expect(manifestSignupPolicy({ signupPolicy: { mode: "closed" } })).toEqual({ mode: "invitation", allowlist: [] });
+    const open = { mode: "open" as const, allowlist: [] };
+    expect(manifestSignupPolicy({ signupPolicy: { ...open, passkeys: true } })).toEqual({ ...open, passkeys: true });
+    expect(() => manifestSignupPolicy({ signupPolicy: { ...open, passkeys: "yes" } })).toThrow("must be true or false");
+    expect(signupPolicyWarning({ ...open, passkeys: true }, open)).toContain("Open with passkey-only accounts, but this app has Open.");
+    expect(signupPolicyWarning({ ...open, passkeys: true }, { ...open, passkeys: true })).toBeUndefined();
+    expect(() => manifestSignupPolicy({ signupPolicy: { mode: "members" } })).toThrow('konae.json signupPolicy.mode must be "open", "invitation" or "allowlist"');
     expect(() => manifestSignupPolicy({ signupPolicy: { mode: "members" } })).not.toThrow("project.manifest");
     expect(() => manifestSignupPolicy({ signupPolicy: { mode: "allowlist", allowlist: "@example.test" } })).toThrow("must be a list of emails and @domains");
     await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");

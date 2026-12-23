@@ -7,7 +7,7 @@ import { createTar, readTar } from "./tar";
 import { parseFunctions, serverFolderEntries, verifyServerFolder } from "../kernel/functions";
 import { encodeBase64, type Transfer } from "../mcp/client";
 
-const settings = { id: "app_1", name: "Notes", slug: "notes", visibility: "private", signupPolicy: { mode: "closed", allowlist: [] }, signInMethods: ["password"], kernel: "0.7.0", manifest: {} };
+const settings = { id: "app_1", name: "Notes", slug: "notes", visibility: "private", signupPolicy: { mode: "invitation", allowlist: [] }, signInMethods: ["password"], kernel: "0.7.0", manifest: {} };
 const folder = createTar([{ path: SETTINGS_FILE, contents: JSON.stringify(settings) }, { path: "app/actions.json", contents: JSON.stringify({ version: 1, actions: {} }) }]);
 const staticFolder = createTar([{ path: SETTINGS_FILE, contents: JSON.stringify(settings) }, { path: "app/index.html", contents: "<main>Home</main>" }]);
 const mcp = {

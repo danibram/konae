@@ -99,6 +99,7 @@ pub fn routes() -> Router<AppState> {
         .route("/_konae/auth/recover", post(app_recover))
 }
 
+const SIGNUP_LINK_SENT: &str = "If this email can create an account here, a link is on its way. If you already have an account, no email is sent: sign in, or choose Forgot your password.";
 const LINK_SENT: &str = "If this email can use the app, a link is on its way. Open it to choose your password.";
 
 pub const SIGNUP_HINT: &str = "Email or password is incorrect. If you signed up with this email in this browser, open the link we emailed to choose your password first.";
@@ -406,15 +407,23 @@ pub async fn read_body<T: serde::de::DeserializeOwned>(
     Ok((body, client))
 }
 
+pub fn signup_link_sent() -> Response {
+    link_answer(SIGNUP_LINK_SENT)
+}
+
 pub fn link_sent() -> Response {
+    link_answer(LINK_SENT)
+}
+
+fn link_answer(message: &str) -> Response {
     crate::security::no_store((
         StatusCode::ACCEPTED,
-        Json(json!({"result": {"status": "link-sent", "message": LINK_SENT}})),
+        Json(json!({"result": {"status": "link-sent", "message": message}})),
     ))
 }
 
 pub fn app_session_cookie(cookie_name: &str, session: &AuthSession) -> HeaderValue {
-    crate::http_only_cookie(cookie_name, &session.token, auth::SESSION_TTL_SECONDS, crate::CookieSameSite::Lax).unwrap()
+    crate::http_only_cookie(cookie_name, &session.token, auth::SESSION_COOKIE_SECONDS, crate::CookieSameSite::Lax).unwrap()
 }
 
 pub fn app_session_response(cookie_name: &str, session: AuthSession) -> Response {
@@ -455,7 +464,7 @@ pub async fn runtime_tool(
             let hint = signup_hint_cookie(state, &deployment, &text("email"));
             signup_app(state, &deployment, &text("email"), client)
                 .await
-                .map(|()| (json!({"status": "link-sent", "message": LINK_SENT}), hint))
+                .map(|()| (json!({"status": "link-sent", "message": SIGNUP_LINK_SENT}), hint))
         }
         "auth_signup" => signup_app_unverified(state, &deployment, &text("email"), &text("password"))
             .await

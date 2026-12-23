@@ -132,7 +132,7 @@ async function publishAndCopy(root: string, copyEnv: Record<string, string>) {
     expect((await owner.call<{ can: Record<string, boolean> }>("session_inspect")).can).toMatchObject({ write: true, publish: true, export_data: true });
     await owner.call("project_create", { projectId, name: "Copy proof" });
     await owner.call("project_inspect", { projectId });
-    const payload = { project: { id: projectId, name: "Copy proof", slug: "copy-proof", manifest: { version: 1, visibility: "public" }, files: project }, visibility: "public", initialModules: { auth: { on: true }, files: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Copied app</main>" } } };
+    const payload = { project: { id: projectId, name: "Copy proof", slug: "copy-proof", manifest: { version: 1, visibility: "public" }, files: project }, visibility: "public", initialSignupPolicy: { mode: "open" }, initialModules: { auth: { on: true }, files: { on: true } }, artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Copied app</main>" } } };
     const transfer = await owner.upload(new TextEncoder().encode(JSON.stringify(payload)), projectId);
     const observed = await owner.call<{ sourcesRevision: number }>("project_inspect", { projectId });
     const plan = await owner.call<{ planId: string }>("release_plan", { transferId: transfer.transferId, observedSourcesRevision: observed.sourcesRevision });

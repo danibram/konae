@@ -19,7 +19,7 @@ pub fn usage() -> &'static str {
   kernel invite <email>...
   kernel suspend <user id>
   kernel resume <user id>
-  kernel signup-policy open|invitation|closed|allowlist [<email or @domain>...]
+  kernel signup-policy open [--passkeys]|invitation|allowlist [<email or @domain>...]
   kernel modules
   kernel rebuild --app <id> --sources-out <new-folder> | --folder <built-folder> | --input <release.json>
   kernel module <name> on|off
@@ -474,14 +474,17 @@ async fn signup_policy(
     words: &mut Arguments,
 ) -> Result<Value> {
     let mode: SignupMode = serde_json::from_value(json!(
-        words.required("open, invitation, closed or allowlist")?
-)).map_err(|_| anyhow!("The Signup Policy is open, invitation, closed or allowlist."))?;
-    let given = words.rest();
+        words.required("open, invitation or allowlist")?
+)).map_err(|_| anyhow!("The Signup Policy is open, invitation or allowlist."))?;
+    let mut given = words.rest();
+    let passkeys = given.iter().any(|word| word == "--passkeys");
+    given.retain(|word| word != "--passkeys");
     crate::set_signup_policy(
         state,
         &deployment.id,
         mode,
         (!given.is_empty()).then_some(given),
+        passkeys,
     )
     .await
 }

@@ -437,7 +437,7 @@ mod tests {
             settings.modules.remove("calls");
             if module == "actions" { settings.modules.remove("actions"); }
             let released = crate::ReleasedSettings {
-                name: "Legacy".into(), slug: id.into(), visibility: "public".into(), signup_policy: crate::SignupPolicy::initial("public"),
+                name: "Legacy".into(), slug: id.into(), visibility: "public".into(), signup_policy: crate::SignupPolicy::default(),
                 sign_in_methods: crate::default_sign_in_methods(), contact_email: None, manifest: json!({"visibility":"public"}),
                 actions: r#"{"version":1,"actions":{}}"#.into(), schema_sql: String::new(), schema_transforms: None, server: None, source_digest: None,
                 artifact_digest: Some("v0.9.0-artifact".into()), released_at: Some(2),
@@ -1069,14 +1069,14 @@ mod tests {
         follow_settings(state.clone());
         tokio::time::sleep(Duration::from_millis(600)).await;
         let mut settings = Settings::read(&root, "notes_app").unwrap();
-        settings.signup_policy = crate::SignupPolicy::from_input(crate::SignupMode::Closed, &[]).unwrap();
+        settings.signup_policy = crate::SignupPolicy::from_input(crate::SignupMode::Invitation, &[]).unwrap();
         settings.write(&root).await.unwrap();
         for _ in 0..20 {
-            if state.deployments.read().await[&deployment.hostname].signup_policy.mode == crate::SignupMode::Closed { break; }
+            if state.deployments.read().await[&deployment.hostname].signup_policy.mode == crate::SignupMode::Invitation { break; }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let running = state.deployments.read().await[&deployment.hostname].clone();
-        assert_eq!(running.signup_policy.mode, crate::SignupMode::Closed);
+        assert_eq!(running.signup_policy.mode, crate::SignupMode::Invitation);
         assert_eq!(running.manifest["visibility"], "public");
         assert!(running.manifest.get("fileAccess").is_none());
         std::fs::remove_dir_all(root).unwrap();

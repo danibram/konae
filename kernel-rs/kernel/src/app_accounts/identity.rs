@@ -81,9 +81,29 @@ pub(crate) async fn authenticate_session(
     let path = layout::identity(&state.data_root, &deployment.id);
     let scope = auth::deployment_scope(&deployment.id);
     let verification = state.accounts.verification;
-    read_identity(state, &deployment.id, move || auth::runtime_session(&path, &scope, verification, &token))
+    let asked = token.clone();
+    let session = read_identity(state, &deployment.id, move || auth::runtime_session(&path, &scope, verification, &asked))
         .await?
-        .map_err(|e| IdentityFailure::Storage(e.to_string()))
+        .map_err(|e| IdentityFailure::Storage(e.to_string()))?;
+    let Some(session) = session else { return Ok(None) };
+    if session.renewal_due { renew_in_background(state, &deployment.id, token); }
+    Ok(Some(session.user))
+}
+
+/// Gives a session in use another week without holding up the request that showed it.
+fn renew_in_background(state: &AppState, deployment: &str, token: String) {
+    static RENEWING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+    if state.app_recovery.allow_store_change(deployment, "renew a session").is_err() { return; }
+    let key = auth::hash_token(&token);
+    if !RENEWING.lock().unwrap().insert(key.clone()) { return; }
+    let (state, deployment) = (state.clone(), deployment.to_owned());
+    tokio::spawn(async move {
+        let renewed = write_identity(&state, &deployment, move |auth| {
+            auth.transaction(|db| Ok(auth::renew_session(db, &token)?))
+        }).await;
+        RENEWING.lock().unwrap().remove(&key);
+        if let Err(cause) = renewed { eprintln!("Could not renew a session of app {deployment}: {cause}"); }
+    });
 }
 
 pub(crate) async fn runtime_identity<T: Send + 'static>(

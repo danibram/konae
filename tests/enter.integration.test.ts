@@ -17,7 +17,7 @@ const actions = { version: 1, actions: {
 } };
 const payload = (id: string) => ({
   project: { id, name: "Entered", slug: "entered", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL, owner_id TEXT NOT NULL);", "actions.json": JSON.stringify(actions) } },
-  visibility: "public",
+  visibility: "public", initialSignupPolicy: { mode: "open" },
   artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Entered app</main>" } } });
 
 beforeAll(async () => {

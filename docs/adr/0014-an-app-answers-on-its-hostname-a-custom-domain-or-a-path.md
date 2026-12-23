@@ -26,7 +26,7 @@ A Deployment may have one verified alias. The Kernel excludes installation hosts
 
 A generated hostname and an alias have separate host-only sessions. The home and all path addresses share one origin. Scripts there can read one another's DOM and local storage and call another app's runtime. Deployment-specific cookie names prevent accidental collisions but cannot isolate hostile scripts.
 
-For private apps or apps with accounts, the owner must acknowledge that risk with `acceptSharedOrigin: true`. The editor explains it before enabling the path. A public app with Closed signup and anonymous actions needs no acknowledgement if it has no accounts.
+For private apps or apps with accounts, the owner must acknowledge that risk with `acceptSharedOrigin: true`. The editor explains it before enabling the path. A public app with `auth` off and anonymous actions needs no acknowledgement.
 
 The router strips the prefix before dispatch. The SDK derives it from `location.pathname`. A root-relative URL can escape the prefix, so the builder warns. Rewriting HTML cannot fix URLs constructed in JavaScript, and the page policy forbids `<base>`.
 

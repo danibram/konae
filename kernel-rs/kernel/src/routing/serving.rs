@@ -268,7 +268,7 @@ pub(crate) async fn require_page_session(
     if authenticate_deployment(state, deployment, headers).await?.is_some() {
         return Ok(());
     }
-    if crate::app_accounts::policy::passkeys_only(deployment) { return Err(crate::passkeys::login_page(state,deployment,headers)); }
+    if crate::app_accounts::policy::passkeys_only(deployment) { return Err(crate::passkeys::login_page(state,deployment,headers,crate::app_accounts::policy::passkey_signup(deployment))); }
     Err(private_login_page(
         &deployment.project_name, &deployment.signup_policy, state.accounts.verification,
         google::offered_here(state, deployment, headers),
@@ -295,12 +295,11 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
             "Only invited people can create an account. Open the link in your invitation email.",
             false,
         ),
-        SignupMode::Closed => (
-            "This app is not accepting new accounts. Sign in with an existing account.",
-            false,
-        ),
     };
     let app = own_page::escape(app);
+    let passkey_signup = if passkeys && policy.mode == SignupMode::Open && policy.passkeys {
+        format!("<details><summary>New here? Create an account without email</summary>{}</details>", crate::passkeys::SIGNUP_FORM)
+    } else { String::new() };
     let body = [
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · "#,
         &app,
@@ -316,6 +315,7 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
                 include_str!("../app_accounts/passkeys.js"), "</script>")
         } else { "" },
         if google { google::BUTTON } else { "" },
+        &passkey_signup,
         r#"<form id="auth"><label>Email <input name="email" type="email" required autocomplete="email"></label><label>Password <input name="password" type="password" minlength="8" required autocomplete="current-password"></label><button formaction="/_konae/auth/login">Sign in</button>"#,
         if create && verified {
             r#"<button formaction="/_konae/auth/signup" formnovalidate>Create account</button>"#

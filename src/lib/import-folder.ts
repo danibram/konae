@@ -63,6 +63,6 @@ export async function dataManifest(folder: ImportedFolder, projectId: string): P
     deploymentId: folder.settings.id, projectId, visibility: folder.settings.visibility,
     publishedRevision: 0, contents, excluded: [],
     modules: folder.settings.modules, signInMethods: folder.settings.signInMethods,
-    signupPolicy: folder.settings.signupPolicy && { mode: folder.settings.signupPolicy.mode, allowlist: folder.settings.signupPolicy.allowlist ?? [] },
+    signupPolicy: folder.settings.signupPolicy && { ...folder.settings.signupPolicy, allowlist: folder.settings.signupPolicy.allowlist ?? [] },
 ...(folder.settings.released ? { released: folder.settings.released } : {}) };
 }

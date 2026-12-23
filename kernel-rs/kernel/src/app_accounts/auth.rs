@@ -22,7 +22,12 @@ use password::{StoredLogin, VerifiedPassword, unusable_password_hash};
 use password::{DUMMY_PASSWORD_HASH, PASSWORD_HASH_BYTES,
     PASSWORD_SALT_BYTES, hash_password, parse_password_hash, verify_password};
 
+/// How long a session lasts without use.
 pub(super) const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// Renewing on every request would write to the identity database on every request.
+const SESSION_RENEWAL_SECONDS: i64 = 24 * 60 * 60;
+/// The longest a browser keeps a cookie. The Kernel's record ends the session, not the cookie.
+pub(super) const SESSION_COOKIE_SECONDS: i64 = 400 * 24 * 60 * 60;
 const MAX_SESSIONS_PER_ACCOUNT: i64 = 20;
 pub const VERIFICATION_TTL_SECONDS: i64 = 24 * 60 * 60;
 pub const INVITATION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -557,7 +562,7 @@ impl AuthService {
         let now = now_seconds();
         self.transaction(|transaction| {
             let PendingChallenge { user_id, email, state } =
-                self.pending_challenge(transaction, purpose, &token_hash, now)?;
+                pending_challenge(transaction, &self.scope, purpose, &token_hash, now)?;
             match (purpose, state.as_str()) {
                 (_, "suspended") => return Err(AuthError::AccountSuspended),
                 (Purpose::Invitation, "active") => return Err(AuthError::AccountExists),
@@ -579,24 +584,6 @@ impl AuthService {
                 )?;
             issue_session_after_challenge(transaction, user_id, email)
         })
-    }
-
-    fn pending_challenge(
-        &self,
-        db: &Connection,
-        purpose: Purpose,
-        token_hash: &str,
-        now: i64,
-    ) -> Result<PendingChallenge, AuthError> {
-        db.query_row(
-            "SELECT u.id, u.email, u.state FROM account_challenges c JOIN app_users u ON u.id = c.user_id
-             WHERE c.token_hash = ?1 AND c.purpose = ?2 AND c.scope = ?3
-               AND c.consumed_at IS NULL AND c.expires_at > ?4",
-            params![token_hash, purpose.as_str(), self.scope, now],
-            |row| Ok(PendingChallenge { user_id: row.get(0)?, email: row.get(1)?, state: row.get(2)? }),
-        )
-        .optional()?
-        .ok_or(AuthError::InvalidChallenge)
     }
 
     pub fn is_active(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -671,7 +658,7 @@ impl AuthService {
             let outcome = match intent {
                 IdentityIntent::Invitation { token_hash } => {
                     let PendingChallenge { user_id, email: invited, state } =
-                        self.pending_challenge(transaction, Purpose::Invitation, token_hash, now)?;
+                        pending_challenge(transaction, &self.scope, Purpose::Invitation, token_hash, now)?;
                     match state.as_str() {
                         "suspended" => return Err(AuthError::AccountSuspended),
                         "active" => return Err(AuthError::AccountExists),
@@ -864,6 +851,56 @@ fn require_active(state: &str) -> Result<(), AuthError> {
     }
 }
 
+fn pending_challenge(
+    db: &Connection,
+    scope: &str,
+    purpose: Purpose,
+    token_hash: &str,
+    now: i64,
+) -> Result<PendingChallenge, AuthError> {
+    db.query_row(
+        "SELECT u.id, u.email, u.state FROM account_challenges c JOIN app_users u ON u.id = c.user_id
+         WHERE c.token_hash = ?1 AND c.purpose = ?2 AND c.scope = ?3
+           AND c.consumed_at IS NULL AND c.expires_at > ?4",
+        params![token_hash, purpose.as_str(), scope, now],
+        |row| Ok(PendingChallenge { user_id: row.get(0)?, email: row.get(1)?, state: row.get(2)? }),
+    )
+    .optional()?
+    .ok_or(AuthError::InvalidChallenge)
+}
+
+/// The account an unused invitation is for, while the policy still admits its email.
+pub(super) fn invited_account(
+    db: &Connection,
+    scope: &str,
+    policy: &super::policy::SignupPolicy,
+    token_hash: &str,
+) -> Result<String, AuthError> {
+    let PendingChallenge { user_id, email, state } =
+        pending_challenge(db, scope, Purpose::Invitation, token_hash, now_seconds())?;
+    match state.as_str() {
+        "pending" if policy.allows_invitation(&email) => Ok(user_id),
+        "pending" => Err(AuthError::SignupClosed),
+        "active" => Err(AuthError::AccountExists),
+        _ => Err(AuthError::AccountSuspended),
+    }
+}
+
+/// Activates an invited account that keeps a passkey and no password.
+pub(super) fn accept_without_password(db: &Connection, user: &str, token_hash: &str) -> Result<(), AuthError> {
+    let now = now_seconds();
+    consume_challenge(db, token_hash, now)?;
+    super::invitations::mark_accepted(db, user, token_hash)?;
+    retire_unverified_keys(db, user)?;
+    db.execute(
+        "UPDATE app_users SET password_hash = ?1, state = 'active', verified_at = COALESCE(verified_at, ?2) WHERE id = ?3",
+        params![unusable_password_hash()?, now, user],
+    )?;
+    delete_pending_challenges(db, user)?;
+    delete_user_sessions(db, user)?;
+    Ok(())
+}
+
 fn consume_challenge(db: &Connection, token_hash: &str, now: i64) -> Result<(), AuthError> {
     let consumed = db.execute(
         "UPDATE account_challenges SET consumed_at = ?1 WHERE token_hash = ?2 AND consumed_at IS NULL",
@@ -999,16 +1036,37 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>, app:
     transaction.commit().map_err(AuthError::Storage)
 }
 
+/// Whether a session has gone a day without a new week. An owner's visit as someone else never renews.
+fn renewal_due(expires_at: i64, entered_by: Option<&str>) -> bool {
+    entered_by.is_none() && expires_at < now_seconds() + SESSION_TTL_SECONDS - SESSION_RENEWAL_SECONDS
+}
+
+pub(super) fn renew_session(db: &Connection, token: &str) -> rusqlite::Result<usize> {
+    let now = now_seconds();
+    db.execute(
+        "UPDATE app_sessions SET expires_at = ?1
+         WHERE token_hash = ?2 AND entered_by IS NULL AND expires_at > ?3 AND expires_at < ?1",
+        params![now + SESSION_TTL_SECONDS, hash_token(token), now],
+    )
+}
+
+/// A signed-in person, and whether their session should get another week.
+pub(crate) struct LiveSession {
+    pub user: AuthUser,
+    pub renewal_due: bool,
+}
+
 pub(crate) fn runtime_session(
     path: &Path,
     scope: &str,
     verification: Verification,
     token: &str,
-) -> Result<Option<AuthUser>, AuthError> {
-    if let Ok(Some(user)) = current_session(path, verification, token) {
-        return Ok(user);
+) -> Result<Option<LiveSession>, AuthError> {
+    if let Ok(Some(session)) = current_session(path, verification, token) {
+        return Ok(session);
     }
-    AuthService::open_in(path, scope, verification)?.authenticate(Some(token))
+    Ok(AuthService::open_in(path, scope, verification)?.authenticate(Some(token))?
+        .map(|user| LiveSession { user, renewal_due: false }))
 }
 
 pub(crate) fn active_user(path: &Path, user_id: &str) -> Result<Option<AuthUser>, AuthError> {
@@ -1029,7 +1087,7 @@ fn current_session(
     path: &Path,
     verification: Verification,
     token: &str,
-) -> rusqlite::Result<Option<Option<AuthUser>>> {
+) -> rusqlite::Result<Option<Option<LiveSession>>> {
     crate::app_db::read_current_identity(path, |connection| {
         let mut query = connection.prepare_cached(
             "SELECT u.id, coalesce(u.email,u.display_name), s.entered_by, s.expires_at
@@ -1040,10 +1098,13 @@ fn current_session(
         )?;
         query.query_row(params![hash_token(token), verification.as_str()], |row| {
             let Some(user_id) = row.get::<_, Option<String>>(0)? else { return Ok(None); };
-            if row.get::<_, i64>(3)? <= now_seconds() {
+            let expires_at = row.get::<_, i64>(3)?;
+            if expires_at <= now_seconds() {
                 return Ok(None);
             }
-            Ok(Some(AuthUser { user_id, name: row.get(1)?, entered_by: row.get(2)? }))
+            let user = AuthUser { user_id, name: row.get(1)?, entered_by: row.get(2)? };
+            let renewal_due = renewal_due(expires_at, user.entered_by.as_deref());
+            Ok(Some(LiveSession { user, renewal_due }))
         }).optional()
     })
 }
@@ -1166,6 +1227,32 @@ mod tests {
     }
 
     #[test]
+    fn a_session_in_use_gets_another_week_and_an_idle_one_ends() {
+        let app = TempDb::new();
+        let scope = deployment_scope("renewal");
+        let auth = app.scoped(&scope, Verification::Local);
+        let session = auth.signup("used@example.test", PASSWORD).unwrap();
+        let read = || runtime_session(&app.0, &scope, Verification::Local, &session.token).unwrap();
+        let age = |days: i64, entered_by: Option<&str>| auth.transaction(|db| {
+            db.execute("UPDATE app_sessions SET expires_at=?1, entered_by=?2",
+                params![now_seconds() + SESSION_TTL_SECONDS - days * 24 * 60 * 60, entered_by])?;
+            Ok(())
+        }).unwrap();
+        let renew = || auth.transaction(|db| Ok(renew_session(db, &session.token)?)).unwrap();
+        assert!(!read().unwrap().renewal_due, "a new session needs no write");
+        age(6, None);
+        assert!(read().unwrap().renewal_due);
+        assert_eq!(renew(), 1);
+        assert!(!read().unwrap().renewal_due, "the session has a full week again");
+        age(8, None);
+        assert!(read().is_none(), "a week without use ends it");
+        assert_eq!(renew(), 0, "an ended session cannot come back");
+        age(6, Some("owner:olga"));
+        assert!(!read().unwrap().renewal_due, "the owner's visit as this person keeps its end");
+        assert_eq!(renew(), 0);
+    }
+
+    #[test]
     fn runtime_session_observes_revocation_and_identity_replacement() {
         let app = TempDb::new();
         let next = TempDb::new();
@@ -1184,7 +1271,7 @@ mod tests {
         let restored = replacement.signup("restored@example.test", PASSWORD).unwrap();
         crate::replace_database_file(&next.0, &app.0).unwrap();
         assert!(check(&second.token).is_none());
-        assert_eq!(check(&restored.token).unwrap().user_id, restored.user.user_id);
+        assert_eq!(check(&restored.token).unwrap().user.user_id, restored.user.user_id);
         crate::app_db::forget(&app.0);
     }
 

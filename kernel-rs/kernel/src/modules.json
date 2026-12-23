@@ -10,18 +10,16 @@
           "values": [
             "open",
             "allowlist",
-            "invitation",
-            "closed"
+            "invitation"
           ],
           "valueLabels": {
             "open": "Open",
             "allowlist": "Allowlist",
-            "invitation": "Invitation only",
-            "closed": "Closed"
+            "invitation": "Invitation only"
           },
           "default": null,
           "label": "Who can create an account",
-          "help": "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains."
+          "help": "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains. With Open and passkeys on, passkeys: true lets anyone create an account with a name and a passkey, without email."
         },
         {
           "key": "signInMethods",
@@ -40,7 +38,22 @@
             "password"
           ],
           "label": "Sign-in methods",
-          "help": "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require closed signup."
+          "help": "Keep email and password checked to add passkeys to existing accounts. Public apps can link to /_konae/login. Passkeys alone require invitation signup, or open signup with passkeys: true."
+        },
+        {
+          "key": "visibility",
+          "type": "visibility",
+          "values": [
+            "private",
+            "public"
+          ],
+          "valueLabels": {
+            "private": "Private",
+            "public": "Public"
+          },
+          "label": "Who can open the app",
+          "defaultLabel": "Live value",
+          "help": "Changes a published app at once, without a deploy. Private puts Konae's sign-in page in front of the app, needs auth on and turns Open signup into Invitation only. The app's files, rows and accounts stay the same. modules_read answers the live value in auth.current.visibility."
         }
       ],
       "permission": "manage_users",

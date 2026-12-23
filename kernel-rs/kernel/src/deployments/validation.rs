@@ -168,7 +168,7 @@ fn validate_release_inner(
         crate::app_accounts::policy::check_methods(
             methods,
             crate::modules::is_on(&candidate_modules, "auth"),
-            &policy.cloned().unwrap_or_else(|| SignupPolicy::initial(&input.visibility)),
+            &policy.cloned().unwrap_or_else(SignupPolicy::initial),
         )?;
         if let Some(package) = package {
             let imported = package.sign_in_methods.as_deref().unwrap_or(&[crate::SignInMethod::Password]);
@@ -242,7 +242,7 @@ fn validate_release_inner(
             && input.initial_package.is_none()),
         "Portable state can only be imported on the first deployment.");
     if let Some(policy) = input.initial_signup_policy.as_ref() {
-        SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
+        policy.normalized().map_err(anyhow::Error::msg)?;
     }
     let result = if crate::modules::is_on(&candidate_modules, "actions") {
         let temp = root.join(format!("validate-{}.sqlite", Uuid::new_v4()));

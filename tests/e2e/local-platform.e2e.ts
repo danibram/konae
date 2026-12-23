@@ -1350,7 +1350,7 @@ test("a published action works when the page destructures the SDK", async ({ pag
 
 test("files module cannot be turned off while the app has an uploaded file", async ({ page, context }) => {
   const projectPath = await createProject(page, "Files module in use");
-  const publishedUrl = await publish(page);
+  const publishedUrl = await publish(page, { signup: "open" });
   let settings = await openSettings(page, "Features");
   await expect(settings.getByRole("switch", { name: "File storage", exact: true })).toHaveAttribute("aria-checked", "true");
 
@@ -1400,7 +1400,7 @@ test("browser builds, republishes, backs up and exports a persistent app", async
   await waitForKernelSave(page);
   await page.reload();
   await expect(preview.getByText("Compiled in the browser")).toBeVisible();
-  const url = await publish(page);
+  const url = await publish(page, { signup: "open" });
   const app = await context.newPage();
   await app.goto(url);
   await expect(app.getByText("Compiled in the browser")).toBeVisible();
@@ -1933,7 +1933,7 @@ test("public notes authenticate users and isolate private rows", async ({ page, 
   await expect(preview.getByText("Alice preview note")).toHaveCount(0);
   await page.getByLabel("Test as").selectOption("alice");
   await expect(preview.getByText("Alice preview note")).toBeVisible();
-  const url = await publish(page);
+  const url = await publish(page, { signup: "open" });
   const app = await context.newPage();
   await app.goto(url);
   await expect(app.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
@@ -2117,7 +2117,7 @@ test("a person who writes code adds a page, a public file and a signed route, an
 test("usage counts signed-in accounts as people, never a visitor, and shows what each app stores", async ({ page, browser }, testInfo) => {
   const name = `Usage people ${Date.now()}`;
   await createProject(page, name);
-  const url = await publish(page);
+  const url = await publish(page, { signup: "open" });
   const addTask = async (app: Page, text: string) => {
     await app.getByPlaceholder(/Add one small thing/).fill(text);
     await app.getByRole("button", { name: "Add task" }).click();

@@ -2071,9 +2071,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   };
 
   const setVisibility = (visibility: "public" | "private") => {
-    const next = { ...project, manifest: { ...project.manifest, visibility }, updatedAt: Date.now() };
-    setProject(next);
-    setPreviewProject(next);
+    const changed = <T extends MiniAppProject | null>(current: T): T => current?.id === project.id
+      ? { ...current, manifest: { ...current.manifest, visibility }, updatedAt: Date.now() } : current;
+    setProject(changed);
+    setPreviewProject(changed);
+    setProjects((all) => all.map(changed));
+    setDeployments((all) => {
+      const live = all[project.id];
+      return live && live.manifest.visibility !== visibility ? { ...all, [project.id]: { ...live, manifest: { ...live.manifest, visibility } } } : all;
+    });
   };
 
   if (route.screen === "not-found") return <NotFound what={route.what} path={route.path} />;

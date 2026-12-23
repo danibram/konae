@@ -48,7 +48,7 @@ A copy moves a whole installation. An export moves one app.
 
 **Private Deployment.** Its pages, assets and runtime endpoint need an app session. An HTTP route still answers the callers it declares.
 
-**Signup Policy.** Who may create an app account: Open, Allowlist, Invitation only or Closed. See [Accounts and access](./accounts-and-access.md).
+**Signup Policy.** Who may create an app account: Open, Allowlist or Invitation only. See [Accounts and access](./accounts-and-access.md).
 
 **Sign-in methods.** Password always. Google once the owner sets the app's own Google client and turns it on.
 

@@ -271,7 +271,7 @@ export async function pushData(root: string, client: McpClient, project: Pick<Ap
       if (passkeys) {
         manifest.signInMethods = project.signInMethods?.includes("passkey") ? project.signInMethods : ["passkey"];
         manifest.modules = { auth: { on: true }, actions: { on: actionsOn } };
-        manifest.signupPolicy = { mode: project.signupPolicy?.mode ?? "closed", allowlist: project.signupPolicy?.allowlist ?? [] };
+        manifest.signupPolicy = { mode: "invitation", ...project.signupPolicy, allowlist: project.signupPolicy?.allowlist ?? [] };
       }
       const answer = await client.call<{ imported: boolean; backup?: { id: string }; schema?: SchemaChange }>("project_import", {
         projectId: deployment.id, replace: "data", package: { manifest, components },

@@ -32,7 +32,7 @@ The Kernel captures them under the app's locks, so no write lands halfway. Secre
   "manifest": {
     "format": "konae-package", "version": 1, "packageId": "…", "createdAt": 1762430000000,
     "deploymentId": "…", "projectId": "…", "visibility": "private",
-    "signupPolicy": { "mode": "closed", "allowlist": [] },
+    "signupPolicy": { "mode": "invitation", "allowlist": [] },
     "publishedRevision": 4, "artifactVersion": "v…", "sourcesRevision": 9,
     "contents": [
       { "name": "database", "size": 268435456, "sha256": "…" },
@@ -123,7 +123,7 @@ These steps import an export into a new app on another installation.
 
 It never merges rows. It first writes a backup of what it replaces. `database_execute` operation `list-backups` lists that backup as `Before import`, with `holds` naming `data`, `sources` or both, and `restore-backup` brings it back. For an app with S3 storage protection, `restore-backup` accepts data backups. It refuses backups that include sources.
 
-The app keeps its sign-in methods, addresses, secrets and existing API keys. Sessions remain for accounts that are still active. The app keeps its Signup Policy unless the release takes a public app private, in which case an Open policy becomes Closed.
+The app keeps its sign-in methods, addresses, secrets and existing API keys. Sessions remain for accounts that are still active. The app keeps its Signup Policy unless the release takes a public app private, in which case an Open policy becomes Invitation only.
 
 A schema change that loses data answers `{ imported: false, replace, schema }` and changes nothing. Once the owner agrees, call again with `schema.confirmation` as `confirmSchema`. Otherwise the answer is `{ imported: true, replace, backup, schema }`.
 

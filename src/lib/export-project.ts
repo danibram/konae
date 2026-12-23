@@ -34,7 +34,7 @@ export async function createProjectExport(
     const artifact = sourcesOnly ? undefined : await door.build(project);
     const { visibility, ...manifest } = project.manifest;
     const modules = defaultModuleStates(project.modules);
-    if (modules?.auth && !project.modules?.auth?.signupPolicy) modules.auth.signupPolicy = { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
+    if (modules?.auth && !project.modules?.auth?.signupPolicy) modules.auth.signupPolicy = { mode: "invitation", allowlist: [] };
     const settings = settingsForFolder({
       sourceEncodings: keptEncodings(project.encodings, project.files), directories: project.directories,
       id: project.id, name: project.name, slug: project.slug, visibility,

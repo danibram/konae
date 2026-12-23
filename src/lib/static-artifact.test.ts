@@ -413,7 +413,7 @@ describe("the CLI and the editor build the same artifact", () => {
   });
 
   test("both refuse a routing value the Kernel would refuse", async () => {
-    const root = await onDisk({ ...capsule, "konae.json": JSON.stringify({ id: "p", name: "p", slug: "p", visibility: "private", signupPolicy: { mode: "closed" }, signInMethods: ["password"], kernel: "0.1.0", manifest: { routing: "history" } }) });
+    const root = await onDisk({ ...capsule, "konae.json": JSON.stringify({ id: "p", name: "p", slug: "p", visibility: "private", signupPolicy: { mode: "invitation" }, signInMethods: ["password"], kernel: "0.1.0", manifest: { routing: "history" } }) });
     try {
       await expect(buildLocal(root)).rejects.toThrow(routingMessage);
       await expect(buildProjectInBrowser({ files: capsule, manifest: { ...createDefaultManifest(), routing: "history" } } as unknown as MiniAppProject)).rejects.toThrow(routingMessage);

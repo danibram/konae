@@ -573,7 +573,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     publish_tools.extend(path_tools());
     publish_tools.push(tool(
         "project_import",
-        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Only active email accounts without passkey history keep sessions. A release that takes a public app private changes an Open Signup Policy to Closed. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
+        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Only active email accounts without passkey history keep sessions. A private app stays private whatever the release says. A release that takes a public app private changes an Open Signup Policy to Invitation only. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
         json!({"projectId":text,"replace":{"type":"string","enum":["sources","data","both"]},"transferId":text,"sourcesTransferId":text,"artifactTransferId":text,"package":{"type":"object"},"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
         &["projectId", "replace"],
         false,
@@ -1476,6 +1476,7 @@ fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
     }
     let mut value = json!({
         "deploymentId": deployment.id,
+        "visibility": if kernel::is_private(deployment) { "private" } else { "public" },
         "methods": deployment.sign_in_methods,
         "offered": offered,
         "passkeyOrigin": kernel::domain::passkey_url(state,deployment),
@@ -2360,6 +2361,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(kernel::layout::dist(&root,id).join("index.html")).unwrap(), "<p>B</p>");
         assert!(kernel::functions::read_artifact(&kernel::layout::server(&root,id)).unwrap().unwrap().bundles["hello"].contains("'B'"));
         assert!(auth.authenticate(Some(&session.token)).unwrap().is_some());
+
+        let live = async || kernel::find_project_deployment(&*state.deployments.read().await, id).unwrap();
+        assert!(!kernel::is_private(&live().await));
+        kernel::modules::set_for_app(&state.kernel, id, "auth", None, Some(&json!({"visibility":"private"})), None).await.unwrap();
+        let transfer = upload(&state, &imported_payload, id).await;
+        admin_call(&state, &owner, "owner:o", "project_import", json!({"projectId":id,"replace":"sources","transferId":transfer})).await.unwrap();
+        assert!(kernel::is_private(&live().await), "an import of a public release leaves the app private");
+        admin_call(&state,&owner,"owner:o","database_execute",json!({"projectId":id,"operation":"restore-backup","input":{"backupId":result["backup"]["id"]}})).await.unwrap();
+        assert!(kernel::is_private(&live().await), "a backup from when the app was public leaves it private");
+        assert_eq!(Settings::read(&root,id).unwrap().visibility, "private");
+        assert_eq!(Settings::read(&root,id).unwrap().released.unwrap().visibility, "private");
         let _ = std::fs::remove_dir_all(root);
     }
 

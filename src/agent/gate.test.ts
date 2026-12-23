@@ -127,15 +127,15 @@ describe("validation gate", () => {
       expect((await validator.validate(capsule(), { state: "absent" }, { visibility, modules: { auth } })).errors).toEqual([]);
     }
   });
-  test.each(["public", "private"] as const)("a %s app can use only passkeys with Auth on and closed signup", async visibility => {
-    const auth = { on: true, signInMethods: ["passkey"], signupPolicy: { mode: "closed" } };
+  test.each(["public", "private"] as const)("a %s app can use only passkeys with Auth on and invitation signup", async visibility => {
+    const auth = { on: true, signInMethods: ["passkey"], signupPolicy: { mode: "invitation" } };
     const accepted = await validator.validate(capsule(), { state: "absent" }, { visibility, modules: { auth } });
     expect(accepted.errors).toEqual([]);
   });
-  test("passkeys require Auth and exclusive passkeys require closed signup", async () => {
-    const auth = { on: true, signInMethods: ["passkey"], signupPolicy: { mode: "closed" } };
+  test("passkeys require Auth and exclusive passkeys require invitation signup", async () => {
+    const auth = { on: true, signInMethods: ["passkey"], signupPolicy: { mode: "invitation" } };
     for (const [visibility, state] of [
-      ["public", { on: true, signInMethods: ["passkey"] }],
+      ["public", { ...auth, signupPolicy: { mode: "open" } }],
       ["public", { ...auth, on: false }],
       ["private", { ...auth, on: false }],
       ["private", { ...auth, signupPolicy: { mode: "open" } }],
@@ -143,7 +143,7 @@ describe("validation gate", () => {
     ] as const) {
       const result = await validator.validate(capsule(), { state: "absent" }, { visibility, modules: { auth: state } });
       expect(result.errors[0]).toMatchObject({
-        code: "module.requires", message: "Turn on Auth to use passkeys. Keep signup closed when passkeys are the only method.",
+        code: "module.requires", message: "Turn on Auth to use passkeys. When passkeys are the only method, set signup to invitation, or to open with passkeys: true.",
       });
     }
   });

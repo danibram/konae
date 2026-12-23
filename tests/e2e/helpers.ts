@@ -204,10 +204,11 @@ export async function writeTypedPreview(page: Page, message: string) {
   await waitForKernelSave(page);
 }
 
-export async function publish(page: Page) {
+export async function publish(page: Page, options: { signup?: "open" } = {}) {
   await page.getByRole("banner").getByRole("button", { name: /^Deploy( changes)?$/ }).click();
   const visibility = page.getByRole("radiogroup", { name: "Deployment visibility" });
   if (await visibility.count()) await visibility.getByText("Public", { exact: true }).click();
+  if (options.signup) await page.getByRole("dialog").getByLabel("Who can create an app account").selectOption(options.signup);
   await page.getByRole("dialog").getByRole("button", { name: /^Deploy (public|changes|again)$/ }).click();
   const link = page.locator("a.published-url");
   await expect(link).toBeVisible({ timeout: 30_000 });

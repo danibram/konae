@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "playwright/test";
-import { createProject, mcpClientFor, openSettings, showSection, signInApp, signupOwner, waitForKernelSave } from "./helpers";
+import { createProject, mcpClientFor, openSettings, showSection, signupOwner, waitForKernelSave } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   const client = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
@@ -18,7 +18,7 @@ async function liveAccounts(page: Page) {
   return result.modules.auth.state;
 }
 
-test("a private family app tests two identities and publishes closed with passkeys only", async ({ page }) => {
+test("a private family app tests two identities and publishes with passkeys only", async ({ page }) => {
   await createProject(page, "Family notes", "notes");
   await showSection(page, "Preview");
   const actor = page.getByRole("combobox", { name: "Test as", exact: true });
@@ -35,12 +35,12 @@ test("a private family app tests two identities and publishes closed with passke
   await expect(dialog.getByLabel("Who can create an app account")).toHaveValue("invitation");
   await dialog.getByLabel("How people sign in").selectOption("personal");
   await expect(dialog.getByLabel("Who can create an app account")).toHaveCount(0);
-  await expect(dialog).toContainText("Signup stays closed");
+  await expect(dialog).toContainText("Only people you invite can enter");
   await dialog.getByRole("button", { name: "Deploy private", exact: true }).click();
   await expect(dialog).toContainText("Nobody can enter yet.");
   await expect(dialog.getByRole("button", { name: "Create my account and enter" })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Invite yourself" })).toHaveCount(0);
-  expect(await liveAccounts(page)).toMatchObject({ on: true, signupPolicy: { mode: "closed" }, signInMethods: ["passkey"] });
+  expect(await liveAccounts(page)).toMatchObject({ on: true, signupPolicy: { mode: "invitation" }, signInMethods: ["passkey"] });
   await dialog.getByRole("button", { name: "Manage users" }).click();
   await expect(page.getByRole("banner").locator(".app-status-access")).toHaveText("Private");
   const users = page.getByRole("region", { name: "App users" });
@@ -94,19 +94,22 @@ test("a public app accepts visitors while customers need an invitation and can a
   await expect(signIn.getByText("Saved. The live app uses it now.")).toBeVisible();
   expect(await liveAccounts(page)).toMatchObject({ signupPolicy: { mode: "allowlist", allowlist: ["ana@example.com", "@example.org"] } });
   await openSettings(page, "Rules");
-  await page.getByRole("combobox", { name: "Who can open the app", exact: true }).selectOption("private");
+  const access = page.getByRole("combobox", { name: "Who can open the app", exact: true });
   const status = page.getByRole("banner").locator(".app-status-access");
-  await expect(status).toHaveText("Public · private on deploy");
-  await waitForKernelSave(page);
-  await visitor.reload();
-  await expect(visitor.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
-  await deployDialog(page);
-  await expect(dialog).toContainText("Live now · public.");
-  await dialog.getByRole("button", { name: "Deploy changes", exact: true }).click();
-  await expect(dialog).toContainText("Private. People sign in before the app loads.");
+  await access.selectOption("private");
+  await expect(page.getByText("The app is private now.")).toBeVisible();
   await expect(status).toHaveText("Private");
   await visitor.reload();
   await expect(visitor.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  await waitForKernelSave(page);
+  await deployDialog(page);
+  await expect(dialog).toContainText("Private");
+  await page.keyboard.press("Escape");
+  await access.selectOption("public");
+  await dialog.getByRole("button", { name: "Make it public", exact: true }).click();
+  await expect(page.getByText("The app is public now.")).toBeVisible();
+  await visitor.reload();
+  await expect(visitor.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
 });
 
 test("a public page without sign-in deploys without enabling app accounts", async ({ page }) => {
@@ -164,8 +167,12 @@ test("the first account in a public form only sees messages after the owner gran
   await visitor.getByLabel("Message").fill("Where is the meeting?");
   await visitor.getByRole("button", { name: "Send", exact: true }).click();
   await expect(visitor.getByText("Sent. Thank you.")).toBeVisible();
-  await visitor.getByRole("button", { name: "Staff sign in" }).click();
-  await signInApp(visitor);
+  const client = await mcpClientFor(page);
+  const projectId = new URL(page.url()).pathname.split("/").at(-1);
+  const invited = await client.call<{ results: { acceptUrl: string }[] }>("app_invitations_create", { projectId, emails: ["staff@example.test"], idempotencyKey: "invite-form-staff" });
+  await visitor.goto(invited.results[0].acceptUrl);
+  await visitor.getByLabel(/Choose a password/).fill("App-test-password-2026");
+  await visitor.getByRole("button", { name: "Accept and enter", exact: true }).click();
   await expect(visitor.locator("#identity")).not.toBeEmpty();
   await expect(visitor.locator("#inbox")).toBeHidden();
   await dialog.getByRole("button", { name: "Choose who reads the inbox" }).click();
@@ -180,6 +187,63 @@ test("the first account in a public form only sees messages after the owner gran
   await visitor.reload();
   await expect(visitor.locator("#identity")).not.toBeEmpty();
   await expect(visitor.locator("#inbox")).toBeHidden();
+});
+
+test("the owner lets people create an account with only a passkey", async ({ page, context }) => {
+  await createProject(page, "Open notes", "notes");
+  const dialog = await deployDialog(page);
+  await dialog.getByRole("radio", { name: /^Public/ }).check();
+  await dialog.getByLabel("Who can create an app account").selectOption("open");
+  await dialog.getByRole("button", { name: "Deploy public", exact: true }).click();
+  const url = (await dialog.locator("a.published-url").getAttribute("href"))!;
+  await dialog.getByRole("button", { name: "Done" }).click();
+  const signIn = await openSettings(page, "Sign-in");
+  const option = signIn.getByRole("switch", { name: "Let people create an account with only a passkey" });
+  await expect(option).toHaveAttribute("aria-checked", "false");
+  await option.click();
+  await signIn.getByRole("button", { name: "Save changes" }).click();
+  await expect(signIn.getByText("Saved. The live app uses it now.")).toBeVisible();
+  const open = { mode: "open", allowlist: [], passkeys: true };
+  expect(await liveAccounts(page)).toMatchObject({ signupPolicy: open, signInMethods: ["password", "passkey"] });
+  await page.screenshot({ path: test.info().outputPath("settings.png"), fullPage: true });
+
+  const visitor = await context.newPage();
+  const cdp = await context.newCDPSession(visitor);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+  await visitor.goto(new URL("/_konae/login", url).href);
+  await visitor.getByText("New here? Create an account without email").click();
+  await visitor.screenshot({ path: test.info().outputPath("mixed.png"), fullPage: true });
+
+  await signIn.getByRole("switch", { name: "Passkeys", exact: true }).click();
+  await expect(option).toHaveAttribute("aria-checked", "false");
+  expect((await liveAccounts(page)).signupPolicy).toEqual({ mode: "open", allowlist: [] });
+  await option.click();
+  await signIn.getByRole("button", { name: "Save changes" }).click();
+  await expect(option).toHaveAttribute("aria-checked", "true");
+  await expect(signIn.getByRole("switch", { name: "Passkeys", exact: true })).toHaveAttribute("aria-checked", "true");
+  await signIn.getByLabel("Who can create an app account").selectOption("invitation");
+  await signIn.getByRole("button", { name: "Use passkeys only" }).click();
+  await expect(signIn.getByText("Passkeys are now the only way to sign in.")).toBeVisible();
+  expect(await liveAccounts(page)).toMatchObject({ signupPolicy: open, signInMethods: ["passkey"] });
+  await expect(signIn.getByLabel("Who can create an app account")).toHaveValue("open");
+  await expect(signIn.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath("settings-only.png"), fullPage: true });
+
+  await visitor.reload();
+  await visitor.screenshot({ path: test.info().outputPath("only.png"), fullPage: true });
+  await visitor.getByLabel("Your name").fill("Ana");
+  await visitor.getByRole("button", { name: "Create account with a passkey" }).click();
+  await expect(visitor.getByPlaceholder("Keep a thought…")).toBeVisible();
+  await openSettings(page, "Users");
+  await expect(page.getByRole("row", { name: /Ana/ })).toContainText("Active");
+
+  const again = await deployDialog(page);
+  await expect(again).toContainText("Anyone can create an account with a name and a passkey");
+  await expect(again.getByRole("button", { name: /^Deploy (again|changes)$/ })).toBeEnabled();
 });
 
 test("the owner creates a separate app account from the first deployment receipt", async ({ page, context }) => {

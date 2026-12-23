@@ -58,29 +58,61 @@ The owner names the first administrator in one of three ways.
 
 When the owner's request leaves access open for an app with accounts, `platform_guide` tells an agent to propose a private Deployment with the `invitation` signup mode.
 
+## Make the app private or public
+
+**Settings > Access > Rules** changes who can open a published app. The change applies at once and needs no deploy.
+
+- **Private** puts Konae's sign-in page in front of the app. Nothing loads until the person has a session. The app itself does not change: its files, rows and accounts stay as they are.
+- **Public** serves the page to everyone. If the app needs accounts for part of what it does, it calls `miniapp.auth.signIn()`, which opens Konae's sign-in page.
+
+Going private turns **Open** signup into **Invitation only**, so nobody lets themselves in. You can set it back to Open afterwards. A deploy, an import or a restored backup can also make a public app private, but none of them opens a private one. That way an old copy of the folder cannot expose the app.
+
+Agents send `"visibility": "private"` in `module_set` on `auth` and read it back in `auth.current.visibility`.
+
+## How long people stay signed in
+
+Using the app keeps the session alive. It ends after seven days without use, when the person signs out, when the password is reset, or when the owner suspends the account. **Open as** sessions never renew.
+
 ## Signup Policy
 
 The Signup Policy decides who may create an app account on one Deployment.
 
 | Mode | Who may create an account |
 | --- | --- |
-| `open` | Anyone. |
-| `invitation` | Nobody signs up. An invited person creates the account from the invitation link. |
-| `closed` | Nobody signs up. Email accounts can still accept invitations. Passkey accounts require enrollment. |
+| `open` | Anyone. [Accounts with only a passkey](#let-people-sign-up-with-only-a-passkey) need the owner's permission as well. |
+| `invitation` | Only people the owner invites. Each one creates the account from their link. |
 | `allowlist` | Only exact emails or `@domain` entries, up to 100. A domain entry matches that exact domain, not its subdomains. Entering an address sends no invitation. |
 
-Public Deployments start Open. A private Deployment starts Closed when its first release names no mode. The editor's deploy dialog preselects Invitation only for a private app, and `konae init` writes `invitation` into `konae.json`, so a first release from either door names it. After that, a republish never changes it, except that republishing a public app as private turns Open into Closed.
+Every new Deployment starts with Invitation only, public or private. On a public app this changes nothing for a visitor, who still opens it without an account. After the first release, a publish keeps the policy. The one exception is making a public app private, which turns Open into Invitation only.
+
+Konae 0.28.0 and earlier also had `closed`. It is read as `invitation`.
 
 The owner changes it in **Settings > Access > Sign-in**, or with `module_set` on `auth`, which needs the `manage_users` permission. An app folder published with the CLI takes its first release's policy from `signupPolicy` in `konae.json`.
 
-In local verification mode, Konae does not verify email addresses. Whoever signs up first with a listed address gets that account. Use Closed for apps that hold private data, or require verification.
+In local verification mode, Konae does not verify email addresses. Whoever signs up first with a listed address gets that account. Use Invitation only for apps that hold private data, or require verification.
+
+## Let people sign up with only a passkey
+
+By default, the owner creates each account that has no email. To let anyone create their own:
+
+1. Open **Settings > Access > Sign-in** on a published app.
+2. Set **Who can create an app account** to **Open**.
+3. Turn on **Let people create an account with only a passkey** and save. This also turns on passkeys.
+
+The app's sign-in page at `/_konae/login` then asks new people for a name and creates the passkey on their device. The account starts active, with a stable ID and no email. Two people can choose the same name, so check permissions by account ID.
+
+Agents send `"signupPolicy": {"mode": "open", "allowlist": [], "passkeys": true}` in `module_set` on `auth`, with `passkey` among `signInMethods`. On a Kernel that runs without the editor, turn on passkeys first and use `kernel signup-policy open --passkeys`. The same command without `--passkeys` turns the option off.
+
+Konae cannot tell whether two of these accounts belong to the same person, because nothing proves an email. If someone loses every passkey, only the owner can [reset the account](#keep-a-second-way-in). Konae refuses new accounts of this kind once the app's account database holds 32 MiB, half its limit. That leaves room for sign-ins. An app account cannot be deleted, so passkeys have to stay on after the first person joins this way, and the app cannot turn on a shared path address.
+
+Changing signup to another mode, or making the app private, turns the option off. Existing accounts keep working.
 
 ## Manage passkeys in App accounts
 
 Open **Settings > Access > Users > App accounts** on a published app. Passkeys need the app's own HTTPS hostname. Turn off shared paths first. The editor preview cannot register a key.
 
-- Choose **Create user**, enter a display name and leave the email blank. Choose **Create user and register passkey**. Open the link yourself or send it privately to the intended user. Anyone with this first link can register a key for that account within ten minutes. The account stays pending until the person confirms on their device. **Replace enrollment link** cancels the previous link.
-- To create a user with email, enter the address and choose **Send invitation**. Once the person accepts, use **Passkeys** in their row to add a passkey. An app that only accepts passkeys asks you to enable email before sending an invitation.
+- Choose **Create user**, enter a display name and leave the email blank. Choose **Create user and register passkey**. Open the link yourself or send it privately to the intended user. Anyone with this first link can register a key for that account within seven days. The account stays pending until the person confirms on their device. **Replace enrollment link** cancels the previous link.
+- To create a user with email, enter the address and choose **Send invitation**. The link lets them accept with any method the app offers: a password, Google or a passkey.
 - For an existing account, choose **Passkeys > Add passkey**. The user signs in to the app in the same browser and opens the one-time link. A different account or an **Open as** session cannot register the key.
 
 A customer with a verified email can also open `/_konae/passkeys` or call `miniapp.auth.managePasskeys()` without an owner link. Confirm the app password or sign in again with Google or a passkey. On installations that skip email verification, use password recovery to prove the email first. Removing a key ends all sessions for that account.
@@ -93,7 +125,7 @@ The first passkey adds a button to the sign-in page. It keeps existing sign-in m
 
 For a family app, select **Private** and **Passkeys only**. After deployment, choose **Create my account and enter** to make your own app account. This leaves your editor login separate. In **Settings > Access > Users**, enter a display name and choose **Invite without email**. Each person scans their own QR code or opens their link and confirms on their device. **Invite another person** keeps previous links active. To withdraw one, open **Passkeys** beside that account and choose **Cancel link**.
 
-Choose **Passkeys only** on the first deployment to keep email and Google off. For an empty app, choose **Use passkeys only** in **Settings > Access > Sign-in**. The Kernel refuses a switch that would lock out an email account or invalidate a pending invitation. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
+Choose **Passkeys only** on the first deployment to keep email and Google off. For an empty app, choose **Use passkeys only** in **Settings > Access > Sign-in**. You can also invite people by email if the installation sends mail. Their link creates a passkey and never asks for a password. Signup is then either **Invitation only**, where you choose each person, or **Open**, where anyone creates an account with a passkey. The Kernel refuses a switch that would lock out an email account or invalidate a pending invitation. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
 
 ### Keep a second way in
 

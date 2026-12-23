@@ -6,6 +6,32 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Settings > Access > Sign-in** can let people create an account with only a passkey. They choose a name on the app's sign-in page and confirm on their device, without email or password. The option is off until the owner turns it on, needs signup set to **Open**, and works beside email sign-in or as the only method. Agents set it with `signupPolicy.passkeys`, and it travels with an export.
+- An emailed invitation can be accepted with a passkey when the app offers them, as well as with a password or Google. An app that uses only passkeys can now invite people by email too.
+- **Settings > Access > Rules** makes a published app private or public at once, without a deploy. Private puts Konae's sign-in page in front of the app and leaves its files, rows and accounts as they are. Agents use the `visibility` option of `module_set` on `auth`.
+
+### Changed
+
+- **Invitation only** replaces **Closed**, which worked the same for anyone the owner invited. Published apps keep their rules, and Konae still reads `closed` in folders, exports and tool calls.
+- New apps start with **Invitation only**, public ones included. Visitors still open a public app without an account, but its sign-in page offers no **Create account** until the owner chooses **Open** in the deploy dialog or in **Settings > Access > Sign-in**. Before, a public app started with open signup. An app that is already published keeps its policy.
+- App users stay signed in while they use the app. A session ends after seven days without use. It used to end seven days after the sign-in.
+- The first link for an account without email lasts seven days, as an emailed invitation does. Links that add a passkey or reset an account still last ten minutes.
+- After a signup, Konae says that someone who already has an account gets no email and should sign in or recover the password. With email verification on, the message is the same for every address.
+- When an app uses only passkeys and signup is by invitation, its sign-in page says that new people need a link from the owner.
+- A deploy, an import or a restored backup can make a public app private and never opens a private one. The command line warns when the folder asks for a public app and the live one is private. An operator's offline restore of a copy still brings back the visibility the app had at that point.
+- **Use passkeys only** also appears on public apps, and the editor deploys changes to a public app that uses only passkeys. The server already accepted both.
+
+### Upgrade
+
+- Update the Kernel before the editor.
+- If `konae.json` or a script makes a private app public by publishing, change it with `module_set` on `auth` and `visibility: "public"` instead. It needs `manage_users`.
+- To start a new public app with open signup, set `signupPolicy.mode` to `open` in `konae.json` or choose **Open** in the deploy dialog.
+- A public app with accounts on needs `acceptSharedOrigin` to turn a path address on, even if signup is by invitation. Paths that are already on keep answering. An app on a path without that acceptance refuses to turn accounts on, open signup or go private until the owner accepts or turns the path off.
+- People who signed in before the update sign in once more, because their browser drops the old cookie after seven days.
+- Konae 0.28.0 refuses an app whose only sign-in method is passkeys unless its signup is `closed`. Before you roll back, set signup to **Invitation only** in those apps and stop the Kernel. Then change each `signupPolicy.mode` to `closed` in the app's `konae.json`, including the one under `released`, and in its `.konae/deployment.json`. In an app that also uses email, earlier versions ignore passkey-only signup.
+
 ## [0.28.0] - 2026-12-23
 
 ### Added
