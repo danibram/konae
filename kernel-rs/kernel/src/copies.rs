@@ -760,7 +760,7 @@ async fn restore_portable_app_history(
             sources.objects.keys().cloned().collect::<std::collections::BTreeSet<_>>() == expected,
             "Durable source object references are incomplete."
         );
-        let repository = storage_config.repository(crate::app_recovery::storage::INSTALLATION_ID)?;
+        let repository = storage_config.sources(app)?;
         for (reference, relative) in &sources.objects {
             ensure!(
                 crate::is_lower_sha256(reference)
@@ -776,6 +776,7 @@ async fn restore_portable_app_history(
         }
     }
 
+    let mut main_history = None;
     for database in &portable.databases {
         let mut object_map = std::collections::BTreeMap::new();
         for object in database.history.objects() {
@@ -786,8 +787,8 @@ async fn restore_portable_app_history(
                 == object_map.keys().cloned().collect(),
             "Durable object paths do not match the confirmed database history."
         );
-        let repository = storage_config.app_repository(root, &database.identity)?;
-        for (key, object) in &object_map {
+        let mut envelopes = std::collections::HashMap::new();
+        for key in object_map.keys() {
             let relative = database.objects.get(key).context("Durable object path is missing.")?;
             ensure!(
                 crate::safe_relative_path(relative)
@@ -796,9 +797,10 @@ async fn restore_portable_app_history(
                         || *relative == format!(".konae/durable/{}/{}/{key}.envelope", database.identity, database.history.fingerprint())),
                 "Durable object path is outside its signed app history."
             );
-            let ciphertext = std::fs::read(app_root.join(relative))?;
-            repository.restore_confirmed_ciphertext(object, &ciphertext).await?;
+            envelopes.insert(key.clone(), app_root.join(relative));
         }
+        let repository = storage_config.repository(crate::app_recovery::Store::App(app))?
+            .for_saved_history(&database.history, envelopes)?;
         let destination = if database.identity == app {
             layout::database(root, app)
         } else {
@@ -819,11 +821,15 @@ async fn restore_portable_app_history(
         }
         std::fs::create_dir_all(destination.parent().context("Durable database has no parent directory.")?)?;
         repository.recover_confirmed_history(&database.history, &destination).await?;
+        if database.identity == app {
+            main_history = Some(repository);
+        }
     }
 
     let rebuild = !layout::dist(root, app).try_exists()?;
     if rebuild {
-        portable::require_rebuild(root, app, storage_config, &main.reference, expected_draft, expected_released).await?;
+        let history = main_history.context("Durable app history has no business database.")?;
+        portable::require_rebuild(root, app, storage_config, &history, &main.reference, expected_draft, expected_released).await?;
     }
     for relative in [".konae/durable", ".konae/durable-sources"] {
         let path = app_root.join(relative);

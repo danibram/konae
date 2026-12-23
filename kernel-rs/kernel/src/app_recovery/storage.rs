@@ -6,7 +6,7 @@ use konae_backup::{
     database_log::{CopyObjects, Database, HeadClaim, Recovery, Repository},
 };
 
-use super::AppRecovery;
+use super::{AppRecovery, auxiliary::Kind};
 use crate::file_store::{S3Settings, Vars, parse_flag};
 use crate::temporary::TemporaryDirectory;
 
@@ -16,6 +16,40 @@ pub(crate) const CONVERSION: &str = ".s3-storage-conversion";
 const SECRET: &str = "KONAE_STORAGE_SECRET";
 const BOOTSTRAP: &str = "KONAE_STORAGE_BOOTSTRAP";
 const S3_PREFIX: &str = "KONAE_STORAGE_S3";
+
+/// One durable database of the installation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Store<'a> {
+    Installation,
+    App(&'a str),
+    Auxiliary(&'a str, Kind),
+}
+
+impl<'a> Store<'a> {
+    /// Every database that belongs to one app.
+    pub fn of_app(app: &'a str) -> [Self; 4] {
+        let [first, second, third] = super::auxiliary::KINDS.map(|kind| Self::Auxiliary(app, kind));
+        [Self::App(app), first, second, third]
+    }
+
+    /// The name that the open database registry and saved copies use.
+    pub fn identity(self) -> Result<String> {
+        match self {
+            Self::Installation => Ok(INSTALLATION_ID.to_owned()),
+            Self::App(app) => Ok(app.to_owned()),
+            Self::Auxiliary(app, kind) => super::auxiliary::identity(app, kind),
+        }
+    }
+
+    pub fn named(app: &'a str, identity: &str) -> Result<Self> {
+        for store in Self::of_app(app) {
+            if store.identity()? == identity {
+                return Ok(store);
+            }
+        }
+        bail!("{identity} is not a database of app {app}.")
+    }
+}
 
 #[derive(Clone)]
 pub struct StorageConfig {
@@ -74,21 +108,27 @@ impl StorageConfig {
         })
     }
 
-    pub fn repository(&self, identity: &str) -> Result<Repository> {
-        let repository = open_repository(&self.s3, &self.key, identity)?;
+    pub fn repository(&self, store: Store<'_>) -> Result<Repository> {
+        let repository = open_repository(&self.s3, &self.key, &store.identity()?)?;
         Ok(match &self.copy_objects {
             Some(objects) => repository.with_copy_objects(objects.clone()),
             None => repository,
         })
     }
-    pub(crate) fn app_repository(&self, root: &Path, identity: &str) -> Result<Repository> {
+
+    /// Where the saved sources of an app live.
+    pub(crate) fn sources(&self, _app: &str) -> Result<Repository> {
+        self.repository(Store::Installation)
+    }
+
+    pub(crate) fn app_repository(&self, root: &Path, store: Store<'_>) -> Result<Repository> {
         let node = crate::optional_file(fs::read_to_string(root.join(crate::file_store::KERNEL_LOCK_FILE)))?
             .filter(|value| !value.is_empty())
             .map(|value| uuid::Uuid::parse_str(&value))
             .transpose()
             .context("Durable storage volume has an invalid node identity.")?;
         let window = app_read_window(&|name| std::env::var(name).ok())?;
-        self.repository(identity)?.for_app_volume(node, window)
+        self.repository(store)?.for_app_volume(node, window)
     }
 }
 
@@ -183,7 +223,7 @@ pub(crate) async fn begin_conversion(root: &Path, config: &StorageConfig, app: &
         ensure!(actual == pending || actual == conversion_document(config, app, true), "Conversion must use the original app, endpoint, bucket and secret.");
         return Ok(actual["completed"].as_bool() == Some(true));
     }
-    ensure!(!config.repository(INSTALLATION_ID)?.has_head().await?, "The bucket already holds an unrelated installation database.");
+    ensure!(!config.repository(Store::Installation)?.has_head().await?, "The bucket already holds an unrelated installation database.");
     pending["attempt"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
     write_marker(root, CONVERSION, &pending)?;
     Ok(false)
@@ -203,7 +243,7 @@ pub(crate) fn prepare_conversion_seed(root: &Path) -> Result<()> {
 
 pub(crate) async fn finish_conversion(root: &Path, stores: &AppRecovery, config: &StorageConfig, app: &str) -> Result<()> {
     let mut installation = config.clone();
-    installation.bootstrap = !installation.repository(INSTALLATION_ID)?.has_head().await?;
+    installation.bootstrap = !installation.repository(Store::Installation)?.has_head().await?;
     start_configured_installation(root, stores, &installation, HeadClaim::WhenFree).await?;
     let db = crate::installation::database::open(root)?;
     let observed: String = db.query_row("SELECT binding FROM installation_storage_conversion WHERE id=1", [], |row| row.get(0))?;
@@ -257,7 +297,7 @@ async fn start_configured_installation(
     claim: HeadClaim,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
-    let mut repository = config.repository(INSTALLATION_ID)?;
+    let mut repository = config.repository(Store::Installation)?;
     if claim == HeadClaim::Startup {
         repository = repository.for_installation(app_read_window(&|name| std::env::var(name).ok())?)?;
     }
@@ -605,7 +645,7 @@ mod tests {
         let app_path = original.join("app.sqlite");
         let seed = original.join("app-seed.sqlite");
         rusqlite::Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;
-        let repository = config.repository("app_test")?;
+        let repository = config.repository(Store::App("app_test"))?;
         assert!(!repository.has_head().await?);
         let database = Database::create(repository.clone(), seed, app_path.clone()).await?;
         assert!(repository.has_head().await?);
@@ -640,7 +680,7 @@ mod tests {
         register_app(&original, "app_test")?;
         assert!(pending_app_enrollments(&original)?.is_empty());
         assert_eq!(list_apps(&original)?, vec!["app_test"]);
-        let source_repository = config.repository(INSTALLATION_ID)?;
+        let source_repository = config.repository(Store::Installation)?;
         let reference = source_repository.put_source_object(b"source fixture").await?;
         assert_eq!(source_repository.read_source_object(&reference).await?, b"source fixture");
         config.bootstrap = false;
@@ -663,7 +703,7 @@ mod tests {
         connection.verify_read()?;
         drop(connection);
         let restored_app = empty.join("app-restored.sqlite");
-        let _app = Database::recover(config.repository("app_test")?, restored_app.clone()).await?;
+        let _app = Database::recover(config.repository(Store::App("app_test"))?, restored_app.clone()).await?;
         let connection = rusqlite::Connection::open_with_flags(&restored_app, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let value: String = connection.query_row("SELECT value FROM fixture WHERE value = 'both-attached'", [], |row| row.get(0))?;
         assert_eq!(value, "both-attached");

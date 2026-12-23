@@ -1,4 +1,4 @@
-use super::{AppRecovery, ProtectedConnection, StorageConfig};
+use super::{AppRecovery, ProtectedConnection, StorageConfig, Store};
 use anyhow::{Context, Result, ensure};
 use konae_backup::{SqliteSnapshot, database_log::{Database, HeadClaim}};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -198,7 +198,7 @@ async fn start_app(
                 if catalog_state(root, app_id, kind)?.is_none() {
                     ensure!(
                         !config
-                            .repository(&identity(app_id, kind)?)?
+                            .repository(Store::Auxiliary(app_id, kind))?
 .has_head().await?, "Auxiliary S3 head exists without an installation catalog entry.");
                 }
             }
@@ -245,7 +245,7 @@ async fn start_one(
         start == Start::Enroll || state.is_some(),
         "App {app_id} has no auxiliary enrollment for {}. Enroll it explicitly before serving it.",
         kind.name());
-    let repository = config.app_repository(root, &id)?;
+    let repository = config.app_repository(root, Store::Auxiliary(app_id, kind))?;
     // A confirmed store must recover from a current head. Only pending
     // enrollment may test for absence and fall through to local seeding.
     let confirmed = state.as_deref() == Some("confirmed");
@@ -446,7 +446,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap())?;
         let seed = root.join("seed.sqlite");
         Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")?;
-        let repository = config.app_repository(&root, &app)?;
+        let repository = config.app_repository(&root, Store::App(&app))?;
         let database = Database::create(repository.clone(), seed, path.clone()).await?;
         let stores = AppRecovery::default();
         stores.install_database(app.clone(), path, repository, database.clone())?;
@@ -533,7 +533,7 @@ mod tests {
         let sibling = format!("{app}_sibling");
         for name in std::iter::once(&sibling).chain(kind.map(|_| &app)) {
             let path = crate::layout::database(&root, name);
-            let repo = config.app_repository(&root, name)?;
+            let repo = config.app_repository(&root, Store::App(name))?;
             let database = Database::create(repo.clone(), root.join("seed.sqlite"), path.clone()).await?;
             stores.install_database(name.clone(), path, repo, database)?;
         }
@@ -634,7 +634,7 @@ mod tests {
         let seed = root.join("main-seed.sqlite");
         Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;
         let main_path = crate::layout::database(&original, app_id);
-        let repository = config.app_repository(&original, app_id)?;
+        let repository = config.app_repository(&original, Store::App(app_id))?;
         let database = Database::create(repository.clone(), seed, main_path.clone()).await?;
         let stores = AppRecovery::default();
         stores.configure_cache(&original, "16777216")?;
@@ -679,7 +679,7 @@ mod tests {
         assert!(writers.iter().all(Database::is_stopped));
         assert!(stores.resident_apps().is_empty());
         assert!(stores.ordinary_reopen(app_id));
-        let repository = config.app_repository(&original, app_id)?;
+        let repository = config.app_repository(&original, Store::App(app_id))?;
         let reopened_main = root.join("reopened-main.sqlite");
         assert!(!main_path.exists());
         for kind in KINDS {
@@ -704,7 +704,7 @@ mod tests {
         let package_root = root.join("package");
         fs::create_dir(&package_root)?;
         fs::write(package_root.join("fixture.txt"), b"saved package")?;
-        let packages = config.repository("auxiliary-history-fixture")?;
+        let packages = config.repository(Store::App("auxiliary-history-fixture"))?;
         let permissions = "a".repeat(64);
         let prepared = packages
 .prepare_app_cut(&package_root, serde_json::json!({"publishedRevision":1,"permissionsSha256":permissions}), 1, &permissions).await?;
@@ -729,7 +729,7 @@ mod tests {
             fs::copy(old_cut.join(format!("{}.sqlite", kind.name())), path(&recovered, app_id, kind)?)?;
         }
         let stores = AppRecovery::default();
-        let repository = config.repository(app_id)?;
+        let repository = config.repository(Store::App(app_id))?;
         let main_path = crate::layout::database(&recovered, app_id);
         let database = Database::recover(repository.clone(), main_path.clone()).await?;
         stores.install_database(app_id.into(), main_path, repository, database)?;

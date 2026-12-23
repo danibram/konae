@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_recovery::{
-    StorageConfig,
+    StorageConfig, Store,
     auxiliary::{self, Kind},
 };
 use konae_backup::{
@@ -309,8 +309,8 @@ async fn replace_configured(
         restore_maintenance(&stage, id, previous.as_deref())?;
         close_staged_sqlite(&stage,id)?;
         let files=file_store::LocalFolder::new(&stage);
-        let cut=crate::app_recovery::repository::prepare(&config.repository(id)?,&stage,id,&files,None).await?;
-        let package = config.repository("installation")?.prepare_operation_payload(
+        let cut=crate::app_recovery::repository::prepare(&config.repository(Store::App(id))?,&stage,id,&files,None).await?;
+        let package = config.repository(Store::Installation)?.prepare_operation_payload(
             &stage, "installation app import package",
             serde_json::Map::from_iter([("appId".into(), json!(id))]),
         ).await?;
@@ -366,10 +366,10 @@ async fn apply(
     let stage = &workspace.0;
     let result = async {
         let root = stage.join("package");
-        let package = config.repository("installation")?.materialize_prepared(&pending.package, &root).await?;
+        let package = config.repository(Store::Installation)?.materialize_prepared(&pending.package, &root).await?;
         ensure!(package.metadata["appId"].as_str() == Some(id.as_str()), "Import package names another app.");
         let cut_root = stage.join("cut");
-        let cut = config.repository(id)?.materialize_prepared(&pending.cut, &cut_root).await?;
+        let cut = config.repository(Store::App(id))?.materialize_prepared(&pending.cut, &cut_root).await?;
         let main = layout::database(&root, id);
         crate::app_recovery::repository::validate_restored(&cut_root, id, &cut, &main)?;
         if let Some(release) = &pending.release {
@@ -466,7 +466,7 @@ pub async fn save_backup(
     }
     let config = StorageConfig::from_env()?.context("Backup requires installation storage.")?;
     let package = config
-        .repository("installation")?
+        .repository(Store::Installation)?
         .prepare_operation_payload(
             folder,
             "installation app import backup",
@@ -500,7 +500,7 @@ pub async fn materialize_backup(state: &AppState, id: &str, record: &DatabaseBac
     let config = StorageConfig::from_env()?.context("Backup requires installation storage.")?;
     let saved = backups::reference(&state.data_root, id, &record.id)?
 .map(|entry| entry.package).context("This backup has no confirmed S3 reference.")?;
-    let repository = config.repository("installation")?;
+    let repository = config.repository(Store::Installation)?;
     materialize_saved_backup(&state.data_root, &repository, id, record, &saved).await
 }
 
@@ -651,7 +651,7 @@ mod tests {
         let state = AppState::for_test(&original);
         let seed = root.join("installation-seed.sqlite");
         Connection::open(&seed)?.execute_batch("VACUUM;")?;
-        let repository = config.repository("installation")?;
+        let repository = config.repository(Store::Installation)?;
         let database = Database::create(repository.clone(), seed, crate::installation::database::path(&original)).await?;
         state.app_recovery.install_database(
             "installation".into(),
@@ -659,7 +659,7 @@ mod tests {
             repository,
             database,
         )?;
-        let repository = config.repository(id)?;
+        let repository = config.repository(Store::App(id))?;
         let cut = crate::app_recovery::repository::prepare(&repository, &original, id, state.files.store.as_ref(), None).await?;
         let seed = root.join("main-seed.sqlite");
         SqliteSnapshot::pin(&layout::database(&original, id))?.materialize(&seed, || Ok(()))?;
@@ -734,7 +734,7 @@ mod tests {
         let recovered = root.join("recovered");
         fs::create_dir(&recovered)?;
         let state = AppState::for_test(&recovered);
-        let repository = config.repository("installation")?;
+        let repository = config.repository(Store::Installation)?;
         let database = Database::recover(repository.clone(), crate::installation::database::path(&recovered)).await?;
         state.app_recovery.install_database(
             "installation".into(),
@@ -742,7 +742,7 @@ mod tests {
             repository,
             database,
         )?;
-        let repository = config.repository(id)?;
+        let repository = config.repository(Store::App(id))?;
         let replayed = root.join("main-replayed.sqlite");
         let mut recovery = repository.begin_recovery(&replayed, HeadClaim::WhenFree).await?;
         let package = recovery.materialize_app_cut(&recovered.join("cut")).await?;
