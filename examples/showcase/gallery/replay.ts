@@ -102,10 +102,10 @@ try {
   refused("Publish contact.send with `... RETURNING id`", returningMessage);
   pass("RETURNING refused", returningMessage);
 
-  const receipt = await release(capsule, { initialSignupPolicy: { mode: "closed", allowlist: [] } });
+  const receipt = await release(capsule, { initialSignupPolicy: { mode: "invitation", allowlist: [] } });
   const host = receipt.hostname;
   const policy = (await owner.call<any>("modules_read", { projectId: receipt.id })).modules.auth.state.signupPolicy;
-  assert.equal(policy.mode, "closed");
+  assert.equal(policy.mode, "invitation");
   pass("Publish", `${receipt.url} is public with signup ${policy.mode}.`);
 
   const appFetch = (address = freshAddress(), cookie?: string): typeof fetch => (input, init) => {
@@ -123,12 +123,12 @@ try {
   const stranger = await post("/_konae/auth/signup", { email: "stranger@example.test", password: crypto.randomUUID() });
   const strangerBody = await stranger.json();
   assert.equal(stranger.status, 403);
-  refused("A visitor signs up while signup is Closed (POST /_konae/auth/signup)", strangerBody.error, 403);
+  refused("A visitor signs up while signup is Invitation only (POST /_konae/auth/signup)", strangerBody.error, 403);
 
   const invited = await owner.call<{ policy: string; results: any[] }>("app_invitations_create", {
     deploymentId: receipt.id, emails: [curatorEmail], idempotencyKey: crypto.randomUUID(),
   });
-  assert.equal(invited.policy, "closed");
+  assert.equal(invited.policy, "invitation");
   assert.equal(invited.results[0].status, "invited");
   assert.equal(invited.results[0].acceptable, true);
   let invitationToken = "";
@@ -144,7 +144,7 @@ try {
   assert.equal(accepted.status, 200, await accepted.clone().text());
   const curatorCookie = accepted.headers.get("set-cookie")!.split(";")[0];
   const policyAfter = (await owner.call<any>("modules_read", { projectId: receipt.id })).modules.auth.state.signupPolicy;
-  assert.equal(policyAfter.mode, "closed", "the policy never left Closed");
+  assert.equal(policyAfter.mode, "invitation", "the policy never left Invitation only");
   const strangerAgain = await post("/_konae/auth/signup", { email: "second@example.test", password: crypto.randomUUID() });
   assert.equal(strangerAgain.status, 403);
   const curatorLogin = await post("/_konae/auth/login", { email: curatorEmail, password: curatorPassword });
