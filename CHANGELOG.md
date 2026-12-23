@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-23
+
 ### Added
 
 - Rename an app in **Settings > General**. The live app takes the new name on the next deploy.
