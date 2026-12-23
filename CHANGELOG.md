@@ -6,15 +6,9 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
-### Fixed
+## [0.29.1] - 2026-12-24
 
-- An app saved with the old **Closed** signup opens after an upgrade on an installation with object storage, and its earlier restore points can be restored. The check that compares an app with its copy read `closed` as `invitation` and refused the app with "Restored permissions differ from the app cut." Rolling back to 0.28.0 works too, except for an app that uses only passkeys once the new version has saved it: 0.28.0 accepted those only as Closed. Before that rollback, turn on email and password for the app. The tag 0.29.0 has this fault and was never published.
-- `konae build` stops when a page imports a Node.js module such as `fs`, and names the file. It used to build a page that broke in the browser. A page that imports an installed npm package with the name of a Node.js module, such as `events`, gets that package again.
-- A Function can use a CommonJS package that reads `this` at the top level, and a package that defines its own `require`.
-- `konae build` accepts TypeScript projects split the way Vite's templates do it, with `tsconfig.app.json` and `tsconfig.node.json`.
-- `konae build` accepts the options that TypeScript 7 removed, such as `moduleResolution: "node"` and `target: "ES5"`. It checks those projects with the closest option that remains, so a check can report errors it did not report before.
-
-## [0.29.0] - 2026-12-23
+The tag 0.29.0 was never published. This version has its changes. Upgrade from 0.28.0 to this one.
 
 ### Added
 
@@ -35,6 +29,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - **Use passkeys only** also appears on public apps, and the editor deploys changes to a public app that uses only passkeys. The server already accepted both.
 - `konae build` uses Bun 1.5.0 inside Unkernel to install locked dependencies, check TypeScript and bundle pages and Functions. Keep your `package-lock.json`. Run the first [build](./docs/cli.md#build) after upgrading with registry access to fill the new cache before using `--offline`.
 - The editor and exported app folders bundle all declared Functions in one pass. Each Function still gets its own JavaScript module.
+- `konae build` accepts the options that TypeScript 7 removed, such as `moduleResolution: "node"` and `target: "ES5"`. It checks those projects with the closest option that remains, so a check can report errors it did not report before.
 
 ### Fixed
 
@@ -48,7 +43,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - A public app with accounts on needs `acceptSharedOrigin` to turn a path address on, even if signup is by invitation. Paths that are already on keep answering. An app on a path without that acceptance refuses to turn accounts on, open signup or go private until the owner accepts or turns the path off.
 - If a public app already serves a page at `/auth/sign-in.html`, `/auth/invitation.html` or `/auth/password.html`, that page now replaces Konae's. Rename it if it does not use the new `miniapp.auth` calls.
 - People who signed in before the update sign in once more, because their browser drops the old cookie after seven days.
-- Konae 0.28.0 refuses an app whose only sign-in method is passkeys unless its signup is `closed`. Before you roll back, set signup to **Invitation only** in those apps and stop the Kernel. Then change each `signupPolicy.mode` to `closed` in the app's `konae.json`, including the one under `released`, and in its `.konae/deployment.json`. In an app that also uses email, earlier versions ignore passkey-only signup.
+- Apps saved as **Closed** need no change. After a rollback, 0.28.0 opens them again.
+- Konae 0.28.0 refuses an app whose only sign-in method is passkeys unless its signup is `closed`, and this version saves `invitation`. Before you roll back, turn on email and password in those apps and check that signup is **Invitation only**. Earlier versions ignore passkey-only signup.
 
 ## [0.28.0] - 2026-12-23
 
