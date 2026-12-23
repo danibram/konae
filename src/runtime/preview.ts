@@ -27,7 +27,7 @@ const previewSdk = String.raw`
     },
     auth: {
       session: () => request('auth.session'),
-      options: async () => ({ password: true, google: false, passkey: false, signup: 'open', passkeySignup: false, verifiesEmail: false }),
+      options: async () => ({ password: true, google: false, passkey: false, signup: 'open', emailSignup: true, passkeySignup: false, verifiesEmail: false }),
       signIn: () => request('auth.signIn'),
       signInWithPassword: () => request('auth.signIn'),
       signInWithPasskey: () => request('auth.managePasskeys'),
@@ -36,7 +36,7 @@ const previewSdk = String.raw`
       requestPasswordReset: async () => ({ status: 'link-sent', message: 'The editor preview sends no email.' }),
       readLink: async () => null,
       completeLink: async () => { throw Error('The editor preview has no email links. Use the published app.'); },
-      continue: () => {},
+      continueToApp: async () => {},
       managePasskeys: () => request('auth.managePasskeys'),
       signInWithGoogle: () => request('auth.signInWithGoogle'),
       signOut: () => request('auth.signOut')

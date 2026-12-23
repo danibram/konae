@@ -266,7 +266,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         "The owner may add Continue with Google to the sign-in page in Settings > Access > Sign-in, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
       ],
       declarations: [
-        { key: "sign-in.html, invitation.html, password.html", file: "pages/auth/", summary: "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continue. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink." },
+        { key: "sign-in.html, invitation.html, password.html", file: "pages/auth/", summary: "A public app with pages/auth/sign-in.html, pages/auth/invitation.html or pages/auth/password.html shows that page in place of Konae's. They are ordinary pages: the build serves them at /auth/ with the same bundle. Konae's own page returns when the file is gone. A private app always shows Konae's pages. The sign-in page calls options, one of the signIn or signUp calls and then continueToApp. The invitation page calls readLink and completeLink. The password page calls readLink: without a link it asks for the email and calls requestPasswordReset, with one it calls completeLink." },
       ],
       calls: [
         sdkCall({
@@ -285,11 +285,11 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           signature: "miniapp.auth.options()",
           summary: "Read which sign-in methods and which signup the app offers at this address. Draw only those in a form of your own, so it follows the owner's settings without a release.",
           signedOut: true,
-          returns: "{ password, google, passkey, signup, passkeySignup, verifiesEmail }. signup is \"open\", \"allowlist\" or \"invitation\"; the others are booleans. With verifiesEmail, signUp needs only the email",
+          returns: "{ password, google, passkey, signup, emailSignup, passkeySignup, verifiesEmail }. signup is \"open\", \"allowlist\" or \"invitation\"; the others are booleans. Offer signUp only with emailSignup and signUpWithPasskey only with passkeySignup. With verifiesEmail, signUp needs only the email",
           errors: [
             { message: "Authentication is not enabled for this app.", when: "the auth module is off", source: "kernel", preview: null },
           ],
-          examples: [{ code: "const offered = await miniapp.auth.options();", comment: "{ password: true, google: false, passkey: true, signup: \"open\", ... }" }],
+          examples: [{ code: "const offered = await miniapp.auth.options();", comment: "{ password: true, google: false, passkey: true, emailSignup: true, ... }" }],
           preview: "Answers email and password with Open signup, whatever the published app offers.",
         }),
         sdkCall({
@@ -311,7 +311,9 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           args: [email, { name: "password", type: "string", required: true, description: "What the person typed." }],
           returns: signedInSession,
           errors: [
-            { message: "Email or password is incorrect.", when: "no active account has that email and password", source: "kernel", preview: null },
+            { message: "Email or password is incorrect.", when: "no account has that email and password; the message also mentions the emailed link when this browser asked for one", source: "kernel", preview: null },
+            { message: "Confirm your email before signing in.", when: "the account is pending; the message goes on to say which link to open (403)", source: "kernel", status: 403, preview: null },
+            { message: "This account is suspended.", when: "the owner suspended it (403)", source: "kernel", status: 403, preview: null },
             tooManyAttempts,
           ],
           examples: [{ code: "const session = await miniapp.auth.signInWithPassword({ email, password });" }],
@@ -364,6 +366,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           errors: [
             { message: "This app is not accepting new accounts for this email address.", when: "the Signup Policy does not admit the email", source: "kernel", preview: null },
             { message: "Password must contain 8 to 1024 bytes.", when: "the password is too short or too long", source: "kernel", preview: null },
+            { message: "An account with that email already exists.", when: "the email is taken and Konae does not verify email", source: "kernel", preview: null },
             tooManyAttempts,
           ],
           examples: [{ code: "const result = await miniapp.auth.signUp({ email, password });", comment: "{ status: \"link-sent\", message } where Konae verifies email" }],
@@ -428,13 +431,14 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           preview: "Refuses with \"The editor preview has no email links. Use the published app.\"",
         }),
         sdkCall({
-          name: "continue",
+          name: "continueToApp",
           referenceOnly: true,
-          signature: "miniapp.auth.continue()",
+          signature: "miniapp.auth.continueToApp()",
           summary: "Go to the page the person asked for before the app's sign-in page opened, or to the front page. Call it once the person is signed in.",
           signedOut: true,
           returns: "nothing; the page navigates away",
-          examples: [{ code: "miniapp.auth.continue();", comment: "after signInWithPassword on the app's sign-in page" }],
+          errors: [{ message: "Sign in before continuing to the app.", when: "no one is signed in", source: "sdk", preview: null }],
+          examples: [{ code: "miniapp.auth.continueToApp();", comment: "after signInWithPassword on the app's sign-in page" }],
           preview: "Does nothing.",
         }),
         sdkCall({

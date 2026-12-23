@@ -11,7 +11,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - **Settings > Access > Sign-in** can let people create an account with only a passkey. They choose a name on the app's sign-in page and confirm on their device, without email or password. The option is off until the owner turns it on, needs signup set to **Open**, and works beside email sign-in or as the only method. Agents set it with `signupPolicy.passkeys`, and it travels with an export.
 - An emailed invitation can be accepted with a passkey when the app offers them, as well as with a password or Google. An app that uses only passkeys can now invite people by email too.
 - **Settings > Access > Rules** makes a published app private or public at once, without a deploy. Private puts Konae's sign-in page in front of the app and leaves its files, rows and accounts as they are. Agents use the `visibility` option of `module_set` on `auth`.
-- A public app can draw its own sign-in, invitation and password pages. `miniapp.auth` has a call for each step: `options`, `signInWithPassword`, `signInWithPasskey`, `signUp`, `signUpWithPasskey`, `requestPasswordReset`, `readLink`, `completeLink` and `continue`. A page at `pages/auth/sign-in.html`, `pages/auth/invitation.html` or `pages/auth/password.html` takes the place of Konae's. Private apps keep Konae's pages.
+- A public app can draw its own sign-in, invitation and password pages. `miniapp.auth` has a call for each step: `options`, `signInWithPassword`, `signInWithPasskey`, `signUp`, `signUpWithPasskey`, `requestPasswordReset`, `readLink`, `completeLink` and `continueToApp`. A page at `pages/auth/sign-in.html`, `pages/auth/invitation.html` or `pages/auth/password.html` takes the place of Konae's. Private apps keep Konae's pages.
 
 ### Changed
 
@@ -34,6 +34,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - If `konae.json` or a script makes a private app public by publishing, change it with `module_set` on `auth` and `visibility: "public"` instead. It needs `manage_users`.
 - To start a new public app with open signup, set `signupPolicy.mode` to `open` in `konae.json` or choose **Open** in the deploy dialog.
 - A public app with accounts on needs `acceptSharedOrigin` to turn a path address on, even if signup is by invitation. Paths that are already on keep answering. An app on a path without that acceptance refuses to turn accounts on, open signup or go private until the owner accepts or turns the path off.
+- If a public app already serves a page at `/auth/sign-in.html`, `/auth/invitation.html` or `/auth/password.html`, that page now replaces Konae's. Rename it if it does not use the new `miniapp.auth` calls.
 - People who signed in before the update sign in once more, because their browser drops the old cookie after seven days.
 - Konae 0.28.0 refuses an app whose only sign-in method is passkeys unless its signup is `closed`. Before you roll back, set signup to **Invitation only** in those apps and stop the Kernel. Then change each `signupPolicy.mode` to `closed` in the app's `konae.json`, including the one under `released`, and in its `.konae/deployment.json`. In an app that also uses email, earlier versions ignore passkey-only signup.
 

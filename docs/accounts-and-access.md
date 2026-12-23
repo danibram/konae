@@ -71,7 +71,7 @@ Agents send `"visibility": "private"` in `module_set` on `auth` and read it back
 
 ## Where people land after they sign in
 
-A private app shows Konae's sign-in page at the address the person opened, and returns them to it with any method. A link to `/_konae/login` can name a page of the app, as in `/_konae/login?returnTo=%2Fnotes.html`. An address outside the app opens the front page instead. The part after `#` stays in the browser. Google drops it, so only a client route such as `#/notes/12` survives a Google sign-in. Links sent by email always open the front page, because anyone can ask for a recovery email to somebody else's address.
+A private app shows Konae's sign-in page at the address the person opened, and returns them to it with any method. A link to `/_konae/login` can name a page of the app, as in `/_konae/login?returnTo=%2Fnotes.html`. An address outside the app opens the front page instead. The part after `#` stays in the browser. Google drops it, so only a client route such as `#/notes/12` survives a Google sign-in. Konae's pages for emailed links always continue to the front page, because anyone can ask for a recovery email to somebody else's address.
 
 ## Draw your own access pages
 
@@ -90,7 +90,7 @@ const offered = await miniapp.auth.options(); // show only the methods the owner
 
 async function enter(email, password) {
   await miniapp.auth.signInWithPassword({ email, password });
-  miniapp.auth.continue(); // back to the page the person asked for
+  miniapp.auth.continueToApp(); // back to the page the person asked for
 }
 ```
 

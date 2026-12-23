@@ -25,7 +25,7 @@ Three owners share access:
 | `signUp({ email, password })`, `signUpWithPasskey({ name })` | Create an account, or send the link that confirms the email |
 | `requestPasswordReset({ email })` | Sends the link, and answers the same whether or not the account exists |
 | `readLink()`, `completeLink({ method, password })` | Read the invitation, verification or recovery link that opened the page, and use it |
-| `continue()` | Goes to the page the person asked for before signing in |
+| `continueToApp()` | Goes to the page the person asked for before signing in |
 
 `signIn()` and `signInWithGoogle()` now return to the page that called them.
 
