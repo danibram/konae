@@ -86,6 +86,7 @@ You can start in the editor, change the files in a terminal and take the app to 
 - [Concepts](./concepts.md), the words the rest of the docs use
 - [The Capsule](./capsule.md), the files of an app
 - [Pick the smallest piece](./pieces.md), which declaration fits a need
+- [Draw your own access pages](./guides/draw-your-own-access-pages.md), so a public app signs people in with its own design
 - [Rehearse a source change locally](./guides/rehearse-locally.md), against a fresh copy of the published data
 - [Carry data through schema changes](./guides/schema-transformations.md)
 - [Example apps](./examples.md)
