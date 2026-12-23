@@ -835,7 +835,7 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
         body: JSON.stringify({ projectId, action, target, key, password, confirm: target }),
       });
       if (!response.ok) throw Error(await response.text());
-      return await response.json() as { url: string };
+      return await response.json() as { userId: string; url: string; enrollmentId: string };
     };
     const editor = process.env.KONAE_EDITOR_DIR ? await browser.newPage() : undefined;
     const readLink = async () => {
@@ -916,6 +916,12 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
     await expect(set(["password"])).rejects.toThrow("Keep passkeys enabled");
     await manage("revoke", userId, credential.id);
     expect((await users()).find(item => item.userId === userId)!.credentials[0].revoked).toBeTruthy();
+    const unused = await manage("enroll", "Unused");
+    await manage("cancel", unused.userId, unused.enrollmentId);
+    await expect(set(["password"])).rejects.toThrow("remove accounts without email that nobody has used");
+    await expect(manage("remove", userId)).rejects.toThrow();
+    await manage("remove", unused.userId);
+    expect((await users()).some(item => item.userId === unused.userId)).toBe(false);
     await set(["password"]);
     await kernel.stop();
     await kernel.start();
@@ -981,6 +987,7 @@ test.each(["public", "private"] as const)("%s apps keep existing permissions whe
     expect(created.email).toBeNull();
     expect(await personal.call("auth_session", {})).toMatchObject({ userId: created.userId, name: "Personal" });
     await expect(owner.call("app_user_enter", { projectId, userId: created.userId })).rejects.toThrow();
+    await expect(manage("remove", created.userId)).rejects.toThrow("This person has used the app");
     await expect(set(["password"])).rejects.toThrow("Keep passkeys enabled");
     await kernel.stop();
     await kernel.start();

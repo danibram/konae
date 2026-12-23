@@ -305,7 +305,7 @@ export function DatabaseRows({tablePicker, host, name, version, options, setOpti
       <Button size="sm" onClick={() => exporting.current?.abort()}>Cancel</Button>
     </div>}
     {dirty && <div className="db-changes">
-      <span>{editing ? "Enter to stage · Esc to cancel" : `${edits.length} unsaved ${edits.length === 1 ? "cell" : "cells"}`}</span>
+      <span>{editing ? "Enter to keep the change · Esc to cancel" : `${edits.length} unsaved ${edits.length === 1 ? "cell" : "cells"}`}</span>
       <Button size="sm" disabled={saving} onClick={() => { discard(); refresh(); }}>Discard</Button>
       <Button size="sm" variant="primary" loading={saving} disabled={!!editing || edits.length > 500} onClick={() => {
         const problem = edits.map((edit) => numberProblem(columns.find((column) => column.name === edit.columnName)!, edit.value)).find(Boolean);

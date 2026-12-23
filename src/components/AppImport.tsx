@@ -88,7 +88,7 @@ export function AppImport({ deploymentId, project, visibility, onImported, onSig
           onChange={() => { setReplace(choice.value); setLosses(null); setDone(null); }}
           label={<span><strong>{choice.label}</strong> <small>{choice.help}</small></span>} />)}
       </fieldset>
-      {replace !== "sources" && <p>Accounts missing from the imported data lose access. Matching accounts keep their current passwords and passkeys. Suspended accounts stay suspended. Issue new enrollment links after import.</p>}
+      {replace !== "sources" && <p>Accounts missing from the imported data lose access. Matching accounts keep their current passwords and passkeys. Suspended accounts stay suspended. Pending invitations and enrollment links stop working, so send them again after the import.</p>}
       {replace !== "sources" && folder.read.settings.signInMethods?.includes("passkey") && <p>Passkeys work only on their original hostname. Plan how people will sign in if this app uses another address.</p>}
       {!losses && <Button variant="primary" loading={busy} onClick={ask}>Import</Button>}
     </>}

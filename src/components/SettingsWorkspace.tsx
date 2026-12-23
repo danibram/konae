@@ -45,7 +45,7 @@ type Props = {
   onSignedOut: () => void;
 };
 
-const appliesText = { now: "Changes apply at once", "on save": "Applies when you save, without a deploy", "on deploy": "Changes apply when you deploy" };
+const appliesText = { now: "Applies without a deploy", "on deploy": "Applies when you deploy" };
 
 export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail, isFormTemplate, section, onSection, changes, save, accessUndeployed, inviteFocus, firstAccess, onDelete, onMaintenance, onRename, onSetVisibility, onSetAccess, onSaveSearch, onTestAccounts, onDeploy, onExport, onAddressMoved, onSignedOut }: Props) {
   const deploymentId = deployment?.id;
@@ -77,7 +77,7 @@ export function SettingsWorkspace({ project, deployment, otherNames, ownerEmail,
     move: () => <>
       <section className="domain-step" aria-label="Export">
         <h3>Export</h3>
-        <p>{deployment ? "Download the app folder with its files, accounts, uploads and rules. It runs on another machine once you set its secrets and API keys there, because those stay here." : "Download the app folder with its files. Accounts and data join the export after the first deploy."}</p>
+        <p>{deployment ? "Download the app folder with its code, rules, rows, accounts and uploads. It runs on another machine once you set its secrets and API keys there, because those stay here." : "Download the app folder with its files. Accounts and data join the export after the first deploy."}</p>
         <Button onClick={onExport}><Download size={14} /> Export</Button>
       </section>
       {!deployment && <section className="domain-step" aria-label="Import">

@@ -288,7 +288,7 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
             true,
         ),
         SignupMode::Allowlist => (
-            "Only invited email addresses can create an account.",
+            "Only email addresses on this app's list can create an account.",
             true,
         ),
         SignupMode::Invitation => (

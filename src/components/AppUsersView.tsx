@@ -70,7 +70,7 @@ export function AppUsersView({ projectId, appName, ownerEmail, deploymentUrl, is
         <PersonalEnrollment key={deploymentId} deploymentId={deploymentId} onChanged={onChanged} onSignedOut={onSignedOut} />
       </Card> : <>
         {!readiness.ready && <p className="access-mail" role="status"><MailWarning size={15} /><span>{readiness.reason}</span></p>}
-        <InviteForm projectId={projectId} deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} />
+        <InviteForm projectId={projectId} deploymentId={deploymentId} mailReady={readiness.ready} mailReason={readiness.reason} onInvited={onChanged} onSignedOut={onSignedOut} focusRequest={inviteFocus} onCreateUser={() => setDialog("create")} />
         <InvitationList deploymentId={deploymentId} localMailbox={mail?.transport === "development"} mailReady={readiness.ready} mailReason={readiness.reason} changed={changed} onChanged={onChanged} onSignedOut={onSignedOut} />
       </>}
       {dialog && <AccountPasskeyDialog deploymentId={deploymentId} signIn={{ methods }} mailReady={readiness.ready}
@@ -81,7 +81,7 @@ export function AppUsersView({ projectId, appName, ownerEmail, deploymentUrl, is
   );
 }
 
-function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited, onSignedOut, focusRequest = 0 }: { projectId: string; deploymentId: string; mailReady: boolean; mailReason: string; onInvited: () => void; onSignedOut: () => void; focusRequest?: number }) {
+function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited, onSignedOut, onCreateUser, focusRequest = 0 }: { onCreateUser: () => void; projectId: string; deploymentId: string; mailReady: boolean; mailReason: string; onInvited: () => void; onSignedOut: () => void; focusRequest?: number }) {
   const [text, setText] = useTextDraft(projectId, "users", "invite");
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -130,6 +130,7 @@ function InviteForm({ projectId, deploymentId, mailReady, mailReason, onInvited,
           <Send size={13} /> {batch.emails.length > 1 ? `Invite ${batch.emails.length} people` : "Send invitation"}
         </Button>
         {!mailReady && <span id={reasonId} className="access-disabled-reason">Off: {mailReason}</span>}
+        <button type="button" className="link-button" onClick={onCreateUser}>Invite somebody without email</button>
       </div>
       <div role="status">{results.length > 0 && (
         <ul className="access-results" aria-label="Invitation results">
@@ -175,6 +176,7 @@ function InvitationList({ deploymentId, localMailbox, mailReady, mailReason, cha
     setResending((current) => ({ ...current, [invitation.invitationId]: key }));
     setNotice("");
     setNewLink("");
+    confirm.clear();
     try {
       const { acceptUrl, delivery } = await resendAppInvitation(deploymentId, invitation.invitationId, key);
       setNotice(acceptUrl
@@ -293,7 +295,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
   const [selectedId, setSelectedId] = useState("");
   const [inbox, setInbox] = useState("");
   const rows = list?.users ?? null;
-  const refreshAccounts = useCallback(() => setAccountVersion((n) => n + 1), []);
+  const refreshAccounts = useCallback(() => { setInbox(""); setAccountVersion((n) => n + 1); }, []);
   const selected = rows?.find((user) => user.userId === selectedId);
   const updateInbox = (user: AppUser, give: boolean) => confirm.ask({
     title: give ? "Give this person access to the inbox?" : "Remove this person's inbox access?",
@@ -319,9 +321,10 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
 
   const resume = async (user: AppUser) => {
     setInbox("");
+    confirm.clear();
     try {
       const { state } = await resumeAppUser(deploymentId, user.userId);
-      setInbox(state === "active" ? `${user.name ?? user.email} can sign in again.` : `${user.name ?? user.email} is no longer suspended. They still have to accept an invitation, so send a new one.`);
+      setInbox(state === "active" ? `${user.name ?? user.email} can sign in again.` : `${user.name ?? user.email} is no longer suspended. ${user.email ? "They still have to accept an invitation, so send a new one." : "They still need a passkey. Choose Passkeys beside the account and replace the enrollment link."}`);
       reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
@@ -401,7 +404,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
           <Button size="sm" disabled={!next} onClick={() => next && setCursors((current) => [...current, next])}>Next</Button>
         </nav>
       )}
-      {selected && <PersonalEnrollment key={selected.userId} deploymentId={deploymentId} account={selected} onSignedOut={onSignedOut} onChanged={refreshAccounts} />}
+      {selected && <PersonalEnrollment key={selected.userId} deploymentId={deploymentId} account={selected} onSignedOut={onSignedOut} onChanged={refreshAccounts} onRemoved={(name) => setInbox(`${name} is removed.`)} />}
       {confirm.dialog}
     </Card>
   );

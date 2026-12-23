@@ -298,7 +298,7 @@ async fn manage_locked(
                 "Use email recovery for this account."
             );
             ensure!(
-                status != "suspended" || action == "revoke",
+                status != "suspended" || matches!(action, "revoke" | "remove"),
                 "This account is suspended."
             );
             match action {
@@ -320,6 +320,14 @@ async fn manage_locked(
                     );
                     db.execute("DELETE FROM passkey_links WHERE hash=?1", [&hash])?;
                     db.execute("DELETE FROM passkey_challenges WHERE link=?1", [&hash])?;
+                }
+                "remove" => {
+                    ensure!(
+                        list(db, target)?.is_empty(),
+                        "This person has used the app. Suspend the account instead."
+                    );
+                    invalidate(db, target)?;
+                    db.execute("DELETE FROM app_users WHERE id=?1", [target])?;
                 }
                 "restart" => ensure!(
                     status == "pending" && list(db, target)?.is_empty(),
@@ -350,7 +358,7 @@ async fn manage_locked(
                         db.execute("UPDATE app_users SET state='pending' WHERE id=?1", [target])?;
                     }
                 }
-                _ => anyhow::bail!("Choose enroll, add, restart, cancel, reset or revoke."),
+                _ => anyhow::bail!("Choose enroll, add, restart, cancel, remove, reset or revoke."),
             }
             target.to_owned()
         };
@@ -359,7 +367,7 @@ async fn manage_locked(
             params![actor, action, user, now],
         )?;
         let mut result = json!({"userId":user});
-        if !matches!(action, "revoke" | "cancel") {
+        if !matches!(action, "revoke" | "cancel" | "remove") {
             let token = secret();
             if action == "add" {
                 db.execute("DELETE FROM passkey_links WHERE user_id=?1", [&user])?;
@@ -435,7 +443,9 @@ pub(crate) fn login_page(state: &AppState, app: &Deployment, headers: &HeaderMap
         return Redirect::temporary(url.as_str()).into_response();
     }
     accounts::html_page(
-        include_str!("passkeys.html").replace("{{script}}", include_str!("passkeys.js")),
+        include_str!("passkeys.html")
+            .replace("{{script}}", include_str!("passkeys.js"))
+            .replace("{{app}}", &crate::own_page::escape(&app.project_name)),
     )
 }
 

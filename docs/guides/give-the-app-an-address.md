@@ -17,7 +17,7 @@ The generated hostname keeps answering when you add either of the others. Add a 
 Open **Settings > Addresses** on a published app.
 
 - Under **Address**, type another name, choose **Change address** and confirm with **Move address**.
-- Under **Your own domain**, enter the hostname and save it. The section shows the TXT record to add at your DNS provider and checks it.
+- Under **Your own domain**, enter the hostname and choose **Add domain**. Add the TXT record it shows at your DNS provider, then choose **Check TXT record**.
 - Under **Path address**, turn the path on and give it a name. This part needs an installation with `KONAE_DOMAIN` set.
 
 The sections below do the same from an app folder or over MCP, and explain each effect.

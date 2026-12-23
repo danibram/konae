@@ -74,7 +74,7 @@ export function AgentPanel({ thread, sessionConfig, onOpenSettings, suggestions 
 
   return (
     <div className="agent-panel">
-      {historyAvailable && onOpenHistory && <div className="agent-history-link"><Button variant="secondary" size="sm" onClick={onOpenHistory}>Read saved conversations</Button><span>Read only · no provider request</span></div>}
+      {historyAvailable && onOpenHistory && <div className="agent-history-link"><Button variant="secondary" size="sm" onClick={onOpenHistory}>Read saved conversations</Button><span>Read only. It sends nothing to the model.</span></div>}
       <div className="messages agent-thread" ref={threadRef} aria-live="polite" aria-busy={running}>
         {staleRecovery && (
           <section className="agent-recovery-review" aria-label="Preserved stale proposal">

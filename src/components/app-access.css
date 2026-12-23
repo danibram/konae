@@ -26,7 +26,7 @@
 .access-results li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); font-size: 12px; }
 .access-results small { color: var(--ds-muted); font-size: 12px; }
 
-.access-table-wrap { overflow-x: auto; border: 1px solid var(--ds-border); }
+.access-table-wrap { container-type: inline-size; overflow-x: auto; border: 1px solid var(--ds-border); }
 .access-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .access-table th { padding: var(--ds-space-2) var(--ds-space-3); border-bottom: 1px solid var(--ds-border); background: var(--ds-subtle); color: var(--ds-muted); font: 650 11px/1.2 var(--ds-font); text-align: left; white-space: nowrap; }
 .access-table td { padding: var(--ds-space-2) var(--ds-space-3); border-bottom: 1px solid var(--ds-border); vertical-align: middle; }
@@ -73,6 +73,9 @@
   .access-form-row { grid-template-columns: 1fr; }
   .access-list li { grid-template-columns: 1fr auto; }
   .access-list li small { grid-column: 1 / -1; }
+}
+
+@container (max-width: 700px) {
   .access-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .access-table, .access-table tbody { display: block; }
   .access-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-1) var(--ds-space-3); padding: var(--ds-space-3); border-bottom: 1px solid var(--ds-border); }

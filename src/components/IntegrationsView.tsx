@@ -4,19 +4,20 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   createApiKey, createFtpsDevice, deleteSecret, ftpsWriteThenReadBack, listApiKeys, listFtpsCredentials, listSecrets,
   revokeApiKey, revokeFtpsCredential, rotateFtpsDevice, setSecret,
-  type ApiKey, type FileVisibility, type FtpsConnection, type FtpsCredentialList,
+  type ApiKey, type FileVisibility, type FtpsConnection, type FtpsCredentialList, type ModuleRead,
 } from "../deployments/client";
 import { namedSecrets } from "./action-readiness";
 import { apiKeyProblem, fileCurl, revokedKeyNotes, routeActions, routeCurl, secretNameProblem, secretProblem, secretValueProblem, type RouteAction } from "./app-access";
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, LoadingBlock, Select } from "./ui";
 import { useTextDraft } from "./settings-drafts";
+import { settingsPath } from "./settings-sections";
 import { useAccessList } from "./use-access-list";
 import { useAccessAction } from "./access-requests";
 import { useConfirm } from "./useConfirm";
 import "./app-access.css";
 
 type Props = {
-  modulesView?: unknown;
+  modulesView?: ModuleRead | null;
   projectId: string;
   deploymentId?: string;
   deploymentUrl?: string;
@@ -248,7 +249,7 @@ function usedBy(actions: string[]): string {
   return `${actions.join(", ")} ${actions.length === 1 ? "uses" : "use"} it.`;
 }
 
-function ApiKeysCard({ modulesView, deploymentId, deploymentUrl, routes, onSignedOut }: { modulesView: unknown; deploymentId: string; deploymentUrl: string; routes: RouteAction[]; onSignedOut: () => void }) {
+function ApiKeysCard({ modulesView, deploymentId, deploymentUrl, routes, onSignedOut }: { modulesView?: ModuleRead | null; deploymentId: string; deploymentUrl: string; routes: RouteAction[]; onSignedOut: () => void }) {
   const read = useCallback(() => listApiKeys(deploymentId), [deploymentId]);
   const { list, pending: keysPending, error, reload } = useAccessList(read, onSignedOut);
   const keys = list?.keys ?? null;
@@ -276,13 +277,14 @@ function ApiKeysCard({ modulesView, deploymentId, deploymentUrl, routes, onSigne
     });
   };
 
+  const sharedFiles = modulesView?.modules.files?.state.fileAccess === "app-users";
   const live = (keys ?? []).filter((key) => !key.revokedAt);
   const revoked = (keys ?? []).filter((key) => key.revokedAt);
 
   return (
     <Card className="access-card" role="group" aria-label="API keys">
       <h3>API keys</h3>
-      <p className="access-note">Send the key as <code>Authorization: Bearer lbk_…</code> to this app's address. It works on the routes and file visibilities it names, replaces a route's signature, and opens no editor or owner tool.</p>
+      <p className="access-note">Send the key as <code>Authorization: Bearer lbk_…</code> to this app's address. It works on the routes and file visibilities it names, lets a program call a signed route without signing, and opens no editor or owner tool.</p>
       {error && <div className="access-error" role="alert">{error}</div>}
       {!keys || keysPending ? !error && <LoadingBlock label="Loading API keys" rows={2} /> : live.length === 0 ? <p className="access-note">No live keys.</p> : (
         <ul className="access-keys" aria-label="Live API keys">
@@ -317,8 +319,9 @@ function ApiKeysCard({ modulesView, deploymentId, deploymentUrl, routes, onSigne
         </div>
         <div className="access-checks" role="group" aria-label="Files the key may read">
           <span>Files</span>
+          {sharedFiles ? <small>A key reads no files while every signed-in user can open them. Change it in {settingsPath("features")}, under File storage.</small> : <>
           <label><input type="checkbox" checked={files.includes("public")} onChange={() => { setFiles(toggle(files, "public")); setFormError(""); }} /> Public files</label>
-          <label><input type="checkbox" checked={files.includes("private")} onChange={() => { setFiles(toggle(files, "private")); setFormError(""); }} /> Private files <small>Reads every private file of this app.</small></label>
+          <label><input type="checkbox" checked={files.includes("private")} onChange={() => { setFiles(toggle(files, "private")); setFormError(""); }} /> Private files <small>Reads every private file of this app.</small></label></>}
         </div>
         {formError && <div className="access-error" role="alert">{formError}</div>}
         <div className="access-actions"><Button variant="primary" size="sm" loading={creating} onClick={() => void create()}><Plus size={13} /> Create API key</Button></div>

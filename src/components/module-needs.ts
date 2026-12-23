@@ -39,8 +39,8 @@ const inUse: Record<string, (state?: Record<string, unknown>) => string> = {
   auth: () => "The published app needs accounts: it is private, one of its actions asks for a signed-in person, or its pages use sign-in. Change that and deploy, then turn accounts off.",
   actions: () => "The published app has tables or runs actions. Remove the tables from schema.sql and the actions from actions.json, deploy, then turn it off.",
   files: (state) => state?.fileAccess === "app-users"
-    ? "Every signed-in person can open its files. Set who can open uploaded files to Only the uploader, save, then turn it off."
-    : "The published app uses uploads or already holds uploaded files. Remove both, then turn it off.",
+    ? "Every signed-in person can open its files. Set who can open uploaded files to What the app sets for each file, save, then turn it off."
+    : "The published app uses uploads or already holds uploaded files. Whoever uploaded a file deletes it in the app. Once no files are left and no page uses uploads, deploy and turn it off.",
 };
 
 export function moduleRefusal(cause: unknown, module?: string, state?: Record<string, unknown>): string | null {

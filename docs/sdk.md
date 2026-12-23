@@ -345,7 +345,7 @@ Owner control: the owner can change this module with module_set. Permission: `pu
 
 | Option | Type | Default | Help |
 | --- | --- | --- | --- |
-| `fileAccess` (Who can open uploaded files) | `enum`: `app-users` (All signed-in users) | Only the uploader | Files that a person sends over FTPS always stay private to that person. |
+| `fileAccess` (Who can open uploaded files) | `enum`: `app-users` (All signed-in users) | What the app sets for each file | By default only the uploader opens a file, unless the app makes it public. With All signed-in users, visitors lose the public files and the app can no longer upload public ones. Files sent over FTPS always stay private to their sender. |
 
 - In a Function with files.save, use ctx.files.save(name, content, { idempotencyKey, to: "attachments", input: { patientId } }). The upload query must return one row with a valid folder. The Kernel repeats it before publication.
 - A destination file is visible only to a signed-in app user for whom the current read query returns one row. The same check applies to listings, direct file URLs and Functions.

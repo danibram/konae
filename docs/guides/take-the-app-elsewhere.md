@@ -24,7 +24,7 @@ An export never moves sessions, email links, live API keys or signing secrets. P
 
 Open **Settings > Move the app**. **Export** downloads the app folder as a `.tar` file. On the other installation, create a project, deploy it once, open the same section and choose the file under **Import**. A draft has no accounts or data to export and cannot import.
 
-An import keeps the destination's addresses, secrets, API keys and Signup Policy. It replaces the rows, accounts and files when you import data, and the pages and rules when you import sources.
+An import keeps the destination's addresses, secrets, API keys and Signup Policy. It replaces the rows, accounts and files when you import data, and the pages and rules when you import sources. Pending invitations and enrollment links stop working, so send them again.
 
 ## Before you start
 

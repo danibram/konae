@@ -338,7 +338,7 @@ async fn login_page_hides_account_creation_when_signup_is_closed() {
     set_policy(&state, SignupMode::Allowlist, &["@example.test"]).await;
     let html = page(state.clone()).await;
     assert!(html.contains("/_konae/auth/signup"));
-    assert!(html.contains("Only invited email addresses"));
+    assert!(html.contains("Only email addresses on this app's list"));
     set_policy(&state, SignupMode::Invitation, &[]).await;
     let html = page(state.clone()).await;
     assert!(!html.contains("/_konae/auth/signup"));

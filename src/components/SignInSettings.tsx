@@ -1,8 +1,9 @@
 import { TriangleAlert } from "lucide-react";
-import { useState } from "react";
-import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, readModules, setGoogleClientPart, setModule, signupModes, type SignInMethod, type SignupMode } from "../deployments/client";
+import { useEffect, useState } from "react";
+import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, listAppUsers, readModules, setGoogleClientPart, setModule, signupModes, type SignInMethod, type SignupMode } from "../deployments/client";
 import type { DeploymentVisibility } from "../deployments/manifest";
 import { accessEffect, accountChoice, googleClientIdProblem, googleRefusal, methodLabel, redirectUriLabel, signInFacts, signupModeCopy, type GoogleField, type InitialAccess } from "./app-access";
+import { observeRequest } from "./access-requests";
 import { CopyLine } from "./IntegrationsView";
 import { sameJson } from "../lib/same-json";
 import { listTitles, neededBy } from "./module-needs";
@@ -108,6 +109,7 @@ function SignupPolicyControl({ onOpenUsers, ...app }: Published & { onOpenUsers:
     {mode === "allowlist" && <Field label="Allowed emails and domains" help="One per line, for example ana@example.com or @example.com. Up to 100 entries. Without verified email, whoever signs up first with a listed address gets it.">
       <Textarea rows={4} value={entries} disabled={disabled} aria-invalid={Boolean(error) || undefined} onChange={(event) => change({ mode, entries: event.target.value })} />
     </Field>}
+    {mode === "allowlist" && listOf(entries).length === 0 && <p className="access-mail" role="status"><TriangleAlert size={15} /><span>The list is empty, so nobody new can create an account.</span></p>}
     {draft && <div className="settings-actions">
       <Button variant="primary" loading={saving} disabled={disabled} onClick={() => void save()}>Save changes</Button>
       <Button disabled={disabled} onClick={() => setDraft(undefined)}>Discard</Button>
@@ -182,7 +184,7 @@ function GoogleMethod(app: Published) {
 
   return <li className="feature" role="group" aria-label="Sign in with Google">
     <header>
-      <div><h3>Google</h3><p>The sign-in page also shows Continue with Google.</p></div>
+      <div><h3>Google</h3><p>People can also sign in with their Google account.</p></div>
       <Switch label="Continue with Google" state={on ? "On" : "Off"} checked={on} disabled={toggle.disabled || (!ready && !on)} describedBy={!ready && !on ? "google-needs-client" : undefined}
         onChange={(next) => void toggle.set({ signInMethods: methodsWith(next) }, undefined, next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. Other sign-in methods are unchanged.")} />
     </header>
@@ -222,15 +224,18 @@ function GoogleMethod(app: Published) {
 
 function PasskeysOnly(app: Published) {
   const { error, notice, saving, disabled, set } = useAuthWrite(app, "personal");
+  const [occupied, setOccupied] = useState(false);
+  const { deploymentId, modules } = app;
+  useEffect(() => observeRequest(listAppUsers(deploymentId, { limit: 1 }), ({ users }) => setOccupied(users.length > 0), () => setOccupied(false)), [deploymentId, modules.view]);
   const { personal } = signInFacts(app.modules.view!.modules.auth);
   return <Card className="access-card" role="group" aria-label="Passkeys only">
     <h3>{personal ? "Go back to email and password" : "Use passkeys only"}</h3>
     <p className="access-note">{personal
-      ? "People then sign in with an email and a password. You can change this only while the app has no accounts and no pending invitations."
+      ? "People then sign in with an email and a password. You can change this only while no account without email is left. Remove the unused ones under Passkeys in Settings > Access > Users."
       : "Only people you enroll can enter, without email or password. This closes signup and turns off Google. You can change it only while the app has no accounts and no pending invitations, on its own HTTPS address or a localhost subdomain."}</p>
-    <div className="settings-actions"><Button loading={saving} disabled={disabled} onClick={() => void (personal
+    <div className="settings-actions"><Button loading={saving} disabled={disabled || (!personal && occupied)} aria-describedby={!personal && occupied ? "personal-occupied" : undefined} onClick={() => void (personal
       ? set({ signInMethods: ["password"] }, undefined, "People now sign in with email and password.")
-      : set({ signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } }, undefined, "Passkeys are now the only way to sign in."))}>{personal ? "Use email and password" : "Use passkeys only"}</Button></div>
+      : set({ signInMethods: ["passkey"], signupPolicy: { mode: "closed", allowlist: [] } }, undefined, "Passkeys are now the only way to sign in."))}>{personal ? "Use email and password" : "Use passkeys only"}</Button>{!personal && occupied && <span id="personal-occupied">Off, because this app already has accounts.</span>}</div>
     <SettingResult error={error} notice={notice} />
   </Card>;
 }
