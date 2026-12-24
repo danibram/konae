@@ -19,7 +19,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - The Kernel removes the objects that neither the current data nor a kept point needs. It keeps every point for 48 hours after the next one, and the last one of each day for 30 days. `KONAE_STORAGE_SWEEP_SECONDS` sets how long an unused object waits, one day by default, and `0` keeps every object.
 - An offline restore waits for the leases of the server that stopped. Before, it could stop halfway and ask you to start again.
 - Deleting a project removes its access and keeps its data. Its addresses stop answering at once and can be used by another app, and no tool can open it again. The installation keeps the stored rows, accounts, uploaded files and sources, and records who owned the project in `installation_deleted_projects`. The ID of a deleted project cannot be used again. Before, Konae promised to delete everything, removed the uploaded files and left the rest in the bucket. To erase a person's data, delete it from the app before you delete the project.
-- Functions take less work from the server. A busy server with the default engine answered 7% to 21% more requests per second in a test with six apps, depending on what the Function did. The limits, the isolation of each request and the memory per app stay as they were.
+- Functions take less work from the server. In a test with six busy apps and the default engine, the Kernel spent 27% to 39% less CPU on each request, and the server answered 7% to 21% more requests per second, depending on the Function. The limits, the isolation of each request and the memory per app stay as they were.
 
 ### Fixed
 
