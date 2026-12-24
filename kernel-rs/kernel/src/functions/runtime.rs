@@ -117,10 +117,12 @@ pub struct RunResult {
 
 pub struct Lease {
     allocation: OwnedMutexGuard<WorkerAllocation>,
+    // Fields drop in order. Return execution capacity before waking the next
+    // app waiter, which can otherwise sleep for 5 ms on a full pool.
+    active: Option<OwnedSemaphorePermit>,
     _reservation: Reservation,
     _app_worker: OwnedSemaphorePermit,
     _capacity: Arc<DeploymentCapacity>,
-    active: Option<OwnedSemaphorePermit>,
     active_limit: Arc<Semaphore>,
     _admission: Option<Admission>,
     config: Config,
@@ -640,9 +642,13 @@ async fn wait<T>(budget: &Budget, future: impl Future<Output = T>) -> Result<T, 
     tokio::pin!(future);
     loop {
         tokio::select! {
+            biased;
             result = &mut future => { check(budget)?; return Ok(result); }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(budget.deadline())) => { check(budget)?; }
-            _ = tokio::time::sleep(Duration::from_millis(5)) => { check(budget)?; }
+            _ = async {
+                let deadline = tokio::time::Instant::from_std(budget.deadline());
+                let next_check = tokio::time::Instant::now() + Duration::from_millis(5);
+                tokio::time::sleep_until(deadline.min(next_check)).await;
+            } => check(budget)?,
         }
     }
 }
@@ -904,6 +910,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_next_app_waiter_sees_the_returned_execution_permit() {
+        use std::task::{Context, Wake, Waker};
+
+        struct Waiter {
+            active: Arc<Semaphore>,
+            woke: AtomicBool,
+        }
+        impl Wake for Waiter {
+            fn wake(self: Arc<Self>) {
+                assert_eq!(self.active.available_permits(), 1);
+                self.woke.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let mut pool = runtime(Duration::from_secs(60));
+        let config = Arc::get_mut(&mut pool).unwrap();
+        config.app_slots = 1;
+        config.active = Arc::new(Semaphore::new(1));
+        let mut lease = pool.lease("app:v:hash".into(), &budget()).await.unwrap();
+        lease.active = Some(pool.active.clone().try_acquire_owned().unwrap());
+
+        let waiter = Arc::new(Waiter { active: pool.active.clone(), woke: AtomicBool::new(false) });
+        let waker = Waker::from(waiter.clone());
+        let mut next = Box::pin(lease._capacity.workers.clone().acquire_owned());
+        assert!(next.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        drop(lease);
+        assert!(waiter.woke.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
     async fn request_admission_outlives_the_worker_lease() {
         let runtime = runtime(Duration::from_secs(60));
         let mut lease = runtime.lease("app:orders".into(), &budget()).await.unwrap();
@@ -997,6 +1033,23 @@ mod tests {
         assert!(runtime.admit("available", &budget()).is_ok());
         drop(permits);
         assert!(runtime.admit("busy", &budget()).is_ok());
+    }
+
+    #[test]
+    fn ready_wait_needs_no_timer_and_checks_cancellation_after_acquisition() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            let budget = budget();
+            assert_eq!(wait(&budget, std::future::ready(7)).await.unwrap(), 7);
+            let permit = Arc::new(Semaphore::new(1));
+            let result = wait(&budget, async {
+                let acquired = permit.clone().acquire_owned().await.unwrap();
+                budget.cancel();
+                acquired
+            }).await;
+            assert_eq!(result.unwrap_err(), "cancelled");
+            assert_eq!(permit.available_permits(), 1);
+        });
     }
 
     #[tokio::test]
