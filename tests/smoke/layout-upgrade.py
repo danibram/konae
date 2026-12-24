@@ -28,6 +28,7 @@ def scenario(previous, candidate, root):
     def add(port, session, file, key):
         app.runtime_call(port, HOST, session, "entries.add", {"key": key, "fileId": file, "body": key})
         rows.append({"idempotency_key": key, "body": key, "file_id": file})
+        rows.sort(key=lambda row: row["idempotency_key"])
         assert assertions.entries(port, session) == rows
 
     def opened(port):
