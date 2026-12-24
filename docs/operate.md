@@ -200,7 +200,9 @@ Run `python3 ops/storage-budget.py "$KONAE_DATA_DIR" limits.json` outside the re
 {"freeBytes":1073741824,"freeInodes":10000,"quarantine":2147483648,"journals":536870912}
 ```
 
-The two free-space values are minima. Use `maxAppBytes` for the largest live app directory and `maxAppSQLiteBytes` for the largest per-app sum of live databases and journals. The report omits app names. The global `closedSQLite` limit covers the separate cache. The rest are maxima for allocated disk bytes. The command reports hard links once, skips symlinks and exits nonzero for an incomplete walk or exceeded budget. Set thresholds from the volume size and the largest expected staging operation. Investigate quarantine before removing any files.
+The two free-space values are minima. Use `maxAppBytes` for the largest live app directory and `maxAppSQLiteBytes` for the largest per-app sum of live databases and journals. The report omits app names. The global `closedSQLite` limit covers the separate cache. The rest are maxima for allocated disk bytes. The command reports hard links once, skips symlinks and exits nonzero for an incomplete walk or exceeded budget. Set thresholds from the volume size and the largest expected staging operation.
+
+When the Kernel recovers a database or an app from the bucket, it sets the local copy aside in a `.s3-*-quarantine` folder. At startup it removes the ones that are more than 30 days old, and the staging folders of recoveries that stopped halfway. The bucket holds the confirmed data, so you can also remove a quarantine yourself once you no longer need to look at it.
 
 #### Restart on the same volume
 

@@ -2,6 +2,7 @@ pub mod auxiliary;
 mod cache;
 pub(crate) mod config;
 pub(crate) mod build;
+pub(crate) mod leftovers;
 pub mod repository;
 pub mod storage;
 pub use storage::{StorageConfig, Store, start_installation};

@@ -254,7 +254,7 @@ async fn start_one(
     if state.is_none() {
         record(root, app_id, kind, "pending")?;
     }
-    let temporary = TemporaryDirectory::create(root, ".s3-auxiliary-")?;
+    let temporary = TemporaryDirectory::create(root, super::leftovers::AUXILIARY_STAGING)?;
     let staging = &temporary.0;
     let restored = staging.join("restored.sqlite");
     let mut recovery = if exists {
@@ -288,7 +288,7 @@ async fn start_one(
     // During an ordinary wake the verified remote head supersedes the
     // closed working image. Only crash recovery keeps a persistent quarantine.
     let previous = if start == Start::Reopen { staging.as_path() } else { root };
-    super::storage::quarantine_database(previous, ".s3-auxiliary-quarantine", &destination)?;
+    super::storage::quarantine_database(previous, super::leftovers::AUXILIARY_QUARANTINE, &destination)?;
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(id, destination, repository, database)?;
