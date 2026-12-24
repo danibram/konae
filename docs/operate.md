@@ -968,11 +968,11 @@ The sidecar includes the same English and Spanish models and uses the language c
 
 The repository integration tests use `KONAE_TEST_FUNCTION_WORKER` to name the runner executable they exercise.
 
-The product images package both runners and the matching Wasm preparer. StarlingMonkey is the default. Set `KONAE_FUNCTIONS_RUNNER_KIND=deno` to select deno_core. If the installation sets `KONAE_FUNCTIONS_RUNNER` explicitly, update that path when you switch engines.
+The product images package the StarlingMonkey runner and the matching Wasm preparer. StarlingMonkey is the only engine. The Kernel refuses to start with `KONAE_FUNCTIONS_RUNNER_KIND=deno`, which selected deno_core through v0.30.
 
-`scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds all three executables. Image builds check each SHA-256 before they install them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
+`scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds both executables. Image builds check each SHA-256 before they install them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
 
-The Kernel and runner speak `konae-functions-ipc/7`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
+The Kernel and runner speak `konae-functions-ipc/7`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep the Kernel, runner and preparer from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
 
 The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.konae/wasm-cache`. The entrypoint creates the cache before it drops to the Kernel UID. The cache holds validated native components outside the portable app files.
 
@@ -985,7 +985,7 @@ docker run --rm --network=none --security-opt=no-new-privileges:true \
   -v /path/to/data:/data <new-image> prepare-functions
 ```
 
-For the standalone Kernel image, mount the data at `/kernel`. If the service sets `KONAE_FUNCTIONS_RUNNER_KIND`, `KONAE_FUNCTIONS_WASM_CACHE` or `KONAE_FUNCTIONS_WASM_CACHE_BYTES`, pass the same values and mount the same cache. The command reads the published Functions on disk and writes only to the cache. It keeps the components of the current version, within the cache limit.
+For the standalone Kernel image, mount the data at `/kernel`. If the service sets `KONAE_FUNCTIONS_WASM_CACHE` or `KONAE_FUNCTIONS_WASM_CACHE_BYTES`, pass the same values and mount the same cache. The command reads the published Functions on disk and writes only to the cache. It keeps the components of the current version, within the cache limit.
 
 If the new version refuses a Function, the command names the app and exits with an error. That app's Functions would return 503 after the upgrade. A dormant app whose files are only in S3 is prepared when it opens.
 
@@ -1010,15 +1010,11 @@ The Wasm worker uses Docker's default seccomp and AppArmor profiles.
 - Wasmtime enforces linear memory and epoch interruption.
 - The Kernel polls worker RSS, and refuses the worker if it cannot read a live worker's RSS.
 - Deadline handling kills and reaps the process group before it reuses its slot.
-- Wasm does not require cgroup delegation or a private cgroup namespace.
+- The worker needs no delegated cgroup and no private cgroup namespace.
 
-The deno_core path keeps its strict Linux cgroup, Landlock and seccomp policy. It requires cgroup v2 with `memory` and `pids`, a separate worker UID/GID, and the Kernel capabilities needed to create, kill and reap workers. Set `KONAE_FUNCTIONS_CGROUP` to the operator-delegated subtree. Do not share it with another service.
+### Linux deployment check
 
-### Strict Linux deployment check
-
-The deno_core strict deployment check requires Linux x86-64 or ARM64, cgroup v2, Landlock ABI 2 or later, and seccomp. Its service manager must provide an isolated writable subtree, private cgroup and PID namespaces, and the required Kernel capabilities.
-
-Wasm uses the default container security profiles and does not require delegated cgroups. Both policies require the architecture-matched packaged runner and a separate non-root worker UID/GID. Do not set `KONAE_FUNCTIONS_DEVELOPMENT=1` in production.
+Production requires Linux on x86-64 or ARM64, the packaged runner for that architecture and a separate non-root worker UID/GID. Do not set `KONAE_FUNCTIONS_DEVELOPMENT=1` in production.
 
 Before serving traffic, run an exported app through the final image with an empty Wasm cache. Record these:
 
@@ -1028,11 +1024,11 @@ Before serving traffic, run an exported app through the final image with an empt
 
 Exercise deadline and RSS kills, and confirm the worker exits before its slot is reused. Cold start after preparation must stay below 250 ms. Warm GET, POST and the slowest repeated Hono case must stay at or below 1.5 times the last release, measured side by side.
 
-On Ubuntu 24.04 amd64 and arm64, the Kernel image job runs the Wasm export under Docker defaults. The same job checks the packaged deno_core runner with development polling. The `isolated-worker` job runs the Kernel tests that need a real worker with StarlingMonkey and the capabilities and worker UID of the published images. The `strict-linux` job runs them with deno_core, delegated cgroups, Landlock and seccomp.
+On Ubuntu 24.04 amd64 and arm64, the Kernel image job runs an exported app under Docker defaults. The `isolated-worker` job runs the Kernel tests that need a real worker with StarlingMonkey and the capabilities and worker UID of the published images.
 
-The Wasm worker policy differs from the deno_core containment contract. `konae dev` remains a local development path and does not prove Linux worker isolation.
+`konae dev` remains a local development path and does not prove Linux worker isolation.
 
-Set `KONAE_FUNCTIONS_DEVELOPMENT=1` only for local development. That mode uses RSS polling and does not apply Linux identity, Landlock or seccomp isolation. macOS development also lacks equivalent OS isolation. Neither mode is a production boundary.
+Set `KONAE_FUNCTIONS_DEVELOPMENT=1` only for local development. That mode uses RSS polling and does not apply Linux identity or seccomp isolation. macOS development also lacks equivalent OS isolation. Neither mode is a production boundary.
 
 ## Security status
 
@@ -1082,7 +1078,7 @@ Both binaries also run the installation commands `restore`, `reconcile`, `files-
 
 Each release publishes it as `ghcr.io/danibram/konae-kernel:<version>`, and Konae itself as `ghcr.io/danibram/konae:<version>`. The `konae` image also holds the built editor and serves it on the editor host. So one container answers the editor, the owner's MCP and the apps. [Releasing](./releasing.md) covers the tag and the changelog.
 
-To build locally, run `scripts/build-functions-runner.sh <amd64|arm64> .konae/functions-runner` and `scripts/build-functions-images.sh .konae/functions-runner <tag-prefix>`. The Dockerfiles verify the Wasm runner, deno_core runner and preparer against their SHA-256 values.
+To build locally, run `scripts/build-functions-runner.sh <amd64|arm64> .konae/functions-runner` and `scripts/build-functions-images.sh .konae/functions-runner <tag-prefix>`. The Dockerfiles verify the runner and the preparer against their SHA-256 values.
 
 ### konae dev
 
@@ -1096,7 +1092,7 @@ To build locally, run `scripts/build-functions-runner.sh <amd64|arm64> .konae/fu
 It drops every `VITE_` variable, and every other `KONAE_` variable except these:
 
 - `KONAE_SCHEDULE_MIN_SECONDS`
-- `KONAE_FUNCTIONS_RUNNER`, `KONAE_FUNCTIONS_RUNNER_KIND`, `KONAE_FUNCTIONS_DEVELOPMENT`, `KONAE_FUNCTIONS_CGROUP`, `KONAE_FUNCTIONS_UID`, `KONAE_FUNCTIONS_GID`, `KONAE_FUNCTIONS_PREPARER`, `KONAE_FUNCTIONS_WASM_CACHE` and `KONAE_FUNCTIONS_WASM_CACHE_BYTES`
+- `KONAE_FUNCTIONS_RUNNER`, `KONAE_FUNCTIONS_RUNNER_KIND`, `KONAE_FUNCTIONS_DEVELOPMENT`, `KONAE_FUNCTIONS_UID`, `KONAE_FUNCTIONS_GID`, `KONAE_FUNCTIONS_PREPARER`, `KONAE_FUNCTIONS_WASM_CACHE` and `KONAE_FUNCTIONS_WASM_CACHE_BYTES`
 - `KONAE_OTLP_TRACES_ENDPOINT`, `KONAE_OTLP_TRACES_HEADERS` and `KONAE_OTLP_TRACES_SAMPLE_RATE`
 
 Wasm development needs the runner, the Rust preparer, and a private cache directory that stays out of app exports.
@@ -1149,13 +1145,12 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_LISTEN_FD` | unset | Unix TCP listener inherited from a supervisor. The numeric bind address and port must match. |
 | `KONAE_BIND` | `127.0.0.1` (`0.0.0.0` in both images) | Address the Kernel listens on. |
 | `KONAE_DATA_DIR` | `/data` (`/kernel` in the `kernel` image, `data/kernel-local` under `bun run dev:local` and `bun run kernel`) | Data directory. See [Data directory and copies](#data-directory-and-copies). |
-| `KONAE_FUNCTIONS_RUNNER` | The packaged runner for the selected kind, when installed | Absolute path to the operator-installed function worker. |
-| `KONAE_FUNCTIONS_RUNNER_KIND` | `wasm` | Selects StarlingMonkey. Set to `deno` for deno_core. An installed preparer checks function initialization for both runners. |
+| `KONAE_FUNCTIONS_RUNNER` | `/usr/local/lib/konae/functions-runner-wasm` when installed | Absolute path to the operator-installed function worker. |
+| `KONAE_FUNCTIONS_RUNNER_KIND` | `wasm` | Names the engine. `wasm`, StarlingMonkey, is the only value. The Kernel refuses to start with any other. |
 | `KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION` | `8` | Maximum admitted function requests per Deployment. The installation-wide cap remains `KONAE_FUNCTIONS_ADMISSION`. |
-| `KONAE_FUNCTIONS_PREPARER` | `/usr/local/lib/konae/functions-prepare` when installed | Absolute path to the matching Rust preparer. Required to serve function apps with Wasm. |
+| `KONAE_FUNCTIONS_PREPARER` | `/usr/local/lib/konae/functions-prepare` when installed | Absolute path to the matching Rust preparer. Required to serve function apps. |
 | `KONAE_FUNCTIONS_WASM_CACHE` | `$KONAE_DATA_DIR/.konae/wasm-cache` in the images | Absolute path to the operator-owned native component cache. |
 | `KONAE_FUNCTIONS_WASM_CACHE_BYTES` | `4294967296` | Maximum native cache size and in-flight reservation budget. |
-| `KONAE_FUNCTIONS_CGROUP` | unset | Writable cgroup v2 subtree for strict deno_core workers. |
 | `KONAE_FUNCTIONS_UID` / `KONAE_FUNCTIONS_GID` | `10002` in both images | Separate worker identity. The Kernel refuses to start the configured runner if either value matches its own identity or the required capabilities are missing. |
 | `KONAE_FUNCTIONS_DEVELOPMENT` | unset | Set to `1` for loopback development only. Uses RSS polling instead of production containment. |
 | `KONAE_FUNCTIONS_INSTANCES` | `8` | Maximum number of worker processes for the installation. |

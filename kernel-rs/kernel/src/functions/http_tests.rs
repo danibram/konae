@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ functions::runtime::Runtime, functions::tests::{publish, release}, };
-use konae_functions_executor::MemoryPolicy;
+use konae_functions_executor::WorkerPolicy;
 use rusqlite::Connection;
 use std::convert::Infallible;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -48,7 +48,7 @@ async fn waiting_for_the_action_lock_does_not_consume_a_sql_slot() {
     let app = "orders";
     let held = crate::action_lock(&state, app, "mutation").await;
     let budget = Budget::new(Duration::from_secs(5));
-    let trace = TraceBuffer::new(TraceContext::new(), Instant::now(), "deno");
+    let trace = TraceBuffer::new(TraceContext::new(), Instant::now());
     let admission = ActionResources::acquire(&state, app, "POST", &budget, &trace);
     tokio::pin!(admission);
     poll_fn(|cx| {
@@ -572,7 +572,7 @@ async fn admission_includes_requests_waiting_for_publication_and_releases_on_dro
     let mut state = AppState::for_test(&root);
     state.functions = Arc::new(Runtime::configured(
         "/nonexistent/worker".into(),
-        MemoryPolicy::DevelopmentPolling,
+        WorkerPolicy::Development,
         Duration::from_secs(2),
         Duration::from_secs(1),
     ));
@@ -615,7 +615,7 @@ async fn function_trace_is_returned_on_pre_worker_refusal_and_does_not_hold_admi
     let mut state = AppState::for_test(&root);
     state.functions = Arc::new(Runtime::configured(
         "/nonexistent/worker".into(),
-        MemoryPolicy::DevelopmentPolling,
+        WorkerPolicy::Development,
         Duration::from_secs(2),
         Duration::from_secs(1),
     ));
@@ -780,9 +780,6 @@ async fn completed_function_calls_have_one_daily_count() {
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
 async fn real_functions_http_auth_transaction_publish_deadline_and_usage() {
     const DEADLINE_MS: u64 = 3500;
-    if let Some(root) = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP") {
-        konae_functions_executor::validate_linux_worker_containment(&PathBuf::from(root)).unwrap();
-    }
     let root = std::env::temp_dir().join(format!("konae-function-http-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let mut state = AppState::for_test(&root);
@@ -852,9 +849,7 @@ async fn real_functions_http_auth_transaction_publish_deadline_and_usage() {
     let pressure = get("/pressure", &accounts[0].0).send().await.unwrap();
     let status = pressure.status();
     let failure: Value = pressure.json().await.unwrap();
-    let killed = status == StatusCode::BAD_GATEWAY && failure["code"] == "worker_memory_limit";
-    let deadline = status == StatusCode::GATEWAY_TIMEOUT && failure["code"] == "deadline_exceeded";
-    assert!(killed || deadline, "{status} {failure}");
+    assert_eq!((status, failure["code"].as_str()), (StatusCode::BAD_GATEWAY, Some("worker_memory_limit")));
     let recovery_started = Instant::now();
     let body: Value = tokio::time::timeout(Duration::from_millis(DEADLINE_MS), async {
         let recovered = get("", &accounts[0].0).send().await.unwrap();
@@ -1173,8 +1168,7 @@ async fn kernel_binary_keeps_other_apps_available_while_one_app_uploads_slowly()
 .env("KONAE_FUNCTIONS_APP_SLOTS", "2").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
     let base = format!("http://127.0.0.1:{port}/api/orders");
     let b_started = Instant::now();
-    let startup_budget = if super::super::runtime::wasm_selected() {
-        Duration::from_secs(3 * 180 + 15) } else { Duration::from_secs(10) };
+    let startup_budget = Duration::from_secs(3 * 180 + 15);
     let b_response = loop {
         if !server.try_wait().unwrap().is_none() {
             panic!("Kernel stopped before serving the published apps");

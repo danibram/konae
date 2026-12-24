@@ -1,4 +1,4 @@
-use konae_functions_executor::{ Budget, MemoryPolicy, Worker, protocol::{Input, WorkerLimits}, };
+use konae_functions_executor::{ Budget, Worker, WorkerPolicy, protocol::{Input, WorkerLimits}, };
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
 
@@ -78,57 +78,39 @@ fn try_worker_with_limits(
     timeout: Duration,
     limits: WorkerLimits,
 ) -> anyhow::Result<Worker> {
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let sources: Vec<_> = bundle.sources().collect();
-        let components = sources.iter().map(|source| {
-            let native = source.with_extension("cwasm");
-            if !native.exists() {
-                if sources.len() > 1 {
-                    shared_component(source, &native);
-                } else {
-                    compile(source, &native);
-                }
+    use std::os::unix::fs::PermissionsExt;
+    let sources: Vec<_> = bundle.sources().collect();
+    let components = sources.iter().map(|source| {
+        let native = source.with_extension("cwasm");
+        if !native.exists() {
+            if sources.len() > 1 {
+                shared_component(source, &native);
+            } else {
+                compile(source, &native);
             }
-            assert_eq!(fs::metadata(&native).unwrap().permissions().mode() & 0o777, 0o600);
-            (function_name(source), fs::File::open(native).unwrap())
-        }).collect();
-        let runner = starling_launcher(bundle);
-        Worker::spawn_prepared_with_policy(
-            &runner,
-            components,
-            &Budget::new(timeout),
-            limits,
-            MemoryPolicy::DevelopmentPolling,
-        )
-    }
+        }
+        assert_eq!(fs::metadata(&native).unwrap().permissions().mode() & 0o777, 0o600);
+        (function_name(source), fs::File::open(native).unwrap())
+    }).collect();
+    let runner = starling_launcher(bundle);
+    Worker::spawn(&runner, components, &Budget::new(timeout), limits, WorkerPolicy::Development)
 }
 
 fn function_name(path: &Path) -> String {
     path.file_stem().unwrap().to_string_lossy().into_owned()
 }
 
-fn spawn_source_worker(
-    bundle: &Bundle,
-    timeout: Duration,
-    limits: WorkerLimits,
-) -> anyhow::Result<Worker> {
-    let bundles = bundle.sources().map(|path| (function_name(&path), fs::read_to_string(path).unwrap())).collect();
-    Worker::spawn_with_policy(
-        Path::new(RUNNER),
-        &bundles,
-        &Budget::new(timeout),
-        limits,
-        MemoryPolicy::DevelopmentPolling,
-    )
-}
-
 #[test]
-fn runtime_requires_prepared_components() {
+fn a_file_that_is_not_a_prepared_component_fails_the_request() {
     let bundle = Bundle::new("export function handle() { return new Response('ok'); }");
-    let outcome = spawn_source_worker(&bundle, Duration::from_secs(2), WorkerLimits::default());
-    let error = outcome.err().expect("StarlingMonkey accepted an unprepared bundle");
-    assert_ne!(konae_functions_executor::error_code(&error), "deadline_exceeded");
+    let sources = bundle.sources().map(|path| (function_name(&path), fs::File::open(path).unwrap())).collect();
+    let timeout = Duration::from_secs(5);
+    let mut worker = Worker::spawn(
+        Path::new(RUNNER), sources, &Budget::new(timeout), WorkerLimits::default(), WorkerPolicy::Development).unwrap();
+    let error = invoke(&mut worker, input("/", "alice"), timeout).unwrap_err();
+    assert_eq!(konae_functions_executor::error_code(&error), "worker_execution_failed");
+    let detail = konae_functions_executor::error_detail(&error).unwrap();
+    assert!(detail.contains("Load the prepared StarlingMonkey component"), "{detail}");
 }
 
 fn prepare(source: &Path, portable: &Path) -> Value {
@@ -1229,7 +1211,7 @@ fn web_apis_preserve_utf8_and_form_data_files() {
 }
 
 #[test]
-fn both_runners_follow_the_portable_web_contract() {
+fn the_runner_follows_the_portable_web_contract() {
     let bundles = Bundle::new(include_str!("../../functions-guest/fixtures/function-contract.js"));
     let timeout = Duration::from_secs(5);
     let mut instance = worker(&bundles, timeout);

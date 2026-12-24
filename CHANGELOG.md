@@ -6,6 +6,15 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Removed
+
+- The deno_core engine for Functions. StarlingMonkey was the default since v0.13 and is now the only engine, so apps that never chose another one see no change. The images no longer carry the deno runner, and the Kernel refuses to start with `KONAE_FUNCTIONS_RUNNER_KIND=deno`.
+
+### Upgrade
+
+- If an installation set `KONAE_FUNCTIONS_RUNNER_KIND=deno`, remove that variable, `KONAE_FUNCTIONS_CGROUP` and any `KONAE_FUNCTIONS_RUNNER` that names the deno runner before you change the image. If you added `cap_add: SYS_ADMIN`, `security_opt: apparmor=unconfined` or a delegated cgroup for deno_core, remove those from the service too. StarlingMonkey does not need them.
+- A Kernel built from source needs the preparer to publish or serve Functions, as the images already do. Build it with [`scripts/build-functions-runner.sh`](./docs/operate.md#typescript-function-workers). Pass two arguments to `ops/install-functions-tools.sh` if your own Dockerfile calls it, the runner digest and the preparer digest.
+
 ## [0.30.2] - 2026-12-25
 
 0.30.1 has no images or release. This version has its changes too, so read both sections.
