@@ -623,6 +623,7 @@ mod tests {
                 endpoint,
                 region: "us-east-1".into(),
                 path_style: true,
+                layout: konae_backup::database_log::BucketLayout::V2,
                 bucket: std::env::var("KONAE_TEST_S3_BUCKET")?,
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,

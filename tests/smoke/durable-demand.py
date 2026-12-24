@@ -1,6 +1,5 @@
 """Exercise a running Kernel against a disposable store with selective outages."""
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
 import os
 from pathlib import Path
 import sys
@@ -24,7 +23,6 @@ def refused(work):
 
 def main(binary):
     host, name = fixtures.SLEEPER, fixtures.APPS[1]
-    aux = "aux-" + sha256(name.encode()).hexdigest() + "-"
     with tempfile.TemporaryDirectory() as tmp, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         env = fixtures.storage(Path(tmp), gate.endpoint)
         env.update(KONAE_STORAGE_BOOTSTRAP="1", KONAE_STORAGE_REVALIDATE_SECONDS="1",
@@ -61,7 +59,7 @@ def main(binary):
             expected = ["before"]
             for role in ["usage", "secrets", "identity"]:
                 time.sleep(1.2)
-                gate.arm(lambda p: f"/{aux}{role}/head" in p, "unavailable", method=None)
+                gate.arm(lambda p: f"/apps/{name}/{role}/head" in p, "unavailable", method=None)
                 try:
                     if role == "identity":
                         refused(read)
@@ -77,7 +75,7 @@ def main(binary):
                     gate.open()
                 assert read() == expected
 
-            gate.arm(lambda p: f"/{aux}identity/segments/" in p, "unavailable")
+            gate.arm(lambda p: f"/apps/{name}/identity/segments/" in p, "unavailable")
             try:
                 try:
                     app.app_login(port, host, app.ACCOUNTS[1])
@@ -91,32 +89,32 @@ def main(binary):
             print("identity recovered while the sibling stayed available", flush=True)
 
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/{name}/segments/" in p, "unavailable")
+            gate.arm(lambda p: f"/apps/{name}/data/segments/" in p, "unavailable")
             try:
                 refused(lambda: write("lost"))
                 assert any(e.get("status") == 503 for e in gate.observe()[offset:])
             finally:
                 gate.open()
-            installation.wait(lambda: any(e["method"] == "GET" and f"/{name}/snapshots/" in e["path"]
+            installation.wait(lambda: any(e["method"] == "GET" and f"/apps/{name}/data/snapshots/" in e["path"]
                                         for e in gate.observe()[offset:]), "no background recovery", 20)
             assert read() == expected
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/{name}/head" in p and not gate.reached.is_set(), "before",
-                     after_puts=(f"/{name}/segments/",))
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p and not gate.reached.is_set(), "before",
+                     after_puts=(f"/apps/{name}/data/segments/",))
             try:
                 refused(lambda: write("late"))
                 assert gate.reached.is_set()
                 assert read() == expected
             finally:
                 gate.open()
-            installation.wait(lambda: any(e.get("status") == 412 and f"/{name}/head" in e["path"]
+            installation.wait(lambda: any(e.get("status") == 412 and f"/apps/{name}/data/head" in e["path"]
                                         for e in gate.observe()[offset:]), "late publication was not fenced", 10)
             print("late PUT rejected after recovery", flush=True)
             write("recovered")
             assert read() == expected + ["recovered"]
             offset = len(gate.observe())
-            gate.arm(lambda p: f"/{name}/head" in p, "after", method=None,
-                     after_puts=(f"/{name}/segments/",))
+            gate.arm(lambda p: f"/apps/{name}/data/head" in p, "after", method=None,
+                     after_puts=(f"/apps/{name}/data/segments/",))
             with ThreadPoolExecutor(1) as pool:
                 waiting = pool.submit(refused, lambda: write("saved"))
                 try:

@@ -119,7 +119,7 @@ def main(binary, label):
             change, applied, visible = changes[label]
             start = len(gate.observe())
             change(0)
-            head = f"/{BETA}/head"
+            head = f"/apps/{BETA}/data/head"
             assert any(head in event["path"] and event["method"] == "PUT" for event in gate.observe()[start:])
             assert applied(0)
             for number, outage in enumerate(("rejected", "rejected", "lost reply", "unknown result"), 1):

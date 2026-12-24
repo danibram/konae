@@ -887,6 +887,7 @@ mod tests {
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
                 region: "us-east-1".into(),
                 path_style: true,
+                layout: konae_backup::database_log::BucketLayout::V2,
             },
             copy_objects: None,
         };
@@ -1341,7 +1342,7 @@ mod tests {
         let repository = config.repository(Store::Installation)?;
         let configuration = repository.read_source_object(&configuration_reference).await?;
         crate::file_store::s3_client(&config.s3)
-.delete_object().bucket(&config.s3.bucket).key(format!("sqlite-wal/v1/installation/sources/{configuration_reference}")).send().await?;
+.delete_object().bucket(&config.s3.bucket).key(format!("installation/sources/{configuration_reference}")).send().await?;
         let error = apply(&resumed, &stores, &config, &pending, None).await.unwrap_err();
         assert!(error.to_string().contains("historical installation configuration"), "{error:#}");
         assert!(read_pending(&resumed)?.is_some());

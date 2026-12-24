@@ -492,12 +492,15 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             "verified":true, "elapsedMs":start.elapsed().as_millis()}));
         return Ok(true);
     }
-    if let Some(storage_config) = storage_config {
+    if storage_config.is_some() {
         let _lock = crate::file_store::hold_kernel_lock(&destination)?;
         let startup = crate::Startup::from_env()?;
         let state = crate::state_from_env(
             &startup, installation.clone(), &crate::operator::mail_key(&destination)?, Vec::new(), None,
         ).await?.0;
+        // An empty volume learns the layout of its bucket while the installation opens.
+        let storage_config = crate::app_recovery::StorageConfig::from_env()?
+            .context("Historical S3 restore needs installation storage.")?;
         if let Some(app) = app {
             ensure!(witness.is_none(), "--require-revocation applies to complete installation restores; app restores always reconcile the signed record.");
             let (selected, app_point, safety) = restore_app_from_source(

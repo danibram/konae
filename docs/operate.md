@@ -573,7 +573,7 @@ This command rewinds the installation's confirmed state, including app data, by 
 
 ### File bytes in a bucket
 
-With installation storage, the default S3 key for a live file is `<app id>/<file id>` in the `KONAE_STORAGE_S3_BUCKET` bucket. In local mode, it keeps bytes in each app's `data/files/` unless you set `KONAE_S3_BUCKET` for files alone. The app's `data/files/index.json` records which Files entries exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
+With installation storage, the default S3 key for a live file is `apps/<app id>/files/<file id>` in the `KONAE_STORAGE_S3_BUCKET` bucket. An installation made before 0.30 keeps `<app id>/<file id>`. In local mode, it keeps bytes in each app's `data/files/` unless you set `KONAE_S3_BUCKET` for files alone. The app's `data/files/index.json` records which Files entries exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
 
 To keep live files on disk and send encrypted copies to S3:
 
@@ -584,7 +584,7 @@ The copy includes the indexed files. The dedicated S3 connection also applies to
 
 If the live store already uses S3, stop the Kernel and run `files-migrate --to local` with the original `KONAE_S3_*` settings. Once migration succeeds, remove those settings and configure the separate copy destination.
 
-`files-store.json` in the data directory records the store identity. A Kernel whose settings name another store refuses to start. Every S3 upload uses `<app id>/<file id>` at the bucket root. `files-migrate` moves the bytes between the data directory and the bucket the settings name.
+`files-store.json` in the data directory records the store identity. A Kernel whose settings name another store refuses to start. With `KONAE_S3_BUCKET`, every upload uses `<app id>/<file id>` at the bucket root. `files-migrate` moves the bytes between the data directory and the bucket the settings name.
 
 If `files-store.json` still records the `files/` prefix, stop the Kernel and run `files-migrate --to s3` with Konae v0.14.4 and the same bucket settings before upgrading. That version copies indexed files to the bucket root and checks them before it updates the marker. If the migration stops partway through, rerun it with v0.14.4. Keep the old objects until migration and read-back succeed.
 
@@ -614,7 +614,7 @@ An operator can recover an application's previous key layout after a migration. 
    ```
 
 2. Compute the SHA-256 of the document's exact bytes. Put those bytes at `.konae/files/layouts/<sha256>.json` in the same private bucket as the files. Set `KONAE_S3_FILE_LAYOUT` to that digest for the following operator commands. The inventory can contain private filenames and belongs under the bucket's access controls. When extending an existing layout, include its assignments.
-3. Run `konae files-place stage app_archive` with the installation's data directory and S3 configuration. The command creates `app_archive/collection/42/report.pdf` if the key is free. It compares the bytes at both keys by SHA-256 and checks their size against the Files index. An occupied key belonging to another file stops the operation. Staging can run while the app serves traffic.
+3. Run `konae files-place stage app_archive` with the installation's data directory and S3 configuration. The command creates `collection/42/report.pdf` in the app's folder if the key is free. It compares the bytes at both keys by SHA-256 and checks their size against the Files index. An occupied key belonging to another file stops the operation. Staging can run while the app serves traffic.
 4. Stop the serving process. Run `konae files-place apply app_archive` with the same environment. It recovers the installation, verifies the files again and publishes their logical folders. It then conditionally updates the active S3 layout and reads it back. Restart the service. Readers, range requests, writes, exports and installation copies now resolve the same file IDs to the named keys. Both commands also work with the standalone `kernel` binary.
 5. Check the folders through Files, open a private file with an authorized app account and confirm that signed-out access is refused. Compare the reported inventory SHA-256 against a copy or export. Hash one line per mapped file in file-ID order, with the ID, decimal byte count and lowercase content SHA-256 separated by tabs, followed by a newline. Run `konae files-place retire app_archive` with the same digest to remove the flat duplicates. This checks both contents, removes each original by its observed ETag and reads back its absence. Staging and activation retain the original objects. Downgrading an installation with an active layout requires restoring current bytes at their ID keys before starting an older binary.
 

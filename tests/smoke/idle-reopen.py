@@ -51,7 +51,7 @@ def run(binary, root):
 
             def assert_reused(start):
                 paths = [urlsplit(e["path"]).path for e in gate.observe()[start:]]
-                assert any(path.endswith(f'/{smoke.APP_ID}/head') for path in paths)
+                assert any(path.endswith(f'/apps/{smoke.APP_ID}/data/head') for path in paths)
                 payloads = [path for path in paths if "/app-data/" in path or file_id in path]
                 assert not payloads, payloads
                 assert not list((data / "files").glob("*.blob"))
@@ -94,7 +94,7 @@ def run(binary, root):
             assert smoke.app_request(port, host, route, cookie=cookie)[0] == contents
 
             wait_for_close()
-            key = f'lab/{env["KONAE_TEST_S3_BUCKET"]}/{smoke.APP_ID}/{file_id}'
+            key = f'lab/{env["KONAE_TEST_S3_BUCKET"]}/apps/{smoke.APP_ID}/files/{file_id}'
             subprocess.run(["mc", "pipe", key], input=b"x" * len(contents),
                            check=True, stdout=subprocess.DEVNULL)
             start = len(gate.observe())

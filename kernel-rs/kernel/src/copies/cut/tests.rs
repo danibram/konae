@@ -114,6 +114,7 @@ async fn confirmed_app_history_refuses_a_pending_cross_store_import() -> Result<
             endpoint: "http://127.0.0.1:9000".into(),
             region: "us-east-1".into(),
             path_style: true,
+            layout: konae_backup::database_log::BucketLayout::V2,
             bucket: "unused".into(),
             access_key: "unused".into(),
             secret_key: "unused".into(),
@@ -280,6 +281,7 @@ async fn slow_durable_head_reads_leave_admission_open() -> Result<()> {
         access_key: "test".into(),
         secret_key: "test".into(),
         path_style: true,
+        layout: konae_backup::database_log::BucketLayout::V2,
     };
     let client = s3_client(&settings);
     let repository = Repository::new(
@@ -758,6 +760,7 @@ async fn confirmed_app_histories_pin_four_heads_without_local_sqlite_or_sibling_
     fs::write(&metadata, serde_json::to_vec(&earlier)?)?;
     let mut restore_storage = storage.clone();
     restore_storage.s3.bucket = format!("restore-{}", uuid::Uuid::new_v4().simple());
+    restore_storage.s3.layout = konae_backup::database_log::BucketLayout::V2;
     let restore_client = s3_client(&restore_storage.s3);
     restore_client.create_bucket().bucket(&restore_storage.s3.bucket).send().await?;
     let portable_history: super::PortableAppHistory = serde_json::from_slice(&fs::read(

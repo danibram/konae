@@ -21,20 +21,61 @@ use std::{
 use uuid::Uuid;
 
 const FORMAT: u32 = 1;
-const BLOCK_BYTES: usize = 4 * 1024 * 1024;
-const SNAPSHOT_READS: usize = 4;
+const V1_SCOPE: &str = "sqlite-wal/v1/";
+const SNAPSHOT_READS: usize = 8;
 const HEAD_BYTES: usize = 16 * 1024;
 const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
 const MAX_CHAIN: usize = 4096;
-const ENVELOPE_BYTES: usize = 28;
+/// Nonce and tag, and in layout 2 the codec byte.
+const ENVELOPE_BYTES: usize = 29;
 const SOURCE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 const APP_CUT_BYTES: usize = 8 * 1024 * 1024;
 const APP_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+const CODEC_RAW: u8 = 0;
+const CODEC_ZSTD: u8 = 1;
+const ZSTD_LEVEL: i32 = 3;
+
+/// How the objects of an installation are named and encoded in its bucket.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BucketLayout {
+    /// One folder per database under `sqlite-wal/v1/`, sealed as written.
+    #[default]
+    V1,
+    /// One folder per app, compressed before sealing.
+    V2,
+}
+
+impl BucketLayout {
+    fn block_bytes(self) -> usize {
+        match self {
+            Self::V1 => 4 * 1024 * 1024,
+            Self::V2 => 1024 * 1024,
+        }
+    }
+
+    fn app_data_key(self, sha256: &str) -> String {
+        match self {
+            Self::V1 => format!("app-data/{sha256}"),
+            // A block that is being removed must never come back under its old key.
+            Self::V2 => format!("app-data/{sha256}-{}", id()),
+        }
+    }
+
+    fn of_scope(scope: &str) -> Self {
+        if scope.starts_with(V1_SCOPE) { Self::V1 } else { Self::V2 }
+    }
+}
+
+fn names_app_data(key: &str, sha256: &str) -> bool {
+    hex_lower(sha256, 64)
+        && key.strip_prefix("app-data/").and_then(|name| name.strip_prefix(sha256))
+            .is_some_and(|suffix| suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|id| hex_lower(id, 32)))
+}
 
 fn confirmed_object_limit(key: &str) -> Result<usize> {
     if key.starts_with("snapshots/") {
-        Ok(MANIFEST_BYTES.max(BLOCK_BYTES))
+        Ok(MANIFEST_BYTES)
     } else if key.starts_with("segments/") {
         Ok(4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES)
     } else if key.starts_with("app-cuts/") {
@@ -333,7 +374,7 @@ pub struct AppCutBlock {
 pub struct AppCutReuse {
     scope: String,
     files: BTreeMap<String, AppCutFile>,
-    blocks: HashSet<String>,
+    blocks: HashMap<String, String>,
     metadata: serde_json::Value,
 }
 
@@ -753,6 +794,7 @@ pub struct Repository {
     client: Client,
     bucket: String,
     scope: String,
+    layout: BucketLayout,
     key: Arc<CopyKey>,
     duration: Duration,
     node: Option<String>,
@@ -780,6 +822,26 @@ impl Repository {
                 && database_id.len() <= 128
                 && database_id
 .bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')), "Invalid durable database ID.");
+        Self::open(client, bucket, format!("{V1_SCOPE}{database_id}"), BucketLayout::V1, key, duration)
+    }
+
+    /// Opens a store of layout 2 in its own folder of the bucket.
+    pub fn in_folder(
+        client: Client,
+        bucket: String,
+        folder: &str,
+        key: Arc<CopyKey>,
+        duration: Duration,
+    ) -> Result<Self> {
+        ensure!(
+            crate::safe_relative_path(folder) && !folder.starts_with(V1_SCOPE),
+            "Invalid durable database folder.");
+        Self::open(client, bucket, folder.to_owned(), BucketLayout::V2, key, duration)
+    }
+
+    fn open(
+        client: Client, bucket: String, scope: String, layout: BucketLayout, key: Arc<CopyKey>, duration: Duration,
+    ) -> Result<Self> {
         ensure!(!bucket.is_empty(), "A durable database needs an S3 bucket.");
         ensure!(
             (Duration::from_millis(250)..=Duration::from_secs(300)).contains(&duration),
@@ -787,7 +849,8 @@ impl Repository {
         Ok(Self {
             client,
             bucket,
-            scope: format!("sqlite-wal/v1/{database_id}"),
+            scope,
+            layout,
             key,
             duration,
             node: None,
@@ -819,6 +882,7 @@ impl Repository {
             }
         }
         self.scope = history.snapshot.descriptor.encryption_scope.clone();
+        self.layout = BucketLayout::of_scope(&self.scope);
         self.saved = Some(Arc::new(saved));
         Ok(self)
     }
@@ -927,15 +991,12 @@ impl Repository {
             package.version == 1 && reference.matches_metadata(&package.metadata),
             "App-cut manifest differs from its head reference.");
         let mut files = BTreeMap::new();
-        let mut blocks = HashSet::new();
+        let mut blocks = HashMap::new();
         for file in package.files {
             for block in &file.blocks {
-                ensure!(
-                    hex_lower(&block.sha256, 64)
-                        && block.key.strip_prefix("app-data/") == Some(block.sha256.as_str()),
-                    "App-cut file {} has an invalid block reference.",
-                    file.path);
-                blocks.insert(block.sha256.clone());
+                ensure!(names_app_data(&block.key, &block.sha256),
+                    "App-cut file {} has an invalid block reference.", file.path);
+                blocks.insert(block.sha256.clone(), block.key.clone());
             }
             ensure!(files.insert(file.path.clone(), file).is_none(), "Duplicate app-cut path.");
         }
@@ -961,6 +1022,7 @@ impl Repository {
             matches_cut_metadata(&metadata, published_revision, permissions_sha256),
             "App-cut metadata differs from its head reference.");
         let mut files = BTreeMap::new();
+        let mut stored = reuse.as_ref().map(|(previous, _)| previous.blocks.clone()).unwrap_or_default();
         if let Some((previous, paths)) = &reuse {
             ensure!(previous.scope == self.scope, "App cut belongs to another durable database.");
             for path in paths {
@@ -982,11 +1044,15 @@ impl Repository {
                 content_hash.update(&bytes);
                 let block_size = bytes.len() as u32;
                 let sha256 = hex::encode(Sha256::digest(&bytes));
-                let key = format!("app-data/{sha256}");
-                if !reuse
-                    .as_ref()
-.is_some_and(|(previous, _)| previous.blocks.contains(&sha256)) { self.put_app_data(&key, &sha256, bytes).await?;
-                }
+                let key = match stored.get(&sha256) {
+                    Some(key) => key.clone(),
+                    None => {
+                        let key = self.layout.app_data_key(&sha256);
+                        self.put_app_data(&key, &sha256, bytes).await?;
+                        stored.insert(sha256.clone(), key.clone());
+                        key
+                    }
+                };
                 blocks.push(AppCutBlock {
                     key,
                     size: block_size,
@@ -1170,7 +1236,7 @@ impl Repository {
 
     pub(super) fn store_label(&self) -> &str {
         self.scope
-            .strip_prefix("sqlite-wal/v1/")
+            .strip_prefix(V1_SCOPE)
             .unwrap_or(self.scope.as_str())
     }
 
@@ -1337,7 +1403,8 @@ impl Repository {
         proposed.segments += 1;
         ensure!(proposed.segments as usize <= MAX_CHAIN, "Durable WAL chain needs a snapshot.");
         payload.extend(bytes);
-        let object = self.put_object("segments", payload).await?;
+        // The sequence in the name tells whether a segment is still needed without reading the chain.
+        let object = self.put_named(format!("segments/{last:020}-{}", id()), payload).await?;
         proposed.sequence = last;
         proposed.tail = Some(SegmentRef {
             first,
@@ -1620,8 +1687,9 @@ impl Repository {
             descriptor.bytes >= 512,
             "Durable snapshot descriptor has an invalid size."
         );
+        let block_bytes = self.layout.block_bytes();
         ensure!(
-            descriptor.blocks.len() as u64 == descriptor.bytes.div_ceil(BLOCK_BYTES as u64),
+            descriptor.blocks.len() as u64 == descriptor.bytes.div_ceil(block_bytes as u64),
             "Durable snapshot descriptor has the wrong number of blocks."
         );
         let mut snapshot_bytes = 0u64;
@@ -1632,10 +1700,10 @@ impl Repository {
                 "Durable snapshot descriptor has an invalid block reference."
             );
             let (object, bytes) = self
-                .inventory_object(&block.key, &block.sha256, BLOCK_BYTES)
+                .inventory_object(&block.key, &block.sha256, block_bytes)
                 .await?;
             let remaining = descriptor.bytes.saturating_sub(snapshot_bytes);
-            let expected = remaining.min(BLOCK_BYTES as u64) as usize;
+            let expected = remaining.min(block_bytes as u64) as usize;
             ensure!(
                 !bytes.is_empty() && bytes.len() == expected,
                 "Durable snapshot block {index} has an invalid size."
@@ -1798,8 +1866,7 @@ impl Repository {
             let mut blocks = Vec::with_capacity(file.blocks.len());
             for (index, block) in file.blocks.iter().enumerate() {
                 ensure!(
-                    block.key == format!("app-data/{}", block.sha256)
-                        && hex_lower(&block.sha256, 64)
+                    names_app_data(&block.key, &block.sha256)
                         && block.size > 0
                         && block.size as usize <= APP_BLOCK_BYTES
                         && (index + 1 == file.blocks.len()
@@ -1974,7 +2041,7 @@ impl Repository {
             for (position, block) in blocks.iter().cloned().enumerate() {
                 let repository = self.clone();
                 reads.spawn(async move {
-                    let plain = repository.get_verified(&block.key, &block.sha256, BLOCK_BYTES).await?;
+                    let plain = repository.get_verified(&block.key, &block.sha256, repository.layout.block_bytes()).await?;
                     Ok::<_, anyhow::Error>((position, plain)) });
             }
             let mut received = Vec::with_capacity(blocks.len());
@@ -2095,7 +2162,7 @@ impl Repository {
         let mut image = std::fs::File::open(path)?;
         let mut bytes = 0;
         let mut blocks: Vec<Object> = Vec::new();
-        while let Some(block) = read_block(&mut image, BLOCK_BYTES)? {
+        while let Some(block) = read_block(&mut image, self.layout.block_bytes())? {
             if let Some(lease) = lease.as_deref_mut() {
                 self.renew_if_due(lease).await?;
             }
@@ -2320,7 +2387,7 @@ impl Repository {
         &self, key: &str, bytes: Vec<u8>, etag: Option<&str>,
     ) -> Result<aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder> {
         let plaintext_sha256 = hex::encode(Sha256::digest(&bytes));
-        let encrypted = self.key.seal(&self.scope, key, bytes)?;
+        let encrypted = self.key.seal(&self.scope, key, self.encode(bytes)?)?;
         let ciphertext_sha256 = hex::encode(Sha256::digest(&encrypted));
         let checksum = STANDARD.encode(hex::decode(&ciphertext_sha256)?);
         let request = self.client.put_object().bucket(&self.bucket)
@@ -2333,7 +2400,10 @@ impl Repository {
     }
 
     async fn put_object(&self, group: &str, bytes: Vec<u8>) -> Result<Object> {
-        let key = format!("{group}/{}", id());
+        self.put_named(format!("{group}/{}", id()), bytes).await
+    }
+
+    async fn put_named(&self, key: String, bytes: Vec<u8>) -> Result<Object> {
         let sha256 = hex::encode(Sha256::digest(&bytes));
         self.prepare_conditional_put(&key, bytes, None)?
 .send().await.context("Could not write immutable durable database object.")?;
@@ -2362,7 +2432,7 @@ impl Repository {
             let envelope = saved.get(key).with_context(|| format!("The copy has no durable object {key}."))?;
             let ciphertext = std::fs::read(&envelope.path)?;
             ensure!(ciphertext.len() <= limit + ENVELOPE_BYTES, "Saved durable object exceeds its size limit.");
-            let plain = self.key.open(&self.scope, key, &ciphertext)
+            let plain = self.open_envelope(key, &ciphertext, limit)?
                 .context("Could not authenticate saved durable object.")?;
             return Ok(Some((envelope.etag.clone(), plain, ciphertext)));
         }
@@ -2373,7 +2443,7 @@ impl Repository {
         let name = objects.name(&self.bucket, &self.scope, key);
         if let Some((etag, ciphertext)) = objects.read(&name)
             && ciphertext.len() <= limit + ENVELOPE_BYTES
-            && let Some(plain) = self.key.open(&self.scope, key, &ciphertext)
+            && let Some(plain) = self.open_envelope(key, &ciphertext, limit)?
         {
             return Ok(Some((etag, plain, ciphertext)));
         }
@@ -2384,6 +2454,42 @@ impl Repository {
             }
         }
         Ok(fetched)
+    }
+
+    fn encode(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        if self.layout == BucketLayout::V1 {
+            return Ok(bytes);
+        }
+        let mut packed = vec![CODEC_ZSTD];
+        zstd::stream::copy_encode(bytes.as_slice(), &mut packed, ZSTD_LEVEL)?;
+        if packed.len() > bytes.len() {
+            packed.clear();
+            packed.push(CODEC_RAW);
+            packed.extend_from_slice(&bytes);
+        }
+        Ok(packed)
+    }
+
+    /// `None` when the envelope was not sealed with this key for this place.
+    fn open_envelope(&self, key: &str, ciphertext: &[u8], limit: usize) -> Result<Option<Vec<u8>>> {
+        let Some(packed) = self.key.open(&self.scope, key, ciphertext) else {
+            return Ok(None);
+        };
+        if self.layout == BucketLayout::V1 {
+            return Ok(Some(packed));
+        }
+        let (codec, body) = packed.split_first().context("Durable database object is empty.")?;
+        let plain = match *codec {
+            CODEC_RAW => body.to_vec(),
+            CODEC_ZSTD => {
+                let mut plain = Vec::new();
+                zstd::stream::Decoder::new(body)?.take(limit as u64 + 1).read_to_end(&mut plain)?;
+                plain
+            }
+            other => bail!("Durable database object uses unknown codec {other}."),
+        };
+        ensure!(plain.len() <= limit, "Durable database object exceeds its size limit.");
+        Ok(Some(plain))
     }
 
     async fn fetch_envelope(
@@ -2407,8 +2513,8 @@ impl Repository {
         let etag = response.e_tag().context("Durable database object has no ETag.")?.to_owned();
         let ciphertext = crate::s3::read_bounded_s3_body(response.body, limit + ENVELOPE_BYTES, || {
             anyhow::anyhow!("Durable database object exceeds its size limit.") }).await?;
-        let plain = self
-.key.open(&self.scope, key, &ciphertext).context("Could not authenticate durable database object.")?;
+        let plain = self.open_envelope(key, &ciphertext, limit)?
+            .context("Could not authenticate durable database object.")?;
         Ok(Some((etag, plain, ciphertext)))
     }
 }
