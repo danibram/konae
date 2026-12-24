@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-25
+
 ### Fixed
 
 - `konae` and `kernel` refuse a word that is not one of their commands. Before, a mistyped command started a server. With installation storage that second server could take the bucket from the one in service, and its apps answered 503 until a restart.
