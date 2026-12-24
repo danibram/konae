@@ -353,8 +353,8 @@ Without `--confirm` it deletes nothing. It reads all of layout 2 from the bucket
 | --- | --- |
 | `delete` | Objects and bytes to delete, for databases and for uploads |
 | `databases` | Each database found in layout 1. `converted` is false if the conversion did not read it. |
-| `deletedApps` | Deleted apps whose databases are not in layout 2. They are apps that 0.29.1 or earlier deleted, which left the databases behind, and the `skippedProjects` of `stage-s3`. Retiring deletes them. |
-| `unknown` | Databases that the conversion did not read and whose app the installation did not record as deleted. They stay. |
+| `deletedApps` | Deleted apps whose databases are not in layout 2. They are apps that 0.29.1 or earlier deleted, which left the databases behind. Retiring deletes them. |
+| `unknown` | Databases that the conversion did not read and that belong to no app in `deletedApps`, such as the `skippedProjects` of `stage-s3`. They stay. |
 | `kept` | Objects that stay, by top folder |
 | `restorePoint` | The newest restore point |
 | `digest` | Identifies the exact list of keys and ETags to delete |

@@ -94,6 +94,11 @@ def check_local_state(lab, volume):
     assert not (lab.root / volume / ".local-only").exists()
 
 
+def conversion_record(volume):
+    with closing(sqlite3.connect(volume / "konae.sqlite")) as db:
+        return json.loads(db.execute("SELECT record FROM installation_layout_conversion").fetchone()[0])
+
+
 def source_versions(volume):
     with closing(sqlite3.connect(volume / "konae.sqlite")) as db:
         return db.execute("SELECT project,kind,reference FROM source_versions ORDER BY 1,2").fetchall()
@@ -343,6 +348,8 @@ def convert(lab):
     head = f"{LAYOUT_1}{DELETED}/head"
     move(head, "aside")
     assert json.loads(lab.migrate(lab.on("old"), "stage-s3", lab.root / "partial"))["skippedProjects"] == [DELETED]
+    # `retire` deletes the databases in this list and must keep those of a skipped project.
+    assert set(conversion_record(lab.root / "partial")["deleted"].values()) == {FORGOTTEN}
     move("aside", head)
     # Another `to-s3` takes the bucket while this one writes its last object.
     with lab.hold(lab.bootstrap("partial"), "to-s3", path=lambda path: "/installation/head" in path,

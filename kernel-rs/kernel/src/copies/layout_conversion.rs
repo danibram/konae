@@ -32,8 +32,9 @@ pub(super) struct Conversion {
     pub databases: BTreeMap<String, SourceDatabase>,
     /// The layout 1 keys of every upload that was staged.
     pub uploads: BTreeSet<String>,
-    /// The layout 1 databases of deleted apps, with their app. A restore clears
-    /// the tombstones of the catalog, so `retire` reads them here.
+    /// The layout 1 databases of apps that 0.29.1 or earlier deleted, with their
+    /// app. A restore clears those tombstones, so `retire` reads them here. Later
+    /// versions keep the data of a deleted project, so it is never listed here.
     pub deleted: BTreeMap<String, String>,
 }
 
@@ -58,7 +59,8 @@ impl Conversion {
         uploads.extend(file_store::upload_keys(&deleted_projects::volume(stage), &config.s3).await?);
         let mut deleted = BTreeMap::new();
         let db = Connection::open(database::path(stage))?;
-        for app in app_catalog::deleted_on(&db)?.into_iter().chain(deleted_projects::list(&db)?) {
+        let projects = deleted_projects::list(&db)?;
+        for app in app_catalog::deleted_on(&db)?.into_iter().filter(|app| !projects.contains(app)) {
             for store in Store::of_app(&app) {
                 deleted.insert(store.identity()?, app.clone());
             }
