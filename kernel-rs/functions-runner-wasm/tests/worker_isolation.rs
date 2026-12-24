@@ -2,7 +2,7 @@ use konae_functions_executor::{ Budget, MemoryPolicy, Worker, protocol::{Input, 
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
 
-#[path = "../../functions-runner/tests/fixtures/worker.rs"]
+#[path = "../../functions-guest/fixtures/worker.rs"]
 mod fixtures;
 
 struct Bundle(tempfile::TempDir);
@@ -616,6 +616,19 @@ fn web_api_clones_and_microtasks_match_the_contract() {
 }
 
 #[test]
+fn structured_clone_copies_cycles_detaches_transfers_and_refuses_functions() {
+    let bundles = Bundle::new(
+        "export async function handle() { const first = performance.now(); await new Promise(resolve => setTimeout(resolve, 2)); const second = performance.now(); const buffer = new ArrayBuffer(4); const map = new Map(); map.set('self', map); const copy = structuredClone({ map, buffer }, { transfer: [buffer] }); let callableRejected = false; try { structuredClone(() => {}); } catch (error) { callableRejected = error.name === 'DataCloneError'; } return Response.json({ monotonic: second >= first, cycle: copy.map.get('self') === copy.map, detached: buffer.byteLength === 0, transferred: copy.buffer.byteLength === 4, callableRejected }); }");
+    let mut worker = worker(&bundles, Duration::from_secs(2));
+    for actor in ["alice", "bob"] {
+        let output = invoke(&mut worker, input("/", actor), Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output.body).unwrap(),
+            json!({"monotonic": true, "cycle": true, "detached": true, "transferred": true, "callableRejected": true}));
+    }
+}
+
+#[test]
 fn buffered_responses_preserve_bytes_and_body_overrides() {
     let bundle = Bundle::new(
         r#"
@@ -689,6 +702,12 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
             });
             return Response.json({ count });
           }
+          if (path === '/cancel') {
+            return new Response(await new Promise(resolve => {
+              const late = setTimeout(() => resolve('late'), 25);
+              setTimeout(() => { clearTimeout(late); setTimeout(() => resolve('cleared'), 50); }, 0);
+            }));
+          }
           if (path === '/pending') {
             await new Promise(resolve => setTimeout(resolve, 60000));
             return new Response('late');
@@ -724,6 +743,7 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     assert!(timer["wallElapsed"].as_f64().unwrap() >= 20.0);
     assert_eq!(
         serde_json::from_str::<Value>(&invoke(&mut worker, input("/interval", "alice"), timeout).unwrap().body).unwrap()["count"], 3);
+    assert_eq!(invoke(&mut worker, input("/cancel", "alice"), timeout).unwrap().body, "cleared");
     let pending = invoke(&mut worker, input("/pending", "alice"), Duration::from_millis(50)).unwrap_err();
     assert_eq!(konae_functions_executor::error_code(&pending), "deadline_exceeded");
     assert_eq!(invoke(&mut worker, input("/retire", "alice"), timeout).unwrap().body, "retired");
@@ -837,6 +857,39 @@ fn cooperative_cancellation_reuses_the_runner_worker() {
     let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"alive": true}));
     assert_eq!(worker.pid(), Some(pid));
+}
+
+#[test]
+fn timer_string_callbacks_are_refused() {
+    let bundle = Bundle::new(
+        "export function handle() { try { setTimeout('globalThis.executed = true', 0); } catch (error) { return Response.json({ name: error.name, executed: globalThis.executed === true }); } return new Response('accepted'); }",
+    );
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let output = invoke(&mut worker, input("/", "alice"), Duration::from_secs(2)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&output.body).unwrap(), json!({"name": "TypeError", "executed": false}));
+}
+
+#[test]
+fn get_does_not_poll_the_request_body() {
+    struct UnexpectedBody;
+    impl konae_functions_executor::RequestBody for UnexpectedBody {
+        fn read_chunk(&self, _: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+            panic!("GET requested a body chunk");
+        }
+        fn complete(&self) -> bool {
+            true
+        }
+    }
+
+    let bundle = Bundle::new(
+        "export async function handle(request) { await Promise.resolve(); return Response.json({ body: request.body }); }",
+    );
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let reply = worker.invoke_with_body(
+        "orders", input("/", "alice"), std::sync::Arc::new(UnexpectedBody),
+        &Budget::new(Duration::from_secs(2)), &mut |_, _| Err("forbidden".into()),
+    ).unwrap();
+    assert_eq!(reply.body, r#"{"body":null}"#);
 }
 
 #[test]
@@ -1177,7 +1230,7 @@ fn web_apis_preserve_utf8_and_form_data_files() {
 
 #[test]
 fn both_runners_follow_the_portable_web_contract() {
-    let bundles = Bundle::new(include_str!("../../functions-runner/tests/fixtures/function-contract.js"));
+    let bundles = Bundle::new(include_str!("../../functions-guest/fixtures/function-contract.js"));
     let timeout = Duration::from_secs(5);
     let mut instance = worker(&bundles, timeout);
     let output = invoke(&mut instance, input("/", "alice"), timeout).unwrap();

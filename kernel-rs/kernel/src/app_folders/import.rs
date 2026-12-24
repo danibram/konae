@@ -1001,12 +1001,8 @@ mod tests {
             "functions":{"on":true}, "auth":{"on":true}, "files":{"on":true},
             "ocr":{"on":true}, "actions":{"on":true}
         });
-        state.functions = Arc::new(crate::functions::runtime::Runtime::configured(
-            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").context("KONAE_TEST_FUNCTION_WORKER")?.into(),
-            konae_functions_executor::MemoryPolicy::DevelopmentPolling,
-            std::time::Duration::from_secs(10),
-            std::time::Duration::from_secs(1),
-        ));
+        state.functions = crate::functions::runtime::Runtime::real_worker(
+            std::time::Duration::from_secs(10), std::time::Duration::from_secs(1));
         let deployed = crate::functions::tests::publish(&state, &payload).await;
         let db_path = layout::database(&root, &deployed.id);
         Connection::open(&db_path)?.execute("INSERT INTO rows VALUES ('before')", [])?;

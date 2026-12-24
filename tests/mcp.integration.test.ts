@@ -9,6 +9,7 @@ import { createWorkspaceProject } from "../src/lib/workspace";
 import { publishProject } from "../src/deployments/release";
 import { parseFunctionSources, type ServerArtifact } from "../src/kernel/functions";
 import { provideLocalAppDependencies } from "./local-app-deps";
+import { functionsEnv, functionsReady } from "./kernel-harness";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
@@ -67,7 +68,7 @@ beforeAll(async () => {
 
 async function startKernel() {
   kernel = Bun.spawn(["kernel-rs/target/debug/konae"], {
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_S3_"))), KONAE_FUNCTIONS_RUNNER_KIND: process.env.KONAE_FUNCTIONS_RUNNER_KIND ?? "deno", KONAE_DATA_DIR: root, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development" },
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_S3_"))), ...await functionsEnv(root), KONAE_DATA_DIR: root, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development" },
     stdout: "ignore", stderr: "inherit" });
   for (let attempt = 0; attempt < 100; attempt++) {
     try { if ((await fetch(`${url}/_konae/health`)).ok) return; } catch {}
@@ -271,7 +272,7 @@ describe("authenticated MCP", () => {
 
   });
 
-  test("the first publication carries cron declarations and enables their capabilities", async () => {
+  test.skipIf(!functionsReady)("the first publication carries cron declarations and enables their capabilities", async () => {
     const id = "cron_first_publication";
     const project = { id, name: "Cron", slug: "cron", manifest: { version: 1, visibility: "public" } };
     const functions = JSON.stringify({ version: 1, functions: {

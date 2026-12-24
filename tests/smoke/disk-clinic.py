@@ -1,4 +1,4 @@
-"""Optional local UI drill with a prebuilt clinic, a Deno runner and synthetic data."""
+"""Optional local UI drill with a prebuilt clinic, a Functions runner and preparer, and synthetic data."""
 import base64
 import json
 import os
@@ -53,14 +53,17 @@ def check(port):
                    input=json.dumps([app.ACCOUNTS[1], app.PASSWORD]), text=True, check=True, timeout=45)
 
 
-def run(binary, folder, runner):
+def run(binary, folder, runner, preparer):
     with tempfile.TemporaryDirectory() as work, S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         authority = Path(work) / "authority"
         authority.mkdir()
+        cache = Path(work) / "wasm-cache"
+        cache.mkdir(mode=0o700)
         env = fixtures.storage(Path(work) / "volume", gate.endpoint)
         env["KONAE_STORAGE_AUTHORITY_DIR"] = str(authority)
-        env.update(KONAE_STORAGE_MODE="disk-async", KONAE_FUNCTIONS_RUNNER=str(runner.resolve()),
-                   KONAE_FUNCTIONS_RUNNER_KIND="deno", KONAE_FUNCTIONS_DEVELOPMENT="1",
+        env.update(KONAE_STORAGE_MODE="disk-async", KONAE_FUNCTIONS_RUNNER=str(runner),
+                   KONAE_FUNCTIONS_PREPARER=str(preparer), KONAE_FUNCTIONS_WASM_CACHE=str(cache),
+                   KONAE_FUNCTIONS_DEVELOPMENT="1",
                    KONAE_FUNCTIONS_TIMEOUT_MS="15000")
         gate.arm(lambda p: True, "unavailable", method=None)
         subprocess.run([binary, "storage-migrate", "init"], env=env, check=True)

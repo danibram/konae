@@ -12,6 +12,7 @@ def main():
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--kernel-cli", required=True, type=Path)
     parser.add_argument("--functions-runner", required=True, type=Path)
+    parser.add_argument("--functions-preparer", required=True, type=Path)
     parser.add_argument("--typst", type=Path, default=Path("/opt/homebrew/bin/typst"))
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -26,7 +27,8 @@ def main():
         command = [sys.executable, "tests/smoke/with-minio.py", sys.executable,
                    "tests/smoke/durable-wakes.py", "--binary", str(args.binary.resolve()),
                    "--kernel-cli", str(args.kernel_cli.resolve()), "--functions-runner",
-                   str(args.functions_runner.resolve()), "--typst", str(args.typst.resolve()),
+                   str(args.functions_runner.resolve()), "--functions-preparer",
+                   str(args.functions_preparer.resolve()), "--typst", str(args.typst.resolve()),
                    "--evidence", str(evidence), "--case", case]
         with log.open("wb") as stream:
             status = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,

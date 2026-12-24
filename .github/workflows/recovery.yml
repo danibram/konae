@@ -107,14 +107,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [bins, kernel, backup, deno]
+        target: [bins, kernel, backup, preparer, wasm]
     env:
-      RUSTUP_TOOLCHAIN: 1.91.0
+      RUSTUP_TOOLCHAIN: ${{ matrix.target == 'wasm' && '1.95.0' || '1.91.0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/cargo
         with:
-          directory: ${{ matrix.target == 'deno' && 'kernel-rs/functions-runner' || 'kernel-rs' }}
+          directory: kernel-rs${{ matrix.target == 'preparer' && '/functions-prepare' || matrix.target == 'wasm' && '/functions-runner-wasm' || '' }}
           variant: ${{ matrix.target }}
           command: scripts/ci-build.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
@@ -152,10 +152,9 @@ jobs:
           path: ${{ runner.temp }}/build
       - name: Restore test executables and installation profiles
         run: |
-          for target in bins kernel backup deno; do
+          for target in bins kernel backup preparer wasm; do
             tar -C kernel-rs -xf "$RUNNER_TEMP/build/$target.tar"
           done
-          install -m 755 kernel-rs/functions-runner/target/release/konae-functions-runner "$CARGO_TARGET_DIR/release/"
       - name: Install the test dependencies
         shell: bash
         run: |
@@ -384,7 +383,8 @@ jobs:
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/app-recovery.py \
             --binary "$CARGO_TARGET_DIR/release/konae" --recovery \
-            --functions-runner "$CARGO_TARGET_DIR/release/konae-functions-runner"
+            --functions-runner kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm \
+            --functions-preparer kernel-rs/functions-prepare/target/release/konae-functions-prepare
       - name: Recover Documents, File Intake and FTPS around the S3 head update
         if: matrix.shard == 'd'
         run: |

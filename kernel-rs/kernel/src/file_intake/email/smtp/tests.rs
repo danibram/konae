@@ -251,12 +251,7 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
 
     let root = Directory::new();
     let mut state = AppState::for_test(&root.0);
-    state.functions = Arc::new(crate::functions::runtime::Runtime::configured(
-        PathBuf::from(std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap()),
-        konae_functions_executor::MemoryPolicy::DevelopmentPolling,
-        Duration::from_secs(10),
-        Duration::from_secs(1),
-    ));
+    state.functions = crate::functions::runtime::Runtime::real_worker(Duration::from_secs(10), Duration::from_secs(1));
     let handler = r#"
         export async function handle(request, ctx) {
             const event = await request.json();

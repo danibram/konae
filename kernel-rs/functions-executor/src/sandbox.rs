@@ -384,6 +384,24 @@ mod linux {
         }
 
         #[test]
+        fn the_wasm_filter_kills_another_architecture_and_x32() {
+            let filter = network_only_filter();
+            #[cfg(target_arch = "x86_64")]
+            let audit_arch = 0xc000_003e;
+            #[cfg(target_arch = "aarch64")]
+            let audit_arch = 0xc000_00b7;
+            assert_eq!(filter[0].k, 4);
+            assert_eq!((filter[1].k, filter[1].jt, filter[1].jf), (audit_arch, 1, 0));
+            assert_eq!(filter[2].k, SECCOMP_RET_KILL_PROCESS);
+            assert_eq!(filter[3].k, 0);
+            #[cfg(target_arch = "x86_64")]
+            {
+                assert_eq!((filter[4].code, filter[4].k, filter[4].jt, filter[4].jf), (BPF_JMP_JGE_K, 0x4000_0000, 0, 1));
+                assert_eq!(filter[5].k, SECCOMP_RET_KILL_PROCESS);
+            }
+        }
+
+        #[test]
         fn both_filters_deny_network_syscalls() {
             for filter in [network_only_filter(), seccomp_filter()] {
                 for syscall in [

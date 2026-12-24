@@ -22,9 +22,6 @@ case "$1" in
     tests backup -p konae-backup --features s3 --lib
     tests durable_sqlite -p konae-backup --features s3 --test durable_sqlite
     files=("$out/deps/backup-tests" "$out/deps/durable_sqlite-tests") ;;
-  deno)
-    cargo build --release --locked --manifest-path functions-runner/Cargo.toml
-    files=(functions-runner/target/release/konae-functions-runner) ;;
   wasm)
     out=functions-runner-wasm/target/release
     functions-runner-wasm/linux-cargo.sh test --release --locked --no-run --message-format=json |
@@ -34,6 +31,14 @@ case "$1" in
       cp "$exe" "$out/deps/$name-tests"
     done < "$RUNNER_TEMP/wasm-tests"
     files=("$out/deps/"*-tests "$out/konae-functions-runner-wasm") ;;
+  preparer)
+    export KONAE_STARLING_TOOLS=$RUNNER_TEMP/starling-tools
+    npm install --prefix "$KONAE_STARLING_TOOLS" --no-audit --no-fund --save-exact \
+      @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
+      @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0
+    cargo test --release --locked --manifest-path functions-prepare/Cargo.toml --no-run
+    cargo build --release --locked --manifest-path functions-prepare/Cargo.toml
+    files=(functions-prepare/target/release/konae-functions-prepare) ;;
   *) exit 2 ;;
 esac
 if [[ $GITHUB_EVENT_NAME != push ]]; then
