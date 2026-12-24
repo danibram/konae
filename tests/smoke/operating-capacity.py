@@ -32,7 +32,7 @@ def operations(events):
             kind = next((name for name in ("segments", "snapshots") if f"/{name}/" in path),
                         "head" if path.endswith("/head") else "other")
             result[f"{store}.{kind}.putBytes"] += size
-            if path.endswith("/startup_idle_alpha/head"):
+            if path.endswith("/apps/startup_idle_alpha/data/head"):
                 result["alphaHeadPuts"] += 1
             if path.endswith("/installation/head"):
                 result["installationHeadPuts"] += 1

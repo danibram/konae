@@ -820,13 +820,20 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> Result<()> {
+    pin_confirmed_history(Repository::new, "sqlite-wal/v1/").await?;
+    pin_confirmed_history(Repository::in_folder, "").await
+}
+
+type OpenRepository = fn(Client, String, &str, Arc<CopyKey>, Duration) -> Result<Repository>;
+
+async fn pin_confirmed_history(open: OpenRepository, scope: &str) -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
     let id = Uuid::new_v4().simple().to_string();
     let head_writes = Arc::new(AtomicU64::new(0));
     let (config, bucket) = s3_config()?;
-    let repository = Repository::new(
+    let repository = open(
         Client::from_conf(
             config
                 .interceptor(CountHeadWrites(head_writes.clone()))
@@ -899,7 +906,7 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
     assert_eq!(cut.reference.published_revision, 1);
     assert_eq!(cut.files.len(), 1);
     assert_eq!(cut.files[0].path, "apps/inventory_app/app/index.html");
-    assert!(first.objects().iter().all(|object| object.encryption_scope == format!("sqlite-wal/v1/{id}")));
+    assert!(first.objects().iter().all(|object| object.encryption_scope == format!("{scope}{id}")));
     assert!(first.objects().iter().all(|object| !object.sha256.is_empty() && object.size > 0));
     assert_eq!(
         first.sequence, 2,
@@ -964,6 +971,11 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn a_new_snapshot_uploads_only_the_blocks_that_changed() -> Result<()> {
+    write_snapshots(Repository::new, 4 * 1024 * 1024).await?;
+    write_snapshots(Repository::in_folder, 1024 * 1024).await
+}
+
+async fn write_snapshots(open: OpenRepository, block: u64) -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
     Connection::open(&seed_path)?.execute_batch(
@@ -973,13 +985,14 @@ async fn a_new_snapshot_uploads_only_the_blocks_that_changed() -> Result<()> {
          INSERT INTO photos SELECT i, randomblob(1048576) FROM n;",
     )?;
     let (client, bucket) = store()?;
-    let repository = Repository::new(
+    let repository = open(
         client, bucket, &Uuid::new_v4().simple().to_string(),
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
     )?;
     let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
     let first = repository.confirmed_history().await?.snapshot;
     ensure!(first.blocks.len() >= 4, "The image is too small to compare blocks.");
+    assert_eq!(first.blocks[0].size, block);
 
     writer.write(|tx| {
         tx.execute("INSERT INTO writes VALUES (1)", [])?;

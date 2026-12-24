@@ -46,7 +46,7 @@ def query(db, sql):
 
 
 def crash(gate, proc, pool, at, invoke, *, after_puts=()):
-    gate.arm(lambda path: path.split('?')[0].endswith(f'/{app}/head'), at, after_puts=after_puts)
+    gate.arm(lambda path: path.split('?')[0].endswith(f'/apps/{app}/data/head'), at, after_puts=after_puts)
     request = pool.submit(invoke)
     if not gate.reached.wait(12):
         if request.done():

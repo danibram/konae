@@ -1,0 +1,34 @@
+# Each app has one folder in the bucket
+
+Status: accepted.
+
+Until 0.30 an app was spread over the bucket. Its rows were in `sqlite-wal/v1/<app>/`, its accounts, usage and secrets in three folders named after a hash, its sources in the folder of the installation, and its uploads at the root of the bucket. Nobody could say what an app stored, or remove what it no longer used, without reading the installation database first.
+
+## Decision
+
+One installation uses one bucket and one credential. Each app has one folder in it, and the installation has another.
+
+| Folder | What it holds |
+| --- | --- |
+| `installation/` | The installation database, its configuration and what belongs to no app |
+| `apps/<app>/data/` | The app's rows, its draft and published sources, and its published build |
+| `apps/<app>/identity/` | Accounts and sessions |
+| `apps/<app>/usage/` | Usage |
+| `apps/<app>/secrets/` | The app's secrets |
+| `apps/<app>/files/` | Uploads |
+
+Every folder that holds a database has a `head`, its `snapshots/` and its `segments/`. A segment's name starts with the last commit it holds, so a list of names says which ones a snapshot already contains.
+
+Objects are compressed before they are encrypted. The first byte inside the envelope names the encoding, so an object that does not shrink is kept as it is. A snapshot is cut into blocks of 1 MiB, and a new snapshot uploads only the blocks that changed.
+
+## The volume records the layout
+
+`.s3-storage-enrollment` in the data directory names the layout, 1 or 2. A new installation starts with layout 2. A volume that has no record, such as an empty disk after a loss, looks in the bucket for the installation's head in one layout and then in the other. A bucket that already holds an installation refuses a new one.
+
+The encryption binds each object to its folder. So an object cannot be moved to the new layout, only read and written again. Konae 0.30 reads and writes both layouts, and the next version drops layout 1.
+
+## Consequences
+
+- An operator can list one folder to see what an app stores and how much it takes.
+- A version before 0.30 refuses a volume that records layout 2. An installation on layout 1 can still go back to 0.29.1.
+- A saved copy from an earlier version restores into either layout.

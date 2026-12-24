@@ -221,6 +221,7 @@ mod tests {
             access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
             secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
             path_style: true,
+            layout: Default::default(),
         };
         let key = Arc::new(konae_backup::CopyKey::derive("installation database test fixture"));
         let protect = async |state: &crate::AppState, destination: PathBuf| -> Result<Database> {

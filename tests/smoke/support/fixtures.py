@@ -37,8 +37,8 @@ def app_head_gets(events):
     for event in events:
         path = urlsplit(event["path"]).path
         parts = path.strip("/").split("/")
-        if event["method"] == "GET" and len(parts) >= 2 and parts[-1] == "head" and parts[-2] in APPS:
-            found.append({"app": parts[-2], "method": event["method"], "path": event["path"],
+        if event["method"] == "GET" and len(parts) >= 4 and parts[-4] == "apps" and parts[-3] in APPS and parts[-1] == "head":
+            found.append({"app": parts[-3], "method": event["method"], "path": event["path"],
                           "status": event.get("status")})
     return found
 

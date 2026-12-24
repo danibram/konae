@@ -6,7 +6,7 @@ mod wal;
 pub use copy_objects::CopyObjects;
 pub use database::{Database, ExternalCommitGuard, ReadRevision};
 pub use repository::{
-    AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, AppCutSource, ConfirmedAppCut,
+    AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, AppCutSource, BucketLayout, ConfirmedAppCut,
     ConfirmedAppCutFile, ConfirmedHead, ConfirmedHistory, ConfirmedObject, ConfirmedSnapshot,
     ConfirmedWalSegment, ClosedImage, HeadClaim, Lease, PreparedAppCut, Recovery, Repository,
 };

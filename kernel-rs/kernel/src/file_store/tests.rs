@@ -183,7 +183,7 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
     }
     async fn read(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>, headers: HeaderMap) -> Response {
         let full_key = format!("{bucket}/{key}");
-        if key.starts_with("sqlite-wal/v1/") && key.ends_with("/head") {
+        if key.ends_with("/head") {
             let delay = *metrics.head_delay.lock().unwrap();
             if !delay.is_zero() {
                 metrics.delayed_head_started.notify_one();
@@ -296,6 +296,7 @@ pub async fn test_s3_store() -> S3Store {
         access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY").unwrap_or_else(|_| "konae".into()),
         secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY").unwrap_or_else(|_| "konae-secret".into()),
         path_style: true,
+        layout: Default::default(),
     }, format!("test-runs/{}/", uuid::Uuid::new_v4().simple()))
 }
 
@@ -372,7 +373,7 @@ async fn an_empty_local_store_can_adopt_s3_but_missing_indexed_bytes_cannot() {
     let root = std::env::temp_dir().join(format!("konae-empty-files-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let settings = S3Settings { endpoint: "http://127.0.0.1:1".into(), region: "us-east-1".into(), bucket: "fixture".into(),
-        access_key: "fixture".into(), secret_key: "fixture-secret".into(), path_style: true };
+        access_key: "fixture".into(), secret_key: "fixture-secret".into(), path_style: true, layout: Default::default() };
     write_marker(&root, &describe(None)).await.unwrap();
     Files::open(&root, FileLimits::default(), Some(settings.clone())).await.unwrap();
     assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&settings))));
@@ -394,6 +395,7 @@ async fn s3_marker_checks_the_bucket_and_rejects_non_root_keys() {
         access_key: "fixture".into(),
         secret_key: "fixture-secret".into(),
         path_style: true,
+        layout: Default::default(),
     };
     let wanted = describe(Some(&settings));
     let mut marker = wanted.clone();

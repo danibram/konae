@@ -18,6 +18,8 @@ use aws_sdk_s3::{
     operation::head_object::builders::HeadObjectFluentBuilder,
 };
 
+use konae_backup::database_log::BucketLayout;
+
 use super::{Blob, BoxFuture, FileStore, StoredObject, Vars, env_var};
 
 const OWNER_METADATA: &str = "konae-owner";
@@ -43,6 +45,7 @@ pub struct S3Settings {
     pub access_key: String,
     pub secret_key: String,
     pub path_style: bool,
+    pub layout: BucketLayout,
 }
 
 pub(crate) fn parse_flag(get: Vars<'_>, name: &str, default: bool) -> Result<bool> {
@@ -116,6 +119,7 @@ impl S3Settings {
             access_key: required(&name("ACCESS_KEY"))?,
             secret_key: required(&name("SECRET_KEY"))?,
             path_style: parse_flag(get, &name("PATH_STYLE"), true)?,
+            layout: BucketLayout::V1,
         })
     }
 }
@@ -176,7 +180,18 @@ impl S3Store {
     }
 
     fn deployment_prefix(&self, deployment: &str) -> String {
-        format!("{}{deployment}/", self.key_prefix)
+        let suffix = match self.settings.layout {
+            BucketLayout::V1 => "",
+            BucketLayout::V2 => "files/",
+        };
+        format!("{}{deployment}/{suffix}", self.deployments_prefix())
+    }
+
+    fn deployments_prefix(&self) -> String {
+        match self.settings.layout {
+            BucketLayout::V1 => self.key_prefix.clone(),
+            BucketLayout::V2 => format!("{}apps/", self.key_prefix),
+        }
     }
 
     fn version_proof(&self, deployment: &str, file: &str, version: Option<&str>) -> Option<String> {
@@ -465,11 +480,12 @@ impl FileStore for S3Store {
         }
 
         async fn deployments<'a>(&'a self) -> Result<Vec<String>> {
-            let (_, folders) = self.keys(&self.key_prefix).await?;
+            let prefix = self.deployments_prefix();
+            let (_, folders) = self.keys(&prefix).await?;
             let mut ids = Vec::new();
             for id in folders
                 .iter()
-                .filter_map(|folder| folder.strip_prefix(&self.key_prefix)?.strip_suffix('/'))
+                .filter_map(|folder| folder.strip_prefix(&prefix)?.strip_suffix('/'))
             {
                 if crate::runtime::valid_app_id(id) {
                     ids.push(id.to_owned());
@@ -520,6 +536,7 @@ mod tests {
             access_key: "key".into(),
             secret_key: "secret".into(),
             path_style: true,
+            layout: Default::default(),
         });
         let retry = client
             .config()

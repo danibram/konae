@@ -57,7 +57,7 @@ def main(binary):
             rows = entries(port, session)
             assert [row["body"] for row in rows] == ["confirmed"]
 
-        app.delete_lab_object(env, f"startup_idle_alpha/{other}")
+        app.delete_lab_object(env, f"apps/startup_idle_alpha/files/{other}")
         for cycle in range(2):
             start = time.monotonic()
             offset = len(gate.observe())

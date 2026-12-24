@@ -197,7 +197,10 @@ async fn state_from_configuration(
     let public_origin = startup.hosts.public_origin.clone();
     tokio::fs::create_dir_all(crate::layout::apps(&data_root)).await?;
     let durability = crate::app_recovery::configuration()?;
-    let storage = crate::app_recovery::StorageConfig::from_env()?;
+    let mut storage = crate::app_recovery::StorageConfig::from_env()?;
+    if let Some(config) = &mut storage {
+        crate::app_recovery::storage::settle_layout(&data_root, config).await?;
+    }
     if storage.is_some() {
         crate::import::require_local_imports_resolved(&data_root)?;
     }

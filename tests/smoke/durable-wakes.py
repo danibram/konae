@@ -218,8 +218,8 @@ def publish(port, owner):
 
 def crash_live_request(gate, port, process, pool, at, invoke, root, resource, log_path):
     event_start = len(gate.observe())
-    gate.arm(lambda path: path.split("?")[0].endswith(f"/{APP}/head"), at,
-             after_puts=(f"/{APP}/segments/",))
+    gate.arm(lambda path: path.split("?")[0].endswith(f"/apps/{APP}/data/head"), at,
+             after_puts=(f"/apps/{APP}/data/segments/",))
     request = pool.submit(invoke)
     if not gate.reached.wait(20):
         if request.done():
@@ -231,9 +231,9 @@ def crash_live_request(gate, port, process, pool, at, invoke, root, resource, lo
     wake_snapshot = wake_rows(root, resource)
     observed = gate.observe()[event_start:]
     app_segments = [(e["method"], e["path"], e.get("status")) for e in observed
-                    if e["method"] == "PUT" and f"/{APP}/segments/" in e["path"]]
+                    if e["method"] == "PUT" and f"/apps/{APP}/data/segments/" in e["path"]]
     app_heads = [(e["method"], e["path"], e.get("status"), e.get("response_dropped")) for e in observed
-                 if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/{APP}/head")]
+                 if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/apps/{APP}/data/head")]
     if not app_segments or not app_heads:
         raise AssertionError(f"uncorrelated {resource} cut: appSegments={app_segments}, appHeads={app_heads}")
     process.send_signal(signal.SIGKILL)
@@ -251,7 +251,7 @@ def crash_live_request(gate, port, process, pool, at, invoke, root, resource, lo
             "appHeadPuts": app_heads,
             "events": [(e["method"], e["path"], e.get("status"), e.get("response_dropped"))
                        for e in observed if e["method"] in ("PUT", "GET") and
-                       (f"/{APP}/segments/" in e["path"] or f"/{APP}/head" in e["path"] or
+                       (f"/apps/{APP}/data/segments/" in e["path"] or f"/apps/{APP}/data/head" in e["path"] or
                         e.get("response_dropped"))]}
 
 
@@ -328,8 +328,8 @@ def run_intake(binary, env, root, gate, phase):
     child_env = dict(env, KONAE_EXECUTION_MODE="test")
     command = [str(binary), "test", "intake", "camera", "--path", f"{phase}.bin", "--file", str(staged), "--app", APP]
     event_start = len(gate.observe())
-    gate.arm(lambda path: path.split("?")[0].endswith(f"/{APP}/head"), phase,
-             after_puts=(f"/{APP}/segments/",))
+    gate.arm(lambda path: path.split("?")[0].endswith(f"/apps/{APP}/data/head"), phase,
+             after_puts=(f"/apps/{APP}/data/segments/",))
     with log.open("w+b") as output:
         process = subprocess.Popen(command, env=child_env, stdout=output, stderr=subprocess.STDOUT)
         if not gate.reached.wait(30):
@@ -351,9 +351,9 @@ def run_intake(binary, env, root, gate, phase):
                              (f"{phase}.bin",))
         observed = gate.observe()[event_start:]
         app_segments = [(e["method"], e["path"], e.get("status")) for e in observed
-                        if e["method"] == "PUT" and f"/{APP}/segments/" in e["path"]]
+                        if e["method"] == "PUT" and f"/apps/{APP}/data/segments/" in e["path"]]
         app_heads = [(e["method"], e["path"], e.get("status"), e.get("response_dropped")) for e in observed
-                     if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/{APP}/head")]
+                     if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/apps/{APP}/data/head")]
         if not app_segments or not app_heads:
             process.send_signal(signal.SIGKILL); process.wait(timeout=10); gate.abort(); gate.open()
             raise AssertionError(f"uncorrelated File intake cut: appSegments={app_segments}, appHeads={app_heads}")
@@ -371,7 +371,7 @@ def run_intake(binary, env, root, gate, phase):
               "appHeadPuts": app_heads,
               "events": [(e["method"], e["path"], e.get("status"), e.get("response_dropped"))
                          for e in observed if e["method"] in ("PUT", "GET") and
-                         (f"/{APP}/segments/" in e["path"] or f"/{APP}/head" in e["path"] or
+                         (f"/apps/{APP}/data/segments/" in e["path"] or f"/apps/{APP}/data/head" in e["path"] or
                           e.get("response_dropped"))]}
     return command, text, events
 
@@ -558,8 +558,8 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
         align_after_minute()
         slot = int(time.time() // 60)
         event_start = len(gate.observe())
-        gate.arm(lambda path: path.split("?")[0].endswith(f"/{APP}/head"), stage,
-                 after_puts=(f"/{APP}/segments/",))
+        gate.arm(lambda path: path.split("?")[0].endswith(f"/apps/{APP}/data/head"), stage,
+                 after_puts=(f"/apps/{APP}/data/segments/",))
         label = f"cron-{stage}-head"
         with installation.server(binary, env, log_path=root.parent / f"{label}-crash.log") as (port, process):
             wait_for_copy_idle(port)
@@ -574,9 +574,9 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
                 raise AssertionError(f"cron process exited before the {stage} app-head gate")
             observed = gate.observe()[event_start:]
             app_segments = [(e["method"], e["path"], e.get("status")) for e in observed
-                            if e["method"] == "PUT" and f"/{APP}/segments/" in e["path"]]
+                            if e["method"] == "PUT" and f"/apps/{APP}/data/segments/" in e["path"]]
             app_heads = [(e["method"], e["path"], e.get("status"), e.get("response_dropped")) for e in observed
-                         if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/{APP}/head")]
+                         if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/apps/{APP}/data/head")]
             if not app_segments or not app_heads:
                 process.send_signal(signal.SIGKILL); process.wait(timeout=10); gate.abort(); gate.open()
                 raise AssertionError(f"uncorrelated cron cut: appSegments={app_segments}, appHeads={app_heads}")
@@ -596,7 +596,7 @@ def start_cron_cases(binary, kernel_binary, env, root, gate, host, member_cookie
                     time.sleep(0.01)
             observed = gate.observe()[event_start:]
             app_heads = [(e["method"], e["path"], e.get("status"), e.get("response_dropped")) for e in observed
-                         if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/{APP}/head")]
+                         if e["method"] == "PUT" and e["path"].split("?")[0].endswith(f"/apps/{APP}/data/head")]
             if stage == "after":
                 assert any(event[2:] == (200, True) for event in app_heads), app_heads
             else:
@@ -687,9 +687,9 @@ def main():
             evidence.append({"case": label, "error": f"{type(error).__name__}: {error}",
                              "gateEvents": [(e["method"], e["path"], e.get("status"), e.get("response_dropped"))
                                             for e in gate.observe()[start:] if e["method"] in ("PUT", "GET") and
-                                            ("/durable_wakes/head" in e["path"] or
-                                             f"/{APP}/head" in e["path"] or
-                                             f"/{APP}/segments/" in e["path"] or
+                                            ("/apps/durable_wakes/data/head" in e["path"] or
+                                             f"/apps/{APP}/data/head" in e["path"] or
+                                             f"/apps/{APP}/data/segments/" in e["path"] or
                                              ("/installation/head" in e["path"] and e["method"] == "PUT") or
                                              e.get("response_dropped"))],
                              "runDirectory": str(directory)})
