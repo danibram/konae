@@ -41,6 +41,8 @@ const DAY_MS: u64 = 24 * HOUR_MS;
 const EVERY_POINT_MS: u64 = 48 * HOUR_MS;
 const DAILY_POINT_MS: u64 = 30 * DAY_MS;
 const APP_SPARE_MS: u64 = DAY_MS;
+/// The binding of a ledger entry once the project's deletion is known.
+const DELETED: &str = "deleted";
 
 /// The rows of the installation that decide which objects of an app are in use.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -97,6 +99,8 @@ struct Project {
 #[derive(Clone, Default)]
 struct Catalog {
     projects: BTreeMap<String, Project>,
+    /// Deleted projects and when. Their folders keep the last state and no points.
+    deleted: BTreeMap<String, (u64, Project)>,
     keeps: InstallationKeeps,
     restoring: bool,
 }
@@ -148,11 +152,24 @@ impl Catalog {
                 projects.entry(app).or_default().busy = true;
             }
         }
+        let mut deleted = BTreeMap::new();
+        if crate::exact_table_exists(db, "installation_deleted_projects")? {
+            for (app, draft, released, at) in crate::query_rows(db,
+                "SELECT app,draft_source,released_source,deleted_at_ms FROM installation_deleted_projects", [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?)))?
+            {
+                let published = released.is_some();
+                let sources = [("draft", draft), ("released", released)].into_iter()
+                    .filter_map(|(kind, reference)| Some((kind.to_owned(), reference?))).collect();
+                let binding = Binding { sources, publication: None };
+                deleted.insert(app, (at.try_into()?, Project { published, busy: false, binding }));
+            }
+        }
         let configuration = names("SELECT reference FROM installation_configuration", "installation_configuration")?.pop();
         let backups = names("SELECT package FROM installation_app_import_backups ORDER BY app_id,backup_id",
             "installation_app_import_backups")?;
         let restoring = !names("SELECT phase FROM installation_historical_restore", "installation_historical_restore")?.is_empty();
-        Ok(Self { projects, keeps: InstallationKeeps { configuration, backups }, restoring })
+        Ok(Self { projects, deleted, keeps: InstallationKeeps { configuration, backups }, restoring })
     }
 
     fn bindings(&self) -> impl Iterator<Item = (&String, bool, &Binding)> {
@@ -339,7 +356,7 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
     };
     points.retain(|app, _| catalog.projects.contains_key(app));
     failures.retain(|app, _| catalog.projects.contains_key(app));
-    ledger.0.retain(|app, _| app == INSTALLATION_ID || catalog.projects.contains_key(app));
+    ledger.0.retain(|app, _| app == INSTALLATION_ID || catalog.projects.contains_key(app) || catalog.deleted.contains_key(app));
 
     let sweep_at = now_ms().saturating_add(quiet(&storage)?.map_or(DAY_MS, |quiet| quiet.as_millis() as u64));
     let remember = |ledger: &mut Ledger, key: &str, contents: String, binding: String| {
@@ -379,6 +396,11 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
                 saved.push(app);
             }
             Err(error) => { failures.insert(app, error); }
+        }
+    }
+    for app in catalog.deleted.keys() {
+        if ledger.0.get(app).is_none_or(|entry| entry.binding != DELETED) {
+            remember(&mut ledger, app, String::new(), DELETED.to_owned());
         }
     }
     let contents = installation_point_contents(&head, &catalog.keeps)?;
@@ -435,7 +457,8 @@ fn quiet(storage: &StorageConfig) -> Result<Option<Duration>> {
 /// The same rule applies to apps and to the installation. A round writes an
 /// installation point whenever it writes an app point, so an app's point is never
 /// replaced before the installation points that need it. `spare` keeps app points
-/// one day longer, in case the round stopped between the two.
+/// one day longer, in case the round stopped between the two. `kept_of_app` has the
+/// case of a deleted project.
 fn kept(names: &[String], now: u64, spare: u64) -> Result<(Vec<String>, Vec<u64>)> {
     let times = names.iter().map(|name| parse_copy_id(name).with_context(|| format!("Invalid restore point {name}.")))
         .collect::<Result<Vec<_>>>()?;
@@ -461,6 +484,18 @@ fn kept(names: &[String], now: u64, spare: u64) -> Result<(Vec<String>, Vec<u64>
 fn next_visit(condemned: bool, expiries: &[u64], now: u64, quiet: Duration) -> Option<u64> {
     let pause = now + 5 * quiet.as_millis() as u64;
     if condemned { Some(pause) } else { expiries.iter().min().map(|at| pause.max(*at)) }
+}
+
+/// The points of an app to keep. No later point replaces the last one of a deleted
+/// project, so the day after its deletion does. The last installation point of the
+/// day it was deleted can still need it. Only its last state stays for good.
+fn kept_of_app(mut names: Vec<String>, deleted: Option<u64>, now: u64) -> Result<(Vec<String>, Vec<u64>)> {
+    let end = deleted.map(|at| copy_id((at / DAY_MS + 1) * DAY_MS))
+        .filter(|end| names.last().is_none_or(|last| last < end));
+    names.extend(end.clone());
+    let (mut names, expiries) = kept(&names, now, APP_SPARE_MS)?;
+    names.retain(|name| Some(name) != end.as_ref());
+    Ok((names, expiries))
 }
 
 /// Unreachable keys by database identity, and when a sweep first saw them.
@@ -546,9 +581,12 @@ pub(super) async fn sweep(state: &AppState) -> Result<usize> {
                 }
                 return sweep_installation(&storage, &catalog.keeps, &turn).await.map(Some);
             }
-            match catalog.projects.get(&key) {
-                Some(project) if !project.busy && !catalog.restoring =>
-                    sweep_app(&storage, &key, project, &turn).await.map(Some),
+            if catalog.restoring {
+                return Ok(None);
+            }
+            match (catalog.projects.get(&key), catalog.deleted.get(&key)) {
+                (Some(project), _) if !project.busy => sweep_app(&storage, &key, project, None, &turn).await.map(Some),
+                (None, Some((at, project))) => sweep_app(&storage, &key, project, Some(*at), &turn).await.map(Some),
                 _ => Ok(None),
             }
         }.await;
@@ -573,26 +611,29 @@ pub(super) async fn sweep(state: &AppState) -> Result<usize> {
     Ok(removed)
 }
 
-async fn sweep_app(storage: &StorageConfig, app: &str, project: &Project, turn: &Turn<'_>) -> Result<(Visit, Vec<u64>)> {
+async fn sweep_app(
+    storage: &StorageConfig, app: &str, project: &Project, deleted: Option<u64>, turn: &Turn<'_>,
+) -> Result<(Visit, Vec<u64>)> {
     let data = storage.repository(Store::App(app))?;
-    let (names, expiries) = kept(&data.points().await?, turn.now, APP_SPARE_MS)?;
+    let (names, expiries) = kept_of_app(data.points().await?, deleted, turn.now)?;
     let points = read_points::<AppPoint>(&data, &names).await?;
     ensure!(points.iter().all(|point| point.version == VERSION && point.app == app),
         "The folder of app {app} holds a restore point this version cannot read.");
+    // The heads outlive the publication when somebody deletes the project or restores a
+    // time before its first publication. They keep what the app last was.
+    let published = project.published || data.has_head().await?;
     let mut visit = Visit::default();
-    // A restore to a time before the first publication leaves a draft beside the
-    // databases of the app. They belong to its points, so nothing here is unused.
-    if !project.published && points.iter().any(|point| !point.databases.is_empty()) {
-        return Ok((visit, Vec::new()));
-    }
     for store in Store::of_app(app) {
         let identity = store.identity()?;
         let is_data = store == Store::App(app);
-        if !project.published && !is_data {
+        if !published && !is_data {
             continue;
         }
         let repository = storage.repository(store)?;
-        let mut roots = if project.published {
+        if !project.published && !is_data && !repository.has_head().await? {
+            continue;
+        }
+        let mut roots = if published {
             let heads = points.iter().filter_map(|point| point.databases.get(&identity).cloned()).collect::<Vec<_>>();
             repository.roots(&heads).await?
         } else {
@@ -805,6 +846,30 @@ mod tests {
         assert_eq!(recent.len(), 47 + 8 + 1);
         assert_eq!(kept(&names, at(12, 0), 0)?.0.len(), 10);
         assert_eq!(kept(&names, at(60, 0), 0)?, (vec![names.last().unwrap().clone()], vec![]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_deleted_project_loses_its_points_in_the_end() -> Result<()> {
+        let names = (0..24).map(|hour| copy_id(at(0, hour))).collect::<Vec<_>>();
+        let deleted = Some(at(1, 0));
+        assert_eq!(kept_of_app(names.clone(), deleted, at(2, 0))?.0, names);
+        let (daily, expiries) = kept_of_app(names.clone(), deleted, at(10, 0))?;
+        assert_eq!((daily, expiries.len()), (vec![names.last().unwrap().clone()], 1));
+        assert_eq!(kept_of_app(names.clone(), deleted, at(60, 0))?, (vec![], vec![]));
+        assert_eq!(kept_of_app(names.clone(), None, at(60, 0))?.0, vec![names.last().unwrap().clone()]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_day_restores_the_project_that_somebody_deleted_in_its_last_hour() -> Result<()> {
+        let names = (0..24).map(|hour| copy_id(at(3, hour))).collect::<Vec<_>>();
+        let next_day = [names.clone(), vec![copy_id(at(4, 0))]].concat();
+        for day in 4..33 {
+            let (installation, _) = kept(&next_day, at(day, 0), 0)?;
+            assert!(installation.contains(&names[23]), "day {day}");
+            assert!(kept_of_app(names.clone(), Some(at(3, 23) + 60_000), at(day, 0))?.0.contains(&names[23]), "day {day}");
+        }
         Ok(())
     }
 

@@ -264,6 +264,23 @@ pub(crate) async fn verify_publication(
     Ok(())
 }
 
+/// Gives a staged app the draft saved at its point. People save drafts between two app
+/// cuts, so only what both versions say about the published app must match the cut.
+pub(crate) async fn stage_draft(
+    config: &StorageConfig, root: &Path, id: &str, draft: &str, released: &str,
+) -> Result<()> {
+    let installed: Installed = serde_json::from_slice(&tokio::fs::read(layout::record(root, id)).await?)?;
+    let draft_version = load(config, id, draft).await?;
+    let released_version = load(config, id, released).await?;
+    released_document(&released_version)?;
+    for version in [&draft_version, &released_version] {
+        let (_, mismatch) = draft_settings_with_recovered_publication(root, id, version, Some(&installed), true)?
+            .context("The app cut has no release settings.")?;
+        ensure!(!mismatch, "Saved source version does not match the confirmed publication.");
+    }
+    restore(root, id, &draft_version).await
+}
+
 fn check_candidate(settings: &Settings, installed: Option<&Installed>, version: &Version) -> Result<()> {
     let mut observed_settings = version.settings.clone();
     if crate::modules::same_recovered_state(&settings.modules, &observed_settings.modules) {

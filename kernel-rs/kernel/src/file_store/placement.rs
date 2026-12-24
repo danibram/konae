@@ -28,6 +28,9 @@ pub(super) async fn command(
     let previous = named.active_layout().await?;
     if mode == "retire" {
         ensure!(
+            settings.layout == BucketLayout::V1,
+            "This bucket removes the original keys by itself. Its sweep waits until no version or restore point of the app names them.");
+        ensure!(
             previous
                 .as_ref()
                 .is_some_and(|(active, _)| active == &digest),

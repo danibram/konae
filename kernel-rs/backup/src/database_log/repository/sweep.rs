@@ -1,6 +1,7 @@
 //! A restore point is a small object that keeps an earlier head. The sweep removes
 //! the objects of one database folder that neither the current head nor a kept
-//! point can reach. It only works on layout 2, where names say what they hold.
+//! point can reach. For an app's business database it also removes the uploads that
+//! no app cut names. It only works on layout 2, where names say what they hold.
 
 use super::*;
 use futures_util::{StreamExt, future::BoxFuture};
@@ -11,13 +12,14 @@ use std::{
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 const POINTS: &str = "points/";
-const MANAGED: [&str; 6] = ["segments/", "snapshots/", "app-cuts/", "app-data/", "sources/", POINTS];
+const MANAGED: [&str; 7] = ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS];
 const DELETE_BATCH: usize = 256;
 
-/// A source is named after its content, so a save can name one again just as the
-/// sweep removes it. Saves share this lock and the sweep takes it alone.
-static SOURCES: LazyLock<RwLock<()>> = LazyLock::new(RwLock::default);
-static WRITTEN_SOURCES: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+/// A source is named after its content and an upload keeps its ID, so a save, an import
+/// or a restore can name one again just as the sweep removes it. They share this lock
+/// and the sweep takes it alone.
+static REWRITES: LazyLock<RwLock<()>> = LazyLock::new(RwLock::default);
+static REWRITTEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
 
 struct Stored {
     key: String,
@@ -30,6 +32,9 @@ struct Stored {
 pub struct Roots {
     heads: Vec<Head>,
     keys: HashSet<String>,
+    /// Uploads that a kept app cut lists. Its bytes can be elsewhere, so a missing
+    /// one is no fault here.
+    uploads: HashSet<String>,
     cuts: Vec<serde_json::Value>,
 }
 
@@ -129,17 +134,31 @@ impl Repository {
             keys.extend(snapshot.blocks.into_iter().map(|block| block.key));
             keys.insert(key.clone());
         }
-        let mut cuts = Vec::new();
+        let (mut cuts, mut uploads) = (Vec::new(), HashSet::new());
         let references = heads.iter().filter_map(|head| head.app_cut.as_ref())
             .map(|cut| (&cut.key, cut)).collect::<BTreeMap<_, _>>();
         for (key, reference) in references {
             let package: AppCutPackage = serde_json::from_slice(&self.read_app_cut(reference).await?)?;
-            keys.extend(package.block_keys());
+            keys.extend(package.object_keys());
+            uploads.extend(package.files.iter().filter_map(|file| Some(format!("{UPLOADS}{}", file.upload()?))));
             keys.insert(key.clone());
             cuts.push(package.metadata);
         }
         keys.extend(heads.iter().filter_map(|head| Some(head.tail.as_ref()?.object.key.clone())));
-        Ok(Roots { heads, keys, cuts })
+        Ok(Roots { heads, keys, uploads, cuts })
+    }
+
+    /// Removes a head whose history only restore points need. They name that history
+    /// themselves, so they still restore it.
+    pub async fn retire_head(&self) -> Result<()> {
+        self.ensure_layout_2()?;
+        let Some(current) = self.read_head().await? else { return Ok(()) };
+        if current.head.until_ms > now_ms()? {
+            return Err(LeaseHeld.into());
+        }
+        self.client.delete_object().bucket(&self.bucket).key(self.object_name("head")).send().await
+            .with_context(|| format!("Could not retire the head of {}.", self.scope))?;
+        Ok(())
     }
 
     /// Keeps a package that a row names, such as a backup the owner made.
@@ -147,7 +166,7 @@ impl Repository {
         ensure!(prepared.scope == self.scope, "A stored package belongs to another database.");
         let bytes = self.get_verified(&prepared.object.key, &prepared.object.sha256, APP_CUT_BYTES).await?;
         let package: AppCutPackage = serde_json::from_slice(&bytes)?;
-        roots.keys.extend(package.block_keys());
+        roots.keys.extend(package.object_keys());
         roots.keys.insert(prepared.object.key.clone());
         Ok(())
     }
@@ -161,7 +180,8 @@ impl Repository {
     pub async fn sweep(
         &self, roots: &Roots, condemned: &BTreeSet<String>, quiet: Duration, still_owner: StillOwner<'_>,
     ) -> Result<Swept> {
-        let stored = self.stored("").await?;
+        let mut stored = self.stored("").await?;
+        stored.extend(self.stored_uploads().await?);
         let names = stored.iter().map(|object| object.key.as_str()).collect::<HashSet<_>>();
         if let Some(missing) = roots.keys.iter().find(|key| !names.contains(key.as_str())) {
             bail!("{} needs {missing} and the bucket does not hold it. The sweep removed nothing.", self.scope);
@@ -175,15 +195,17 @@ impl Repository {
         }
         let oldest_write = now_ms()?.saturating_sub(u64::try_from(quiet.as_millis())?);
         let mut swept = Swept::default();
-        let (mut sources, mut others) = (Vec::new(), Vec::new());
+        let (mut rewritable, mut others) = (Vec::new(), Vec::new());
         for object in stored {
             let live = roots.keys.contains(&object.key)
+                || roots.uploads.contains(&object.key)
                 || !MANAGED.iter().any(|group| object.key.starts_with(group))
                 || object.modified_ms > oldest_write
                 || object.key.starts_with("segments/")
                     && segment_end(&object.key).is_none_or(|last| roots.replays(last));
             if !live && condemned.contains(&object.key) {
-                if object.key.starts_with("sources/") { sources.push(object) } else { others.push(object) }
+                let rewrite = ["sources/", UPLOADS].iter().any(|group| object.key.starts_with(group));
+                if rewrite { rewritable.push(object) } else { others.push(object) }
                 continue;
             }
             swept.kept += 1;
@@ -198,11 +220,11 @@ impl Repository {
             still_owner().await?;
             self.remove(batch.iter(), &mut swept).await?;
         }
-        for batch in sources.chunks(DELETE_BATCH) {
-            let _alone = SOURCES.write().await;
+        for batch in rewritable.chunks(DELETE_BATCH) {
+            let _alone = REWRITES.write().await;
             still_owner().await?;
             let written = {
-                let mut written = WRITTEN_SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut written = REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 written.retain(|_, at| *at > oldest_write);
                 written.clone()
             };
@@ -228,11 +250,17 @@ impl Repository {
         Ok(())
     }
 
-    /// Holds the sweep back while a save writes this source.
-    pub(super) async fn write_source(&self, key: &str) -> RwLockReadGuard<'static, ()> {
-        let guard = SOURCES.read().await;
+    /// Holds the sweep back while an import or a restore brings this upload back,
+    /// also when its object is still there.
+    pub async fn write_upload(&self, file: &str) -> RwLockReadGuard<'static, ()> {
+        self.rewrite(&format!("{UPLOADS}{file}")).await
+    }
+
+    /// Holds the sweep back while a save writes a source whose key can exist already.
+    pub(super) async fn rewrite(&self, key: &str) -> RwLockReadGuard<'static, ()> {
+        let guard = REWRITES.read().await;
         if self.has_points() {
-            WRITTEN_SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(self.object_name(key), now_ms().unwrap_or(u64::MAX));
         }
         guard
@@ -242,24 +270,40 @@ impl Repository {
         self.layout == BucketLayout::V2
     }
 
-    fn ensure_layout_2(&self) -> Result<()> {
+    pub(super) fn ensure_layout_2(&self) -> Result<()> {
         ensure!(self.has_points(), "Restore points need storage layout 2.");
         Ok(())
     }
 
     fn object_name(&self, key: &str) -> String {
-        format!("{}/{key}", self.scope)
+        match (key.strip_prefix(UPLOADS), self.uploads_folder()) {
+            (Some(file), Some(folder)) => format!("{folder}{file}"),
+            _ => format!("{}/{key}", self.scope),
+        }
     }
 
     async fn stored(&self, group: &str) -> Result<Vec<Stored>> {
         self.ensure_layout_2()?;
-        let folder = self.object_name("");
-        crate::s3::list_s3_objects(&self.client, &self.bucket, &self.object_name(group)).await?.into_iter()
+        self.list(&self.object_name(group), &self.object_name(""), "").await
+    }
+
+    /// Uploads under their own ID. A file with a name that the operator chose has a
+    /// folder in its key, and only its owner's deletion removes it.
+    async fn stored_uploads(&self) -> Result<Vec<Stored>> {
+        let Some(folder) = self.uploads_folder() else { return Ok(Vec::new()) };
+        let mut stored = self.list(&folder, &folder, UPLOADS).await?;
+        stored.retain(|object| object.key.len() == UPLOADS.len() + 36
+            && object.key[UPLOADS.len()..].bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-'));
+        Ok(stored)
+    }
+
+    async fn list(&self, prefix: &str, folder: &str, group: &str) -> Result<Vec<Stored>> {
+        crate::s3::list_s3_objects(&self.client, &self.bucket, prefix).await?.into_iter()
             .map(|object| {
-                let key = object.key().and_then(|key| key.strip_prefix(&folder))
+                let key = object.key().and_then(|key| key.strip_prefix(folder))
                     .context("The bucket listed an unexpected key.")?;
                 Ok(Stored {
-                    key: key.to_owned(),
+                    key: format!("{group}{key}"),
                     bytes: object.size().unwrap_or_default().try_into()?,
                     modified_ms: object.last_modified().context("The bucket listed an object without a date.")?
                         .to_millis()?.try_into()?,

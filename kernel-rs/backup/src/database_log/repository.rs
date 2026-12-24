@@ -39,6 +39,9 @@ const ENVELOPE_BYTES: usize = 29;
 const SOURCE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 const APP_CUT_BYTES: usize = 8 * 1024 * 1024;
 const APP_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+const APP_DATA: &str = "app-data/";
+/// Beside the database's folder, where the app serves its uploads.
+const UPLOADS: &str = "files/";
 const CODEC_RAW: u8 = 0;
 const CODEC_ZSTD: u8 = 1;
 const ZSTD_LEVEL: i32 = 3;
@@ -74,10 +77,39 @@ impl BucketLayout {
     }
 }
 
-fn names_app_data(key: &str, sha256: &str) -> bool {
+fn names_app_block(key: &str, sha256: &str) -> bool {
     hex_lower(sha256, 64)
-        && key.strip_prefix("app-data/").and_then(|name| name.strip_prefix(sha256))
-            .is_some_and(|suffix| suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|id| hex_lower(id, 32)))
+        && match UploadBlock::parse(key) {
+            Some(block) => block.sha256 == sha256,
+            None => key.strip_prefix(APP_DATA).and_then(|name| name.strip_prefix(sha256))
+                .is_some_and(|suffix| suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|id| hex_lower(id, 32))),
+        }
+}
+
+/// A block of an upload that the app serves from its own object. The app cut names
+/// the bytes there, so the bucket holds them once. The key carries their digest
+/// because the object is not sealed.
+struct UploadBlock<'a> {
+    file: &'a str,
+    offset: u64,
+    sha256: &'a str,
+}
+
+impl<'a> UploadBlock<'a> {
+    fn parse(key: &'a str) -> Option<Self> {
+        let (file, place) = key.strip_prefix(UPLOADS)?.split_once('@')?;
+        let (offset, sha256) = place.split_once('-')?;
+        let valid = !file.is_empty() && file.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+        (valid && hex_lower(sha256, 64)).then_some(Self { file, offset: offset.parse().ok()?, sha256 })
+    }
+
+    fn key(&self) -> String {
+        format!("{UPLOADS}{}@{}-{}", self.file, self.offset, self.sha256)
+    }
+
+    fn holds(&self, bytes: &[u8]) -> bool {
+        hex::encode(Sha256::digest(bytes)) == self.sha256
+    }
 }
 
 fn confirmed_object_limit(key: &str) -> Result<usize> {
@@ -87,7 +119,7 @@ fn confirmed_object_limit(key: &str) -> Result<usize> {
         Ok(SEGMENT_OBJECT_BYTES)
     } else if key.starts_with("app-cuts/") {
         Ok(APP_CUT_BYTES)
-    } else if key.starts_with("app-data/") {
+    } else if key.starts_with(APP_DATA) || UploadBlock::parse(key).is_some() {
         Ok(APP_BLOCK_BYTES)
     } else {
         bail!("Confirmed object has an unsupported key.")
@@ -321,8 +353,12 @@ pub enum AppCutSource<'a> {
 }
 
 impl AppCutPackage {
-    fn block_keys(&self) -> impl Iterator<Item = String> {
-        self.files.iter().flat_map(|file| &file.blocks).map(|block| block.key.clone())
+    /// The objects that hold the package's bytes.
+    fn object_keys(&self) -> impl Iterator<Item = String> {
+        self.files.iter().flat_map(|file| &file.blocks).map(|block| match UploadBlock::parse(&block.key) {
+            Some(upload) => format!("{UPLOADS}{}", upload.file),
+            None => block.key.clone(),
+        })
     }
 
     fn validate_inventory(&self, max_bytes: u64) -> Result<()> {
@@ -342,8 +378,7 @@ impl AppCutPackage {
             let mut block_bytes = 0u64;
             for (index, block) in file.blocks.iter().enumerate() {
                 ensure!(
-                    block.key.starts_with("app-data/")
-                        && hex_lower(&block.sha256, 64)
+                    names_app_block(&block.key, &block.sha256)
                         && block.size > 0
                         && block.size as usize <= APP_BLOCK_BYTES
                         && (index + 1 == file.blocks.len()
@@ -381,6 +416,37 @@ pub struct AppCutBlock {
     pub key: String,
     pub size: u32,
     pub sha256: String,
+}
+
+impl AppCutFile {
+    /// Describes an upload that stays where the app serves it.
+    pub async fn in_place(path: String, file: &str, mut bytes: impl tokio::io::AsyncRead + Unpin) -> Result<Self> {
+        use tokio::io::AsyncReadExt;
+        let (mut content_hash, mut size, mut blocks) = (Sha256::new(), 0u64, Vec::new());
+        loop {
+            let mut block = Vec::new();
+            (&mut bytes).take(APP_BLOCK_BYTES as u64).read_to_end(&mut block).await?;
+            if block.is_empty() {
+                break;
+            }
+            content_hash.update(&block);
+            let sha256 = hex::encode(Sha256::digest(&block));
+            let key = UploadBlock { file, offset: size, sha256: &sha256 }.key();
+            ensure!(names_app_block(&key, &sha256), "Upload {file} has an invalid ID.");
+            blocks.push(AppCutBlock { key, size: block.len() as u32, sha256 });
+            size += block.len() as u64;
+        }
+        Ok(Self { path, size, sha256: hex::encode(content_hash.finalize()), blocks })
+    }
+
+    pub fn is_in_place(&self) -> bool {
+        self.blocks.iter().all(|block| UploadBlock::parse(&block.key).is_some())
+    }
+
+    /// The upload that this path holds, wherever its bytes are.
+    fn upload(&self) -> Option<&str> {
+        self.path.split_once("/data/files/")?.1.strip_suffix(".blob")
+    }
 }
 
 pub struct AppCutReuse {
@@ -814,6 +880,7 @@ pub struct Repository {
     installation_read_window: Option<Duration>,
     copy_objects: Option<Arc<CopyObjects>>,
     saved: Option<Arc<HashMap<String, SavedEnvelope>>>,
+    starts_again: bool,
 }
 
 struct SavedEnvelope {
@@ -870,7 +937,16 @@ impl Repository {
             installation_read_window: None,
             copy_objects: None,
             saved: None,
+            starts_again: false,
         })
+    }
+
+    /// Lets `create` take the place of a head whose history only restore points need.
+    /// They name that history themselves, so they still restore it.
+    pub fn starting_again(mut self) -> Result<Self> {
+        self.ensure_layout_2()?;
+        self.starts_again = true;
+        Ok(self)
     }
 
     /// Reads immutable objects from the previous copy before asking S3.
@@ -944,7 +1020,14 @@ impl Repository {
 
     pub(super) async fn create_inner(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<Lease> {
         self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
-        ensure!(self.read_head().await?.is_none(), "Durable database is already initialized.");
+        let earlier = self.read_head().await?;
+        ensure!(earlier.is_none() || self.starts_again, "Durable database is already initialized.");
+        let now = now_ms()?;
+        if earlier.as_ref().is_some_and(|earlier| earlier.head.until_ms > now) {
+            return Err(LeaseHeld.into());
+        }
+        let epoch = earlier.as_ref().map_or(0, |earlier| earlier.head.epoch)
+            .checked_add(1).context("Durable database epoch exhausted.")?;
         let snapshot = self.put_snapshot(image, 0, None).await?;
         self.claim_head(
             Head {
@@ -952,7 +1035,7 @@ impl Repository {
                 revision: id(),
                 owner: id(),
                 node: self.node.clone(),
-                epoch: 1,
+                epoch,
                 until_ms: 0,
                 sequence: 0,
                 wal_bytes: 0,
@@ -961,7 +1044,7 @@ impl Repository {
                 tail: None,
                 app_cut: app_cut.map(|cut| cut.reference(0)),
             },
-            None,
+            earlier.as_ref().map(|earlier| earlier.etag.as_str()),
         )
         .await
     }
@@ -979,6 +1062,7 @@ impl Repository {
             published_revision,
             permissions_sha256,
             None,
+            Vec::new(),
         )
         .await
     }
@@ -1006,9 +1090,11 @@ impl Repository {
         let mut blocks = HashMap::new();
         for file in package.files {
             for block in &file.blocks {
-                ensure!(names_app_data(&block.key, &block.sha256),
+                ensure!(names_app_block(&block.key, &block.sha256),
                     "App-cut file {} has an invalid block reference.", file.path);
-                blocks.insert(block.sha256.clone(), block.key.clone());
+                if block.key.starts_with(APP_DATA) {
+                    blocks.insert(block.sha256.clone(), block.key.clone());
+                }
             }
             ensure!(files.insert(file.path.clone(), file).is_none(), "Duplicate app-cut path.");
         }
@@ -1027,6 +1113,7 @@ impl Repository {
         published_revision: u64,
         permissions_sha256: &str,
         reuse: Option<(&AppCutReuse, Vec<String>)>,
+        uploads: Vec<AppCutFile>,
     ) -> Result<PreparedAppCut> {
         ensure!(metadata.is_object(), "App-cut metadata must be a JSON object.");
         ensure!(hex_lower(permissions_sha256, 64), "App-cut permissions need a lowercase SHA-256.");
@@ -1041,6 +1128,10 @@ impl Repository {
                 let file = previous.file(path).context("Reused path is missing from its app cut.")?;
                 files.insert(path.clone(), file.clone());
             }
+        }
+        for file in uploads {
+            ensure!(self.uploads_folder().is_some() && file.is_in_place(), "App-cut upload {} is not in place.", file.path);
+            ensure!(files.insert(file.path.clone(), file).is_none(), "Duplicate app-cut path.");
         }
         for (relative, path) in app_files(staging)? {
             ensure!(
@@ -1892,7 +1983,7 @@ impl Repository {
             let mut blocks = Vec::with_capacity(file.blocks.len());
             for (index, block) in file.blocks.iter().enumerate() {
                 ensure!(
-                    names_app_data(&block.key, &block.sha256)
+                    names_app_block(&block.key, &block.sha256)
                         && block.size > 0
                         && block.size as usize <= APP_BLOCK_BYTES
                         && (index + 1 == file.blocks.len()
@@ -1942,7 +2033,12 @@ impl Repository {
     }
 
     pub async fn has_head(&self) -> Result<bool> {
-        Ok(self.read_head().await?.is_some())
+        Ok(self.head_version().await?.is_some())
+    }
+
+    /// Changes with every write of the head.
+    pub async fn head_version(&self) -> Result<Option<String>> {
+        Ok(self.read_head().await?.map(|current| current.etag))
     }
 
     pub async fn seed_database_recovery(
@@ -1994,7 +2090,7 @@ impl Repository {
         ensure!(bytes.len() <= SOURCE_OBJECT_BYTES, "Source object exceeds 64 MiB.");
         let sha256 = hex::encode(Sha256::digest(bytes));
         let key = format!("sources/{sha256}");
-        let _writing = self.write_source(&key).await;
+        let _writing = self.rewrite(&key).await;
         let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?.send().await;
         let observed = self.read_source_object(&sha256).await;
         match observed {
@@ -2012,6 +2108,12 @@ impl Repository {
     pub async fn read_source_object(&self, reference: &str) -> Result<Vec<u8>> {
         ensure!(hex_lower(reference, 64), "Invalid source object reference.");
         self.get_verified(&format!("sources/{reference}"), reference, SOURCE_OBJECT_BYTES).await
+    }
+
+    /// Where the app's uploads are. Only the business database of an app has them.
+    fn uploads_folder(&self) -> Option<String> {
+        let app = self.scope.strip_suffix("/data").filter(|_| self.layout == BucketLayout::V2)?;
+        Some(format!("{app}/{UPLOADS}"))
     }
 
     async fn put_app_data(&self, key: &str, sha256: &str, bytes: Vec<u8>) -> Result<()> {
@@ -2543,6 +2645,9 @@ impl Repository {
 
     /// `None` when the envelope was not sealed with this key for this place.
     fn open_envelope(&self, key: &str, ciphertext: &[u8], limit: usize) -> Result<Option<Vec<u8>>> {
+        if let Some(block) = UploadBlock::parse(key) {
+            return Ok(block.holds(ciphertext).then(|| ciphertext.to_vec()));
+        }
         let Some(packed) = self.key.open(&self.scope, key, ciphertext) else {
             return Ok(None);
         };
@@ -2569,7 +2674,15 @@ impl Repository {
         limit: usize,
         trace: Option<HeadTrace>,
     ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
-        let request = self.client.get_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope));
+        let request = self.client.get_object().bucket(&self.bucket);
+        let request = match UploadBlock::parse(key) {
+            Some(block) => {
+                let folder = self.uploads_folder().context("Only an app's own database names its uploads.")?;
+                request.key(format!("{folder}{}", block.file))
+                    .range(format!("bytes={}-{}", block.offset, block.offset + limit as u64 - 1))
+            }
+            None => request.key(format!("{}/{key}", self.scope)),
+        };
         let response = match trace {
             Some(trace) => request.customize().interceptor(trace).send().await,
             None => request.send().await,

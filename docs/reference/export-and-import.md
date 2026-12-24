@@ -104,6 +104,7 @@ These steps import an export into a new app on another installation.
 | Upload bytes that differ from the declared SHA-256 | `Upload size or SHA-256 mismatch.` |
 | An upload that differs from the manifest | `The database component does not match the size and SHA-256 in the manifest.` |
 | Another manifest version | `Package version 2 is not supported. This Kernel reads version 1.` |
+| A file whose ID the bucket already holds with other contents, on an installation with [restore points](../operate.md#restore-points-in-the-bucket) | `App <app> already stored other contents as file <id>, and its restore points need them. Give the new contents a file ID of their own.` |
 | A custom domain another Deployment on the destination serves | `Package import failed: <name> already serves another Deployment on this installation. …` |
 | A component over its limit | `Transfer size is outside the limit of 67108864 bytes for the identity component.` |
 | Not enough disk at `transfer_begin`, `project_export` or `release_plan` | `Not enough free space on the Kernel volume to import this app: 340 MiB needed, 120 MiB free.` |

@@ -380,11 +380,15 @@ impl ProtectedApp {
         files: &dyn crate::file_store::FileStore,
         change: repository::BlobChange<'_>,
     ) -> Result<konae_backup::database_log::PreparedAppCut> {
-        let reference = self.database.app_cut_ref().await?.context("Protected app has no confirmed cut.")?;
-        let previous = self.repository.app_cut_reuse(&reference).await?;
+        let previous = self.confirmed_cut().await?;
         repository::prepare_with_blob_change(
             &self.repository, root, &self.id, files, Some(previous), change,
         ).await
+    }
+
+    async fn confirmed_cut(&self) -> Result<konae_backup::database_log::AppCutReuse> {
+        let reference = self.database.app_cut_ref().await?.context("Protected app has no confirmed cut.")?;
+        self.repository.app_cut_reuse(&reference).await
     }
 
     async fn verify_after_write_error<T>(&self, result: Result<T>) -> Result<T> {
@@ -495,10 +499,17 @@ impl AppRecovery {
         crate::installation::app_catalog::published_build_in(cut.metadata())
     }
 
+    pub(crate) async fn confirmed_cut(
+        &self, app_id: &str,
+    ) -> Result<Option<konae_backup::database_log::AppCutReuse>> {
+        match self.cut_writer(app_id)? {
+            Some(app) => Ok(Some(app.confirmed_cut().await?)),
+            None => Ok(None),
+        }
+    }
+
     pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {
-        let Some(app) = self.cut_writer(app_id)? else { return Ok(()) };
-        let reference = app.database.app_cut_ref().await?.context("Protected app has no confirmed cut.")?;
-        let cut = app.repository.app_cut_reuse(&reference).await?;
+        let Some(cut) = self.confirmed_cut(app_id).await? else { return Ok(()) };
         let path = format!("apps/{app_id}/data/files/{id}.blob");
         let file = cut.file(&path).context("The confirmed app has no such file.")?;
         ensure!(file.size == bytes.len() as u64 && file.sha256 == crate::digest(bytes),
@@ -527,6 +538,7 @@ impl AppRecovery {
         };
         ensure!(app.is_ready(), "App {app_id} has no valid S3 writer lease.");
         let result = async {
+            let staged = staged.map_or(repository::Staged::None, |(id, path)| repository::Staged::File(id, path));
             let cut = app.prepare_next_cut(&state.data_root, state.files.store.as_ref(), repository::BlobChange { staged, ..Default::default() }).await?;
             let catalogued = app_catalog::enabled(state);
             if catalogued {
