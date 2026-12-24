@@ -3,8 +3,12 @@ import argparse
 import json
 import os
 import re
+import shutil
+import sqlite3
 import subprocess
 import tempfile
+import time
+from contextlib import closing
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -15,6 +19,7 @@ from support.s3 import S3Gate
 
 ALPHA, BETA = fixtures.APPS
 BETA_HOST = "startup-idle-beta.localhost"
+GAMMA, GAMMA_HOST = "startup_idle_gamma", "startup-idle-gamma.localhost"
 PRIVATE = b"kept by a restore point"
 DELETED = os.urandom(300_000)
 UNUSED = f"apps/{ALPHA}/data/sources/{'0' * 64}"
@@ -50,6 +55,44 @@ def next_point(port):
     return installation.wait(lambda: (lambda now: now if now and now != middle else None)(current()), "no third round", 60)
 
 
+def save_draft(port, owner, name):
+    """Save a file that the published app does not have. No app cut follows it."""
+    def call(tool, **arguments):
+        return app.call(port, fixtures.APP_HOST, tool, {"projectId": ALPHA, **arguments}, owner, owner=True)
+    draft = {"format": "delta", "metadata": {
+        "name": "Saved draft", "slug": ALPHA.replace("_", "-"), "directories": [],
+        "manifest": {"version": 1, "visibility": "public"}, "updatedAt": int(time.time() * 1000)},
+        "files": {name: "not published yet"}, "removedPaths": []}
+    transfer = app.upload(port, fixtures.APP_HOST, owner, json.dumps(draft).encode(), ALPHA)
+    call("project_sources_save", transferId=transfer, expectedRevision=call("project_inspect")["sourcesRevision"])
+    app.call(port, fixtures.APP_HOST, "transfer_cancel", {"transferId": transfer}, owner, owner=True)
+
+
+def import_files(binary, env, accounts, files):
+    """Replace the rows and files of the first app, as an import of an edited folder does."""
+    with closing(sqlite3.connect(f"{accounts.as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+        owner = db.execute("SELECT id FROM app_users ORDER BY id").fetchone()[0]
+    with tempfile.TemporaryDirectory() as folder:
+        blobs = Path(folder) / "data/files"
+        blobs.mkdir(parents=True)
+        with closing(sqlite3.connect(blobs.parent / "database.sqlite")) as db:
+            db.executescript(app.SCHEMA)
+        shutil.copy(accounts, blobs.parent / "identity.sqlite")
+        for file, body in files.items():
+            (blobs / f"{file}.blob").write_bytes(body)
+        (blobs / "index.json").write_text(json.dumps([
+            {"id": file, "ownerId": owner, "visibility": "private", "name": "file.txt",
+             "type": "text/plain", "size": len(body)} for file, body in files.items()]))
+        kernel = binary.with_name(binary.name.replace("konae", "kernel"))
+        return subprocess.run([kernel, "import", folder, "--app", ALPHA], env=env, capture_output=True, text=True, timeout=90)
+
+
+def owner_session(port):
+    _, headers = installation.request(port, "/_konae/owner/login", {
+        "email": app.OWNER_EMAIL, "password": app.OWNER_PASSWORD}, {"Host": fixtures.APP_HOST})
+    return headers["Set-Cookie"].split(";")[0]
+
+
 def scenario(binary, root):
     data = root / "data"
     data.mkdir()
@@ -66,7 +109,8 @@ def scenario(binary, root):
             return done.stderr if refuse else done.stdout
 
         with installation.server(binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
-            fixtures.seed_two_apps(port, fixtures.create_owner(port))
+            owner = fixtures.create_owner(port)
+            fixtures.seed_two_apps(port, owner)
             sessions, files = {}, {}
             for host in (HOST, BETA_HOST):
                 sessions[host] = app.app_account(port, host, app.ACCOUNTS[0])[1]
@@ -82,11 +126,15 @@ def scenario(binary, root):
             assert sum(size for _, size in puts) < 1.5 * len(DELETED), f"The upload was stored twice: {puts}"
             subprocess.run(["mc", "pipe", f"lab/{env['KONAE_STORAGE_S3_BUCKET']}/{UNUSED}"],
                            input=b"nothing names this", check=True, capture_output=True)
+            save_draft(port, owner, "first-draft.txt")
             first = next_point(port)
             app.runtime_call(port, HOST, sessions[HOST], "files_delete", {"fileId": deleted})
             assert download(port, HOST, sessions[HOST], deleted) is None
             for host in (HOST, BETA_HOST):
                 add(port, host, sessions[host], files[host], "second")
+            fixtures.seed_apps(port, owner, [GAMMA])
+            add(port, GAMMA_HOST, app.app_account(port, GAMMA_HOST, app.ACCOUNTS[0])[1], deleted, "earlier life")
+            save_draft(port, owner, "second-draft.txt")
             second = next_point(port)
             installation.wait(lambda: not stored(UNUSED), "the sweep left an object that nothing names", 60)
             databases = [data / "apps" / name / "data/database.sqlite" for name in fixtures.APPS]
@@ -99,6 +147,11 @@ def scenario(binary, root):
                                for event in gate.observe()[start:])
             # The rounds after the last write still save and sweep each app once.
             installation.wait(quiet_rounds, "the rounds keep asking for apps that nobody opens", 40)
+            uploaded = app.upload_private(port, HOST, app.app_account(port, HOST, app.ACCOUNTS[1])[1],
+                                          "lost.txt", b"lost by the store")
+            lost = uploaded if isinstance(uploaded, str) else uploaded["id"]
+        subprocess.run(["mc", "rm", f"lab/{env['KONAE_STORAGE_S3_BUCKET']}/apps/{ALPHA}/files/{lost}"],
+                       check=True, capture_output=True)
 
         listed = restore("--list").split()
         assert listed == sorted(listed) and listed[0] <= first < second, listed
@@ -107,6 +160,7 @@ def scenario(binary, root):
         assert json.loads(restore("--verify-only", "--copy", first).splitlines()[-1])["deployments"] == 2
         verified = json.loads(restore("--verify-only", "--app", ALPHA, "--copy", first).splitlines()[-1])
         assert verified["verified"] and verified["appPoint"] <= first, verified
+        restore("--verify-only", "--app", ALPHA, "--copy", second)
 
         exported = root / "exported"
         restore("--export", str(exported), "--copy", first)
@@ -132,6 +186,8 @@ def scenario(binary, root):
             assert bodies(port, BETA_HOST, other) == ["first", "second"], "Another app changed"
             assert app.app_request(port, HOST, f"/_konae/files/{files[HOST]}", cookie=session)[0] == PRIVATE
             assert download(port, HOST, session, deleted) == DELETED, "The point lost a file that was deleted after it"
+            drafts = sorted(path.name for path in (data / "apps" / ALPHA / "app").glob("*-draft.txt"))
+            assert drafts == ["first-draft.txt"], drafts
             next_point(port)
             add(port, BETA_HOST, other, files[BETA_HOST], "third")
 
@@ -140,10 +196,32 @@ def scenario(binary, root):
         restore("--app", BETA, "--copy", re.search(r"Point (\S+) keeps the state", out)[1])
         reopened({BETA_HOST: ["first", "second", "third"]})
 
+        accounts = exported / copy / "apps" / ALPHA / "data/identity.sqlite"
+        refused = import_files(binary, env, accounts, {files[HOST]: b"other contents"})
+        assert "already stored other contents" in refused.stderr, refused
+        imported = import_files(binary, env, accounts, {files[HOST]: PRIVATE, deleted: DELETED})
+        assert imported.returncode == 0, imported.stderr[-3000:]
+        with installation.server(binary, env) as (port, _):
+            owner = owner_session(port)
+            payload = json.dumps(fixtures.published(BETA, 1)).encode()
+            transfer = app.upload(port, fixtures.APP_HOST, owner, payload, BETA)
+            answer = app.call(port, fixtures.APP_HOST, "project_import", {
+                "projectId": BETA, "replace": "sources", "transferId": transfer}, owner, owner=True)
+            assert answer["imported"], answer
+
         def empty_disk(name):
             folder = root / name
             folder.mkdir()
             env["KONAE_DATA_DIR"] = str(folder)
+
+        empty_disk("imported")
+        with installation.server(binary, env) as (port, _):
+            session = app.app_login(port, HOST, app.ACCOUNTS[0])[1]
+            assert bodies(port, HOST, session) == []
+            assert download(port, HOST, session, files[HOST]) == PRIVATE
+            assert download(port, HOST, session, deleted) == DELETED, "The import lost a file that was deleted before it"
+            assert BETA.encode() in app.app_request(port, BETA_HOST, "/")[0], "The bucket lost the build of an import"
+            next_point(port)
 
         empty_disk("replacement")
         restore("--copy", first)
@@ -151,6 +229,21 @@ def scenario(binary, root):
         with installation.server(binary, env) as (port, _):
             session = app.app_login(port, HOST, app.ACCOUNTS[0])[1]
             assert download(port, HOST, session, deleted) == DELETED, "The restore lost a file that was deleted after the point"
+            # The point is older than this app, and its first databases are still in the bucket.
+            fixtures.seed_apps(port, owner_session(port), [GAMMA])
+            session = app.app_account(port, GAMMA_HOST, app.ACCOUNTS[0])[1]
+            assert bodies(port, GAMMA_HOST, session) == []
+            add(port, GAMMA_HOST, session, deleted, "later life")
+            later = next_point(port)
+        restore("--copy", second)
+        with installation.server(binary, env) as (port, _):
+            session = app.app_login(port, GAMMA_HOST, app.ACCOUNTS[0])[1]
+            assert bodies(port, GAMMA_HOST, session) == ["earlier life"]
+        restore("--copy", later)
+        with installation.server(binary, env) as (port, _):
+            session = app.app_login(port, GAMMA_HOST, app.ACCOUNTS[0])[1]
+            assert bodies(port, GAMMA_HOST, session) == ["later life"]
+        restore("--copy", first)
 
         restore("--from", str(exported), "--copy", copy)
         reopened({HOST: ["first"], BETA_HOST: ["first"]})

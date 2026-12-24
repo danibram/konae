@@ -15,10 +15,11 @@ const POINTS: &str = "points/";
 const MANAGED: [&str; 7] = ["segments/", "snapshots/", "app-cuts/", APP_DATA, "sources/", UPLOADS, POINTS];
 const DELETE_BATCH: usize = 256;
 
-/// A source is named after its content, so a save can name one again just as the
-/// sweep removes it. Saves share this lock and the sweep takes it alone.
-static SOURCES: LazyLock<RwLock<()>> = LazyLock::new(RwLock::default);
-static WRITTEN_SOURCES: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+/// A source is named after its content and an upload keeps its ID, so a save, an import
+/// or a restore can name one again just as the sweep removes it. They share this lock
+/// and the sweep takes it alone.
+static REWRITES: LazyLock<RwLock<()>> = LazyLock::new(RwLock::default);
+static REWRITTEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
 
 struct Stored {
     key: String,
@@ -147,6 +148,19 @@ impl Repository {
         Ok(Roots { heads, keys, uploads, cuts })
     }
 
+    /// Lets a database start again in a folder whose earlier history only restore
+    /// points name. The points keep their own heads, so they still restore it.
+    pub async fn retire_head(&self) -> Result<()> {
+        self.ensure_layout_2()?;
+        let Some(current) = self.read_head().await? else { return Ok(()) };
+        if current.head.until_ms > now_ms()? {
+            return Err(LeaseHeld.into());
+        }
+        self.client.delete_object().bucket(&self.bucket).key(self.object_name("head")).send().await
+            .with_context(|| format!("Could not retire the head of {}.", self.scope))?;
+        Ok(())
+    }
+
     /// Keeps a package that a row names, such as a backup the owner made.
     pub async fn keep_package(&self, roots: &mut Roots, prepared: &PreparedAppCut) -> Result<()> {
         ensure!(prepared.scope == self.scope, "A stored package belongs to another database.");
@@ -181,7 +195,7 @@ impl Repository {
         }
         let oldest_write = now_ms()?.saturating_sub(u64::try_from(quiet.as_millis())?);
         let mut swept = Swept::default();
-        let (mut sources, mut others) = (Vec::new(), Vec::new());
+        let (mut rewritable, mut others) = (Vec::new(), Vec::new());
         for object in stored {
             let live = roots.keys.contains(&object.key)
                 || roots.uploads.contains(&object.key)
@@ -190,7 +204,8 @@ impl Repository {
                 || object.key.starts_with("segments/")
                     && segment_end(&object.key).is_none_or(|last| roots.replays(last));
             if !live && condemned.contains(&object.key) {
-                if object.key.starts_with("sources/") { sources.push(object) } else { others.push(object) }
+                let rewrite = ["sources/", UPLOADS].iter().any(|group| object.key.starts_with(group));
+                if rewrite { rewritable.push(object) } else { others.push(object) }
                 continue;
             }
             swept.kept += 1;
@@ -205,11 +220,11 @@ impl Repository {
             still_owner().await?;
             self.remove(batch.iter(), &mut swept).await?;
         }
-        for batch in sources.chunks(DELETE_BATCH) {
-            let _alone = SOURCES.write().await;
+        for batch in rewritable.chunks(DELETE_BATCH) {
+            let _alone = REWRITES.write().await;
             still_owner().await?;
             let written = {
-                let mut written = WRITTEN_SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut written = REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 written.retain(|_, at| *at > oldest_write);
                 written.clone()
             };
@@ -235,11 +250,17 @@ impl Repository {
         Ok(())
     }
 
-    /// Holds the sweep back while a save writes this source.
-    pub(super) async fn write_source(&self, key: &str) -> RwLockReadGuard<'static, ()> {
-        let guard = SOURCES.read().await;
+    /// Holds the sweep back while an import or a restore brings this upload back,
+    /// also when its object is still there.
+    pub async fn write_upload(&self, file: &str) -> RwLockReadGuard<'static, ()> {
+        self.rewrite(&format!("{UPLOADS}{file}")).await
+    }
+
+    /// Holds the sweep back while a save writes a source whose key can exist already.
+    pub(super) async fn rewrite(&self, key: &str) -> RwLockReadGuard<'static, ()> {
+        let guard = REWRITES.read().await;
         if self.has_points() {
-            WRITTEN_SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            REWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(self.object_name(key), now_ms().unwrap_or(u64::MAX));
         }
         guard

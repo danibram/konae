@@ -139,7 +139,7 @@ async fn publish_configured(
         "A historical restore is pending. Start the Kernel to finish that operation before selecting another copy."
     );
     let staging = RestoreStaging::check(&state.data_root, staged_root)?;
-    let plan = staging.prepare(config).await?;
+    let plan = staging.prepare(config, state.files.store.as_ref()).await?;
     register_and_apply(state, &staging.0, plan, config, stop_after, None).await
 }
 
@@ -176,7 +176,7 @@ async fn publish_app_configured(
         source_references.released.is_some(),
         "App restore needs the exact released source reference from its installation point."
     );
-    let plan = staging.prepare_app(config, app, Some(source_references)).await?;
+    let plan = staging.prepare_app(config, state.files.store.as_ref(), app, Some(source_references)).await?;
     let database = database::open(&state.data_root)?;
     super::app_catalog::check_import(&database, &staging.0, app)?;
     database.verify_read()?;
@@ -239,7 +239,7 @@ impl RestoreStaging {
         Ok(Self(staged_root))
     }
 
-    async fn prepare(&self, config: &StorageConfig) -> Result<Plan> {
+    async fn prepare(&self, config: &StorageConfig, files: &dyn crate::file_store::FileStore) -> Result<Plan> {
         let staged_root = &self.0;
         database::migrate(staged_root)?;
         ensure!(database::path(staged_root).is_file(), "The historical copy has no installation database.");
@@ -250,7 +250,7 @@ impl RestoreStaging {
         super::configuration::preserve_historical(staged_root, config).await?;
 
         let operation = uuid::Uuid::new_v4().to_string();
-        let stores = prepare_targets(staged_root, config).await?;
+        let stores = prepare_targets(staged_root, config, files).await?;
         rebuild_catalog(staged_root, &stores)?;
         remove_regenerable_files(staged_root, &stores)?;
         close_image(&database::path(staged_root))?;
@@ -276,6 +276,7 @@ impl RestoreStaging {
     async fn prepare_app(
         &self,
         config: &StorageConfig,
+        files: &dyn crate::file_store::FileStore,
         app: &str,
         source_references: Option<super::source_objects::ConfigurationReferences>,
     ) -> Result<Plan> {
@@ -294,8 +295,7 @@ impl RestoreStaging {
         }
         let main_repository = config.repository(Store::App(app))?;
         ensure!(main_repository.has_head().await?, "Historical app {app} has no existing S3 head.");
-        let files = crate::file_store::LocalFolder::new(root);
-        let cut = crate::app_recovery::repository::prepare(&main_repository, root, app, &files, None).await?;
+        let cut = crate::app_recovery::repository::prepare_staged(&main_repository, root, app, files, None).await?;
         let mut stores = vec![Target {
             identity: app.to_owned(),
             app: app.to_owned(),
@@ -349,7 +349,9 @@ async fn require_writer(root: &Path, stores: &AppRecovery) -> Result<()> {
     stores.verify_available("installation").await
 }
 
-async fn prepare_targets(root: &Path, config: &StorageConfig) -> Result<Vec<Target>> {
+async fn prepare_targets(
+    root: &Path, config: &StorageConfig, files: &dyn crate::file_store::FileStore,
+) -> Result<Vec<Target>> {
     let mut apps = Vec::new();
     if layout::apps(root).is_dir() {
         for entry in fs::read_dir(layout::apps(root))? {
@@ -364,7 +366,6 @@ async fn prepare_targets(root: &Path, config: &StorageConfig) -> Result<Vec<Targ
         }
     }
     apps.sort();
-    let files = crate::file_store::LocalFolder::new(root);
     let mut targets = Vec::new();
     for app in apps {
         let repository = config.repository(Store::App(&app))?;
@@ -389,7 +390,7 @@ async fn prepare_targets(root: &Path, config: &StorageConfig) -> Result<Vec<Targ
                 }
             }
         }
-        let cut = crate::app_recovery::repository::prepare(&repository, root, &app, &files, None).await?;
+        let cut = crate::app_recovery::repository::prepare_staged(&repository, root, &app, files, None).await?;
         targets.push(Target {
             identity: app.clone(),
             app: app.clone(),
@@ -553,8 +554,10 @@ async fn apply(
         let mut build = None;
         if let Some(cut) = &target.cut {
             let app = &target.app;
-            let app_package = config.repository(Store::App(app))?.checked_package(cut).await?;
+            let repository = config.repository(Store::App(app))?;
+            let app_package = repository.checked_package(cut).await?;
             crate::app_recovery::repository::publish_verified_file_blobs(
+                &repository,
                 &staged,
                 app,
                 &layout::database(&staged, app),
@@ -587,13 +590,14 @@ async fn apply(
             crate::copies::points::mark_opened(root, &publication.app)?;
         }
     }
+    // Closing the writers before renaming their directory keeps SQLite from
+    // appending to a WAL in the previous folder after the swap. It also releases
+    // their leases, so another volume can open the apps at once.
+    for writer in writers {
+        writer.close().await?;
+    }
     if let Some(app) = &plan.app {
         let publication = publications.pop().context("Restore has no app database.")?;
-        // Closing the writers before renaming their directory keeps SQLite from
-        // appending to a WAL in the previous folder after the swap.
-        for writer in writers.drain(..) {
-            writer.close().await?;
-        }
         stores.uninstall_app(app).await?;
         for target in &plan.stores {
             if stores.database(&target.identity).is_some() {
@@ -605,6 +609,11 @@ async fn apply(
         confirm_app_catalog(root, publication, &plan)
             .context("Could not confirm the restored app in the installation catalog.")?;
     } else {
+        // The next start takes each app from the bucket. A folder with a later
+        // publication would keep it from serving.
+        for publication in publications.iter().filter(|publication| publication.build.is_some()) {
+            crate::app_recovery::leftovers::set_aside_app(root, &publication.app)?;
+        }
         confirm_catalog(&staged, publications)
             .context("Could not confirm the restored apps in the installation catalog.")?;
         replace_installation_with_control(root, stores, &staged, confirmed).await?;
@@ -630,7 +639,6 @@ async fn apply(
         }
         crate::files::invalidate_file_indexes(&layout::folder(root, app));
     }
-    drop(writers);
     Ok(())
 }
 
@@ -668,7 +676,7 @@ struct Publication {
 fn confirm_app_catalog(root: &Path, Publication { app, cut, build }: Publication, plan: &Plan) -> Result<()> {
     let mut connection = database::open(root)?;
     let tx = connection.transaction()?;
-    super::app_catalog::confirm_restored(&tx, root, &app, &cut, build)?;
+    super::app_catalog::confirm_import(&tx, root, &app, &cut, build)?;
     super::app_wakes::confirm_import(&tx, &app)?;
     super::source_objects::record_versions(
         &tx,
@@ -685,7 +693,7 @@ fn confirm_catalog(staged: &Path, publications: Vec<Publication>) -> Result<()> 
     let mut connection = Connection::open_with_flags(database::path(staged), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = connection.transaction()?;
     for Publication { app, cut, build } in publications {
-        super::app_catalog::confirm_restored(&tx, staged, &app, &cut, build)?;
+        super::app_catalog::confirm_import(&tx, staged, &app, &cut, build)?;
     }
     tx.commit()?;
     Ok(())
@@ -727,8 +735,9 @@ async fn replace_store(
             "Historical target does not match the existing S3 store kind.");
         if recovery.app_cut_ref().is_some() {
             let current = directory.join("current-cut");
-            crate::app_recovery::repository::materialize_validated_cut(
-                &mut recovery, &current, &target.app,
+            // The uploads of the state that goes away can be missing or damaged.
+            crate::app_recovery::repository::materialize_publication(
+                &mut recovery, root, &current, &target.app,
             ).await?;
             recovery.mark_app_cut_ready().await?;
         }

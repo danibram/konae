@@ -152,6 +152,14 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         Vec::new(),
         None,
 ).await?.0;
+    let answer = run_on_app(&state, name, app, &mut words).await;
+    // Another volume can write to the app only once this one gives up its lease.
+    state.shutdown_exporters().await;
+    println!("{}", answer?);
+    Ok(true)
+}
+
+async fn run_on_app(state: &AppState, name: &str, app: Option<String>, words: &mut Arguments) -> Result<String> {
     if name == "rebuild" {
         let id = app.context("rebuild requires --app <id>.")?;
         let _app_handle = state.open_app(&id).await?;
@@ -163,31 +171,27 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         ensure!(words.rest().is_empty(), "{}", usage());
         if let Some(output) = output {
             let path = crate::installation::source_objects::write_released(&state.data_root, &id, std::path::Path::new(&output)).await?;
-            println!("{}", json!({"appId":id,"sources":path}));
-            return Ok(true);
+            return Ok(json!({"appId":id,"sources":path}).to_string());
         }
         if let Some(folder) = folder {
-            crate::deployments::rebuild_from_folder(&state, &id, std::path::Path::new(&folder)).await?;
-            println!("{}", json!({"appId":id,"rebuilt":true}));
-            return Ok(true);
+            crate::deployments::rebuild_from_folder(state, &id, std::path::Path::new(&folder)).await?;
+            return Ok(json!({"appId":id,"rebuilt":true}).to_string());
         }
         let file = file.expect("one rebuild input was checked");
         let bytes = std::fs::read(file)?;
         ensure!(bytes.len() <= crate::size::MAX_RELEASE_JSON_BYTES, "Rebuild payload exceeds the release limit.");
         let input = crate::functions::parse_deploy_input(serde_json::from_slice(&bytes)?)?;
-        crate::deployments::rebuild_deployment(&state, &id, input).await?;
-        println!("{}", json!({"appId":id,"rebuilt":true}));
-        return Ok(true);
+        crate::deployments::rebuild_deployment(state, &id, input).await?;
+        return Ok(json!({"appId":id,"rebuilt":true}).to_string());
     }
-    let id = app_id(&state, app).await?;
+    let id = app_id(state, app).await?;
     let _app_handle = state.open_app(&id).await?;
     let answer = if name == "test" {
-        test_command(&state, &id, &mut words).await } else { run(&state, &id, name, &mut words).await };
+        test_command(state, &id, words).await } else { run(state, &id, name, words).await };
     ensure!(crate::usage::flush_status(), "Could not drain operator Usage writes.");
     state.app_recovery.verify_available("installation").await?;
     state.app_recovery.verify_available(&id).await?;
-    println!("{}", serde_json::to_string_pretty(&answer?)?);
-    Ok(true)
+    Ok(serde_json::to_string_pretty(&answer?)?)
 }
 
 fn schema_fingerprint(schema: Option<&str>, database: Option<&str>) -> Result<String> {

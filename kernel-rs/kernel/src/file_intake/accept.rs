@@ -639,7 +639,7 @@ pub(super) async fn accept(
                     &state.data_root,
                     &app,
                     state.files.store.as_ref(),
-                    crate::app_recovery::repository::BlobChange { new_blob: Some(blob), files_index: None, staged: Some((&staged_id, _frozen.path())) },
+                    crate::app_recovery::repository::BlobChange { new_blob: Some(blob), files_index: None, staged: crate::app_recovery::repository::Staged::File(&staged_id, _frozen.path()) },
                     commit,
                 ).await?;
                 if has_jobs {
