@@ -117,7 +117,7 @@ pub use server::{listen, serve, draining_listener, shutdown_signal, stack, healt
 pub(crate) use server::Operation;
 pub use routing::{serve_root, login_page, serve_artifact, serve_key, count_page_view, read_artifact, private_login_page, ArtifactCache, etag_matches, artifact_response};
 pub(crate) use routing::serve_key_with_routes;
-pub use routing::{deployment_for, deployment_for_host, deployment_for_request};
+pub use routing::{deployment_for, deployment_for_host};
 pub use routing::{deployment_url, safe_slug, content_type};
 
 use auth::{AuthError, AuthService, AuthUser};

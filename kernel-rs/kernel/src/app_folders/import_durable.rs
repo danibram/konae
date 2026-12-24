@@ -338,8 +338,8 @@ async fn replace_configured(
                     &layout::folder(&state.data_root, id),
                     id).await?, "The imported publication needs its build regenerated.");
             let existing = crate::load_deployments(&state.data_root, &state.public_origin).await?;
-            let published = existing
-.into_values().find(|app| &app.id == id).context("The imported publication remains unavailable.")?;
+            let published = existing.shared_by_id(id).map(std::sync::Arc::unwrap_or_clone)
+                .context("The imported publication remains unavailable.")?;
             crate::deployments::activate_recovered_build(state, published, prepared).await;
             Ok::<_, anyhow::Error>(()) }.await;
         if let Err(failure) = activated {

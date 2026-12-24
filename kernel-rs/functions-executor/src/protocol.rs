@@ -399,13 +399,14 @@ impl ChildMessage {
 }
 
 pub fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
-    let data = serde_json::to_vec(message).map_err(io::Error::other)?;
-    if data.is_empty() || data.len() > MAX_FRAME_BYTES {
+    let mut frame = Vec::with_capacity(512);
+    frame.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut frame, message).map_err(io::Error::other)?;
+    let length = frame.len() - 4;
+    if length == 0 || length > MAX_FRAME_BYTES {
         return Err(io::Error::other("frame_too_large"));
     }
-    let mut frame = Vec::with_capacity(data.len() + 4);
-    frame.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&data);
+    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
     Ok(frame)
 }
 #[derive(Serialize, Deserialize)]
@@ -469,18 +470,41 @@ fn encode_binary(header: BinaryHeader<&Capability>, bytes: &[u8]) -> io::Result<
     frame.extend_from_slice(bytes);
     Ok(frame)
 }
-fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut prefix = [0; 4];
-    reader.read_exact(&mut prefix)?;
+fn frame_length(prefix: [u8; 4]) -> io::Result<usize> {
     let len = u32::from_be_bytes(prefix) as usize;
     if len == 0 || len > MAX_FRAME_BYTES {
         return Err(io::Error::other("invalid_frame_length"));
     }
-    let mut marker = [0];
-    reader.read_exact(&mut marker)?;
-    if marker[0] == 0xff && len > 5 + MAX_HEADER_BYTES + BODY_CHUNK_BYTES {
+    Ok(len)
+}
+fn check_marker(marker: u8, len: usize) -> io::Result<()> {
+    if marker == 0xff && len > 5 + MAX_HEADER_BYTES + BODY_CHUNK_BYTES {
         return Err(invalid_binary_frame());
     }
+    Ok(())
+}
+/// Takes the first frame from bytes that arrive in pieces. `None` until all of it is there.
+pub(crate) fn take_frame(received: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> {
+    let Some((prefix, rest)) = received.split_first_chunk() else { return Ok(None) };
+    let len = frame_length(*prefix)?;
+    if let Some(marker) = rest.first() {
+        check_marker(*marker, len)?;
+    }
+    if rest.len() < len {
+        return Ok(None);
+    }
+    let next = received.split_off(4 + len);
+    let mut frame = std::mem::replace(received, next);
+    frame.drain(..4);
+    Ok(Some(frame))
+}
+fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut prefix = [0; 4];
+    reader.read_exact(&mut prefix)?;
+    let mut marker = [0];
+    let len = frame_length(prefix)?;
+    reader.read_exact(&mut marker)?;
+    check_marker(marker[0], len)?;
     let mut bytes = vec![0; len];
     bytes[0] = marker[0];
     reader.read_exact(&mut bytes[1..])?;
@@ -495,8 +519,8 @@ pub fn read<R: Read, T: for<'de> Deserialize<'de>>(reader: &mut R) -> io::Result
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
-    read_message(
-        reader,
+    decode_message(
+        read_frame(reader)?,
         |message| matches!(message, ParentMessage::ResourceChunk { .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
             (BinaryKind::BodyChunk, None, Some(done)) => {
@@ -523,12 +547,11 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
     )
 }
 
-fn read_message<Message: serde::de::DeserializeOwned>(
-    reader: &mut impl Read,
+fn decode_message<Message: serde::de::DeserializeOwned>(
+    frame: Vec<u8>,
     binary_only: impl FnOnce(&Message) -> bool,
     from_binary: impl FnOnce(BinaryHeader<Capability>, Vec<u8>) -> Option<Message>,
 ) -> io::Result<Message> {
-    let frame = read_frame(reader)?;
     if frame.first() == Some(&0xff) {
         let (header, bytes) = decode_binary(frame)?;
         return from_binary(header, bytes).ok_or_else(invalid_binary_frame);
@@ -561,8 +584,12 @@ fn decode_binary(mut frame: Vec<u8>) -> io::Result<(BinaryHeader<Capability>, Ve
 }
 
 pub fn read_child(reader: &mut impl Read) -> io::Result<ChildMessage> {
-    read_message(
-        reader,
+    decode_child(read_frame(reader)?)
+}
+
+pub(crate) fn decode_child(frame: Vec<u8>) -> io::Result<ChildMessage> {
+    decode_message(
+        frame,
         |message| matches!(message, ChildMessage::Resource { request: ResourceRequest::Write, .. }),
         |header, bytes| match (header.kind, header.handle, header.done) {
             (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => {
@@ -610,6 +637,25 @@ pub fn write<W: Write, T: Serialize>(writer: &mut W, message: &T) -> io::Result<
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn frames_that_arrive_in_pieces_come_out_whole() {
+        let mut stream = Vec::new();
+        for body in ["one", "two!"] {
+            stream.extend((body.len() as u32).to_be_bytes());
+            stream.extend(body.as_bytes());
+        }
+        let (mut received, mut frames) = (Vec::new(), Vec::new());
+        for byte in stream {
+            received.push(byte);
+            frames.extend(take_frame(&mut received).unwrap());
+        }
+        assert_eq!(frames, [b"one".to_vec(), b"two!".to_vec()]);
+        assert!(received.is_empty());
+        for refused in [vec![0, 0, 0, 0], vec![0xff; 5], [&(1u32 << 20).to_be_bytes()[..], &[0xff]].concat()] {
+            assert!(take_frame(&mut refused.clone()).is_err(), "{refused:?}");
+        }
+    }
 
     #[test]
     fn init_invoke_and_failure_round_trip() {
