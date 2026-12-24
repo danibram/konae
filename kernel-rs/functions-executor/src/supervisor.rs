@@ -1148,7 +1148,7 @@ mod tests {
             synchronized: true,
             containment: Containment::prepare(MemoryPolicy::Wasm, 0, "generation").unwrap(),
             oom_kills_at_spawn: None,
-            require_rss: true,
+            require_rss: false,
         };
         (worker, thread::spawn(move || play(requests, replies, pid)))
     }
@@ -1207,7 +1207,7 @@ mod tests {
         });
         let started = Instant::now();
         let error = order(&mut worker, &in_a_second()).unwrap_err();
-        assert!(matches!(error_code(&error), "worker_failed" | "worker_memory_limit"), "{error:#}");
+        assert_eq!(error_code(&error), "worker_failed");
         assert!(started.elapsed() < Duration::from_millis(500), "noticed after {:?}", started.elapsed());
         assert!(!worker.is_synchronized());
         assert!(order(&mut worker, &in_a_second()).is_err());
