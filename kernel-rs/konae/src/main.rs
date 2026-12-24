@@ -60,6 +60,7 @@ async fn main() -> Result<()> {
     if owners::passkeys::operator_command()? { return Ok(()); }
     if owners::operator_command()? { return Ok(()); }
     if owners::admission::operator_command()? { return Ok(()); }
+    kernel::operator::refuse_unknown_command("konae", command.as_deref())?;
     refuse_old_setup_key(
         std::env::var("KONAE_ADMIN_KEY").ok().as_deref(),
         std::env::var("KONAE_SETUP_KEY").ok().as_deref(),
