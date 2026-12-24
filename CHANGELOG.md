@@ -10,10 +10,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 - A new installation keeps one folder per app in its bucket, `apps/<app>/`, with the app's rows, accounts, usage, secrets, sources, build and uploads. Before, an app was spread over folders named after hashes, the installation's folder and the root of the bucket. Objects are now compressed before they are encrypted. An installation that already exists keeps its layout and can still go back to 0.29.1. [ADR-0027](./docs/adr/0027-each-app-has-one-folder-in-the-bucket.md) describes the folders.
 - With installation storage, a new snapshot of a database uploads only the blocks that changed. Before, the first write after five minutes uploaded the whole database again and waited for it. The Kernel now rotates a snapshot after 32 MiB of changes or 64 segments, and never because of its age.
-- With one folder per app, the hourly round writes restore points instead of copies. A point names history that the bucket already holds, so it copies nothing, and an app that nobody opens causes no request. `konae restore --list` shows the points, `--app` returns one app to a point and `--export` writes a complete copy to a folder outside the bucket. An app returns with the build it had. [ADR-0028](./docs/adr/0028-a-restore-point-names-what-the-bucket-already-holds.md) has the reasons.
+- With one folder per app, the hourly round writes restore points instead of copies. A point names history that the bucket already holds, so it copies nothing, and an app that nobody opens causes no request. `konae restore --list` shows the points, `--app` returns one app to a point and `--export` writes a complete copy to a folder outside the bucket. An app returns with the build it had. A restore first writes a point with the state it replaces. [ADR-0028](./docs/adr/0028-a-restore-point-names-what-the-bucket-already-holds.md) has the reasons.
 - The Kernel removes the objects that neither the current data nor a kept point needs. It keeps every point for 48 hours after the next one, and the last one of each day for 30 days. `KONAE_STORAGE_SWEEP_SECONDS` sets how long an unused object waits, one day by default, and `0` keeps every object.
 - An offline restore waits for the leases of the server that stopped. Before, it could stop halfway and ask you to start again.
 - Deleting a project removes its access and keeps its data. Its addresses stop answering at once and can be used by another app, and no tool can open it again. The installation keeps the stored rows, accounts, uploaded files and sources, and records who owned the project in `installation_deleted_projects`. The ID of a deleted project cannot be used again. Before, Konae promised to delete everything, removed the uploaded files and left the rest in the bucket. To erase a person's data, delete it from the app before you delete the project.
+
+### Fixed
+
+- An installation restored to an earlier time on an empty disk serves its apps again, with the build and the uploaded files of that time. Before, the apps answered 404 and a file deleted after the copy did not return.
 
 ## [0.29.1] - 2026-12-24
 

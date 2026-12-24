@@ -8,21 +8,24 @@ use crate::{
     AppState,
     app_recovery::{
         StorageConfig, build,
-        storage::{INSTALLATION_ID, Store},
+        storage::{INSTALLATION_ID, Store, confirmed_apps_on},
     },
-    import, installation, layout, now_ms,
+    import,
+    installation::{self, app_catalog::published_build_in},
+    layout, now_ms,
 };
 use anyhow::{Context, Result, ensure};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, future::BoxFuture, stream};
 use konae_backup::{
-    MANIFEST, Manifest, Source,
-    database_log::{ConfirmedHead, PreparedAppCut, Repository, Roots},
+    MANIFEST, Manifest, Source, copy_id,
+    database_log::{ConfirmedHead, PreparedAppCut, Repository, Roots, StillOwner},
     encode_manifest, parse_copy_id,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -32,10 +35,12 @@ use std::{
 pub(crate) const LEDGER_PREFIX: &str = "installation/";
 const VERSION: u8 = 1;
 const APPS_AT_ONCE: usize = 8;
+const BUSY_PAUSE: Duration = Duration::from_secs(2);
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const DAY_MS: u64 = 24 * HOUR_MS;
 const EVERY_POINT_MS: u64 = 48 * HOUR_MS;
 const DAILY_POINT_MS: u64 = 30 * DAY_MS;
+const APP_SPARE_MS: u64 = DAY_MS;
 
 /// The rows of the installation that decide which objects of an app are in use.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -44,7 +49,6 @@ struct Binding {
     /// Source references by kind, `draft` and `released`.
     sources: BTreeMap<String, String>,
     publication: Option<String>,
-    build: Option<String>,
 }
 
 impl Binding {
@@ -70,6 +74,9 @@ struct InstallationPoint {
     version: u8,
     database: ConfirmedHead,
     keeps: InstallationKeeps,
+    /// Apps that the round could not save. Their newest point is older than this one.
+    #[serde(default)]
+    behind: BTreeSet<String>,
 }
 
 /// Objects in the installation's folder that its rows name.
@@ -123,22 +130,16 @@ impl Catalog {
             }
         }
         if crate::exact_table_exists(db, "installation_app_catalog")? {
-            let build = if crate::table_has_column(db, "installation_app_catalog", "build_reference")? {
-                "build_reference"
-            } else {
-                "NULL"
-            };
-            for (app, publication, build, pending, deleted) in crate::query_rows(db,
-                &format!("SELECT app_id,publication_cut,{build},pending_cut IS NOT NULL,deleted_at_ms IS NOT NULL
-                          FROM installation_app_catalog"), [],
-                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, bool>(3)?, row.get::<_, bool>(4)?)))?
+            for (app, publication, pending, deleted) in crate::query_rows(db,
+                "SELECT app_id,publication_cut,pending_cut IS NOT NULL,deleted_at_ms IS NOT NULL
+                 FROM installation_app_catalog", [],
+                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?)))?
             {
                 if deleted {
                     projects.remove(&app);
                 } else if let Some(project) = projects.get_mut(&app) {
                     project.busy |= pending;
                     project.binding.publication = publication;
-                    project.binding.build = build;
                 }
             }
         }
@@ -212,7 +213,16 @@ impl Opened {
     fn mark(&self, app: &str) -> Result<()> {
         let _marks = MARKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::private_dir_builder().recursive(true).create(&self.0)?;
-        Ok(std::fs::write(self.0.join(app), uuid::Uuid::new_v4().to_string())?)
+        let path = self.0.join(app);
+        let known = path.try_exists()?;
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(uuid::Uuid::new_v4().to_string().as_bytes())?;
+        // A power loss must not hide the writes that follow from the next round.
+        if !known {
+            file.sync_all()?;
+            std::fs::File::open(&self.0)?.sync_all()?;
+        }
+        Ok(())
     }
 
     fn read(&self) -> Result<BTreeMap<String, String>> {
@@ -315,18 +325,23 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
             }
         }
         let head = repository.capture_confirmed_head().await?;
+        attempts += 1;
         // The installation's head must name the same publications as the points.
         if Catalog::read(root)?.same_bindings(&catalog) {
-            break (catalog, head);
+            if attempts >= 5 || !catalog.projects.values().any(|project| project.busy) {
+                break (catalog, head);
+            }
+            // A publication usually ends within seconds, and a point taken in the
+            // middle of one cannot be restored.
+            tokio::time::sleep(BUSY_PAUSE).await;
         }
-        attempts += 1;
         ensure!(attempts < 5, "The installation kept changing while its restore point was prepared.");
     };
     points.retain(|app, _| catalog.projects.contains_key(app));
     failures.retain(|app, _| catalog.projects.contains_key(app));
     ledger.0.retain(|app, _| app == INSTALLATION_ID || catalog.projects.contains_key(app));
 
-    let sweep_at = now_ms().saturating_add(quiet()?.map_or(DAY_MS, |quiet| quiet.as_millis() as u64));
+    let sweep_at = now_ms().saturating_add(quiet(&storage)?.map_or(DAY_MS, |quiet| quiet.as_millis() as u64));
     let remember = |ledger: &mut Ledger, key: &str, contents: String, binding: String| {
         let pending = ledger.0.get(key).and_then(|entry| entry.sweep_at);
         ledger.0.insert(key.to_owned(), Entry {
@@ -353,6 +368,7 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
         .collect::<Vec<_>>()
         .await;
     let mut changed = false;
+    let mut saved = Vec::new();
     for (app, outcome) in written {
         match outcome {
             Ok(point) => {
@@ -360,31 +376,55 @@ pub(super) async fn publish(state: &AppState, name: &str) -> Result<()> {
                     changed = true;
                     remember(&mut ledger, &app, contents, binding);
                 }
-                if let Some(seen) = marks.get(&app).filter(|_| !resident.contains(&app)) {
-                    opened.forget(&app, seen)?;
-                }
+                saved.push(app);
             }
             Err(error) => { failures.insert(app, error); }
         }
     }
     let contents = installation_point_contents(&head, &catalog.keeps)?;
     if changed || ledger.0.get(INSTALLATION_ID).is_none_or(|entry| entry.contents != contents) {
-        let point = InstallationPoint { version: VERSION, database: head, keeps: catalog.keeps };
+        let behind = failures.keys().cloned().collect();
+        let point = InstallationPoint { version: VERSION, database: head, keeps: catalog.keeps, behind };
         repository.put_point(name, serde_json::to_vec(&point)?).await?;
         remember(&mut ledger, INSTALLATION_ID, contents, String::new());
     }
     write_json(&record, &ledger).await?;
+    for app in saved {
+        if let Some(seen) = marks.get(&app).filter(|_| !resident.contains(&app)) {
+            opened.forget(&app, seen)?;
+        }
+    }
     if failures.is_empty() { Ok(()) } else { Err(AppJobFailures(failures.into_iter().collect()).into()) }
+}
+
+/// Writes the points that keep the state a restore is about to replace. When it
+/// restores one app, a failure in another one does not hold it back.
+pub(super) async fn keep_current(state: &AppState, app: Option<&str>) -> Result<String> {
+    let name = copy_id(now_ms());
+    match publish(state, &name).await {
+        Ok(()) => Ok(name),
+        Err(error) => match (app, error.downcast::<AppJobFailures>()) {
+            (Some(app), Ok(failures)) if failures.0.iter().all(|(failed, _)| failed != app) => {
+                eprintln!("{failures}");
+                Ok(name)
+            }
+            (_, Ok(failures)) => Err(failures.into()),
+            (_, Err(error)) => Err(error),
+        },
+    }
 }
 
 /// How long an unreachable object stays, and how often a folder is swept. Zero
 /// turns the sweep off.
-fn quiet() -> Result<Option<Duration>> {
+fn quiet(storage: &StorageConfig) -> Result<Option<Duration>> {
     let seconds = match crate::optional_env("KONAE_STORAGE_SWEEP_SECONDS")? {
         Some(value) => value.trim().parse()
             .context("KONAE_STORAGE_SWEEP_SECONDS must be a whole number of seconds, or 0 to keep every object.")?,
         None => 24 * 60 * 60,
     };
+    let laboratory = url::Url::parse(&storage.s3.endpoint)?.host_str() == Some("127.0.0.1");
+    ensure!(seconds == 0 || seconds >= 60 * 60 || laboratory,
+        "KONAE_STORAGE_SWEEP_SECONDS must be 0 or at least 3600, so the sweep never meets a write in progress.");
     Ok((seconds > 0).then(|| Duration::from_secs(seconds)))
 }
 
@@ -394,8 +434,9 @@ fn quiet() -> Result<Option<Duration>> {
 ///
 /// The same rule applies to apps and to the installation. A round writes an
 /// installation point whenever it writes an app point, so an app's point is never
-/// replaced before the installation points that need it.
-fn kept(names: &[String], now: u64) -> Result<(Vec<String>, Vec<u64>)> {
+/// replaced before the installation points that need it. `spare` keeps app points
+/// one day longer, in case the round stopped between the two.
+fn kept(names: &[String], now: u64, spare: u64) -> Result<(Vec<String>, Vec<u64>)> {
     let times = names.iter().map(|name| parse_copy_id(name).with_context(|| format!("Invalid restore point {name}.")))
         .collect::<Result<Vec<_>>>()?;
     let mut kept = Vec::new();
@@ -406,7 +447,7 @@ fn kept(names: &[String], now: u64) -> Result<(Vec<String>, Vec<u64>)> {
             continue;
         };
         let last_of_day = at / DAY_MS != replaced / DAY_MS;
-        let expiry = replaced + if last_of_day { DAILY_POINT_MS } else { EVERY_POINT_MS };
+        let expiry = replaced + spare + if last_of_day { DAILY_POINT_MS } else { EVERY_POINT_MS };
         if expiry > now {
             kept.push(name.clone());
             expiries.push(expiry);
@@ -429,6 +470,14 @@ struct Condemned {
     keys: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// One visit of the sweep to a folder.
+struct Turn<'a> {
+    before: Condemned,
+    now: u64,
+    quiet: Duration,
+    still_owner: StillOwner<'a>,
+}
+
 #[derive(Default)]
 struct Visit {
     condemned: Condemned,
@@ -438,9 +487,10 @@ struct Visit {
 }
 
 impl Visit {
-    async fn store(&mut self, identity: &str, repository: &Repository, roots: &Roots, before: &Condemned, quiet: Duration) -> Result<()> {
+    async fn store(&mut self, identity: &str, repository: &Repository, roots: &Roots, turn: &Turn<'_>) -> Result<()> {
         let nothing = BTreeSet::new();
-        let swept = repository.sweep(roots, before.keys.get(identity).unwrap_or(&nothing), quiet).await?;
+        let condemned = turn.before.keys.get(identity).unwrap_or(&nothing);
+        let swept = repository.sweep(roots, condemned, turn.quiet, turn.still_owner).await?;
         self.removed += swept.removed;
         self.removed_bytes += swept.removed_bytes;
         self.kept_bytes += swept.kept_bytes;
@@ -465,8 +515,15 @@ async fn read_points<T: DeserializeOwned>(repository: &Repository, names: &[Stri
 /// Removes unreachable objects from the folders whose turn has come. The apps that
 /// nobody opened since their last visit have none.
 pub(super) async fn sweep(state: &AppState) -> Result<usize> {
-    let Some(quiet) = quiet()? else { return Ok(0) };
     let storage = StorageConfig::from_env()?.context("Restore points need installation storage.")?;
+    let Some(quiet) = quiet(&storage)? else { return Ok(0) };
+    let still_owner = {
+        let state = state.clone();
+        move || -> BoxFuture<'static, Result<()>> {
+            let state = state.clone();
+            Box::pin(async move { state.app_recovery.verify_available(INSTALLATION_ID).await })
+        }
+    };
     let record = folder(&state.data_root).join("state.json");
     let mut ledger: Ledger = read_json(&record)?;
     let now = now_ms();
@@ -481,16 +538,17 @@ pub(super) async fn sweep(state: &AppState) -> Result<usize> {
         if before.at.saturating_add(quiet.as_millis() as u64) > now {
             before = Condemned::default();
         }
+        let turn = Turn { before, now, quiet, still_owner: &still_owner };
         let visit = async {
             if key == INSTALLATION_ID {
                 if catalog.restoring || catalog.projects.values().any(|project| project.busy) {
                     return Ok(None);
                 }
-                return sweep_installation(&storage, &catalog.keeps, &before, now, quiet).await.map(Some);
+                return sweep_installation(&storage, &catalog.keeps, &turn).await.map(Some);
             }
             match catalog.projects.get(&key) {
                 Some(project) if !project.busy && !catalog.restoring =>
-                    sweep_app(&storage, &key, project, &before, now, quiet).await.map(Some),
+                    sweep_app(&storage, &key, project, &turn).await.map(Some),
                 _ => Ok(None),
             }
         }.await;
@@ -515,17 +573,18 @@ pub(super) async fn sweep(state: &AppState) -> Result<usize> {
     Ok(removed)
 }
 
-async fn sweep_app(
-    storage: &StorageConfig, app: &str, project: &Project, before: &Condemned, now: u64, quiet: Duration,
-) -> Result<(Visit, Vec<u64>)> {
+async fn sweep_app(storage: &StorageConfig, app: &str, project: &Project, turn: &Turn<'_>) -> Result<(Visit, Vec<u64>)> {
     let data = storage.repository(Store::App(app))?;
-    let (names, expiries) = kept(&data.points().await?, now)?;
+    let (names, expiries) = kept(&data.points().await?, turn.now, APP_SPARE_MS)?;
     let points = read_points::<AppPoint>(&data, &names).await?;
     ensure!(points.iter().all(|point| point.version == VERSION && point.app == app),
         "The folder of app {app} holds a restore point this version cannot read.");
-    ensure!(project.published || points.iter().all(|point| point.databases.is_empty()),
-        "Project {app} is a draft and has restore points of a published app.");
     let mut visit = Visit::default();
+    // A restore to a time before the first publication leaves a draft beside the
+    // databases of the app. They belong to its points, so nothing here is unused.
+    if !project.published && points.iter().any(|point| !point.databases.is_empty()) {
+        return Ok((visit, Vec::new()));
+    }
     for store in Store::of_app(app) {
         let identity = store.identity()?;
         let is_data = store == Store::App(app);
@@ -541,16 +600,11 @@ async fn sweep_app(
         };
         if is_data {
             let bindings = points.iter().map(|point| &point.binding).chain([&project.binding]);
-            let mut builds = BTreeSet::new();
             for binding in bindings {
                 binding.sources.values().for_each(|reference| roots.keep_source(reference));
-                builds.extend(binding.build.clone());
             }
-            for metadata in roots.cut_metadata() {
-                if metadata["publishedBuild"].is_object() {
-                    builds.insert(metadata["publishedBuild"].to_string());
-                }
-            }
+            let builds = roots.cut_metadata().iter().filter_map(|cut| published_build_in(cut).transpose())
+                .collect::<Result<BTreeSet<_>>>()?;
             for record in builds {
                 for source in build::objects(&repository, app, &record).await? {
                     roots.keep_source(&source);
@@ -558,16 +612,14 @@ async fn sweep_app(
             }
             names.iter().for_each(|name| roots.keep_point(name));
         }
-        visit.store(&identity, &repository, &roots, before, quiet).await?;
+        visit.store(&identity, &repository, &roots, turn).await?;
     }
     Ok((visit, expiries))
 }
 
-async fn sweep_installation(
-    storage: &StorageConfig, current: &InstallationKeeps, before: &Condemned, now: u64, quiet: Duration,
-) -> Result<(Visit, Vec<u64>)> {
+async fn sweep_installation(storage: &StorageConfig, current: &InstallationKeeps, turn: &Turn<'_>) -> Result<(Visit, Vec<u64>)> {
     let repository = storage.repository(Store::Installation)?;
-    let (names, expiries) = kept(&repository.points().await?, now)?;
+    let (names, expiries) = kept(&repository.points().await?, turn.now, 0)?;
     let points = read_points::<InstallationPoint>(&repository, &names).await?;
     ensure!(points.iter().all(|point| point.version == VERSION),
         "The installation has a restore point this version cannot read.");
@@ -581,13 +633,14 @@ async fn sweep_installation(
     }
     names.iter().for_each(|name| roots.keep_point(name));
     let mut visit = Visit::default();
-    visit.store(INSTALLATION_ID, &repository, &roots, before, quiet).await?;
+    visit.store(INSTALLATION_ID, &repository, &roots, turn).await?;
     Ok((visit, expiries))
 }
 
-/// The restore points of the installation, from oldest to newest.
+/// The restore points of the installation, from oldest to newest. An expired one
+/// that waits for the sweep may lack an app, so it is not offered.
 pub(super) async fn names(storage: &StorageConfig) -> Result<Vec<String>> {
-    storage.repository(Store::Installation)?.points().await
+    Ok(kept(&storage.repository(Store::Installation)?.points().await?, now_ms(), 0)?.0)
 }
 
 /// The point that holds the state at a time. A round that found nothing new wrote
@@ -610,7 +663,8 @@ pub(super) async fn stage_app(storage: &StorageConfig, at: &str, app: &str, stag
 
 async fn point_of(storage: &StorageConfig, at: &str, app: &str) -> Result<(String, AppPoint)> {
     let repository = storage.repository(Store::App(app))?;
-    let name = select(repository.points().await?, Some(at)).with_context(|| format!("Could not choose a point for app {app}."))?;
+    let (names, _) = kept(&repository.points().await?, now_ms(), APP_SPARE_MS)?;
+    let name = select(names, Some(at)).with_context(|| format!("Could not choose a point for app {app}."))?;
     let point = read_points::<AppPoint>(&repository, std::slice::from_ref(&name)).await?.remove(0);
     ensure!(point.version == VERSION && point.app == app, "Restore point {name} of app {app} is not readable by this version.");
     Ok((name, point))
@@ -624,12 +678,14 @@ async fn stage_point(storage: &StorageConfig, app: &str, point: &AppPoint, stagi
         let head = point.databases.get(&identity).with_context(|| format!("The restore point of app {app} lacks {identity}."))?;
         heads.push((identity, storage.repository(store)?, head.clone()));
     }
+    let data = storage.repository(Store::App(app))?;
+    let metadata = data.confirmed_cut_metadata(&point.databases[app]).await?;
     let captured = cut::CapturedHeads { sources: Some(sources.clone()), heads };
     let mut space = crate::package::free_bytes(staging)?;
     captured.inventory(storage, app).await?.persist(staging, app, &mut space).await
         .with_context(|| format!("Could not read app {app} at this point."))?;
-    if let Some(record) = &point.binding.build && !layout::dist(staging, app).try_exists()? {
-        build::materialize(&storage.repository(Store::App(app))?, staging, app, record).await?;
+    if let Some(record) = published_build_in(&metadata)? && !layout::dist(staging, app).try_exists()? {
+        build::materialize(&data, staging, app, &record).await?;
     }
     Ok(sources)
 }
@@ -659,6 +715,7 @@ pub(super) async fn export(
         let db = Connection::open(&database)?;
         // A copy holds closed images, without the files that WAL keeps beside them.
         db.pragma_update(None, "journal_mode", "DELETE")?;
+        confirmed_apps_on(&db).with_context(|| format!("Restore point {name} was taken during a change. Choose another point."))?;
         (Catalog::on(&db)?, portable::drafts(&db)?)
     };
     for (id, reference) in &drafts {
@@ -672,6 +729,9 @@ pub(super) async fn export(
         let (found, saved) = point_of(storage, &name, app).await?;
         ensure!(saved.binding == project.binding,
             "App {app} was changing at {name} and its point {found} holds an earlier version. Choose another point.");
+        if point.behind.contains(app) {
+            eprintln!("Point {name} could not save app {app}. The app comes from its earlier point {found}.");
+        }
         stage_point(storage, app, &saved, &staging.0).await?;
     }
     let backups = import::backup_catalogue(&staging.0)?.into_iter()
@@ -712,11 +772,9 @@ async fn write_revocations(storage: &StorageConfig, directory: &Path, key: Optio
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use konae_backup::copy_id;
 
     fn at(day: u64, hour: u64) -> u64 {
         (20_000 + day) * DAY_MS + hour * HOUR_MS
@@ -731,8 +789,8 @@ mod tests {
         for day in 0..75 {
             let now = at(day, 5);
             let written = |names: &[String]| names.iter().filter(|name| parse_copy_id(name).unwrap() <= now).cloned().collect::<Vec<_>>();
-            let (kept_app, _) = kept(&written(&app), now)?;
-            for point in kept(&written(&installation), now)?.0 {
+            let (kept_app, _) = kept(&written(&app), now, APP_SPARE_MS)?;
+            for point in kept(&written(&installation), now, 0)?.0 {
                 let needed = app.iter().rfind(|name| **name <= point).unwrap();
                 assert!(kept_app.contains(needed), "day {day}: {point} needs {needed}");
             }
@@ -743,10 +801,10 @@ mod tests {
     #[test]
     fn points_thin_out_to_one_a_day_and_then_to_the_newest() -> Result<()> {
         let names = (0..24 * 10).map(|hour| copy_id(at(0, hour))).collect::<Vec<_>>();
-        let (recent, _) = kept(&names, at(10, 0))?;
+        let (recent, _) = kept(&names, at(10, 0), 0)?;
         assert_eq!(recent.len(), 47 + 8 + 1);
-        assert_eq!(kept(&names, at(12, 0))?.0.len(), 10);
-        assert_eq!(kept(&names, at(60, 0))?, (vec![names.last().unwrap().clone()], vec![]));
+        assert_eq!(kept(&names, at(12, 0), 0)?.0.len(), 10);
+        assert_eq!(kept(&names, at(60, 0), 0)?, (vec![names.last().unwrap().clone()], vec![]));
         Ok(())
     }
 
@@ -757,7 +815,7 @@ mod tests {
         let (mut now, mut visits) = (at(30, 0), 0);
         let mut left = names;
         loop {
-            let (kept, expiries) = kept(&left, now)?;
+            let (kept, expiries) = kept(&left, now, APP_SPARE_MS)?;
             let condemned = kept.len() < left.len();
             left = kept;
             let Some(next) = next_visit(condemned, &expiries, now, quiet) else { break };

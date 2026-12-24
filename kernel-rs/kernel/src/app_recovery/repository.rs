@@ -421,6 +421,10 @@ pub(crate) async fn publish_file_blobs(
     for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
         if let Some(recovery) = recovery.as_deref_mut() {
             recovery.renew().await?;
+        } else if let Some((stored, _)) = files.get_for_copy(app_id, &blob.id).await?
+            && crate::file_store::blob_digest(stored).await? == (blob.size, blob.sha256.clone())
+        {
+            continue;
         }
         files.put(app_id, &blob.id, &blob.path).await?;
         let stored = if recovery.is_some() {

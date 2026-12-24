@@ -1093,6 +1093,14 @@ async fn a_cold_open_reads_the_log_together_and_ignores_segments_outside_the_cha
     Ok(())
 }
 
+fn owner() -> futures_util::future::BoxFuture<'static, Result<()>> {
+    Box::pin(async { Ok(()) })
+}
+
+fn replaced() -> futures_util::future::BoxFuture<'static, Result<()>> {
+    Box::pin(async { anyhow::bail!("Another Kernel took over.") })
+}
+
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> {
@@ -1139,13 +1147,13 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
     let mut roots = repository.roots(std::slice::from_ref(&kept)).await?;
     roots.keep_point(point);
     let before = listed().await?;
-    let first = repository.sweep(&roots, &Default::default(), quiet).await?;
+    let first = repository.sweep(&roots, &Default::default(), quiet, &owner).await?;
     assert_eq!((first.removed, listed().await?), (0, before.clone()), "The first visit only condemns");
     for source in [&unused, &again] {
         assert!(first.condemned.contains(&format!("sources/{source}")));
     }
     repository.put_source_object(b"a source saved again").await?;
-    let second = repository.sweep(&roots, &first.condemned, Duration::from_secs(1)).await?;
+    let second = repository.sweep(&roots, &first.condemned, Duration::from_secs(1), &owner).await?;
     let after = listed().await?;
     assert_eq!(second.removed, before.len() - after.len());
     assert!(!after.contains(&format!("sources/{unused}")));
@@ -1155,9 +1163,11 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
     drop(writer);
 
     let roots = repository.roots(&[]).await?;
-    let condemned = repository.sweep(&roots, &Default::default(), quiet).await?.condemned;
+    let condemned = repository.sweep(&roots, &Default::default(), quiet, &owner).await?.condemned;
     assert!(condemned.contains(&format!("points/{point}")));
-    repository.sweep(&roots, &condemned, quiet).await?;
+    assert!(repository.sweep(&roots, &condemned, quiet, &replaced).await.is_err());
+    assert_eq!(listed().await?, after, "A Kernel that lost its lease removes nothing");
+    repository.sweep(&roots, &condemned, quiet, &owner).await?;
     let last = listed().await?;
     assert!(last.len() < after.len() && !last.iter().any(|key| key.starts_with("points/")), "{last:?}");
     let successor = Writer::recover(repository.clone(), &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
@@ -1166,7 +1176,7 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
     let roots = repository.roots(&[]).await?;
     let block = last.iter().find(|key| key.starts_with("snapshots/")).context("No snapshot is left.")?;
     client.delete_object().bucket(&bucket).key(format!("{folder}/{block}")).send().await?;
-    let error = repository.sweep(&roots, &last, quiet).await.unwrap_err().to_string();
+    let error = repository.sweep(&roots, &last, quiet, &owner).await.unwrap_err().to_string();
     assert!(error.contains("The sweep removed nothing."), "{error}");
     assert_eq!(listed().await?.len(), last.len() - 1);
     Ok(())

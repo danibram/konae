@@ -3,7 +3,7 @@
 //! point can reach. It only works on layout 2, where names say what they hold.
 
 use super::*;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::BoxFuture};
 use std::{
     collections::BTreeSet,
     sync::{LazyLock, Mutex},
@@ -53,6 +53,9 @@ impl Roots {
     }
 }
 
+/// Fails once another Kernel may have taken the installation over.
+pub type StillOwner<'a> = &'a (dyn Fn() -> BoxFuture<'static, Result<()>> + Send + Sync);
+
 #[derive(Debug, Default)]
 pub struct Swept {
     /// Keys that nothing reaches. The next sweep removes the ones still unreachable.
@@ -88,6 +91,13 @@ impl Repository {
                 "Could not write restore point {name}: {failure}");
         }
         Ok(())
+    }
+
+    /// The metadata of the app cut that a captured head names.
+    pub async fn confirmed_cut_metadata(&self, captured: &ConfirmedHead) -> Result<serde_json::Value> {
+        ensure!(captured.scope == self.scope, "Confirmed head belongs to another encryption scope.");
+        let cut = captured.head.app_cut.as_ref().context("Confirmed head has no app cut.")?;
+        Ok(serde_json::from_slice::<AppCutPackage>(&self.read_app_cut(cut).await?)?.metadata)
     }
 
     pub async fn read_point(&self, name: &str) -> Result<Option<Vec<u8>>> {
@@ -148,7 +158,9 @@ impl Repository {
     ///
     /// Read `roots` first. Then the listing holds every object they name, and a
     /// missing one stops the sweep before it removes anything.
-    pub async fn sweep(&self, roots: &Roots, condemned: &BTreeSet<String>, quiet: Duration) -> Result<Swept> {
+    pub async fn sweep(
+        &self, roots: &Roots, condemned: &BTreeSet<String>, quiet: Duration, still_owner: StillOwner<'_>,
+    ) -> Result<Swept> {
         let stored = self.stored("").await?;
         let names = stored.iter().map(|object| object.key.as_str()).collect::<HashSet<_>>();
         if let Some(missing) = roots.keys.iter().find(|key| !names.contains(key.as_str())) {
@@ -183,10 +195,12 @@ impl Repository {
         // A point goes before the objects it names, so no point outlives them.
         others.sort_by_key(|object| !object.key.starts_with(POINTS));
         for batch in others.chunks(DELETE_BATCH) {
+            still_owner().await?;
             self.remove(batch.iter(), &mut swept).await?;
         }
         for batch in sources.chunks(DELETE_BATCH) {
             let _alone = SOURCES.write().await;
+            still_owner().await?;
             let written = {
                 let mut written = WRITTEN_SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 written.retain(|_, at| *at > oldest_write);

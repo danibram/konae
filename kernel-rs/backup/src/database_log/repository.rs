@@ -3,7 +3,7 @@ mod head_trace;
 mod sweep;
 use head_trace::HeadTrace;
 pub use cache::ClosedImage;
-pub use sweep::{Roots, Swept};
+pub use sweep::{Roots, StillOwner, Swept};
 use crate::hex_lower;
 use super::CopyObjects;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
@@ -1374,7 +1374,8 @@ impl Repository {
         Ok(observed)
     }
 
-    async fn checked_package(&self, prepared: &PreparedAppCut) -> Result<AppCutPackage> {
+    /// Reads and authenticates the manifest of a prepared cut.
+    pub async fn checked_package(&self, prepared: &PreparedAppCut) -> Result<AppCutPackage> {
         ensure!(prepared.scope == self.scope, "Prepared app cut belongs to another durable database.");
         let reference = prepared.reference(0);
         let bytes = self.read_app_cut(&reference).await?;
