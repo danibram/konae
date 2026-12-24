@@ -130,12 +130,12 @@ def main():
         with installation.server(binary, env) as (port, proc):
             invoke(port)
             installation.wait(lambda: inspect() == [terminal] and not deadline(), 'the first Call did not finish')
-            crash(gate, proc, pool, 'before', lambda: invoke(port), after_puts=(f'/{app}/segments/',))
+            crash(gate, proc, pool, 'before', lambda: invoke(port), after_puts=(f'/{app}/data/segments/',))
         with installation.server(binary, env) as (port, proc):
             installation.wait(lambda: not deadline(), 'the abandoned deadline was not retired')
             assert inspect() == [terminal], inspect()
             print(json.dumps(dict(crash='before app commit', abandonedWakeRetired=True)), flush=True)
-            crash(gate, proc, pool, 'after', lambda: invoke(port), after_puts=(f'/{app}/segments/',))
+            crash(gate, proc, pool, 'after', lambda: invoke(port), after_puts=(f'/{app}/data/segments/',))
         with installation.server(binary, env) as (port, proc):
             installation.wait(lambda: inspect() == [terminal, terminal] and not deadline(),
                         'the second Call did not finish or its wake was not retired')
