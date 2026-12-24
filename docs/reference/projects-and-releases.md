@@ -83,11 +83,13 @@ New projects save their files under `app/`. The Kernel does not require `sources
 
 Deleting removes access. The project leaves the owner's list, its scheduled work stops, and its hostname, path address and custom domain stop answering at once and can be used by another app. No tool, credential or app account can open it again.
 
-The installation keeps the stored rows, app accounts, uploaded files and sources, and records the project, its owner and the time in `installation_deleted_projects`. Only the operator can reach them. With installation storage they stay in the bucket. Without it, the app folder moves to `deleted/` in the data directory. To erase a person's data, delete their rows, account and files before you delete the project, or ask the operator.
+The installation keeps the stored rows, app accounts, uploaded files, sources and signing secrets, and records the project, its owner and the time in `installation_deleted_projects`. With installation storage they stay in the bucket. Otherwise the app folder moves to `deleted/` in the data directory, and so does the folder of a project that never published. Uploads that live in an S3 file store stay there. Copies made after the deletion do not include the project. No command brings a deleted project back, and its ID cannot be used again.
+
+To erase a person's data, delete their rows, account and files before you delete the project. With installation storage, the history in the bucket still holds the earlier versions.
 
 It answers with the deleted Deployment IDs. Read back with `projects_list`.
 
-An app in maintenance refuses it. Export the app first to keep its data. The build agent does not get this tool.
+It also works on an app in maintenance. Export the app first if you may want it back. The build agent does not get this tool.
 
 ## Build and publish
 

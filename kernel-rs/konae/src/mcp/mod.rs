@@ -261,6 +261,7 @@ pub(super) fn owned_project(state: &Konae, owner: &Owner, id: &str, scope: &str)
 
 
 pub(super) const DELETE_NAME_MISMATCH: &str = "The name does not match this project. Type the project's name exactly to delete it.";
+pub(super) const DELETED_PROJECT_ID: &str = "This ID belonged to a deleted project, whose data this installation keeps. Choose another project ID.";
 
 
 
@@ -279,6 +280,7 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
     let deployment = find_project_deployment(&*state.deployments.read().await, id);
     let app = deployment.as_ref().map_or(id, |app| app.id.as_str());
     let protected = state.kernel.app_recovery.protects(app);
+    let stored = kernel::installation::stored_in_bucket(&state.kernel, app)?;
     if protected {
         {
             let _generation = state.copies.generations.read().await;
@@ -316,10 +318,10 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
         super::domain::forget(state, deployment).await?;
         super::path::forget(state, deployment).await?;
         super::hostname::forget(state, deployment).await?;
-        park(&crate::layout::folder(&state.data_root, deployment), &trash, deployment, protected).await?;
+        park(&crate::layout::folder(&state.data_root, deployment), &trash, deployment, stored).await?;
     }
 
-    park(&folder, &trash, id, protected).await?;
+    park(&folder, &trash, id, stored).await?;
     let mut db = store(state)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     crate::builds::forget_project(&state.data_root, &owner.id, id)?;
@@ -1080,6 +1082,7 @@ async fn admin_call(
                 }
                 return Ok(project);
             }
+            anyhow::ensure!(!kernel::installation::was_deleted(&state.kernel, &id).await?, "{}", DELETED_PROJECT_ID);
             anyhow::ensure!(
                 !state
                     .deployments
@@ -2528,6 +2531,10 @@ mod tests {
         assert!(!crate::layout::folder(&state.data_root, draft).exists(), "a project never published leaves no folder");
         let again = call("project_delete", json!({"projectId": draft, "name": "Draft"})).await.unwrap_err();
         assert_eq!(again.to_string(), "Project not found or access denied.");
+        for id in [published.as_str(), draft] {
+            let reused = call("project_create", json!({"projectId": id, "name": "Another", "slug": "another", "manifest": {"version": 1, "visibility": "public"}})).await.unwrap_err();
+            assert_eq!(reused.to_string(), DELETED_PROJECT_ID);
+        }
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

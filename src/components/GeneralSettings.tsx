@@ -60,7 +60,7 @@ export function GeneralSettings({ projectId, name, liveName, otherNames, save, o
     {deploymentId && <AppMaintenance deploymentId={deploymentId} onChange={onMaintenance} onSignedOut={onSignedOut} />}
     <section className="domain-step" aria-label="Delete">
       <header className="domain-heading"><Trash2 size={20} /><h3>Delete</h3></header>
-      <p>{deploymentId ? "Stops the app's address and deletes its rows, accounts, uploads and backups. Put it in maintenance instead if you want it back later." : "Removes the app and its files from your account."}</p>
+      <p>{deploymentId ? "Stops the app's address and removes everyone's access, yours included. The installation keeps the data, but you cannot open it again. Put the app in maintenance instead if you want it back later." : "Removes the app and its files from your account."}</p>
       <Button variant="danger" onClick={onDelete}>Delete the app…</Button>
     </section>
   </>;
