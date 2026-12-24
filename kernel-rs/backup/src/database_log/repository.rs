@@ -9,6 +9,7 @@ use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,9 +24,13 @@ use uuid::Uuid;
 const FORMAT: u32 = 1;
 const V1_SCOPE: &str = "sqlite-wal/v1/";
 const SNAPSHOT_READS: usize = 8;
+const SEGMENT_READS: usize = 16;
+const MAX_READ_AHEAD_BYTES: u64 = 128 * 1024 * 1024;
+const READ_AHEAD_ORPHANS: usize = 16;
 const HEAD_BYTES: usize = 16 * 1024;
 const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
+const SEGMENT_OBJECT_BYTES: usize = 4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES;
 const MAX_CHAIN: usize = 4096;
 /// Nonce and tag, and in layout 2 the codec byte.
 const ENVELOPE_BYTES: usize = 29;
@@ -77,7 +82,7 @@ fn confirmed_object_limit(key: &str) -> Result<usize> {
     if key.starts_with("snapshots/") {
         Ok(MANIFEST_BYTES)
     } else if key.starts_with("segments/") {
-        Ok(4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES)
+        Ok(SEGMENT_OBJECT_BYTES)
     } else if key.starts_with("app-cuts/") {
         Ok(APP_CUT_BYTES)
     } else if key.starts_with("app-data/") {
@@ -1746,7 +1751,7 @@ impl Repository {
                 .inventory_object(
                     &reference.object.key,
                     &reference.object.sha256,
-                    4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES,
+                    SEGMENT_OBJECT_BYTES,
                 )
                 .await?;
             let metadata_size = u32::from_be_bytes(
@@ -2080,6 +2085,7 @@ impl Repository {
         let mut chain = Vec::new();
         let mut expected = head.sequence;
         let mut next = head.tail.clone();
+        let mut ahead = self.read_segments_ahead(start, &head, count).await;
         while next.as_ref() != base.and_then(|old| old.tail.as_ref()) {
             let reference = next.context("Cached WAL history diverged.")?;
             ensure!(chain.len() < MAX_CHAIN, "Durable WAL chain exceeds the recovery limit.");
@@ -2089,7 +2095,11 @@ impl Repository {
                     && reference.first <= reference.last,
                 "Durable WAL chain has an invalid sequence.");
             self.renew_during_recovery_if_due(lease).await?;
-            let (metadata, segment) = self.get_segment(&reference).await?;
+            let (metadata, segment) = match ahead.remove(&reference.object.key) {
+                Some(payload) if hex::encode(Sha256::digest(&payload)) == reference.object.sha256 =>
+                    open_segment(&reference, &payload)?,
+                _ => self.get_segment(&reference).await?,
+            };
             expected = reference.first - 1;
             next = metadata.prev;
             let path = Temporary(directory.join(format!(".sqlite-segment-{}", id())));
@@ -2106,26 +2116,39 @@ impl Repository {
     }
 
     async fn get_segment(&self, reference: &SegmentRef) -> Result<(SegmentMetadata, Segment)> {
-        let payload = self
-            .get_verified(
-                &reference.object.key,
-                &reference.object.sha256,
-                4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES,
-).await?;
-        let size = u32::from_be_bytes(
-            payload.get(..4).context("WAL segment envelope is incomplete.")?.try_into()?) as usize;
-        ensure!(
-            size <= SEGMENT_METADATA_BYTES && size + 4 <= payload.len(),
-            "WAL segment metadata is incomplete.");
-        let metadata: SegmentMetadata = serde_json::from_slice(&payload[4..4 + size])?;
-        ensure!(
-            metadata.first == reference.first && metadata.last == reference.last,
-            "WAL segment sequence differs from its reference.");
-        let segment = Segment::decode(&payload[4 + size..])?;
-        ensure!(
-            reference.last - reference.first + 1 == u64::from(segment.commit_count()),
-            "WAL segment has the wrong commit count.");
-        Ok((metadata, segment))
+        let payload = self.get_verified(&reference.object.key, &reference.object.sha256, SEGMENT_OBJECT_BYTES).await?;
+        open_segment(reference, &payload)
+    }
+
+    /// Each segment names the one before it, so walking the chain costs one round
+    /// trip per segment. The names of layout 2 sort by sequence, which lets a
+    /// cold open list them and read them together. The chain still decides what
+    /// is applied. A segment missing here is read when the chain names it.
+    async fn read_segments_ahead(&self, start: u64, head: &Head, count: u32) -> HashMap<String, Vec<u8>> {
+        if self.layout == BucketLayout::V1 || self.saved.is_some() || count < 3 || head.wal_bytes > MAX_READ_AHEAD_BYTES {
+            return HashMap::new();
+        }
+        let prefix = format!("{}/", self.scope);
+        let listed = self.client.list_objects_v2().bucket(&self.bucket)
+            .prefix(format!("{prefix}segments/"))
+            .start_after(format!("{prefix}segments/{:020}", start.saturating_add(1)))
+            .send().await;
+        let Ok(page) = listed else { return HashMap::new() };
+        let last = format!("segments/{:020}", head.sequence.saturating_add(1));
+        let keys = page.contents().iter()
+            .filter_map(|object| object.key()?.strip_prefix(&prefix).map(str::to_owned))
+            .take_while(|key| *key < last)
+            .take(count as usize + READ_AHEAD_ORPHANS)
+            .collect::<Vec<_>>();
+        futures_util::stream::iter(keys)
+            .map(|key| async move {
+                let (_, payload) = self.get(&key, SEGMENT_OBJECT_BYTES).await.ok()??;
+                Some((key, payload))
+            })
+            .buffer_unordered(SEGMENT_READS)
+            .filter_map(|read| async { read })
+            .collect()
+            .await
     }
 
     /// The blocks a new snapshot may name again. Only the snapshot of the current
@@ -2170,8 +2193,8 @@ impl Repository {
             let sha256 = hex::encode(Sha256::digest(&block));
             let unchanged = confirmed.get(blocks.len()).filter(|object| object.sha256 == sha256);
             blocks.push(match unchanged {
-                Some(object) => object.clone(),
-                None => self.put_object("snapshots", block).await?,
+                Some(object) if self.stores(&object.key).await? => object.clone(),
+                _ => self.put_object("snapshots", block).await?,
             });
         }
         let descriptor = serde_json::to_vec(&SnapshotManifest { bytes, blocks })?;
@@ -2181,6 +2204,15 @@ impl Repository {
             created_ms: now_ms()?,
             manifest: self.put_object("snapshots", descriptor).await?,
         })
+    }
+
+    async fn stores(&self, key: &str) -> Result<bool> {
+        let request = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope));
+        match request.send().await {
+            Ok(_) => Ok(true),
+            Err(failure) if crate::s3_status(&failure) == Some(404) => Ok(false),
+            Err(failure) => Err(failure).context("Could not check a durable database object."),
+        }
     }
 
     async fn versioned_head(&self) -> Result<VersionedHead> {
@@ -2517,6 +2549,23 @@ impl Repository {
             .context("Could not authenticate durable database object.")?;
         Ok(Some((etag, plain, ciphertext)))
     }
+}
+
+fn open_segment(reference: &SegmentRef, payload: &[u8]) -> Result<(SegmentMetadata, Segment)> {
+    let size = u32::from_be_bytes(
+        payload.get(..4).context("WAL segment envelope is incomplete.")?.try_into()?) as usize;
+    ensure!(
+        size <= SEGMENT_METADATA_BYTES && size + 4 <= payload.len(),
+        "WAL segment metadata is incomplete.");
+    let metadata: SegmentMetadata = serde_json::from_slice(&payload[4..4 + size])?;
+    ensure!(
+        metadata.first == reference.first && metadata.last == reference.last,
+        "WAL segment sequence differs from its reference.");
+    let segment = Segment::decode(&payload[4 + size..])?;
+    ensure!(
+        reference.last - reference.first + 1 == u64::from(segment.commit_count()),
+        "WAL segment has the wrong commit count.");
+    Ok((metadata, segment))
 }
 
 fn read_block(input: &mut impl Read, size: usize) -> Result<Option<Vec<u8>>> {

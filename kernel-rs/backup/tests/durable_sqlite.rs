@@ -986,7 +986,7 @@ async fn write_snapshots(open: OpenRepository, block: u64) -> Result<()> {
     )?;
     let (client, bucket) = store()?;
     let repository = open(
-        client, bucket, &Uuid::new_v4().simple().to_string(),
+        client.clone(), bucket.clone(), &Uuid::new_v4().simple().to_string(),
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
     )?;
     let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
@@ -1004,13 +1004,53 @@ async fn write_snapshots(open: OpenRepository, block: u64) -> Result<()> {
     assert_eq!(second.blocks.len(), first.blocks.len());
     assert_eq!(changed, 1, "One inserted row changed more than its own block");
     assert!(second.blocks.iter().zip(&first.blocks).all(|(new, old)| (new.key == old.key) == (new.sha256 == old.sha256)));
+
+    let lost = &second.blocks[2];
+    client.delete_object().bucket(&bucket).key(format!("{}/{}", lost.encryption_scope, lost.key)).send().await?;
+    writer.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES (2)", [])?;
+        Ok(())
+    }).await?;
+    writer.snapshot().await?;
     drop(writer);
 
     let successor = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
-    assert_eq!(rows(&successor)?, [1]);
+    assert_eq!(rows(&successor)?, [1, 2], "The next snapshot must replace a block that the bucket lost");
     let reader = Connection::open(root.0.join("next.sqlite"))?;
     let photos: i64 = reader.query_row("SELECT SUM(length(bytes)) FROM photos", [], |row| row.get(0))?;
     assert_eq!(photos, 14 * 1048576);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_cold_open_ignores_listed_segments_outside_the_confirmed_chain() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let (client, bucket) = store()?;
+    let folder = Uuid::new_v4().simple().to_string();
+    let repository = Repository::in_folder(
+        client.clone(), bucket.clone(), &folder,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+    )?;
+    let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
+    let first = rows(&writer)?.len() as i64 + 1;
+    for value in 0..12 {
+        writer.write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (?1)", [first + value])?;
+            Ok(())
+        }).await?;
+    }
+    drop(writer);
+    for sequence in [3, 12, 13] {
+        client.put_object().bucket(&bucket)
+            .key(format!("{folder}/segments/{sequence:020}-{}", Uuid::new_v4().simple()))
+            .body(b"an interrupted upload".to_vec().into()).send().await?;
+    }
+
+    let successor = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
+    assert_eq!(rows(&successor)?.len() as i64, first + 11);
     Ok(())
 }
 
