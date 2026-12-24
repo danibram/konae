@@ -569,15 +569,17 @@ pub(crate) async fn is_deleted(state: &AppState, app: &str) -> Result<bool> {
 }
 
 pub(crate) async fn deleted_apps(state: &AppState) -> Result<std::collections::HashSet<String>> {
-    database::read(state, move |db| {
-        if !crate::exact_table_exists(db, "installation_app_catalog")?
-            || !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")? {
-            return Ok(std::collections::HashSet::new());
-        }
-        Ok(crate::query_rows(db,
-            "SELECT app_id FROM installation_app_catalog WHERE deleted_at_ms IS NOT NULL",
-            [], |row| row.get(0))?.into_iter().collect())
-    }).await
+    database::read(state, deleted_on).await
+}
+
+pub(crate) fn deleted_on(db: &Connection) -> Result<std::collections::HashSet<String>> {
+    if !crate::exact_table_exists(db, "installation_app_catalog")?
+        || !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")? {
+        return Ok(std::collections::HashSet::new());
+    }
+    Ok(crate::query_rows(db,
+        "SELECT app_id FROM installation_app_catalog WHERE deleted_at_ms IS NOT NULL",
+        [], |row| row.get(0))?.into_iter().collect())
 }
 
 pub(crate) async fn tombstone(state: &AppState, app: &str) -> Result<()> {

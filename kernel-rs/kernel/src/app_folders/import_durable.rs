@@ -472,28 +472,46 @@ pub async fn save_backup(
         return Ok(());
     }
     let config = StorageConfig::from_env()?.context("Backup requires installation storage.")?;
-    let package = config
-        .repository(Store::Installation)?
+    let package = seal_backup(&config.repository(Store::Installation)?, id, folder).await?;
+    let connection = import_control_db(&state.data_root)?;
+    insert_backup(&connection, id, &package, record)?;
+    connection.verify_read()
+}
+
+async fn seal_backup(repository: &Repository, id: &str, folder: &Path) -> Result<String> {
+    let package = repository
         .prepare_operation_payload(
             folder,
             "installation app import backup",
             serde_json::Map::from_iter([("appId".into(), json!(id))]),
 ).await?;
-    let connection = import_control_db(&state.data_root)?;
-    connection.execute("INSERT INTO installation_app_import_backups(app_id,backup_id,package,record) VALUES(?1,?2,?3,?4)",params![id,record.id,serde_json::to_string(&package)?,serde_json::to_string(record)?])?;
-    connection.verify_read()
+    Ok(serde_json::to_string(&package)?)
+}
+
+fn insert_backup(db: &Connection, id: &str, package: &str, record: &DatabaseBackup) -> Result<()> {
+    db.execute("INSERT INTO installation_app_import_backups(app_id,backup_id,package,record) VALUES(?1,?2,?3,?4)",params![id,record.id,package,serde_json::to_string(record)?])?;
+    Ok(())
 }
 
 fn restore_backup_catalogue(state: &AppState) -> Result<()> {
-    for entry in backups::catalogue(&state.data_root)? {
-        if !state.app_recovery.protects(&entry.app) {
-            continue;
-        }
+    let entries = backups::catalogue(&state.data_root)?;
+    write_backup_records(&state.data_root, entries.iter().filter(|entry| state.app_recovery.protects(&entry.app)))
+}
+
+/// Lists the owner backups of one app in its folder again. A recovered folder
+/// replaces the installed one and never carries them.
+pub(crate) fn restore_backup_records(root: &Path, app: &str) -> Result<()> {
+    let entries = backups::catalogue(root)?;
+    write_backup_records(root, entries.iter().filter(|entry| entry.app == app))
+}
+
+fn write_backup_records<'a>(root: &Path, entries: impl Iterator<Item = &'a DurableBackup>) -> Result<()> {
+    for entry in entries {
         ensure!(
             crate::runtime::valid_app_id(&entry.app)
                 && uuid::Uuid::parse_str(&entry.record.id).is_ok(),
             "Invalid durable app backup identity.");
-        let folder = layout::backups(&state.data_root, &entry.app);
+        let folder = layout::backups(root, &entry.app);
         fs::create_dir_all(&folder)?;
         fs::write(folder.join(format!("{}.json", entry.record.id)), serde_json::to_vec(&entry.record)?)?;
     }
@@ -509,6 +527,75 @@ pub async fn materialize_backup(state: &AppState, id: &str, record: &DatabaseBac
 .map(|entry| entry.package).context("This backup has no confirmed S3 reference.")?;
     let repository = config.repository(Store::Installation)?;
     materialize_saved_backup(&state.data_root, &repository, id, record, &saved).await
+}
+
+/// Seals the owner backups in the app folders of `volumes` into `repository`
+/// and names them in the catalogue of `root`. The references it replaces belong
+/// to another bucket or scope. The catalogue changes in one step after every
+/// upload, so an interrupted call leaves the volume as it was.
+pub(crate) async fn seal_local_backups(repository: &Repository, root: &Path, volumes: &[&Path]) -> Result<()> {
+    let mut named: std::collections::BTreeSet<_> =
+        backups::catalogue(root)?.into_iter().map(|entry| (entry.app, entry.record.id)).collect();
+    let mut sealed = Vec::new();
+    let mut folders = Vec::new();
+    for volume in volumes {
+        for app in crate::optional_file(fs::read_dir(layout::apps(volume)))?.into_iter().flatten() {
+            let app = app?.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+            folders.push((layout::backups(volume, &app), app));
+        }
+    }
+    for (directory, app) in folders {
+        for entry in crate::optional_file(fs::read_dir(&directory))?.into_iter().flatten() {
+            let name = entry?.file_name();
+            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+            let record = crate::copies::history::checked_record(&directory, id)?;
+            if record.key != record.id {
+                eprintln!("Backup {id} of app {app} is a plain database file. It stays only in this folder.");
+                continue;
+            }
+            let package = seal_backup(repository, &app, &directory.join(id)).await?;
+            named.remove(&(app.clone(), record.id.clone()));
+            sealed.push((app.clone(), package, record));
+        }
+    }
+    if let Some((app, id)) = named.first() {
+        anyhow::bail!("Backup {id} of app {app} is missing from its folder.");
+    }
+    if sealed.is_empty() {
+        return Ok(());
+    }
+    let connection = import_control_db(root)?;
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute("DELETE FROM installation_app_import_backups", [])?;
+    for (app, package, record) in &sealed {
+        insert_backup(&transaction, app, package, record)?;
+    }
+    transaction.commit()?;
+    connection.verify_read()
+}
+
+/// Makes the catalogue of a staged copy name packages that `repository` can
+/// read. The installation may still have the backup. If not, the copy has its files.
+pub(crate) async fn adopt_backups(repository: &Repository, current: &Path, staged: &Path) -> Result<()> {
+    for DurableBackup { app, record, package } in backups::catalogue(staged)? {
+        if repository.holds_package(&serde_json::from_str(&package)?) {
+            continue;
+        }
+        let package = match backups::reference(current, &app, &record.id)? {
+            Some(backup) => backup.package,
+            None => {
+                let directory = layout::backups(staged, &app);
+                crate::copies::history::checked_record(&directory, &record.id)
+                    .with_context(|| format!("The copy has no files for backup {} of app {app}.", record.id))?;
+                seal_backup(repository, &app, &directory.join(&record.id)).await?
+            }
+        };
+        let db = import_control_db(staged)?;
+        db.execute("UPDATE installation_app_import_backups SET package=?3 WHERE app_id=?1 AND backup_id=?2",
+            params![app, record.id, package])?;
+        db.verify_read()?;
+    }
+    Ok(())
 }
 
 async fn materialize_saved_backup(

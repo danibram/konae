@@ -139,7 +139,7 @@ async fn publish_configured(
         "A historical restore is pending. Start the Kernel to finish that operation before selecting another copy."
     );
     let staging = RestoreStaging::check(&state.data_root, staged_root)?;
-    let plan = staging.prepare(config, state.files.store.as_ref()).await?;
+    let plan = staging.prepare(&state.data_root, config, state.files.store.as_ref()).await?;
     register_and_apply(state, &staging.0, plan, config, stop_after, None).await
 }
 
@@ -239,13 +239,17 @@ impl RestoreStaging {
         Ok(Self(staged_root))
     }
 
-    async fn prepare(&self, config: &StorageConfig, files: &dyn crate::file_store::FileStore) -> Result<Plan> {
+    async fn prepare(
+        &self, root: &Path, config: &StorageConfig, files: &dyn crate::file_store::FileStore,
+    ) -> Result<Plan> {
         let staged_root = &self.0;
         database::migrate(staged_root)?;
         ensure!(database::path(staged_root).is_file(), "The historical copy has no installation database.");
         ensure!(
             read_pending(staged_root)?.is_none(),
             "The historical copy contains an unfinished restore. Resolve that operation before using this copy.");
+        crate::copies::layout_conversion::adopt_copy(config, root, staged_root).await
+            .context("The copy could not be prepared for one folder per app. Nothing was restored.")?;
         super::source_objects::preserve_historical(staged_root).await?;
         super::configuration::preserve_historical(staged_root, config).await?;
 
