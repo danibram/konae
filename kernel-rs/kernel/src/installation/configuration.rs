@@ -78,13 +78,17 @@ fn capture(root: &Path) -> Result<Snapshot> {
 pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     let snapshot = capture(root)?;
     let reference = config.repository(Store::Installation)?.put_source_object(&serde_json::to_vec(&snapshot)?).await?;
+    confirm_reference(root, &reference)
+}
+
+fn confirm_reference(root: &Path, reference: &str) -> Result<()> {
     let mut connection = database::open(root)?;
     let transaction = connection.transaction()?;
     install(&transaction)?;
     transaction.execute(
         "INSERT INTO installation_configuration(id,reference) VALUES(1,?1)
         ON CONFLICT(id) DO UPDATE SET reference=excluded.reference",
-        [&reference],
+        [reference],
     )?;
     transaction.commit()?;
     let observed: String = connection.query_row(
@@ -121,6 +125,18 @@ pub(super) async fn preserve_historical(root: &Path, config: &StorageConfig) -> 
         }
         None => preserve(root, config).await,
     }
+}
+
+/// Copies leave the configuration files out and only name the saved ones. When
+/// the bucket no longer has those, a restore keeps the files in use.
+pub(crate) async fn adopt(config: &StorageConfig, current: &Path, staged: &Path) -> Result<()> {
+    let Some(reference) = saved_reference(staged)? else { return Ok(()) };
+    if config.repository(Store::Installation)?.has_source_object(&reference).await? {
+        return Ok(());
+    }
+    let reference = saved_reference(current)?.context("This installation has no saved configuration.")?;
+    eprintln!("The bucket no longer has the configuration of this copy. The installation keeps its current {}.", FILES.join(", "));
+    confirm_reference(staged, &reference)
 }
 
 async fn load_saved(root: &Path, config: &StorageConfig) -> Result<Snapshot> {

@@ -695,6 +695,15 @@ fn select(names: Vec<String>, at: Option<&str>) -> Result<String> {
         .with_context(|| format!("The bucket has no restore point from {at} or before."))
 }
 
+/// The newest restore point, if it holds the installation and all of these apps.
+pub(super) async fn newest_with(storage: &StorageConfig, apps: impl IntoIterator<Item = &str>) -> Result<String> {
+    let name = select(names(storage).await?, None)?;
+    for app in apps {
+        point_of(storage, &name, app).await?;
+    }
+    Ok(name)
+}
+
 /// Writes the files of one app as they were at an installation point.
 pub(super) async fn stage_app(storage: &StorageConfig, at: &str, app: &str, staging: &Path) -> Result<(String, AppSources)> {
     let (name, point) = point_of(storage, at, app).await?;

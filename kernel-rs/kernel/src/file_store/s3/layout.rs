@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
+use konae_backup::database_log::BucketLayout;
 use serde::Deserialize;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
@@ -92,7 +93,7 @@ impl Layout {
 }
 
 impl S3Store {
-    pub(in crate::file_store) fn open(settings: S3Settings) -> Self {
+    pub(crate) fn open(settings: S3Settings) -> Self {
         let mut store = Self::new(settings);
         store.discover_layout = true;
         store
@@ -101,7 +102,8 @@ impl S3Store {
     pub(super) async fn load_layout(&self) -> Result<&Layout> {
         self.layout
             .get_or_try_init(|| async {
-                if self.discover_layout {
+                // With one folder per app the key of an upload is its file ID.
+                if self.discover_layout && self.settings.layout == BucketLayout::V1 {
                     if let Some((digest, _)) = self.active_layout().await? {
                         return Layout::load(self, &digest).await;
                     }

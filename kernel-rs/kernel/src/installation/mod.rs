@@ -1,6 +1,7 @@
 pub mod historical_restore;
 pub mod configuration;
 pub mod source_objects;
+pub(crate) mod saved_sources;
 pub mod database;
 pub(crate) mod app_catalog;
 pub(crate) mod app_wakes;
