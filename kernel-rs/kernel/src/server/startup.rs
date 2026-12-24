@@ -201,7 +201,11 @@ async fn state_from_configuration(
     let public_origin = startup.hosts.public_origin.clone();
     tokio::fs::create_dir_all(crate::layout::apps(&data_root)).await?;
     let durability = crate::app_recovery::configuration()?;
-    let storage = crate::app_recovery::StorageConfig::settled(&data_root).await?;
+    // A conversion writes a layout that the bucket does not have yet.
+    let storage = match conversion {
+        Some(_) => crate::app_recovery::StorageConfig::from_env()?,
+        None => crate::app_recovery::StorageConfig::settled(&data_root).await?,
+    };
     if storage.is_some() {
         crate::import::require_local_imports_resolved(&data_root)?;
     }
@@ -237,7 +241,9 @@ async fn state_from_configuration(
         crate::app_recovery::start_installation(&data_root, &app_recovery, HeadClaim::Startup).await?;
     }
     if let Some(config) = storage.as_ref() {
-        if installation::historical_restore::resume(&data_root, &app_recovery, config).await? {
+        if conversion.is_none()
+            && installation::historical_restore::resume(&data_root, &app_recovery, config).await?
+        {
             anyhow::bail!("Historical restore completed. Restart before serving the recovered installation.");
         }
         installation::configuration::restore(&data_root, config).await?;
@@ -400,6 +406,18 @@ fn quarantine_unlisted_publications(root: &Path, catalog: &[String]) -> Result<(
         leftovers::set_aside_app(root, &id)?;
     }
     Ok(())
+}
+
+/// Enrolls every app of a staged volume while its installation database is
+/// still a local file. The caller creates the installation head afterwards.
+pub(crate) async fn enroll_staged_apps(
+    startup: &Startup, installation: installation::Installation, target: &crate::app_recovery::StorageConfig,
+) -> Result<AppState> {
+    heap::limit_from_env()?;
+    crate::app_recovery::storage::validate_admission(&startup.data_root, Some(target))?;
+    // Enrollment sends no email. Creating the `mail-key` file here would change the saved configuration.
+    let mail_key = "enrollment-sends-no-email";
+    Ok(state_from_configuration(startup, installation, mail_key, Vec::new(), None, Some(target)).await?.0)
 }
 
 pub(crate) async fn convert_storage(startup: &Startup, installation: installation::Installation) -> Result<()> {
@@ -766,6 +784,7 @@ async fn finish_recovery(
             &crate::layout::folder(&materialized, &config.app_id),
             &app_folder,
         )?;
+        crate::import::restore_backup_records(&state.data_root, &config.app_id)?;
         if moved_previous {
             crate::deployments::retain_recovered_build(&previous_app, &app_folder, &config.app_id).await?;
         }
