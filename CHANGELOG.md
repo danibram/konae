@@ -31,6 +31,15 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - An installation restored to an earlier time on an empty disk serves its apps again, with the build and the uploaded files of that time. Before, the apps answered 404 and a file deleted after the copy did not return.
 - On an empty disk, an app's owner backups disappeared from the list when the app first opened and came back at the next restart. They now stay in the list.
 
+### Upgrade
+
+- Update the Kernel before the editor.
+- An installation in S3 starts on 0.30 with the layout it has. Its hourly copies go on as before, and it can go back to 0.29.1.
+- To get one folder per app, restore points and uploads stored once, [convert the installation](./docs/operate.md#move-an-installation-to-one-folder-per-app). Konae is stopped meanwhile. App users sign in once more afterwards, and links in emails sent before stop working. You can go back to the old volume until `storage-migrate retire` deletes the old objects.
+- After the conversion the Kernel no longer removes old copies under `copies/`. Delete that folder when you no longer need a state from before.
+- A new installation in S3 starts with one folder per app. 0.29.1 cannot open it.
+- A monitor that reads `copies.targets` in the health report finds `points` in place of `s3` after the conversion.
+
 ## [0.29.1] - 2026-12-24
 
 The tag 0.29.0 was never published. This version has its changes. Upgrade from 0.28.0 to this one.

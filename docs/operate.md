@@ -308,7 +308,7 @@ You need free disk space for one full copy of the installation at each step, and
    ```
 
    It refuses if the old installation wrote to the bucket after step 2. In that case stage again. Run one conversion at a time.
-5. Stop and disable the old service, and rename the old volume. Konae 0.29.1 cannot know that the installation moved. It would start there and accept writes that layout 2 never gets.
+5. Stop and disable the old service, and rename the old volume. Konae 0.29.1 cannot know that the installation moved. It would start there and accept writes that layout 2 never gets. If an app uses Functions, move `.konae/wasm-cache` from the old volume to the new one. Without it, the first visitor of each of those apps waits about a minute for every Function while it compiles again.
 6. Unset `KONAE_STORAGE_BOOTSTRAP` and start Konae with `KONAE_DATA_DIR` on the directory that `to-s3` converted. If `to-s3` was interrupted, first wait for `KONAE_STORAGE_LEASE_SECONDS` to pass. App users have to sign in again once, on this directory and on an empty one. Links in emails sent before the move stop working too, for invitations, passwords and address confirmation. The owner can send them again. The next scheduled round writes the first [restore point](#restore-points-in-the-bucket) of every app.
 7. Check the result from the bucket alone. Stop Konae, start it with an empty data directory and check a known row, a private file, an account, an owner backup and an unpublished project in each app that has them.
 
