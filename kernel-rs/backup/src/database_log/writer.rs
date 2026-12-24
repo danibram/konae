@@ -16,8 +16,8 @@ use std::{
 use tokio::sync::OwnedRwLockWriteGuard;
 
 const SNAPSHOT_BYTES: u64 = 32 * 1024 * 1024;
-const SNAPSHOT_AGE: Duration = Duration::from_secs(300);
-const SNAPSHOT_SEGMENTS: u32 = 128;
+/// A volume without a local image reads this many segments, one after another, before it opens.
+const SNAPSHOT_SEGMENTS: u32 = 64;
 pub const READ_MARGIN: Duration = Duration::from_secs(2);
 
 static LEASE_READS_SKIPPED: AtomicU64 = AtomicU64::new(0);
@@ -585,7 +585,7 @@ impl Writer {
         work: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
         self.maintain_lease().await?;
-        if self.snapshot_due()? {
+        if self.snapshot_due() {
             self.snapshot_locked(None).await?;
         }
 
@@ -777,7 +777,7 @@ impl Writer {
     }
 
     pub(super) async fn rotate_if_due(&mut self) -> Result<()> {
-        if self.usable && self.snapshot_due()?
+        if self.usable && self.snapshot_due()
             && let Ok(_access) = self.external.access.clone().try_write_owned()
         {
             self.snapshot_locked(None).await?;
@@ -787,7 +787,7 @@ impl Writer {
 
     pub async fn maintain(&mut self) -> Result<()> {
         self.maintain_lease().await?;
-        if !self.external.active.load(Ordering::Acquire) && self.snapshot_due()? {
+        if !self.external.active.load(Ordering::Acquire) && self.snapshot_due() {
             if let Ok(_access) = self.external.access.clone().try_write_owned() {
                 self.snapshot_locked(None).await?;
             }
@@ -821,11 +821,9 @@ impl Writer {
         }
     }
 
-    fn snapshot_due(&self) -> Result<bool> {
-        Ok(self.lease.bytes_since_snapshot() >= SNAPSHOT_BYTES
+    fn snapshot_due(&self) -> bool {
+        self.lease.bytes_since_snapshot() >= SNAPSHOT_BYTES
             || self.lease.segments_since_snapshot() >= SNAPSHOT_SEGMENTS
-            || (self.lease.segments_since_snapshot() > 0
-                && self.lease.snapshot_age()? >= SNAPSHOT_AGE))
     }
 
     pub async fn snapshot(&mut self) -> Result<()> {
@@ -922,7 +920,7 @@ impl Writer {
         self.verify_read_head().await?;
         if !self.keeps_lease_warm() {
             self.maintain_lease().await?;
-            if !self.repository.installation_store() && self.snapshot_due()? {
+            if !self.repository.installation_store() && self.snapshot_due() {
                 self.snapshot_locked(None).await?;
             }
         }
