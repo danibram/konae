@@ -365,7 +365,9 @@ Review `deletedApps`, `unknown` and `kept`. If you do not need a database under 
 konae storage-migrate retire --confirm <digest>
 ```
 
-The command makes the same list again and refuses if its digest differs. It also refuses if layout 2 does not read back complete, or if layout 1 has writes that the conversion did not see. It deletes the listed databases under `sqlite-wal/v1/` and the uploads that the conversion copied. Scheduled copies, `.konae/`, layout 2 and any key it does not recognize stay in the bucket.
+The command makes the same list again and refuses if its digest differs. It also refuses if layout 2 does not read back complete, or if layout 1 has writes that the conversion did not see. It deletes the listed databases under `sqlite-wal/v1/` and the uploads that the conversion copied, also the ones that `files-place` had named. Scheduled copies, `.konae/`, layout 2 and any key it does not recognize stay in the bucket.
+
+If you used `files-place`, `.konae/files/` still has the list of names. Nothing reads it after `retire` finishes, so you can delete it then.
 
 The data of a project that 0.30 deleted moves to its folder in layout 2 and stays there. A project deleted before its first publication finished is only in the `deleted/` folder of the volume.
 
@@ -752,6 +754,8 @@ A copy carries each indexed file's bytes from its live store after the app's loc
 
 #### Put existing files under named S3 keys
 
+With one folder per app, the key of an upload is always `apps/<app>/files/<file id>`, and `files-place` refuses. This section applies to the layout of 0.29.
+
 An operator can recover an application's previous key layout after a migration. The browser continues to use the file ID. The Files index keeps the uploader, access rules and display name. An unmapped file, including a new upload, keeps its ID key.
 
 1. Prepare a private layout document. Give the app ID, file ID, logical folder and the desired S3 leaf name for each file. Recover the assignment from the application's records. Leave files whose assignment is unknown out of the document. Two entries in an app must have different destination keys.
@@ -765,7 +769,7 @@ An operator can recover an application's previous key layout after a migration. 
 2. Compute the SHA-256 of the document's exact bytes. Put those bytes at `.konae/files/layouts/<sha256>.json` in the same private bucket as the files. Set `KONAE_S3_FILE_LAYOUT` to that digest for the following operator commands. The inventory can contain private filenames and belongs under the bucket's access controls. When extending an existing layout, include its assignments.
 3. Run `konae files-place stage app_archive` with the installation's data directory and S3 configuration. The command creates `collection/42/report.pdf` in the app's folder if the key is free. It compares the bytes at both keys by SHA-256 and checks their size against the Files index. An occupied key belonging to another file stops the operation. Staging can run while the app serves traffic.
 4. Stop the serving process. Run `konae files-place apply app_archive` with the same environment. It recovers the installation, verifies the files again and publishes their logical folders. It then conditionally updates the active S3 layout and reads it back. Restart the service. Readers, range requests, writes, exports and installation copies now resolve the same file IDs to the named keys. Both commands also work with the standalone `kernel` binary.
-5. Check the folders through Files, open a private file with an authorized app account and confirm that signed-out access is refused. Compare the reported inventory SHA-256 against a copy or export. Hash one line per mapped file in file-ID order, with the ID, decimal byte count and lowercase content SHA-256 separated by tabs, followed by a newline. With one folder per app, the Kernel removes each flat duplicate by itself after no version or restore point of the app names it, and `retire` refuses. On the layout of 0.29, run `konae files-place retire app_archive` with the same digest to remove the flat duplicates. This checks both contents, removes each original by its observed ETag and reads back its absence. Staging and activation retain the original objects. Downgrading an installation with an active layout requires restoring current bytes at their ID keys before starting an older binary.
+5. Check the folders through Files, open a private file with an authorized app account and confirm that signed-out access is refused. Compare the reported inventory SHA-256 against a copy or export. Hash one line per mapped file in file-ID order, with the ID, decimal byte count and lowercase content SHA-256 separated by tabs, followed by a newline. Run `konae files-place retire app_archive` with the same digest to remove the flat duplicates. This checks both contents, removes each original by its observed ETag and reads back its absence. Staging and activation retain the original objects. Downgrading an installation with an active layout requires restoring current bytes at their ID keys before starting an older binary.
 
 The bucket holds the active digest at `.konae/files/active-layout`. A fresh installation recovering the same bucket reads that digest. An exported app carries its folders and file bytes. A different bucket uses its own physical layout.
 

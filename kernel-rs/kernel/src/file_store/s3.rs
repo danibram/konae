@@ -352,6 +352,10 @@ impl FileStore for S3Store {
         "s3"
     }
 
+    fn keeps_uploads_for_cuts(&self) -> bool {
+        self.settings.layout == BucketLayout::V2
+    }
+
     fn get_for_copy<'a>(
         &'a self,
         deployment: &'a str,
@@ -423,25 +427,20 @@ impl FileStore for S3Store {
                 })
         }
 
-        async fn keeps_uploads_for_cuts<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<bool> {
-            Ok(self.settings.layout == BucketLayout::V2 && self.load_layout().await?.path(deployment, file).is_none())
-        }
-
         async fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<()> {
-            if self.keeps_uploads_for_cuts(deployment, file).await? {
+            if self.keeps_uploads_for_cuts() {
                 return Ok(());
             }
+            self.load_layout().await?;
             let mut request = self
 .client.delete_object().bucket(&self.settings.bucket).key(self.key(deployment, file));
             if self.loaded_layout().path(deployment, file).is_some() {
                 let head = self.mapped_head(deployment, file).await?;
-                if self.settings.layout == BucketLayout::V1 {
-                    self.client
-                        .delete_object()
-                        .bucket(&self.settings.bucket)
-                        .key(format!("{}{file}", self.deployment_prefix(deployment)))
+                self.client
+                    .delete_object()
+                    .bucket(&self.settings.bucket)
+                    .key(format!("{}{file}", self.deployment_prefix(deployment)))
 .send().await.context("Removing the original S3 file key failed.")?;
-                }
                 let Some(head) = head else {
                     return Ok(());
                 };
