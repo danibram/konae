@@ -284,6 +284,10 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
 }
 
 pub async fn test_s3_store() -> S3Store {
+    test_s3_store_in(BucketLayout::V1).await
+}
+
+async fn test_s3_store_in(layout: BucketLayout) -> S3Store {
     let external = std::env::var("KONAE_TEST_S3_ENDPOINT").ok().filter(|value| !value.is_empty());
     let endpoint = match &external { Some(endpoint) => endpoint.clone(), None => fake_s3().await, };
     let bucket = if external.is_some() {
@@ -296,7 +300,7 @@ pub async fn test_s3_store() -> S3Store {
         access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY").unwrap_or_else(|_| "konae".into()),
         secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY").unwrap_or_else(|_| "konae-secret".into()),
         path_style: true,
-        layout: Default::default(),
+        layout,
     }, format!("test-runs/{}/", uuid::Uuid::new_v4().simple()))
 }
 
@@ -310,8 +314,14 @@ async fn clean_test_s3(store: &S3Store) {
 
 #[tokio::test]
 async fn the_s3_store_keeps_the_store_contract() {
+    for layout in [BucketLayout::V1, BucketLayout::V2] {
+        s3_store_contract(layout).await;
+    }
+}
+
+async fn s3_store_contract(layout: BucketLayout) {
     let root = std::env::temp_dir().join(format!("konae-s3-store-{}", uuid::Uuid::new_v4()));
-    let store = test_s3_store().await;
+    let store = test_s3_store_in(layout).await;
     store_contract(&store, &root).await;
     // Five Deployments list across pages of two.
     let source = root.join("one");
@@ -406,6 +416,9 @@ async fn s3_marker_checks_the_bucket_and_rejects_non_root_keys() {
 
     let wrong_bucket = S3Settings { bucket: "another-bucket".into(),..settings.clone() };
     assert!(Files::open(&root, FileLimits::default(), Some(wrong_bucket)).await.is_err());
+    let other_layout = S3Settings { layout: BucketLayout::V2, ..settings.clone() };
+    let error = Files::open(&root, FileLimits::default(), Some(other_layout)).await.err().unwrap().to_string();
+    assert!(error.contains("s3://fixture/apps/<app>/files") && error.contains("files-migrate --to local"), "{error}");
 
     marker["prefix"] = "old/".into();
     write_marker(&root, &marker).await.unwrap();

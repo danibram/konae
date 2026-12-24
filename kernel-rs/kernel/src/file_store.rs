@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use konae_backup::database_log::BucketLayout;
 use crate::temporary::TemporaryFile;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -383,15 +384,22 @@ async fn read_dir_optional(path: &Path) -> Result<Option<tokio::fs::ReadDir>> {
 pub(crate) fn describe(settings: Option<&S3Settings>) -> serde_json::Value {
     match settings {
         None => serde_json::json!({"store": "local"}),
-        Some(s3) => serde_json::json!({"store": "s3", "endpoint": s3.endpoint, "bucket": s3.bucket}),
+        Some(s3) => {
+            let mut marker = serde_json::json!({"store": "s3", "endpoint": s3.endpoint, "bucket": s3.bucket});
+            if s3.layout == BucketLayout::V2 {
+                marker["layout"] = 2.into();
+            }
+            marker
+        }
     }
 }
 
 pub(crate) fn spoken(recorded: &serde_json::Value) -> String {
     match recorded["store"].as_str() {
         Some("s3") => format!(
-            "s3://{} at {}",
+            "s3://{}/{} at {}",
             recorded["bucket"].as_str().unwrap_or("?"),
+            if recorded["layout"] == 2 { "apps/<app>/files" } else { "<app>" },
             recorded["endpoint"].as_str().unwrap_or("?")
         ),
         _ => "the data directory".into(),
@@ -502,6 +510,7 @@ fn same_s3_bucket(recorded: &serde_json::Value, wanted: &serde_json::Value) -> b
     recorded["store"] == "s3" && wanted["store"] == "s3"
         && recorded["endpoint"] == wanted["endpoint"]
         && recorded["bucket"] == wanted["bucket"]
+        && recorded["layout"] == wanted["layout"]
 }
 
 fn root_marker_matches(recorded: &serde_json::Value, wanted: &serde_json::Value) -> bool {
@@ -764,9 +773,9 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let _stopped = hold_while_stopped(&data_root, "files-migrate")?;
             crate::copies::disk::admit(&data_root)?;
             ensure!(!crate::copies::disk::selected(), "Disk replication requires local files. Use storage-migrate stage-s3 to move a copy.");
-            let storage = crate::app_recovery::StorageConfig::from_env()?;
+            let storage = crate::app_recovery::StorageConfig::settled(&data_root).await?;
             ensure!(storage.is_none() || to == "s3", "Installation S3 storage keeps its live files in its bucket. Export app folders to carry local files elsewhere.");
-            let settings = configured_s3()?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
+            let settings = storage.as_ref().map_or_else(S3Settings::from_env, |config| Ok(Some(config.s3.clone())))?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
             let recovery = if storage.as_ref().is_some_and(|config| !config.bootstrap) {

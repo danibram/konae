@@ -47,16 +47,23 @@ def seed_two_apps(port, owner, *, css=False, private_beta=False, unused=0):
     seed_apps(port, owner, APPS, css=css, private_beta=private_beta, unused=unused)
 
 
+def published(app_id, index, visibility="public"):
+    payload = app.published_build(False)
+    payload["visibility"] = payload["project"]["manifest"]["visibility"] = visibility
+    payload["project"].update(id=app_id, name=f"Idle startup fixture {index + 1}", slug=app_id.replace("_", "-"))
+    page = f"<!doctype html><main>{app_id}</main>"
+    payload["project"]["files"]["index.html"] = payload["artifact"]["files"]["index.html"] = page
+    return payload
+
+
 def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, record_attempts=False, signup=None):
     for index, app_id in enumerate(apps):
         visibility = "private" if private_beta and index == 1 else "public"
-        name = f"Idle startup fixture {index + 1}"
-        slug = app_id.replace("_", "-")
+        payload = published(app_id, index, visibility)
         app.call(port, APP_HOST, "project_create", {
-            "projectId": app_id, "name": name, "slug": slug,
+            "projectId": app_id, "name": payload["project"]["name"], "slug": payload["project"]["slug"],
             "manifest": {"version": 1, "visibility": visibility},
         }, owner, owner=True)
-        payload = app.published_build(False)
         if record_attempts:
             files = payload["project"]["files"]
             files["schema.sql"] = app.SCHEMA.replace(
@@ -68,13 +75,8 @@ def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, rec
                 "SELECT idempotency_key, file_id, body, COUNT(*) AS attempts FROM entries "
                 "WHERE owner_id=?1 AND idempotency_key>?2 GROUP BY idempotency_key ORDER BY idempotency_key LIMIT 50")
             files["actions.json"] = json.dumps(document)
-        payload["visibility"] = visibility
         payload["initialSignupPolicy"] = signup or app.OPEN_SIGNUP if visibility == "public" else {
             "mode": "allowlist", "allowlist": [app.ACCOUNTS[1]]}
-        payload["project"]["manifest"]["visibility"] = visibility
-        payload["project"].update(id=app_id, name=name, slug=slug)
-        payload["project"]["files"]["index.html"] = f"<!doctype html><main>{app_id}</main>"
-        payload["artifact"]["files"]["index.html"] = payload["project"]["files"]["index.html"]
         if index == 0:
             payload["artifact"]["files"].update({f"unused-{i}.css": f"/* {i} */" for i in range(unused)})
         if css:

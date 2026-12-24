@@ -281,6 +281,14 @@ jobs:
           python3 tests/smoke/with-minio.py python3 tests/smoke/upgrade.py
           "$CARGO_TARGET_DIR/release/konae" "$CARGO_TARGET_DIR/release/konae"
           --report reports/upgrade.json
+      - name: Open and restore a bucket that the last release with layout 1 wrote
+        if: matrix.shard == 'd'
+        run: |
+          container=$(docker create ghcr.io/danibram/konae:0.29.1)
+          docker cp "$container:/usr/local/bin/konae" "$RUNNER_TEMP/konae-0.29.1"
+          docker rm "$container"
+          python3 tests/smoke/with-minio.py python3 tests/smoke/layout-upgrade.py \
+            "$RUNNER_TEMP/konae-0.29.1" "$CARGO_TARGET_DIR/release/konae"
       - name: Move a private file to a named S3 key and reopen it by ID
         if: matrix.shard == 'c'
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/files-placement.py "$CARGO_TARGET_DIR/release/konae"

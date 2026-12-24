@@ -10,7 +10,7 @@ One installation uses one bucket and one credential. Each app has one folder in 
 
 | Folder | What it holds |
 | --- | --- |
-| `installation/` | The installation database, its configuration and what belongs to no app |
+| `installation/` | The installation database and its configuration, the packages of imports and restores, and the backup made before each import |
 | `apps/<app>/data/` | The app's rows, its draft and published sources, and its published build |
 | `apps/<app>/identity/` | Accounts and sessions |
 | `apps/<app>/usage/` | Usage |
@@ -23,7 +23,7 @@ Objects are compressed before they are encrypted. The first byte inside the enve
 
 ## The volume records the layout
 
-`.s3-storage-enrollment` in the data directory names the layout, 1 or 2. A new installation starts with layout 2. A volume that has no record, such as an empty disk after a loss, looks in the bucket for the installation's head in one layout and then in the other. A bucket that already holds an installation refuses a new one.
+`.s3-storage-enrollment` in the data directory names the layout, 1 or 2. A new installation starts with layout 2. A volume that has no record, such as an empty disk after a loss, looks in the bucket for the installation's head in one layout and then in the other. A bucket that already holds an installation refuses a new one. `files-store.json` records the layout of the uploads too, so a Kernel refuses to look for them in the other one.
 
 The encryption binds each object to its folder. So an object cannot be moved to the new layout, only read and written again. Konae 0.30 reads and writes both layouts, and the next version drops layout 1.
 
