@@ -46,6 +46,34 @@ pub(crate) async fn convert_files(
     Ok(())
 }
 
+/// Uploads the local files, even when an interrupted attempt recorded them as
+/// moved. The bucket may have lost them since.
+pub(crate) async fn upload_again(data_root: &Path, settings: &S3Settings) -> Result<()> {
+    crate::optional_file(std::fs::remove_file(data_root.join(super::MARKER_FILE)))?;
+    convert_files(data_root, &LocalFolder::new(data_root), settings).await
+}
+
+/// Where one indexed upload is in a bucket.
+pub(crate) struct UploadKey {
+    pub size: u64,
+    /// The key that requests read, which a placement can name.
+    pub served: String,
+    /// The key by file ID, which a placement may have left behind.
+    pub original: String,
+}
+
+pub(crate) async fn upload_keys(data_root: &Path, settings: &S3Settings) -> Result<Vec<UploadKey>> {
+    let store = S3Store::open(settings.clone());
+    let mut keys = Vec::new();
+    for deployment in LocalFolder::new(data_root).deployments().await? {
+        for (id, size) in indexed_files(data_root, &deployment).await?.unwrap_or_default() {
+            let (served, original) = store.keys_of(&deployment, &id).await?;
+            keys.push(UploadKey { size, served, original });
+        }
+    }
+    Ok(keys)
+}
+
 async fn migrate_files(
     data_root: &Path,
     source: &dyn FileStore,

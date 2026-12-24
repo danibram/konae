@@ -16,7 +16,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 mod migration;
 mod placement;
 mod s3;
-pub(crate) use migration::convert_files;
+pub(crate) use migration::{convert_files, upload_again, upload_keys};
 pub use migration::{Migrated, migrate};
 pub use s3::{S3Settings, S3Store, s3_client};
 pub(crate) use s3::parse_flag;

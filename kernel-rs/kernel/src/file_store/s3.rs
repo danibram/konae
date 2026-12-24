@@ -179,6 +179,12 @@ impl S3Store {
         key
     }
 
+    /// The key that requests read and the key by file ID.
+    pub(super) async fn keys_of(&self, deployment: &str, file: &str) -> Result<(String, String)> {
+        self.load_layout().await?;
+        Ok((self.key(deployment, file), format!("{}{file}", self.deployment_prefix(deployment))))
+    }
+
     fn deployment_prefix(&self, deployment: &str) -> String {
         let suffix = match self.settings.layout {
             BucketLayout::V1 => "",

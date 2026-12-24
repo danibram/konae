@@ -503,6 +503,14 @@ pub(super) fn verify_remote_build(
     Ok(())
 }
 
+/// Checks `dist` and `server` of an app folder against its Deployment record.
+pub(crate) fn verify_installed_build(root: &Path, app: &str) -> Result<()> {
+    let settings = Settings::read(root, app)?;
+    let installed: Installed = serde_json::from_slice(&fs::read(layout::record(root, app))?)?;
+    artifact_digests(&layout::folder(root, app), published_settings(&settings, &installed)?)?;
+    Ok(())
+}
+
 struct ArtifactDigests {
     static_sha256: String,
     server_sha256: Option<String>,

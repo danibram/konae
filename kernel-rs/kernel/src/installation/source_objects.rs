@@ -40,7 +40,7 @@ pub(super) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn references(db: &Connection, app: &str) -> Result<[Option<String>; 2]> {
+pub(crate) fn references(db: &Connection, app: &str) -> Result<[Option<String>; 2]> {
     if !crate::table_exists(db, "source_versions")? {
         return Ok([None, None]);
     }
@@ -638,6 +638,7 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
     let mut prepared = Vec::new();
     for entry in std::fs::read_dir(apps)? {
         let Some(id) = configured_app(entry?)? else { continue };
+        if super::saved_sources::holds(root, &id) { continue; }
         let version = capture_version(root, &id).await?;
         let published = version.installed.is_some();
         let draft = serde_json::to_vec(&version)?;

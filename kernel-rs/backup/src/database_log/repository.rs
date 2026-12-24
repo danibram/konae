@@ -24,7 +24,8 @@ use std::{
 use uuid::Uuid;
 
 const FORMAT: u32 = 1;
-const V1_SCOPE: &str = "sqlite-wal/v1/";
+/// Every durable database of layout 1 lives under this prefix.
+pub const V1_SCOPE: &str = "sqlite-wal/v1/";
 const SNAPSHOT_READS: usize = 8;
 const SEGMENT_READS: usize = 16;
 const BLOCK_CHECKS: usize = 32;
@@ -1016,6 +1017,12 @@ impl Repository {
         app_cut: PreparedAppCut,
     ) -> Result<Lease> {
         self.create_inner(image, Some(app_cut)).await
+    }
+
+    /// Stores a database that nobody opens here, so it gives up the lease at once.
+    pub async fn store(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<()> {
+        let mut lease = self.create_inner(image, app_cut).await?;
+        self.release_lease(&mut lease, None).await
     }
 
     pub(super) async fn create_inner(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<Lease> {
@@ -2103,6 +2110,16 @@ impl Repository {
                 Err(failure)
             }
         }
+    }
+
+    pub async fn has_source_object(&self, reference: &str) -> Result<bool> {
+        ensure!(hex_lower(reference, 64), "Invalid source object reference.");
+        self.stores(&format!("sources/{reference}")).await
+    }
+
+    /// Whether this repository can read a package that a row names.
+    pub fn holds_package(&self, prepared: &PreparedAppCut) -> bool {
+        prepared.scope == self.scope
     }
 
     pub async fn read_source_object(&self, reference: &str) -> Result<Vec<u8>> {

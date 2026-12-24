@@ -98,6 +98,8 @@ impl StorageConfig {
     pub(crate) async fn settled(root: &Path) -> Result<Option<Self>> {
         let Some(mut config) = Self::from_env()? else { return Ok(None) };
         if enrolled_layout(root)?.is_some() {
+            ensure!(!config.moved().await?,
+                "This installation moved to one folder per app in its bucket, and this volume still has the earlier layout. Start Konae on the converted volume or on an empty one.");
             return Ok(Some(config));
         }
         for layout in [BucketLayout::V2, BucketLayout::V1] {
@@ -111,6 +113,16 @@ impl StorageConfig {
             }
         }
         Ok(Some(config))
+    }
+
+    /// Whether the bucket of a layout 1 volume already has the installation in layout 2.
+    pub(crate) async fn moved(&self) -> Result<bool> {
+        if self.s3.layout == BucketLayout::V2 {
+            return Ok(false);
+        }
+        let mut converted = self.clone();
+        converted.s3.layout = BucketLayout::V2;
+        converted.repository(Store::Installation)?.has_head().await
     }
 
     pub(crate) fn connection() -> Result<Option<Self>> {
@@ -266,7 +278,7 @@ fn enrollment(config: &StorageConfig) -> serde_json::Value {
     serde_json::json!({"version": version, "bucket": config.s3.bucket, "endpoint": config.s3.endpoint, "identity": INSTALLATION_ID})
 }
 
-fn enrolled_layout(root: &Path) -> Result<Option<BucketLayout>> {
+pub(crate) fn enrolled_layout(root: &Path) -> Result<Option<BucketLayout>> {
     let Some(marker) = crate::optional_file(fs::read(root.join(MARKER)))? else {
         return Ok(None);
     };
@@ -332,6 +344,13 @@ pub(crate) async fn finish_conversion(root: &Path, stores: &AppRecovery, config:
     let mut completed = conversion_document(config, app, true);
     completed["attempt"] = serde_json::json!(conversion_binding(root)?);
     write_marker(root, CONVERSION, &completed)
+}
+
+/// Seeds the installation head from the local database, after everything the
+/// database names is already in the bucket.
+pub(crate) async fn commit_installation(root: &Path, stores: &AppRecovery, config: &StorageConfig) -> Result<()> {
+    ensure!(config.bootstrap, "Only a bootstrap creates the installation head.");
+    start_configured_installation(root, stores, config, HeadClaim::Startup).await
 }
 
 fn enroll(root: &Path, config: &StorageConfig) -> Result<()> {

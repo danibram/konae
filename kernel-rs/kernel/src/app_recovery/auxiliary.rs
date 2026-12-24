@@ -15,7 +15,7 @@ pub enum Kind {
     Secrets,
 }
 
-pub(super) const KINDS: [Kind; 3] = [Kind::Identity, Kind::Usage, Kind::Secrets];
+pub(crate) const KINDS: [Kind; 3] = [Kind::Identity, Kind::Usage, Kind::Secrets];
 
 impl Kind {
     pub fn name(self) -> &'static str {
