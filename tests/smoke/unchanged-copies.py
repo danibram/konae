@@ -1,4 +1,7 @@
-"""Count what a scheduled copy moves when nothing, or one row, changed."""
+"""Count what a scheduled copy moves when nothing, or one row, changed.
+
+An installation that an earlier release began keeps its copies in the bucket. A
+new one keeps restore points there."""
 import argparse
 import json
 import os
@@ -36,6 +39,7 @@ def trial(binary, previous, gate, root):
     env["KONAE_COPY_SECRET"] = "synthetic secret for unchanged copies"
     env["KONAE_APP_IDLE_SECONDS"] = "0"
     copies = root / "copies"
+    kept = "s3" if previous else "points"
     settings = {"KONAE_COPY_INTERVAL_SECONDS": "2", "KONAE_COPY_DIR": str(copies)}
     report = {}
     with installation.server(previous or binary, dict(env, KONAE_STORAGE_BOOTSTRAP="1")) as (port, _):
@@ -51,7 +55,7 @@ def trial(binary, previous, gate, root):
     def copy(port, previous):
         def finished():
             targets = {target["kind"]: target for target in installation.targets(port)}
-            assert set(targets) == {"directory", "s3"}, targets
+            assert set(targets) == {"directory", kept}, targets
             points = {kind: target["lastCopyId"] for kind, target in targets.items()}
             fresh = all(points[kind] and points[kind] != previous.get(kind) for kind in points)
             return points if fresh and not any(t["inProgress"] for t in targets.values()) else None
@@ -90,7 +94,7 @@ def trial(binary, previous, gate, root):
     damaged.write_bytes(damaged.read_bytes()[:-1] + b"\0")
     outdated = min(objects.iterdir(), key=lambda path: path.stat().st_size)
     outdated.rename(outdated.with_name(outdated.name.split("-")[0] + "-" + b'"rewritten"'.hex()))
-    report_file, = (path for path in (root / "live/.copy-health").glob("s3*.json") if "restore" not in path.name)
+    report_file, = (path for path in (root / "live/.copy-health").glob("s3*.json" if previous else "directory*.json") if "restore" not in path.name)
     with installation.server(binary, dict(env, **settings)) as (port, _):
         final, repaired = copy(port, final)
     assert sum(repaired[f"GET history {kind}"] for kind in KINDS) == 1, "Only the damaged object is downloaded"
@@ -99,7 +103,8 @@ def trial(binary, previous, gate, root):
     report_file.write_text(json.dumps(stored))
     with installation.server(binary, dict(env, **settings)) as (port, _):
         final, weekly = copy(port, final)
-    assert weekly["GET history app-data"] and weekly["GET copy app-data"], "The weekly check read no stored file"
+    assert weekly["GET history app-data"], "The weekly check read no stored file"
+    assert weekly["GET copy app-data"] or not previous, "The weekly check read no copied file"
     assert not weekly["PUT copy app-data"], "The weekly check uploaded files again"
     if previous:
         with installation.server(previous, dict(env, **settings)) as (port, _):
@@ -107,9 +112,9 @@ def trial(binary, previous, gate, root):
     drill = dict(env, **settings, KONAE_DATA_DIR=str(root / "drill"), KONAE_STORAGE_S3_BUCKET="konae-restore-drill")
     subprocess.run(["mc", "mb", "--quiet", "lab/konae-restore-drill"], check=True, capture_output=True)
     remote = f"s3://{bucket}/copies/"
-    points = [(copies, point["directory"]), (remote, final["s3"])]
+    points = [(copies, point["directory"])]
     if previous:
-        points += [(copies, earlier["directory"]), (remote, earlier["s3"])]
+        points += [(remote, final["s3"]), (copies, earlier["directory"]), (remote, earlier["s3"])]
     for source, selected in points:
         result = subprocess.run([binary, "restore", "--verify-only", "--copy", selected, "--from", source],
                                 env=drill, capture_output=True, text=True, timeout=90)

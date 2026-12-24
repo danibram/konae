@@ -5,8 +5,8 @@ mod local;
 pub(crate) use local::{LocalImport, in_progress as local_import_in_progress, recover_local_imports, require_local_imports_resolved};
 pub use durable::{has_pending, materialize_backup, resume_pending};
 pub(crate) use durable::{
-    DurableBackup, backup_reference, backup_references_match, delete_app,
-    prepare_backups_for_copy,
+    DurableBackup, backup_catalogue, backup_reference, backup_references_match, delete_app,
+    materialize_backups, prepare_backups_for_copy,
 };
 use std::path::{Path, PathBuf};
 

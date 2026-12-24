@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{Database, HeadClaim, PreparedAppCut};
+use konae_backup::database_log::{Database, PreparedAppCut};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -702,8 +702,7 @@ async fn replace_store(
         database } else { let repository = config.app_repository(root, Store::named(&target.app, &target.identity)?)?;
         let directory = scratch.join(&target.identity);
         fs::create_dir(&directory)?;
-        let mut recovery = repository
-.begin_recovery(&directory.join("current.sqlite"), HeadClaim::WhenFree).await?;
+        let mut recovery = repository.begin_recovery_after_lease(&directory.join("current.sqlite")).await?;
         ensure!(
             recovery.app_cut_ref().is_some() == target.cut.is_some(),
             "Historical target does not match the existing S3 store kind.");
@@ -737,7 +736,7 @@ fn test_stop_after() -> Option<InterruptAfter> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use konae_backup::SqliteSnapshot;
+    use konae_backup::{SqliteSnapshot, database_log::HeadClaim};
     use sha2::Digest;
     use std::{sync::Arc, time::Duration};
 

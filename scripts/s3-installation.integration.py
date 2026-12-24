@@ -627,24 +627,24 @@ def s3_history(args, root):
         target["KONAE_COPY_INTERVAL_SECONDS"] = "5"
         with server(args.konae, target) as (port, _):
             model = seed(port)
-            first = installation.wait(lambda: installation.complete(port), 'First S3 copy did not finish', 60)
-            previous = next(item['lastCopyId'] for item in first if item['kind'] == 's3')
+            first = installation.wait(lambda: installation.complete(port), 'First restore point did not finish', 60)
+            previous = next(item['lastCopyId'] for item in first if item['kind'] == 'points')
         target.pop("KONAE_STORAGE_BOOTSTRAP")
         with start_recovered(args.konae, target, live) as (port, _):
             cookie = verify(port, model)
             def next_copy():
                 complete = installation.complete(port)
-                if complete and any(item['kind'] == 's3' and item['lastCopyId'] != previous for item in complete):
+                if complete and any(item['kind'] == 'points' and item['lastCopyId'] != previous for item in complete):
                     return complete
                 return None
-            reports = installation.wait(next_copy, 'S3 historical copy did not finish after fixture writes', 60)
-            target = next(item for item in reports if item['kind'] == 's3')
+            reports = installation.wait(next_copy, 'No restore point followed the fixture writes', 60)
+            target = next(item for item in reports if item['kind'] == 'points')
             copy_id = target['lastCopyId']
             save_sources(port, cookie, 'Later source in the live S3 head')
             later = publish_app(port, cookie, 'historical_later_app') if args.history_later_app else None
         restored = live if args.history_later_app else root / 'history-restored'
         time.sleep(16)
-        command = [str(binary), 'restore', '--from', 's3://konae-test/copies', '--copy', copy_id]
+        command = [str(binary), 'restore', '--copy', copy_id]
         restore_env = s3_env(restored, gate.endpoint)
         if args.interrupt_history:
             restore_env['KONAE_TEST_HISTORICAL_RESTORE_STOP_AFTER_STORE'] = '1'
@@ -906,7 +906,7 @@ def publication_import(args, root):
     app_id = 'import_publication'
     with server(args.konae, target) as (port, _):
         reports = installation.wait(lambda: installation.complete(port), 'First copy after bootstrap did not finish', 60)
-        require(any(report['kind'] == 's3' for report in reports), 'Bootstrap did not write an S3 copy')
+        require(any(report['kind'] == 'points' for report in reports), 'Bootstrap did not write a restore point')
         cookie = smoke.owner_cookie(port)
         model = publish_app(port, cookie, app_id, save_draft=False)
         release = model['release']

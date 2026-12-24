@@ -53,6 +53,7 @@ fn target_file(directory: &Path, target: &Target, endpoint: &str, bucket: &str) 
             json!(["directory", identity])
         }
         Target::S3 { prefix } | Target::BlocksS3 { prefix } => json!(["s3", endpoint.trim_end_matches('/'), bucket, normalize_prefix(prefix)]),
+        Target::Points => json!(["points", endpoint.trim_end_matches('/'), bucket]),
     };
     let hash = crate::digest(identity.to_string().as_bytes());
     directory.join(format!("{}-{hash}", target.kind()))
@@ -230,7 +231,7 @@ impl CopyStatus {
             alerts.extend(problems.iter().cloned());
             json!({
                 "kind": kind,
-                "encrypted": matches!(kind, "s3" | "directory-v3" | "s3-v3") && self.key.is_some(),
+                "encrypted": kind == "points" || matches!(kind, "s3" | "directory-v3" | "s3-v3") && self.key.is_some(),
                 "lastAttemptAt": report.last_attempt_at,
                 "lastCutAt": report.last_cut_at,
                 "lastSuccessAt": report.last_success_at,
@@ -269,6 +270,11 @@ pub(super) async fn record_restore(source: &Source, directory: &Path, copy_id: &
         }
     }.with_extension("restore.json");
     write_receipt(path, copy_id).await
+}
+
+pub(super) async fn record_point_restore(directory: &Path, storage: &crate::app_recovery::StorageConfig, name: &str) -> Result<()> {
+    let path = target_file(directory, &Target::Points, &storage.s3.endpoint, &storage.s3.bucket);
+    write_receipt(path.with_extension("restore.json"), name).await
 }
 
 async fn write_receipt(path: PathBuf, copy_id: &str) -> Result<()> {
