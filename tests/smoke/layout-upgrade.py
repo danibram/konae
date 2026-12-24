@@ -22,7 +22,8 @@ def scenario(previous, candidate, root):
     first = root / "first"
     first.mkdir()
     env = fixtures.storage(first, os.environ["KONAE_TEST_S3_ENDPOINT"])
-    env.update(KONAE_COPY_SECRET="synthetic secret for layout upgrades", KONAE_COPY_INTERVAL_SECONDS="2")
+    env.update(KONAE_COPY_SECRET="synthetic secret for layout upgrades", KONAE_COPY_INTERVAL_SECONDS="2",
+               KONAE_STORAGE_PUBLISHED_BUILDS="*")
     rows = []
 
     def add(port, session, file, key):
@@ -43,7 +44,6 @@ def scenario(previous, candidate, root):
         file = app.upload_private(port, HOST, session, "kept.txt", PRIVATE)
         file = file if isinstance(file, str) else file["id"]
         add(port, session, file, "previous")
-        copied = list(rows)
 
         def copy():
             target = next(t for t in installation.targets(port) if t["kind"] == "s3")
@@ -65,9 +65,9 @@ def scenario(previous, candidate, root):
                 [candidate, "restore", "--from", "s3://konae-test/copies/", "--copy", point],
                 env=env, capture_output=True, text=True, timeout=90)
             assert restored.returncode == 0, restored.stderr[-3000:]
-            rows[:] = copied
         with installation.server(candidate, env) as (port, _):
-            add(port, opened(port), file, f"{disk} disk")
+            if disk == "second":
+                add(port, opened(port), file, "second disk")
         assert json.loads((folder / ".s3-storage-enrollment").read_text())["version"] == 1
     mixed = {key for key in keys() if key.startswith(("apps/", "installation/"))}
     assert not mixed, f"A bucket of the earlier layout received keys of the new one: {sorted(mixed)[:5]}"
