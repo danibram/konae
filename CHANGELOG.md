@@ -6,9 +6,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- `storage-migrate stage-s3` and `to-s3` move an installation that already exists to one folder per app in its own bucket, with its apps, accounts, uploads, unpublished projects, owner backups and the data of deleted projects. The old objects stay until `storage-migrate retire` lists them and the operator confirms that list. After the move, 0.30 refuses to start on the old volume, and app users have to sign in again once. [The steps](./docs/operate.md#move-an-installation-to-one-folder-per-app) say how to go back and what to do after an interruption.
+
 ### Changed
 
-- A new installation keeps one folder per app in its bucket, `apps/<app>/`, with the app's rows, accounts, usage, secrets, sources, build and uploads. Before, an app was spread over folders named after hashes, the installation's folder and the root of the bucket. Objects are now compressed before they are encrypted. An installation that already exists keeps its layout and can still go back to 0.29.1. [ADR-0027](./docs/adr/0027-each-app-has-one-folder-in-the-bucket.md) describes the folders.
+- A new installation keeps one folder per app in its bucket, `apps/<app>/`, with the app's rows, accounts, usage, secrets, sources, build and uploads. Before, an app was spread over folders named after hashes, the installation's folder and the root of the bucket. Objects are now compressed before they are encrypted. An installation that already exists keeps its layout, and can still go back to 0.29.1, until its operator converts it. [ADR-0027](./docs/adr/0027-each-app-has-one-folder-in-the-bucket.md) describes the folders.
 - With installation storage, a new snapshot of a database uploads only the blocks that changed. Before, the first write after five minutes uploaded the whole database again and waited for it. The Kernel now rotates a snapshot after 32 MiB of changes or 64 segments, and never because of its age.
 - With one folder per app, the hourly round writes restore points instead of copies. A point names history that the bucket already holds, so it copies nothing, and an app that nobody opens causes no request. `konae restore --list` shows the points, `--app` returns one app to a point and `--export` writes a complete copy to a folder outside the bucket. An app returns with the build it had. A restore first writes a point with the state it replaces. [ADR-0028](./docs/adr/0028-a-restore-point-names-what-the-bucket-already-holds.md) has the reasons.
 - With one folder per app, an upload is stored once. Before, the bucket held each upload twice and an upload waited for both writes. A deleted file stops opening at once, and its bytes leave the bucket after the last restore point that has them. An import that brings other contents under the ID of a stored file is refused, because the points name that file. Give new contents an ID of their own.
