@@ -6,6 +6,15 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- When a Function throws, the error names the function and the position where it happened, such as `handle@app.mjs:12:7`. Before, the owner read `p.mjs:12:7`.
+- A Function that throws an error with a very long line in its stack answers at once. Before, a line of a few thousand characters could keep the Function busy until its time limit, and the owner never saw the error.
+
+### Upgrade
+
+- The new version prepares every published Function again. Run [`prepare-functions`](./docs/operate.md#prepare-functions-before-an-upgrade) with the new image before you change it, so the Functions are ready at the first start.
+
 ## [0.30.0] - 2026-12-24
 
 ### Added

@@ -249,6 +249,27 @@ fn handler_error_detail_is_bounded_and_uses_portable_frames() {
 }
 
 #[test]
+fn handler_error_frames_keep_file_names_and_drop_folders() {
+    let bundle = Bundle::new(
+        "export async function handle(request) {
+            const error = new Error('broken');
+            if (new URL(request.url).pathname === '/own') throw error;
+            error.stack = ['a'.repeat(200000), 'save@file:///private/app/orders.mjs:3:5', '    at list (/private/app/rows.js:12:7)', '.js:1'.repeat(40000)].join('\\n');
+            throw error;
+        }",
+    );
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let mut detail = |path| {
+        let error = invoke(&mut worker, input(path, "alice"), Duration::from_secs(2)).unwrap_err();
+        assert_eq!(konae_functions_executor::error_code(&error), "handler_error");
+        konae_functions_executor::error_detail(&error).unwrap().to_owned()
+    };
+    assert_eq!(detail("/"), "Error: broken\norders.mjs:3:5\n    at list (rows.js:12:7)");
+    let own = detail("/own");
+    assert!(own.starts_with("Error: broken\nhandle@app.mjs:2:"), "{own}");
+}
+
+#[test]
 fn invoke_selects_the_named_bundle() {
     let bundle = Bundle::with_sources(fixtures::NAMED_BUNDLES);
     let mut worker = worker(&bundle, Duration::from_secs(2));
