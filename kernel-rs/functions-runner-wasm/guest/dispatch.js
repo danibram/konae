@@ -13,11 +13,12 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
   }
 
   function handlerDetail(error) {
+    const position = /\.(?:mjs|js):\d+:\d+/;
     const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     const frames = String(error?.stack ?? '').split('\n')
-      .map(line => line.replace(/(?:file:\/\/)?[^\s()]*(?:\/|)([^/\s()]+\.(?:mjs|js):\d+:\d+)/g, '$1'))
-      .filter(line => /\.(?:mjs|js):\d+:\d+/.test(line))
-      .slice(0, 8);
+      .filter(line => position.test(line))
+      .slice(0, 8)
+      .map(line => line.replace(/[^\s()]+/g, word => position.test(word) ? word.slice(word.lastIndexOf('/') + 1) : word));
     const prefix = (text, limit) => {
       let bounded = '';
       let size = 0;
