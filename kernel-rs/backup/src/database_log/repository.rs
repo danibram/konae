@@ -547,12 +547,6 @@ impl Lease {
         self.version.head.segments
     }
 
-    pub(super) fn snapshot_age(&self) -> Result<Duration> {
-        Ok(Duration::from_millis(
-            now_ms()?.saturating_sub(self.version.head.snapshot.created_ms),
-        ))
-    }
-
     pub fn epoch(&self) -> u64 {
         self.version.head.epoch
     }
@@ -2204,6 +2198,21 @@ impl Repository {
         Ok((metadata, segment))
     }
 
+    /// The blocks a new snapshot may name again. Only the snapshot of the current
+    /// head qualifies, so every reused object still belongs to confirmed history.
+    async fn confirmed_blocks(&self, lease: &Lease) -> Vec<Object> {
+        let current = &lease.version.head.snapshot.manifest;
+        let descriptor = self.get_verified(&current.key, &current.sha256, MANIFEST_BYTES).await
+            .and_then(|bytes| Ok(serde_json::from_slice::<SnapshotManifest>(&bytes)?));
+        match descriptor {
+            Ok(descriptor) => descriptor.blocks,
+            Err(failure) => {
+                eprintln!("{} will upload a complete snapshot because the current one is unreadable: {failure:#}", self.store_label());
+                Vec::new()
+            }
+        }
+    }
+
     async fn put_snapshot(
         &self,
         path: &Path,
@@ -2216,15 +2225,24 @@ impl Repository {
         }
         ensure!(std::fs::metadata(path)?.len() >= 512, "Durable snapshot is not a SQLite image.");
         validate_image(path)?;
+        let confirmed = match lease.as_deref() {
+            Some(lease) => self.confirmed_blocks(lease).await,
+            None => Vec::new(),
+        };
         let mut image = std::fs::File::open(path)?;
         let mut bytes = 0;
-        let mut blocks = Vec::new();
+        let mut blocks: Vec<Object> = Vec::new();
         while let Some(block) = read_block(&mut image, BLOCK_BYTES)? {
             if let Some(lease) = lease.as_deref_mut() {
                 self.renew_if_due(lease).await?;
             }
             bytes += block.len() as u64;
-            blocks.push(self.put_object("snapshots", block).await?);
+            let sha256 = hex::encode(Sha256::digest(&block));
+            let unchanged = confirmed.get(blocks.len()).filter(|object| object.sha256 == sha256);
+            blocks.push(match unchanged {
+                Some(object) => object.clone(),
+                None => self.put_object("snapshots", block).await?,
+            });
         }
         let descriptor = serde_json::to_vec(&SnapshotManifest { bytes, blocks })?;
         ensure!(descriptor.len() <= MANIFEST_BYTES, "Durable snapshot descriptor exceeds its limit.");

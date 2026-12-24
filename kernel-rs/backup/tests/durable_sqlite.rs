@@ -1020,6 +1020,46 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_new_snapshot_uploads_only_the_blocks_that_changed() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    Connection::open(&seed_path)?.execute_batch(
+        "CREATE TABLE writes(id INTEGER PRIMARY KEY);
+         CREATE TABLE photos(id INTEGER PRIMARY KEY, bytes BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 14)
+         INSERT INTO photos SELECT i, randomblob(1048576) FROM n;",
+    )?;
+    let (client, bucket) = store()?;
+    let repository = Repository::new(
+        client, bucket, &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+    )?;
+    let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
+    let first = repository.confirmed_history().await?.snapshot;
+    ensure!(first.blocks.len() >= 4, "The image is too small to compare blocks.");
+
+    writer.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES (1)", [])?;
+        Ok(())
+    }).await?;
+    writer.snapshot().await?;
+    let second = repository.confirmed_history().await?.snapshot;
+    let changed = second.blocks.iter().zip(&first.blocks).filter(|(new, old)| new.key != old.key).count();
+    assert_eq!(second.blocks.len(), first.blocks.len());
+    assert_eq!(changed, 1, "One inserted row changed more than its own block");
+    assert!(second.blocks.iter().zip(&first.blocks).all(|(new, old)| (new.key == old.key) == (new.sha256 == old.sha256)));
+    drop(writer);
+
+    let successor = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
+    assert_eq!(rows(&successor)?, [1]);
+    let reader = Connection::open(root.0.join("next.sqlite"))?;
+    let photos: i64 = reader.query_row("SELECT SUM(length(bytes)) FROM photos", [], |row| row.get(0))?;
+    assert_eq!(photos, 14 * 1048576);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
