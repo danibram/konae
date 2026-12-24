@@ -33,7 +33,7 @@ A section with an unsaved change shows a dot. The change stays there while you u
 
 ## Delete an app
 
-Open **Settings > General**, choose **Delete the app** and type the app's name. This stops its address and deletes its rows, accounts, uploads and backups. You cannot undo it, so [export the app folder](./take-the-app-elsewhere.md) first if you may want it back. You can also delete an app that is in maintenance. To stop visitors for a while and keep everything, use **Put in maintenance** in the same section.
+Open **Settings > General**, choose **Delete the app** and type the app's name. This stops its address and removes everyone's access, yours included. The installation keeps the data, but you cannot open the app again, so [export the app folder](./take-the-app-elsewhere.md) first if you may want it back. You can also delete an app that is in maintenance. To stop visitors for a while and keep everything, use **Put in maintenance** in the same section.
 
 ## Restore a backup
 
