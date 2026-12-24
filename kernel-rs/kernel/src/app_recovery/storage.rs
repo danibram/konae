@@ -6,7 +6,7 @@ use konae_backup::{
     database_log::{BucketLayout, CopyObjects, Database, HeadClaim, Recovery, Repository},
 };
 
-use super::{AppRecovery, auxiliary::Kind};
+use super::{AppRecovery, auxiliary::Kind, leftovers};
 use crate::file_store::{S3Settings, Vars, parse_flag};
 use crate::temporary::TemporaryDirectory;
 
@@ -372,7 +372,7 @@ async fn start_configured_installation(
     if claim == HeadClaim::Startup {
         repository = repository.for_installation(app_read_window(&|name| std::env::var(name).ok())?)?;
     }
-    let temporary = TemporaryDirectory::create(root, ".s3-installation-")?;
+    let temporary = TemporaryDirectory::create(root, leftovers::INSTALLATION_STAGING)?;
     let staging = &temporary.0;
     let destination = root.join("konae.sqlite");
     let restored = staging.join("restored.sqlite");
@@ -389,10 +389,10 @@ async fn start_configured_installation(
     if unchanged {
         if let Err(failure) = stores.retain_installation_base(&destination, &restored) {
             eprintln!("Could not retain the last clean installation image: {failure:#}");
-            quarantine_database(staging, ".s3-installation-quarantine", &destination)?;
+            quarantine_database(staging, leftovers::INSTALLATION_QUARANTINE, &destination)?;
         }
     } else {
-        quarantine_database(root, ".s3-installation-quarantine", &destination)?;
+        quarantine_database(root, leftovers::INSTALLATION_QUARANTINE, &destination)?;
     }
     fs::File::open(root)?.sync_all()?;
     recovery.relocate_database(&destination)?;
@@ -429,10 +429,10 @@ pub(crate) fn same_image(destination: &Path, restored: &Path) -> bool {
 
 pub(crate) fn quarantine_database(root: &Path, folder: &str, database: &Path) -> Result<()> {
     let quarantine = root.join(folder).join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir_all(&quarantine)?;
     ensure!(database.file_name().is_some(), "Auxiliary path has no filename.");
     for previous in konae_backup::sqlite_files::paths(database) {
         if previous.try_exists()? {
+            fs::create_dir_all(&quarantine)?;
             let name = previous.file_name().context("Auxiliary path has no filename.")?;
             fs::rename(&previous, quarantine.join(name))?;
         }
