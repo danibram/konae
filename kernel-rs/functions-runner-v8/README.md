@@ -18,9 +18,12 @@ This runner embeds V8 through the `v8` crate and runs Konae Functions over the s
 
 ## Build and test
 
-Use Rust 1.95.
+Use Rust 1.95. The build bundles the Web APIs with pinned npm packages, so install them first in a folder of their own and point `KONAE_STARLING_TOOLS` at it.
 
 ```sh
+mkdir -p /tmp/konae-v8-tools
+npm install --prefix /tmp/konae-v8-tools --save-exact esbuild@0.25.12 web-streams-polyfill@4.5.1
+export KONAE_STARLING_TOOLS=/tmp/konae-v8-tools
 cargo test --release --locked --manifest-path kernel-rs/functions-runner-v8/Cargo.toml
 cargo build --release --locked --manifest-path kernel-rs/functions-runner-v8/Cargo.toml
 ```
