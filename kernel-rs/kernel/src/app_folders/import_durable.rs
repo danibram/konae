@@ -485,15 +485,24 @@ pub async fn save_backup(
 }
 
 fn restore_backup_catalogue(state: &AppState) -> Result<()> {
-    for entry in backups::catalogue(&state.data_root)? {
-        if !state.app_recovery.protects(&entry.app) {
-            continue;
-        }
+    let entries = backups::catalogue(&state.data_root)?;
+    write_backup_records(&state.data_root, entries.iter().filter(|entry| state.app_recovery.protects(&entry.app)))
+}
+
+/// Lists the owner backups of one app in its folder again. A recovered folder
+/// replaces the installed one and never carries them.
+pub(crate) fn restore_backup_records(root: &Path, app: &str) -> Result<()> {
+    let entries = backups::catalogue(root)?;
+    write_backup_records(root, entries.iter().filter(|entry| entry.app == app))
+}
+
+fn write_backup_records<'a>(root: &Path, entries: impl Iterator<Item = &'a DurableBackup>) -> Result<()> {
+    for entry in entries {
         ensure!(
             crate::runtime::valid_app_id(&entry.app)
                 && uuid::Uuid::parse_str(&entry.record.id).is_ok(),
             "Invalid durable app backup identity.");
-        let folder = layout::backups(&state.data_root, &entry.app);
+        let folder = layout::backups(root, &entry.app);
         fs::create_dir_all(&folder)?;
         fs::write(folder.join(format!("{}.json", entry.record.id)), serde_json::to_vec(&entry.record)?)?;
     }

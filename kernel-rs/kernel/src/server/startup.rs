@@ -766,6 +766,7 @@ async fn finish_recovery(
             &crate::layout::folder(&materialized, &config.app_id),
             &app_folder,
         )?;
+        crate::import::restore_backup_records(&state.data_root, &config.app_id)?;
         if moved_previous {
             crate::deployments::retain_recovered_build(&previous_app, &app_folder, &config.app_id).await?;
         }
