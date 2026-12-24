@@ -23,7 +23,7 @@ A restore reads the chosen point first. Then it writes a point with the current 
 
 ### The sweep
 
-A sweep removes the objects of one folder that neither the current heads nor a kept point can reach.
+A sweep removes the objects of one folder that neither the current heads nor a kept point can reach. In an app's folder that includes the uploads that no app cut names.
 
 1. It reads the heads and the points, and collects every object they name.
 2. It lists the folder. If an object they name is missing, it stops and removes nothing.

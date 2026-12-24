@@ -136,8 +136,9 @@ pub async fn store_contract(store: &dyn FileStore, scratch: &Path) {
     assert!(store.list(&uuid::Uuid::new_v4().to_string()).await.unwrap().is_empty());
     store.delete(&deployment, &a).await.unwrap();
     store.delete(&deployment, &a).await.unwrap();
-    assert!(store.get(&deployment, &a, None).await.unwrap().is_none());
-    assert_eq!(store.list(&deployment).await.unwrap(), vec![b.clone()]);
+    let kept = store.keeps_uploads_for_cuts(&deployment, &a).await.unwrap();
+    assert_eq!(store.get(&deployment, &a, None).await.unwrap().is_some(), kept);
+    assert_eq!(store.list(&deployment).await.unwrap(), if kept { listed } else { vec![b.clone()] });
     store.delete(&deployment, &b).await.unwrap();
 }
 
@@ -592,11 +593,11 @@ async fn files_reconcile_removes_old_objects_no_index_names() {
     let deployments = s3.deployments().await.unwrap();
     assert!(deployments.contains(&gone) && deployments.contains(&live), "{deployments:?}");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    assert_eq!(reconcile(&root, &s3, now, false).await.unwrap(), Reconciled { removed: 0, kept_recent: 2, kept_unowned: 1 });
+    assert_eq!(reconcile(&root, &s3, now, false).await.unwrap(), Reconciled { removed: 0, kept_recent: 2, kept_unowned: 1, ..Default::default() });
     let later = now + ORPHAN_GRACE_MS + 60_000;
-    assert_eq!(reconcile(&root, &s3, later, true).await.unwrap(), Reconciled { removed: 2, kept_recent: 0, kept_unowned: 1 });
+    assert_eq!(reconcile(&root, &s3, later, true).await.unwrap(), Reconciled { removed: 2, kept_recent: 0, kept_unowned: 1, ..Default::default() });
     assert_eq!(s3.list(&live).await.unwrap().len(), 3, "a dry run removes nothing");
-    assert_eq!(reconcile(&root, &s3, later, false).await.unwrap(), Reconciled { removed: 2, kept_recent: 0, kept_unowned: 1 });
+    assert_eq!(reconcile(&root, &s3, later, false).await.unwrap(), Reconciled { removed: 2, kept_recent: 0, kept_unowned: 1, ..Default::default() });
     let remaining = s3.list(&live).await.unwrap();
     assert!(remaining.contains(&kept) && remaining.contains(&foreign_file));
     assert!(s3.list(&gone).await.unwrap().is_empty());

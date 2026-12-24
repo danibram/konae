@@ -171,7 +171,7 @@ In the editor, open **Settings > Features** on a published app, find **File stor
 - An API key reads no file of the app.
 - A page that uploads files as `"public"` or `"private"` stops working until you change it.
 - An upload may omit `visibility` or pass `"app-users"`. `"private"` or `"public"` is refused with `File visibility is fixed to app-users by this app.`
-- Only the uploader still deletes a file.
+- Only the uploader still deletes a file. It stops opening at once. On an installation that keeps [restore points](../operate.md#restore-points-in-the-bucket), its bytes stay in the bucket until the last point that has them expires, about 30 days later.
 - Files list with `visibility: "app-users"`. Each file keeps the visibility it was stored with, and a file uploaded under the policy is stored as private. Removing the policy and publishing again gives every file that stored visibility back, so files uploaded under the policy become private to their uploader.
 - An app with this policy has accounts, so its path address needs `acceptSharedOrigin`.
 
