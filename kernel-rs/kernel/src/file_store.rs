@@ -348,11 +348,19 @@ pub struct BlockingFiles {
     store: Arc<dyn FileStore>,
     deployment: String,
     handle: tokio::runtime::Handle,
+    history: Option<konae_backup::database_log::Repository>,
 }
 
 impl BlockingFiles {
     pub fn new(store: Arc<dyn FileStore>, deployment: &str) -> Self {
-        Self { store, deployment: deployment.to_owned(), handle: tokio::runtime::Handle::current() }
+        Self { store, deployment: deployment.to_owned(), handle: tokio::runtime::Handle::current(), history: None }
+    }
+
+    /// Names the history of an app whose restore points can need the uploads in the
+    /// store, so `put` never replaces one of them with other bytes.
+    pub(crate) fn beside_history(mut self, history: Option<konae_backup::database_log::Repository>) -> Self {
+        self.history = history;
+        self
     }
 
     pub(crate) async fn run<T: Send + 'static>(
@@ -370,7 +378,13 @@ impl BlockingFiles {
     }
 
     pub fn put(&self, file: &str, source: &Path) -> Result<()> {
-        self.handle.block_on(self.store.put(&self.deployment, file, source))
+        let Some(history) = &self.history else {
+            return self.handle.block_on(self.store.put(&self.deployment, file, source));
+        };
+        let (size, sha256) = crate::copies::checksum_file(source)?;
+        let blob = crate::app_recovery::repository::RestoredBlob { id: file.to_owned(), path: source.to_owned(), size, sha256 };
+        self.handle.block_on(crate::app_recovery::repository::return_upload(
+            history, self.store.as_ref(), &self.deployment, &blob))
     }
 }
 

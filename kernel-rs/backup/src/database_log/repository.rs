@@ -880,6 +880,7 @@ pub struct Repository {
     installation_read_window: Option<Duration>,
     copy_objects: Option<Arc<CopyObjects>>,
     saved: Option<Arc<HashMap<String, SavedEnvelope>>>,
+    starts_again: bool,
 }
 
 struct SavedEnvelope {
@@ -936,7 +937,16 @@ impl Repository {
             installation_read_window: None,
             copy_objects: None,
             saved: None,
+            starts_again: false,
         })
+    }
+
+    /// Lets `create` take the place of a head whose history only restore points need.
+    /// They name that history themselves, so they still restore it.
+    pub fn starting_again(mut self) -> Result<Self> {
+        self.ensure_layout_2()?;
+        self.starts_again = true;
+        Ok(self)
     }
 
     /// Reads immutable objects from the previous copy before asking S3.
@@ -1010,7 +1020,14 @@ impl Repository {
 
     pub(super) async fn create_inner(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<Lease> {
         self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
-        ensure!(self.read_head().await?.is_none(), "Durable database is already initialized.");
+        let earlier = self.read_head().await?;
+        ensure!(earlier.is_none() || self.starts_again, "Durable database is already initialized.");
+        let now = now_ms()?;
+        if earlier.as_ref().is_some_and(|earlier| earlier.head.until_ms > now) {
+            return Err(LeaseHeld.into());
+        }
+        let epoch = earlier.as_ref().map_or(0, |earlier| earlier.head.epoch)
+            .checked_add(1).context("Durable database epoch exhausted.")?;
         let snapshot = self.put_snapshot(image, 0, None).await?;
         self.claim_head(
             Head {
@@ -1018,7 +1035,7 @@ impl Repository {
                 revision: id(),
                 owner: id(),
                 node: self.node.clone(),
-                epoch: 1,
+                epoch,
                 until_ms: 0,
                 sequence: 0,
                 wal_bytes: 0,
@@ -1027,7 +1044,7 @@ impl Repository {
                 tail: None,
                 app_cut: app_cut.map(|cut| cut.reference(0)),
             },
-            None,
+            earlier.as_ref().map(|earlier| earlier.etag.as_str()),
         )
         .await
     }
@@ -2016,7 +2033,12 @@ impl Repository {
     }
 
     pub async fn has_head(&self) -> Result<bool> {
-        Ok(self.read_head().await?.is_some())
+        Ok(self.head_version().await?.is_some())
+    }
+
+    /// Changes with every write of the head.
+    pub async fn head_version(&self) -> Result<Option<String>> {
+        Ok(self.read_head().await?.map(|current| current.etag))
     }
 
     pub async fn seed_database_recovery(

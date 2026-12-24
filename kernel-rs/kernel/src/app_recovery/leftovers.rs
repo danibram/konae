@@ -20,7 +20,8 @@ pub(crate) const INSTALLATION_STAGING: &str = ".s3-installation-";
 /// As long as the restore points of the bucket.
 const QUARANTINE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// Moves the folder of an app out of the way. The bucket holds what it had.
+/// Moves the folder of an app out of the way, so it opens from the bucket. What the
+/// bucket never confirmed stays in the quarantine until it expires.
 pub(crate) fn set_aside_app(root: &Path, app: &str) -> Result<()> {
     let folder = crate::layout::folder(root, app);
     if folder.try_exists()? {

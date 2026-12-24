@@ -457,7 +457,8 @@ fn quiet(storage: &StorageConfig) -> Result<Option<Duration>> {
 /// The same rule applies to apps and to the installation. A round writes an
 /// installation point whenever it writes an app point, so an app's point is never
 /// replaced before the installation points that need it. `spare` keeps app points
-/// one day longer, in case the round stopped between the two.
+/// one day longer, in case the round stopped between the two. `kept_of_app` has the
+/// case of a deleted project.
 fn kept(names: &[String], now: u64, spare: u64) -> Result<(Vec<String>, Vec<u64>)> {
     let times = names.iter().map(|name| parse_copy_id(name).with_context(|| format!("Invalid restore point {name}.")))
         .collect::<Result<Vec<_>>>()?;
@@ -486,9 +487,11 @@ fn next_visit(condemned: bool, expiries: &[u64], now: u64, quiet: Duration) -> O
 }
 
 /// The points of an app to keep. No later point replaces the last one of a deleted
-/// project, so its deletion does, and only its last state stays for good.
+/// project, so the day after its deletion does. The last installation point of the
+/// day it was deleted can still need it. Only its last state stays for good.
 fn kept_of_app(mut names: Vec<String>, deleted: Option<u64>, now: u64) -> Result<(Vec<String>, Vec<u64>)> {
-    let end = deleted.map(copy_id).filter(|end| names.last().is_none_or(|last| last < end));
+    let end = deleted.map(|at| copy_id((at / DAY_MS + 1) * DAY_MS))
+        .filter(|end| names.last().is_none_or(|last| last < end));
     names.extend(end.clone());
     let (mut names, expiries) = kept(&names, now, APP_SPARE_MS)?;
     names.retain(|name| Some(name) != end.as_ref());
@@ -616,14 +619,10 @@ async fn sweep_app(
     let points = read_points::<AppPoint>(&data, &names).await?;
     ensure!(points.iter().all(|point| point.version == VERSION && point.app == app),
         "The folder of app {app} holds a restore point this version cannot read.");
-    // What a deleted project last was lives in its heads, and its rows are gone.
-    let published = if deleted.is_some() { data.has_head().await? } else { project.published };
+    // The heads outlive the publication when somebody deletes the project or restores a
+    // time before its first publication. They keep what the app last was.
+    let published = project.published || data.has_head().await?;
     let mut visit = Visit::default();
-    // A restore to a time before the first publication leaves a draft beside the
-    // databases of the app. They belong to its points, so nothing here is unused.
-    if !published && points.iter().any(|point| !point.databases.is_empty()) {
-        return Ok((visit, Vec::new()));
-    }
     for store in Store::of_app(app) {
         let identity = store.identity()?;
         let is_data = store == Store::App(app);
@@ -631,7 +630,7 @@ async fn sweep_app(
             continue;
         }
         let repository = storage.repository(store)?;
-        if deleted.is_some() && !is_data && !repository.has_head().await? {
+        if !project.published && !is_data && !repository.has_head().await? {
             continue;
         }
         let mut roots = if published {
@@ -859,6 +858,18 @@ mod tests {
         assert_eq!((daily, expiries.len()), (vec![names.last().unwrap().clone()], 1));
         assert_eq!(kept_of_app(names.clone(), deleted, at(60, 0))?, (vec![], vec![]));
         assert_eq!(kept_of_app(names.clone(), None, at(60, 0))?.0, vec![names.last().unwrap().clone()]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_day_restores_the_project_that_somebody_deleted_in_its_last_hour() -> Result<()> {
+        let names = (0..24).map(|hour| copy_id(at(3, hour))).collect::<Vec<_>>();
+        let next_day = [names.clone(), vec![copy_id(at(4, 0))]].concat();
+        for day in 4..33 {
+            let (installation, _) = kept(&next_day, at(day, 0), 0)?;
+            assert!(installation.contains(&names[23]), "day {day}");
+            assert!(kept_of_app(names.clone(), Some(at(3, 23) + 60_000), at(day, 0))?.0.contains(&names[23]), "day {day}");
+        }
         Ok(())
     }
 
