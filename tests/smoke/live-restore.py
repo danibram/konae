@@ -59,11 +59,11 @@ def exercise(binary, root, gate, remote):
         refused = restore(root / "unconfigured")
         assert refused.returncode and b"configured split" in refused.stderr, refused.stderr
         assert len(assertions.entries(port, writer)) == 2
-        gate.arm(lambda path: "/copies/" in path, "before")
+        gate.arm(lambda path: "/points/" in path, "before")
         with ThreadPoolExecutor(1) as pool:
             racing = pool.submit(restore, repo)
             try:
-                assert gate.reached.wait(15), "Safety copy did not reach the copy bucket"
+                assert gate.reached.wait(15), "The safety point did not reach the bucket"
                 app.runtime_call(port, alpha, writer, "entries.add",
                                     {"key":"c", "fileId":file, "body":"concurrent"})
             finally:
@@ -79,20 +79,20 @@ def exercise(binary, root, gate, remote):
 
         assert len(assertions.entries(port, writer)) == 3
         reads = 0
-        gate.arm(lambda path: "/copies/" in path, "before")
+        gate.arm(lambda path: "/points/" in path, "before")
         with ThreadPoolExecutor(1) as pool:
             request = pool.submit(restore, repo)
             try:
-                assert gate.reached.wait(15), "Safety copy did not reach the copy bucket"
+                assert gate.reached.wait(15), "The safety point did not reach the bucket"
                 safety = status()
-                assert status("s3")["inProgress"], safety
+                assert status("points")["inProgress"], safety
                 deadline = safety["lastAttemptAt"] / 1000 + interval + .25
                 while time.time() < deadline:
                     assert app.runtime_call(port, beta, reader, "entries.mine", {}) == []
                     reads += 1
                     time.sleep(.1)
                 waiting = status()
-                assert status("s3")["inProgress"] and waiting["lastAttemptAt"] == safety["lastAttemptAt"], waiting
+                assert status("points")["inProgress"] and waiting["lastAttemptAt"] == safety["lastAttemptAt"], waiting
             finally:
                 gate.open()
             completed = request.result()

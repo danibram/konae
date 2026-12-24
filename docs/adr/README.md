@@ -42,13 +42,14 @@ Update the existing record when a decision changes. Git keeps the previous text.
 | --- | --- |
 | [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | How does S3 confirm SQLite writes and reopen idle apps? |
 | [0027](0027-each-app-has-one-folder-in-the-bucket.md) | Where does each app keep its objects in the bucket? |
+| [0028](0028-a-restore-point-names-what-the-bucket-already-holds.md) | How does an installation go back in time without copying itself? |
 | [0021](0021-historical-copies-run-per-app-in-object-storage.md) | How do historical copies restore one app or an installation? |
 
 ## Proposals
 
 [0025](0025-serve-from-disk-and-replicate-to-s3.md) covers the experimental mode that serves from disk and replicates to S3 in the background.
 
-[0022](0022-control-plane-and-sharded-kernel-nodes.md) proposes moving a Deployment between Kernel nodes. [Independent copy scheduling](0021-historical-copies-run-per-app-in-object-storage.md#proposed-scaling-work) also remains open. The [scaling plan](../plans/escalar-apps-durables.md) lists the evidence each change needs.
+[0022](0022-control-plane-and-sharded-kernel-nodes.md) proposes moving a Deployment between Kernel nodes. The [scaling plan](../plans/escalar-apps-durables.md) lists the evidence each change needs.
 
 ## Earlier references
 

@@ -68,11 +68,15 @@ pub(crate) async fn prepare_with_blob_change(
         let folder = app_folder.clone();
         let publication = released.clone();
         let hashes = tokio::task::spawn_blocking(move || artifact_digests(&folder, &publication)).await??;
-        let enabled = std::env::var("KONAE_STORAGE_PUBLISHED_BUILDS").unwrap_or_default();
-        let retained = previous.as_ref().is_some_and(|cut| cut.metadata()["publishedBuild"].is_object());
-        if (retained || enabled.split(',').any(|entry| matches!(entry.trim(), "*" ) || entry.trim() == app_id))
-            && super::StorageConfig::from_env()?.is_some()
-        {
+        // With one folder per app the build belongs to the app. The earlier layout
+        // keeps it for the apps that the operator names.
+        let keeps_build = super::StorageConfig::from_env()?.is_some_and(|config| {
+            let named = std::env::var("KONAE_STORAGE_PUBLISHED_BUILDS").unwrap_or_default();
+            config.has_points()
+                || previous.as_ref().is_some_and(|cut| cut.metadata()["publishedBuild"].is_object())
+                || named.split(',').any(|entry| entry.trim() == "*" || entry.trim() == app_id)
+        });
+        if keeps_build {
             Some(super::build::capture(
                 repository, &app_folder, &settings, &installed,
                 hashes.static_sha256, hashes.server_sha256, previous.as_ref(),
@@ -417,6 +421,10 @@ pub(crate) async fn publish_file_blobs(
     for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
         if let Some(recovery) = recovery.as_deref_mut() {
             recovery.renew().await?;
+        } else if let Some((stored, _)) = files.get_for_copy(app_id, &blob.id).await?
+            && crate::file_store::blob_digest(stored).await? == (blob.size, blob.sha256.clone())
+        {
+            continue;
         }
         files.put(app_id, &blob.id, &blob.path).await?;
         let stored = if recovery.is_some() {

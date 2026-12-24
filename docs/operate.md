@@ -178,13 +178,13 @@ After a clean idle close or shutdown, the Kernel can reuse closed SQLite images 
 
 Keep the bucket credentials and encryption secret outside the local directory. The configuration snapshot includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`. Supply the server's environment settings, provider credentials and the TLS certificate and key files separately on the replacement.
 
-Choose the operation by the state you need. To recover the latest confirmed state after disk loss, start the server with the same bucket and secret. To rewind to a named scheduled copy, run [Restore an earlier S3 copy](#restore-an-earlier-s3-copy).
+Choose the operation by the state you need. To recover the latest confirmed state after disk loss, start the server with the same bucket and secret. To go back to an earlier moment, run [Restore an earlier point](#restore-an-earlier-point).
 
 Use the export command to move an app. Copying its sleeping folder directly may leave out its databases.
 
 #### Keep exact published artifacts in installation storage
 
-Set `KONAE_STORAGE_PUBLISHED_BUILDS` to a comma-separated list of app IDs on the writer. Start with a synthetic app. Use `*` only after testing the storage and transfer costs. This affects new cuts for the selected apps. It does not scan or rebuild old publications on startup. A later cut that inherits an existing build reference keeps recording the publication even after removal from the list. Keep the bucket private and protect access to server bundles as you would protect application sources.
+An installation created with 0.30 or later keeps the published build of every app in the app's folder. The rest of this paragraph applies to the layout of 0.29. Set `KONAE_STORAGE_PUBLISHED_BUILDS` to a comma-separated list of app IDs on the writer. Start with a synthetic app. Use `*` only after testing the storage and transfer costs. This affects new cuts for the selected apps. It does not scan or rebuild old publications on startup. A later cut that inherits an existing build reference keeps recording the publication even after removal from the list. Keep the bucket private and protect access to server bundles as you would protect application sources.
 
 A cut records the verified web manifest, its static digest and the server artifact digest. The writer confirms each changed object before the publication. Readers check the published cut against the installation catalog. If the local build is absent, a dynamic request verifies the publication and opens SQLite without downloading the static tree. Functions require the server bundle. A private page checks its session before fetching the requested asset. Export and backup before import assemble the complete verified build in a temporary directory. Legacy publications still need the rebuild procedure. Preserve source files, dependencies and independent copies. A split historical copy that omits builds can still require reconstruction. Keep objects referenced by active and historical cuts. Do not apply age-based expiration to the storage prefix.
 
@@ -300,7 +300,7 @@ After restarting, open the published page, sign in with a recovered app account 
 
 To change the captured installation configuration, stop the server and edit its files. Run `konae storage-config-save` or `kernel storage-config-save` with bootstrap unset. The command confirms and reads back the new snapshot. Restart the server to apply it. Recovery reads the confirmed snapshot, so on its own a local edit is lost on restart.
 
-Follow [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) to return to a scheduled point.
+Follow [Restore an earlier point](#restore-an-earlier-point) to return to a scheduled point.
 
 #### How protected writes are confirmed
 
@@ -335,11 +335,34 @@ A password login, session check or plain SQL action on an open app can proceed w
 
 ### Scheduled copies
 
-Installation storage schedules copies in its bucket. A copy captures an enrolled app's four confirmed S3 heads under a short app lock, then verifies their referenced objects after releasing that lock. The app can remain asleep.
+#### Restore points in the bucket
+
+An installation created with 0.30 or later, or converted to its layout, keeps restore points beside its data. A point is a small object that names history the bucket already holds, so it copies nothing. Every hour the Kernel writes one for each app that was open since the last round, and one for the installation. An app that nobody opens causes no request. The interval is `KONAE_COPY_INTERVAL_SECONDS`.
+
+The Kernel keeps every point for 48 hours after the next one replaces it, and the last one of each day for 30 days. The newest one stays always. Health reports the target `points`.
+
+A sweep then removes the objects that neither the current data nor a kept point can reach. It waits `KONAE_STORAGE_SWEEP_SECONDS`, one day by default, between finding an unused object and removing it, and it removes nothing from a folder where a needed object is missing. The log names what each sweep removed. Set the variable to `0` to keep every object, or to 3600 or more. Do not add an expiration rule to the bucket and do not remove objects by hand, because an old object can still be part of the newest state.
+
+Points protect from a mistake in the data. They do not protect from losing the bucket. To keep a copy elsewhere, set `KONAE_COPY_DIR` to a folder on another disk, or write a point to a folder when you want one. The export only reads, so the server can keep running.
+
+```sh
+konae restore --list
+konae restore --export /mnt/archive
+```
+
+The export is a complete directory copy, without encryption. Protect the folder like the data directory. [Restore](#restore) reads it with `--from /mnt/archive`.
+
+[Why a point copies nothing](./adr/0028-a-restore-point-names-what-the-bucket-already-holds.md)
+
+#### Copies in the bucket of an earlier installation
+
+An installation with the layout of 0.29 schedules copies in its bucket. A copy captures an enrolled app's four confirmed S3 heads under a short app lock, then verifies their referenced objects after releasing that lock. The app can remain asleep.
 
 History objects never change, so each copy keeps them, still encrypted, in `.copy-objects/`. The next copy reads the current heads from S3 and downloads only the objects it does not have. The folder takes about as much space as the confirmed history of all apps. Failed copies can add to it until one succeeds. New objects use at most half of the free space, and the Kernel empties the folder when less than twice its size is free. It is disposable and copies exclude it. Recovery never reads it.
 
 After a failed copy, the Kernel retries that destination one minute after the failure, then five minutes after the next failure, then every fifteen minutes. A shorter configured interval caps these delays. The worker runs one job at a time and saves each destination's failure count across restarts. A success returns that destination to its usual schedule.
+
+#### Copies to other destinations
 
 A configured v3 target publishes both a combined point and split points. The signed split installation point names the exact app points it requires. A failed app prevents completion of that split installation point even if other apps completed. Older split manifests without this mapping use the latest eligible app point at or before the cut.
 
@@ -435,7 +458,7 @@ To repair the history:
 
 ### Restore
 
-If the live data directory was authoritative, restore its copy into an empty directory, then start the server. If you use `KONAE_STORAGE_*`, follow [Recover the latest confirmed state](#recover-the-latest-confirmed-state) for disk loss, or [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) to rewind the existing repositories.
+If the live data directory was authoritative, restore its copy into an empty directory, then start the server. If you use `KONAE_STORAGE_*`, follow [Recover the latest confirmed state](#recover-the-latest-confirmed-state) for disk loss, or [Restore an earlier point](#restore-an-earlier-point) to go back in time. An installation with the layout of 0.29 uses [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) for that.
 
 ```sh
 KONAE_DATA_DIR=/data konae restore --from /mnt/copies
@@ -557,9 +580,37 @@ Stop the Kernel before you run `reconcile`. For a held restore of an encrypted S
 
 An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
 
+#### Restore an earlier point
+
+This returns an app or the whole installation to a [restore point](#restore-points-in-the-bucket). It writes the earlier state as a new version. Before that it writes a point with the state you leave, which stays in the bucket until it expires.
+
+1. Stop the server. Keep its `KONAE_STORAGE_*` settings with bootstrap unset, and `KONAE_COPY_SECRET` if it is set.
+2. List the points. Any time works in `--copy`, and the command uses the newest point at or before it.
+
+    ```sh
+    konae restore --list
+    ```
+
+3. Check the point first. This writes only to a temporary folder.
+
+    ```sh
+    konae restore --verify-only --copy "$POINT"
+    ```
+
+4. Restore one app, or everything. The command prints the name of the point that keeps the current state. If it cannot write that point, it stops and changes nothing. When the current data is already damaged and you accept losing it, add `--discard-current`.
+
+    ```sh
+    konae restore --app "$APP_ID" --copy "$POINT"
+    konae restore --copy "$POINT"
+    ```
+
+5. Start the server. Sign in again and check the rows and private files you expected.
+
+The restore waits for the leases of the server you stopped, at most `KONAE_STORAGE_LEASE_SECONDS`. Sessions end, and suspensions and revocations made after the point still apply. The app returns with the build it had at that point, without a rebuild, and with the files that somebody deleted after it. In `--app`, the other apps keep their data. If a round could not save an app, the command names the app and the earlier point it comes from.
+
 #### Restore an earlier S3 copy
 
-This command rewinds the installation's confirmed state, including app data, by writing new versions to the existing S3 heads. Every app in the selected copy must already have its S3 repository. The copy must have a revocation record the Kernel can reconcile.
+For an installation with the layout of 0.29, and for copies that an earlier version wrote. This command rewinds the installation's confirmed state, including app data, by writing new versions to the existing S3 heads. Every app in the selected copy must already have its S3 repository. The copy must have a revocation record the Kernel can reconcile.
 
 1. Stop the server. Keep its `KONAE_STORAGE_*` settings with bootstrap unset. If the copy was written with a separate `KONAE_COPY_SECRET`, supply that secret too.
 2. Set `COPY_ID` to the intended copy ID and run the installed server binary. Use `kernel` in place of `konae` on a standalone installation.
@@ -1056,7 +1107,8 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_APP_IDLE_SECONDS` | `60` | Close idle app resources on the next sweep (normally within 5 seconds). On disk, expire pooled SQLite connections. With installation storage, wait for the last operation, drain Usage, close the four stores and release owned leases. Disk-only app folders remain intact. Set `0` to keep idle apps open. The Kernel still closes an app that stopped after a storage failure, and the next request reopens it from S3. The Functions worker timeout and legacy single-app writer policy remain independent. |
 | `KONAE_STORAGE_CACHE_BYTES` | `21474836480` | Maximum total bytes of closed SQLite images and receipts for [installation storage](#installation-storage-in-s3). Set `0` to retain none. |
 | `KONAE_STORAGE_RESERVE_BYTES` | `0` | [Free disk space target](#check-storage-pressure) in bytes. The Kernel can evict closed SQLite images until it meets the target or exhausts the cache. |
-| `KONAE_STORAGE_PUBLISHED_BUILDS` | unset | Comma-separated app IDs or `*` to [store exact builds](#keep-exact-published-artifacts-in-installation-storage) with new publications. Existing build references persist. |
+| `KONAE_STORAGE_SWEEP_SECONDS` | `86400` | How long an object that nothing names stays before [the sweep](#restore-points-in-the-bucket) removes it. Set `0` to keep every object. |
+| `KONAE_STORAGE_PUBLISHED_BUILDS` | unset | For the layout of 0.29. Comma-separated app IDs or `*` to [store exact builds](#keep-exact-published-artifacts-in-installation-storage) with new publications. Existing build references persist. |
 | `KONAE_LIVE_RESTORE_DIR` | unset | Private directory for the optional [single-app restore socket](#restore-one-running-app) on Unix. The service and command must use the same path. |
 | `KONAE_STORAGE_LEASE_SECONDS` | `15` | [Writer lease duration](#writer-leases-in-s3) in seconds, from 15 to 300. The serving Kernel renews installation and app leases on demand under `KONAE_STORAGE_*`. Legacy `KONAE_DURABILITY_*` writers renew periodically. |
 | `KONAE_STORAGE_REVALIDATE_SECONDS` | `5` | How long the Kernel can reuse a verified database head before the next protected read checks S3. Set an integer from 1 to 300. |
@@ -1074,7 +1126,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_DURABILITY_S3_REGION` | `us-east-1` | Region of the recovery bucket. |
 | `KONAE_DURABILITY_S3_PATH_STYLE` | `1` | Set to `0` to address the recovery bucket by hostname. |
 | `KONAE_COPY_DIR` | unset | Directory, on another disk, that receives scheduled copies of the data directory. It must be outside `KONAE_DATA_DIR`. |
-| `KONAE_COPY_S3` | `1` with installation storage, unset otherwise | `1` sends scheduled copies to `copies/`. Installation storage uses its own bucket. In local mode, copies use the dedicated `KONAE_COPY_S3_*` settings or fall back to `KONAE_S3_*`. |
+| `KONAE_COPY_S3` | `1` with installation storage, unset otherwise | `1` sends scheduled copies to `copies/`. Installation storage uses its own bucket, and keeps [restore points](#restore-points-in-the-bucket) there instead when it has one folder per app. In local mode, copies use the dedicated `KONAE_COPY_S3_*` settings or fall back to `KONAE_S3_*`. |
 | `KONAE_COPY_S3_BUCKET` | unset | Bucket for remote copies and their revocation records. Set with `KONAE_COPY_S3_ENDPOINT`, `KONAE_COPY_S3_ACCESS_KEY` and `KONAE_COPY_S3_SECRET_KEY`. The live file store still follows `KONAE_S3_BUCKET`. |
 | `KONAE_COPY_S3_ENDPOINT` | unset | Endpoint for the dedicated copy bucket. |
 | `KONAE_COPY_S3_REGION` | `us-east-1` | Region for the dedicated copy bucket. |

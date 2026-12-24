@@ -151,6 +151,24 @@ pub(crate) async fn materialize_static(repo: &Repository, root: &Path, app: &str
     Ok(())
 }
 
+/// Writes a published build into a folder that has none.
+pub(crate) async fn materialize(repo: &Repository, root: &Path, app: &str, record: &str) -> Result<()> {
+    materialize_static(repo, root, app, record).await?;
+    let build = manifest(repo, app, &serde_json::from_str(record)?).await?;
+    if let Some(digest) = build.server {
+        let bytes = repo.read_source_object(&digest).await?;
+        functions::stage(&layout::server(root, app), Some(&serde_json::from_slice(&bytes)?)).await?;
+    }
+    Ok(())
+}
+
+/// The source objects that a published build needs.
+pub(crate) async fn objects(repo: &Repository, app: &str, record: &str) -> Result<Vec<String>> {
+    let reference: Reference = serde_json::from_str(record)?;
+    let build = manifest(repo, app, &reference).await?;
+    Ok(build.files.into_values().chain(build.server).chain([reference.manifest]).collect())
+}
+
 pub(crate) async fn restore(
     repo: &Repository,
     root: &Path,

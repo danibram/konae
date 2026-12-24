@@ -40,7 +40,7 @@ impl Entry {
         }
     }
 
-    fn file_name(&self) -> String {
+    pub(crate) fn file_name(&self) -> String {
         format!("{:013}-{}.json", self.at, self.id)
     }
 
@@ -101,7 +101,8 @@ pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entr
                 let (directory, name, bytes) = (directory.join(LEDGER_DIR), entry.file_name(), bytes.clone());
                 tokio::task::spawn_blocking(move || write_file(&directory, &name, &bytes)).await??;
             }
-            Target::S3 { prefix } => {
+            Target::S3 { .. } | Target::Points => {
+                let prefix = ledger_prefix(target);
                 let s3 = s3.context("S3 is not configured.")?;
                 let bytes = match key {
                     Some(key) => {
@@ -115,6 +116,13 @@ pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entr
         }
     }
     Ok(())
+}
+
+fn ledger_prefix(target: &Target) -> &str {
+    match target {
+        Target::S3 { prefix } => prefix,
+        _ => copies::points::LEDGER_PREFIX,
+    }
 }
 
 fn write_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
@@ -189,7 +197,8 @@ pub(crate) async fn start_with_key(target: &Target, s3: Option<&S3Client>, bucke
             let directory = directory.join(LEDGER_DIR);
             tokio::task::spawn_blocking(move || write_file(&directory, LEDGER_START, &bytes)).await?
         }
-        Target::S3 { prefix } => {
+        Target::S3 { .. } | Target::Points => {
+            let prefix = ledger_prefix(target);
             s3.context("S3 is not configured.")?
                 .put_object()
 .bucket(bucket).key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}")).body(ByteStream::from(bytes)).send().await?;

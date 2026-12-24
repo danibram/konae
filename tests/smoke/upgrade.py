@@ -150,9 +150,12 @@ def scenario(args, work, report):
         dist = data / "apps/startup_idle_alpha/dist"
         dist.rename(work / "withheld")
         with installation.server(args.previous, env) as (port, _):
-            negative = verification["diagnose"](probes(port, pages))
-            assert [r["ok"] for r in negative["checks"]] == [True, False, True, True], negative
-            report["missingBuildDetected"] = True
+            # From 0.30 on, a new installation serves a missing build from the bucket.
+            enrollment = json.loads((data / ".s3-storage-enrollment").read_text())
+            served = enrollment["version"] >= 2
+            diagnosis = verification["diagnose"](probes(port, pages))
+            assert [r["ok"] for r in diagnosis["checks"]] == [True, served, True, True], diagnosis
+            report["missingBuild"] = "served from the bucket" if served else "detected"
     report["ok"] = True
 
 

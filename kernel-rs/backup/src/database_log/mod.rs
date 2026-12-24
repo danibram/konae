@@ -8,7 +8,7 @@ pub use database::{Database, ExternalCommitGuard, ReadRevision};
 pub use repository::{
     AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, AppCutSource, BucketLayout, ConfirmedAppCut,
     ConfirmedAppCutFile, ConfirmedHead, ConfirmedHistory, ConfirmedObject, ConfirmedSnapshot,
-    ConfirmedWalSegment, ClosedImage, HeadClaim, Lease, PreparedAppCut, Recovery, Repository,
+    ConfirmedWalSegment, ClosedImage, HeadClaim, Lease, PreparedAppCut, Recovery, Repository, Roots, StillOwner, Swept,
 };
 pub use wal::{Segment, WalCursor};
 mod writer;
