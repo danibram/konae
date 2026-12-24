@@ -6,7 +6,7 @@ pub(crate) use local::{LocalImport, in_progress as local_import_in_progress, rec
 pub use durable::{has_pending, materialize_backup, resume_pending};
 pub(crate) use durable::{
     DurableBackup, backup_catalogue, backup_reference, backup_references_match, delete_app,
-    materialize_backups, prepare_backups_for_copy,
+    materialize_backups, prepare_backups_for_copy, restore_backup_records,
 };
 use std::path::{Path, PathBuf};
 

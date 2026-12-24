@@ -25,6 +25,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - A first publish that the bucket refuses can be tried again. Before, the project could not be published any more, also after a restart.
 - Another machine can write to the apps as soon as `konae restore` or a `kernel` command such as `kernel import` ends. Before, those apps refused writes from it for up to one lease time.
 - An installation restored to an earlier time on an empty disk serves its apps again, with the build and the uploaded files of that time. Before, the apps answered 404 and a file deleted after the copy did not return.
+- On an empty disk, an app's owner backups disappeared from the list when the app first opened and came back at the next restart. They now stay in the list.
 
 ## [0.29.1] - 2026-12-24
 
