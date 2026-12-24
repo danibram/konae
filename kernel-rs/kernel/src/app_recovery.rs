@@ -491,8 +491,7 @@ impl AppRecovery {
         let app = self.cut_writer(app_id)?.context("Missing app writer during catalog recovery.")?;
         let cut = app.repository.app_cut_reuse(reference).await?;
         ensure!(cut.metadata()["appId"] == app_id, "Recovered cut belongs to another app.");
-        Ok(cut.metadata().get("publishedBuild").filter(|v| !v.is_null())
-            .map(serde_json::to_string).transpose()?)
+        crate::installation::app_catalog::published_build_in(cut.metadata())
     }
 
     pub(crate) async fn verify_blob_digest(&self, app_id: &str, id: &str, bytes: &[u8]) -> Result<()> {

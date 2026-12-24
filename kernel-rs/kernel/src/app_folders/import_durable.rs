@@ -59,9 +59,10 @@ fn import_control_db(root: &Path) -> Result<crate::installation::database::Prote
     Ok(connection)
 }
 
+/// The rows of the backups stay, because they name data that a deletion keeps.
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     super::local::delete_confirmation(db, app)?;
-    crate::app_data::clear_existing_app_rows(db, &["installation_app_imports", "installation_app_import_backups"], app)
+    crate::app_data::clear_existing_app_rows(db, &["installation_app_imports"], app)
 }
 
 pub fn has_pending(root: &Path, id: &str) -> Result<bool> {

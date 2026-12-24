@@ -10,12 +10,16 @@ The bucket already holds the history of every database as immutable objects. A c
 
 With one folder per app ([ADR-0027](0027-each-app-has-one-folder-in-the-bucket.md)), a scheduled round writes restore points instead of copies.
 
-- A point of an app is one object, `apps/<app>/data/points/<time>`. It holds the four confirmed heads of the app at one moment, and the references of its sources and published build.
-- A point of the installation is one object, `installation/points/<time>`. It holds the head of the installation database and the references that its rows name.
+- A point of an app is one object, `apps/<app>/data/points/<time>`. It holds the four confirmed heads of the app at one moment, and the references of its sources. The head of its rows names the published build.
+- A point of the installation is one object, `installation/points/<time>`. It holds the head of the installation database, the references that its rows name, and the apps that the round could not save.
 - A round writes a point only for an app that was open since the last one, or whose publication changed. An app that nobody opens causes no request.
 - The state at a time is the newest point at or before it. A round that found nothing new writes none.
 
-A point stays for 48 hours after the next one replaces it. The last one of each day stays for 30 days, and the newest one stays always.
+A point stays for 48 hours after the next one replaces it. The last one of each day stays for 30 days, and the newest one stays always. An app point stays one more day, so a listed installation point always finds the app points it needs.
+
+### A restore keeps the state it replaces
+
+A restore reads the chosen point first. Then it writes a point with the current state, and only then replaces the data. If that point cannot be written, it stops. An operator whose current data is already damaged can go on with `--discard-current`. Uploads return to the bucket from the app cut, also the ones that somebody deleted after the point. The restored catalog names the build of each app, so an empty disk serves them.
 
 ### The sweep
 
@@ -26,9 +30,9 @@ A sweep removes the objects of one folder that neither the current heads nor a k
 3. It writes down the objects that nothing names and that are older than `KONAE_STORAGE_SWEEP_SECONDS`.
 4. The next visit, at least that long after, removes the ones that nothing names yet.
 
-A write never names an object that the current head does not name, so an object that both visits found unused cannot come back. Saved sources are the exception, because their name is the hash of their content. A save and the removal of a source exclude each other.
+A write never names an object that the current head does not name, so an object that both visits found unused cannot come back. Saved sources are the exception, because their name is the hash of their content. A save and the removal of a source exclude each other. Before each batch of removals the Kernel checks that it still holds the installation's lease.
 
-A sweep visits a folder one day after its last change. If nobody changes the app again, it returns every five days until it has nothing left to remove, at most eight times for an app with a month of points. So a point of a sleeping app, and what only that point needs, can stay up to ten days longer than the rule says. The folder of a deleted project is never swept, because deletion keeps the data. An unfinished publication, import or restore keeps the sweep away from that app.
+A sweep visits a folder one day after its last change. If nobody changes the app again, it returns every five days until it has nothing left to remove, at most eight times for an app with a month of points. So a point of a sleeping app, and what only that point needs, can stay up to ten days longer than the rule says. The folder of a deleted project is never swept, because deletion keeps the data. Neither is the folder of a published app that a restore turned back into a draft, while its points hold databases. An unfinished publication, import or restore keeps the sweep away from that app.
 
 ## Consequences
 

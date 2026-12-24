@@ -2,9 +2,11 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from support import app, assertions, fixtures, installation
@@ -14,6 +16,20 @@ from support.s3 import S3Gate
 ALPHA, BETA = fixtures.APPS
 BETA_HOST = "startup-idle-beta.localhost"
 PRIVATE = b"kept by a restore point"
+DELETED = b"deleted after the first point"
+UNUSED = f"apps/{ALPHA}/data/sources/{'0' * 64}"
+
+
+def stored(name):
+    listed = subprocess.run(["mc", "stat", f"lab/{os.environ['KONAE_TEST_S3_BUCKET']}/{name}"], capture_output=True)
+    return listed.returncode == 0
+
+
+def download(port, host, session, file):
+    try:
+        return app.app_request(port, host, f"/_konae/files/{file}", cookie=session)[0]
+    except HTTPError as error:
+        assert error.code == 404, error.code
 
 
 def bodies(port, host, session):
@@ -57,10 +73,17 @@ def scenario(binary, root):
                 uploaded = app.upload_private(port, host, sessions[host], "kept.txt", PRIVATE)
                 files[host] = uploaded if isinstance(uploaded, str) else uploaded["id"]
                 add(port, host, sessions[host], files[host], "first")
+            uploaded = app.upload_private(port, HOST, sessions[HOST], "deleted.txt", DELETED)
+            deleted = uploaded if isinstance(uploaded, str) else uploaded["id"]
+            subprocess.run(["mc", "pipe", f"lab/{env['KONAE_STORAGE_S3_BUCKET']}/{UNUSED}"],
+                           input=b"nothing names this", check=True, capture_output=True)
             first = next_point(port)
+            app.runtime_call(port, HOST, sessions[HOST], "files_delete", {"fileId": deleted})
+            assert download(port, HOST, sessions[HOST], deleted) is None
             for host in (HOST, BETA_HOST):
                 add(port, host, sessions[host], files[host], "second")
             second = next_point(port)
+            installation.wait(lambda: not stored(UNUSED), "the sweep left an object that nothing names", 60)
             databases = [data / "apps" / name / "data/database.sqlite" for name in fixtures.APPS]
             installation.wait(lambda: not any(path.exists() for path in databases), "the apps stayed open", 60)
 
@@ -75,6 +98,7 @@ def scenario(binary, root):
         listed = restore("--list").split()
         assert listed == sorted(listed) and listed[0] <= first < second, listed
         assert "Name the restore point" in restore("--app", ALPHA, refuse=True)
+        assert "Name the restore point" in restore(refuse=True)
         assert json.loads(restore("--verify-only", "--copy", first).splitlines()[-1])["deployments"] == 2
         verified = json.loads(restore("--verify-only", "--app", ALPHA, "--copy", first).splitlines()[-1])
         assert verified["verified"] and verified["appPoint"] <= first, verified
@@ -102,17 +126,31 @@ def scenario(binary, root):
             other = app.app_login(port, BETA_HOST, app.ACCOUNTS[0])[1]
             assert bodies(port, BETA_HOST, other) == ["first", "second"], "Another app changed"
             assert app.app_request(port, HOST, f"/_konae/files/{files[HOST]}", cookie=session)[0] == PRIVATE
+            assert download(port, HOST, session, deleted) == DELETED, "The point lost a file that was deleted after it"
             next_point(port)
+            add(port, BETA_HOST, other, files[BETA_HOST], "third")
 
-        restore("--copy", second)
+        out = restore("--copy", second)
         reopened({HOST: ["first", "second"], BETA_HOST: ["first", "second"]})
+        restore("--app", BETA, "--copy", re.search(r"Point (\S+) keeps the state", out)[1])
+        reopened({BETA_HOST: ["first", "second", "third"]})
+
+        def empty_disk(name):
+            folder = root / name
+            folder.mkdir()
+            env["KONAE_DATA_DIR"] = str(folder)
+
+        empty_disk("replacement")
+        restore("--copy", first)
+        reopened({HOST: ["first"], BETA_HOST: ["first"]})
+        with installation.server(binary, env) as (port, _):
+            session = app.app_login(port, HOST, app.ACCOUNTS[0])[1]
+            assert download(port, HOST, session, deleted) == DELETED, "The restore lost a file that was deleted after the point"
 
         restore("--from", str(exported), "--copy", copy)
         reopened({HOST: ["first"], BETA_HOST: ["first"]})
 
-        empty = root / "empty"
-        empty.mkdir()
-        env["KONAE_DATA_DIR"] = str(empty)
+        empty_disk("empty")
         reopened({HOST: ["first"], BETA_HOST: ["first"]})
 
 

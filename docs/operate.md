@@ -341,7 +341,7 @@ An installation created with 0.30 or later, or converted to its layout, keeps re
 
 The Kernel keeps every point for 48 hours after the next one replaces it, and the last one of each day for 30 days. The newest one stays always. Health reports the target `points`.
 
-A sweep then removes the objects that neither the current data nor a kept point can reach. It waits `KONAE_STORAGE_SWEEP_SECONDS`, one day by default, between finding an unused object and removing it, and it removes nothing from a folder where a needed object is missing. The log names what each sweep removed. Set the variable to `0` to keep every object. Do not add an expiration rule to the bucket and do not remove objects by hand, because an old object can still be part of the newest state.
+A sweep then removes the objects that neither the current data nor a kept point can reach. It waits `KONAE_STORAGE_SWEEP_SECONDS`, one day by default, between finding an unused object and removing it, and it removes nothing from a folder where a needed object is missing. The log names what each sweep removed. Set the variable to `0` to keep every object, or to 3600 or more. Do not add an expiration rule to the bucket and do not remove objects by hand, because an old object can still be part of the newest state.
 
 Points protect from a mistake in the data. They do not protect from losing the bucket. To keep a copy elsewhere, set `KONAE_COPY_DIR` to a folder on another disk, or write a point to a folder when you want one. The export only reads, so the server can keep running.
 
@@ -458,7 +458,7 @@ To repair the history:
 
 ### Restore
 
-If the live data directory was authoritative, restore its copy into an empty directory, then start the server. If you use `KONAE_STORAGE_*`, follow [Recover the latest confirmed state](#recover-the-latest-confirmed-state) for disk loss, or [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) to rewind the existing repositories.
+If the live data directory was authoritative, restore its copy into an empty directory, then start the server. If you use `KONAE_STORAGE_*`, follow [Recover the latest confirmed state](#recover-the-latest-confirmed-state) for disk loss, or [Restore an earlier point](#restore-an-earlier-point) to go back in time. An installation with the layout of 0.29 uses [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) for that.
 
 ```sh
 KONAE_DATA_DIR=/data konae restore --from /mnt/copies
@@ -582,7 +582,7 @@ An app that was in maintenance before the copy stays in maintenance after a rest
 
 #### Restore an earlier point
 
-This returns an app or the whole installation to a [restore point](#restore-points-in-the-bucket). It writes the earlier state as a new version, so the state you leave stays in the bucket until its own points expire.
+This returns an app or the whole installation to a [restore point](#restore-points-in-the-bucket). It writes the earlier state as a new version. Before that it writes a point with the state you leave, which stays in the bucket until it expires.
 
 1. Stop the server. Keep its `KONAE_STORAGE_*` settings with bootstrap unset, and `KONAE_COPY_SECRET` if it is set.
 2. List the points. Any time works in `--copy`, and the command uses the newest point at or before it.
@@ -597,7 +597,7 @@ This returns an app or the whole installation to a [restore point](#restore-poin
     konae restore --verify-only --copy "$POINT"
     ```
 
-4. Restore one app, or everything. For one app the command first writes a point with the current state and prints its name.
+4. Restore one app, or everything. The command prints the name of the point that keeps the current state. If it cannot write that point, it stops and changes nothing. When the current data is already damaged and you accept losing it, add `--discard-current`.
 
     ```sh
     konae restore --app "$APP_ID" --copy "$POINT"
@@ -606,7 +606,7 @@ This returns an app or the whole installation to a [restore point](#restore-poin
 
 5. Start the server. Sign in again and check the rows and private files you expected.
 
-The restore waits for the leases of the server you stopped, at most `KONAE_STORAGE_LEASE_SECONDS`. Sessions end, and suspensions and revocations made after the point still apply. The app returns with the build it had at that point, without a rebuild. In `--app`, the other apps keep their data.
+The restore waits for the leases of the server you stopped, at most `KONAE_STORAGE_LEASE_SECONDS`. Sessions end, and suspensions and revocations made after the point still apply. The app returns with the build it had at that point, without a rebuild, and with the files that somebody deleted after it. In `--app`, the other apps keep their data. If a round could not save an app, the command names the app and the earlier point it comes from.
 
 #### Restore an earlier S3 copy
 

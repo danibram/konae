@@ -448,7 +448,7 @@ async fn prune_s3(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now:
 
 fn restore_usage() -> String {
     let program = crate::program();
-    format!("Usage: {program} restore [--from <copy directory | s3://bucket/prefix>] [--copy <copy ID>] [--app <app ID>] [--verify-only | --live] [--require-revocation <entry SHA-256>]\n       {program} restore --list\n       {program} restore --export <directory> [--copy <restore point>]")
+    format!("Usage: {program} restore [--from <copy directory | s3://bucket/prefix>] [--copy <copy ID>] [--app <app ID>] [--verify-only | --live] [--require-revocation <entry SHA-256>] [--discard-current]\n       {program} restore --list\n       {program} restore --export <directory> [--copy <restore point>]")
 }
 
 fn ensure_app_restore_storage(app: Option<&str>, storage_configured: bool) -> Result<()> {
@@ -469,6 +469,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let mut app = None;
     let mut verify_only = false;
     let mut list = false;
+    let mut discard_current = false;
     let mut export = None;
     #[cfg(unix)]
     let mut live = false;
@@ -480,6 +481,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             "--copy" => copy = Some(rest.next().with_context(restore_usage)?.clone()),
             "--verify-only" => verify_only = true,
             "--list" => list = true,
+            "--discard-current" => discard_current = true,
             "--export" => export = Some(PathBuf::from(rest.next().with_context(restore_usage)?)),
             #[cfg(unix)]
             "--live" => live = true,
@@ -500,12 +502,13 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             Some(directory) => PointAction::Export(directory),
             None if list => PointAction::List,
             None if verify_only => PointAction::Verify,
-            None => PointAction::Restore { witness },
+            None => PointAction::Restore { witness, discard_current },
         };
+        ensure!(!discard_current || matches!(action, PointAction::Restore { .. }), "{}", restore_usage());
         restore_point(installation, action, copy.as_deref(), app.as_deref()).await?;
         return Ok(true);
     };
-    ensure!(!list && export.is_none(), "{}", restore_usage());
+    ensure!(!list && export.is_none() && !discard_current, "{}", restore_usage());
     #[cfg(unix)]
     if live {
         ensure!(!verify_only && witness.is_none(), "Live restore requires a signed app point.");
@@ -601,7 +604,11 @@ enum PointAction {
     List,
     Export(PathBuf),
     Verify,
-    Restore { witness: Option<String> },
+    Restore {
+        witness: Option<String>,
+        /// Go on when the state being replaced cannot be kept in a point.
+        discard_current: bool,
+    },
 }
 
 /// Uses the restore points that the installation keeps in its own bucket.
@@ -614,7 +621,7 @@ async fn restore_point(installation: &Installation, action: PointAction, copy: O
     let start = std::time::Instant::now();
     if let Some(app) = app {
         ensure!(crate::runtime::valid_app_id(app), "Invalid app ID for the restore.");
-        ensure!(matches!(action, PointAction::Verify | PointAction::Restore { witness: None }), "{}", restore_usage());
+        ensure!(matches!(action, PointAction::Verify | PointAction::Restore { witness: None, .. }), "{}", restore_usage());
     }
     match (action, app) {
         (PointAction::List, _) => {
@@ -638,7 +645,8 @@ async fn restore_point(installation: &Installation, action: PointAction, copy: O
             println!("{}", serde_json::json!({"installationPoint":summary.copy_id, "verified":true,
                 "deployments":summary.deployments, "files":summary.files, "elapsedMs":start.elapsed().as_millis()}));
         }
-        (PointAction::Restore { witness }, app) => {
+        (PointAction::Restore { witness, discard_current }, app) => {
+            let copy = Some(copy.with_context(|| format!("Name the restore point with --copy. Use --list to see them.\n{}", restore_usage()))?);
             let _lock = crate::file_store::hold_kernel_lock(&destination)?;
             let startup = crate::Startup::from_env()?;
             let state = crate::state_from_env(
@@ -647,23 +655,40 @@ async fn restore_point(installation: &Installation, action: PointAction, copy: O
             let staging = Staging(destination.join(format!(".historical-restore-{}", uuid::Uuid::new_v4())));
             let Some(app) = app else {
                 let summary = restore_exported(&storage, installation, copy, key.as_ref(), &staging.0, witness.as_deref()).await?;
+                let kept = keep_current(&state, None, discard_current).await?;
                 crate::installation::historical_restore::publish(state, &staging.0).await?;
                 health::record_point_restore(&status_directory(&destination), &storage, &summary.copy_id).await?;
-                println!("Restored point {} as new S3 versions. Start the installation to load the restored state.", summary.copy_id);
+                println!("Restored point {} as new S3 versions. {kept} Start the installation to load the restored state.", summary.copy_id);
                 return Ok(());
             };
-            let safety = run_copy(&state, &[Target::Points]).await
-                .context("Could not write the restore point that keeps the current state.")?;
             let staged = stage_app_restore(&storage, key.as_ref(), copy, app, installation, &staging.0).await?;
+            let kept = keep_current(&state, Some(app), discard_current).await?;
             crate::installation::historical_restore::publish_app(state, &staging.0, app,
                 crate::installation::source_objects::ConfigurationReferences {
                     draft: staged.sources.draft, released: Some(staged.sources.released),
                 }).await?;
             health::record_point_restore(&status_directory(&destination), &storage, &staged.point).await?;
-            println!("Restored app {app} from its point {}. Point {safety} keeps the state it had before. Start the installation to load the restored app.", staged.point);
+            println!("Restored app {app} from its point {}. {kept} Start the installation to load the restored app.", staged.point);
         }
     }
     Ok(())
+}
+
+/// Keeps the state that a restore replaces, and says where.
+async fn keep_current(state: &AppState, app: Option<&str>, discard: bool) -> Result<String> {
+    let outcome = async {
+        recovery::start_with_key(&Target::Points, state.copy_client(), state.copy_bucket(), state.copies.key()).await?;
+        points::keep_current(state, app).await
+    }.await;
+    match outcome {
+        Ok(point) => Ok(format!("Point {point} keeps the state it had before.")),
+        Err(error) if discard => {
+            eprintln!("The current state is not kept: {error:#}");
+            Ok("No point keeps the state it had before.".into())
+        }
+        Err(error) => Err(error.context(
+            "Could not write a restore point with the current state, so nothing was restored. Add --discard-current to restore anyway and lose what changed after the last point.")),
+    }
 }
 
 async fn restore_exported(
