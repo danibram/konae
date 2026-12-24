@@ -31,6 +31,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Another machine can write to the apps as soon as `konae restore` or a `kernel` command such as `kernel import` ends. Before, those apps refused writes from it for up to one lease time.
 - An installation restored to an earlier time on an empty disk serves its apps again, with the build and the uploaded files of that time. Before, the apps answered 404 and a file deleted after the copy did not return.
 - Konae can prepare Functions on a machine with 16 CPUs. The preparation reserved address space for every compiler thread and reached its own memory limit, so a release with Functions could fail there with `init_failed`.
+- A release with Functions no longer fails now and then with `No such file or directory`. While Konae prepared a Function it measured its work folder, and it stopped when a temporary file went away in the middle.
 - On an empty disk, an app's owner backups disappeared from the list when the app first opened and came back at the next restart. They now stay in the list.
 
 ## [0.29.1] - 2026-12-24

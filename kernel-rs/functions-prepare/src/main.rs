@@ -356,11 +356,13 @@ fn read_bounded(mut reader: impl Read, limit: usize) -> Result<(Vec<u8>, bool)> 
     Ok((bytes, overflow))
 }
 
+/// Wizer creates and deletes files here while this counts. What is already gone takes no space.
 fn scratch_usage(path: &Path) -> Result<u64> {
     let mut total = 0u64;
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let metadata = fs::symlink_metadata(entry.path())?;
+    let Some(entries) = unless_gone(fs::read_dir(path))? else { return Ok(0) };
+    for entry in entries {
+        let Some(entry) = unless_gone(entry)? else { continue };
+        let Some(metadata) = unless_gone(fs::symlink_metadata(entry.path()))? else { continue };
         if metadata.is_dir() {
             total = total.saturating_add(scratch_usage(&entry.path())?);
         } else {
@@ -368,6 +370,14 @@ fn scratch_usage(path: &Path) -> Result<u64> {
         }
     }
     Ok(total)
+}
+
+fn unless_gone<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn scratch_exceeds(path: &Path, limit: u64) -> Result<bool> {
@@ -511,6 +521,33 @@ mod tests {
         let third = dir.path().join("three");
         assert!(!write_scratch_file(dir.path(), &third, &[0u8; 1], 13).unwrap());
         assert!(!third.exists());
+    }
+
+    #[test]
+    fn scratch_usage_accepts_files_that_go_away_while_it_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("kept"), [0u8; 5]).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let work = dir.path().join("work");
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    fs::create_dir(&work).unwrap();
+                    for name in 0..20 {
+                        fs::write(work.join(format!("{name}.tmp")), [0u8; 3]).unwrap();
+                        fs::rename(work.join(format!("{name}.tmp")), work.join(name.to_string())).unwrap();
+                    }
+                    fs::remove_dir_all(&work).unwrap();
+                }
+            });
+            let start = Instant::now();
+            let mut usage = scratch_usage(dir.path());
+            while start.elapsed() < Duration::from_millis(500) && usage.as_ref().is_ok_and(|bytes| *bytes >= 5) {
+                usage = scratch_usage(dir.path());
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(usage.unwrap() >= 5);
+        });
     }
 
     #[test]
