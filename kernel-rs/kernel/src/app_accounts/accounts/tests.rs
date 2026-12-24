@@ -41,7 +41,7 @@ impl Drop for Fixture {
 
 pub fn fixture(verification: Verification, with_mail: bool) -> Fixture {
     let root = std::env::temp_dir().join(format!("konae-accounts-{}", Uuid::new_v4()));
-    let mut deployments = HashMap::new();
+    let mut deployments = crate::deployments::LiveDeployments::default();
     for host in [APP_HOST, OTHER_HOST] {
         let item = deployment(host);
         std::fs::create_dir_all(crate::layout::data(&root, &item.id)).unwrap();

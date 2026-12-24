@@ -1425,7 +1425,7 @@ mod tests {
             );
         deployment.modules.get_mut("files").unwrap()["on"] = json!(false);
         state.deployments =
-            std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::deployments::LiveDeployments::from([
                 (deployment.hostname.clone(), deployment.clone()),
             ])));
         let key = ApiKey { id: "key".into(), actions: Vec::new(), files: vec!["public".into()], };

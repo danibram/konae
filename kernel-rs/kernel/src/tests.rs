@@ -85,7 +85,7 @@ async fn a_stored_deployment_on_the_editor_host_does_not_capture_the_owner_door(
     let state = AppState {
         public_origin: "http://app.apps.example.com".into(),
         host_suffix: "apps.example.com".into(),
-        deployments: Arc::new(RwLock::new(HashMap::from([(deployment.hostname.clone(), deployment)]))),..state };
+        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(deployment.hostname.clone(), deployment)]))),..state };
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("app.apps.example.com"));
     assert!(deployment_for_host(&state, &headers).await.is_none());
@@ -122,7 +122,7 @@ pub async fn login_test_state(root: &Path, visibility: &str) -> (AppState, Heade
             modules }, released_schema: String::new(), server: None, };
     tokio::fs::create_dir_all(crate::layout::data(&root, &deployment.id)).await.unwrap();
     let state = AppState {
-        deployments: Arc::new(RwLock::new(HashMap::from([(deployment.hostname.clone(), deployment)]))),..AppState::for_test(&root) };
+        deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(deployment.hostname.clone(), deployment)]))),..AppState::for_test(&root) };
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("login-test.localhost"));
     (state, headers)
