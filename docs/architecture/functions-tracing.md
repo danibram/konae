@@ -36,7 +36,7 @@ Use the following field allowlist at collection time. Record canonical codes in 
 | Span or record | Fields |
 | --- | --- |
 | HTTP server | `http.request.method`, `http.route` as the declared mount or route template, `url.scheme` as `http` or `https`, `http.response.status_code`, `http.request.body.size`, `http.response.body.size`, `konae.refusal.code`, `error.type` |
-| Function | `konae.function.name`, `konae.artifact.version`, `konae.runner.kind` (`deno` or `wasm`), `konae.worker.reused`, `konae.outcome`, `konae.trace.truncated` on the root when true |
+| Function | `konae.function.name`, `konae.artifact.version`, `konae.runner.kind` (`wasm`, or `deno` in traces recorded through v0.30), `konae.worker.reused`, `konae.outcome`, `konae.trace.truncated` on the root when true |
 | Action | `konae.action.name`, `konae.action.kind`, `konae.action.origin`, `konae.action.sequence` within the invocation, `konae.action.rows_read`, `konae.action.rows_written`, `konae.action.reply_bytes`, `konae.action.sqlite.duration_us`, `error.type` |
 | SQLite | `db.system.name=sqlite`, `db.operation.name` when the parsed statement supplies a known verb, `db.response.returned_rows` for a successful query, `db.response.status_code` as the numeric SQLite code in a string on failure when available, `error.type` |
 | Transaction | `konae.transaction.outcome` (`committed`, `rolled_back`, `unknown`), `error.type` |

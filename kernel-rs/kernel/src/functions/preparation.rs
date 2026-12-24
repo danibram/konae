@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -32,7 +32,7 @@ const NATIVE_RESERVATION_LIMIT: u64 = 512 * 1024 * 1024;
 const DEFAULT_CACHE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const NATIVE_VERIFY_READERS: usize = 4;
 const PREPARATION_JOBS: usize = 4;
-static CONFIGURATION: OnceLock<Result<Option<Preparation>, String>> = OnceLock::new();
+static CONFIGURATION: OnceLock<Result<Preparation, String>> = OnceLock::new();
 static QUEUE: Semaphore = Semaphore::const_new(PREPARATION_JOBS);
 static SERIAL: Mutex<()> = Mutex::new(());
 static JOB_KEYS: OnceLock<Mutex<HashSet<JobKey>>> = OnceLock::new();
@@ -82,7 +82,7 @@ type ReleasePin = Arc<Mutex<PreparedPin>>;
 pub(super) struct Preparation {
     helper: PathBuf,
     identity: HelperIdentity,
-    native: Option<NativeCache>,
+    cache: NativeCache,
 }
 
 struct NativeCache {
@@ -123,63 +123,42 @@ impl std::fmt::Display for ConfigurationError {
 }
 impl std::error::Error for ConfigurationError {}
 
-pub(super) fn configuration() -> Result<Option<&'static Preparation>> {
+pub(super) fn configuration() -> Result<&'static Preparation> {
     CONFIGURATION
         .get_or_init(|| Preparation::from_env().map_err(|error| format!("{error:#}")))
         .as_ref()
-        .map(Option::as_ref)
-        .map_err(|error| {
-            let message = if super::runtime::wasm_selected() {
-                format!("Server functions need a Wasm runner, preparer and cache. Set KONAE_FUNCTIONS_RUNNER, KONAE_FUNCTIONS_PREPARER and KONAE_FUNCTIONS_WASM_CACHE, or set KONAE_FUNCTIONS_RUNNER_KIND=deno to use the deno runner. {error}")
-            } else {
-                error.clone() };
-            ConfigurationError(message).into()
-        })
+        .map_err(|error| ConfigurationError(format!("Server functions need a runner, a preparer and a cache. Set KONAE_FUNCTIONS_RUNNER, KONAE_FUNCTIONS_PREPARER and KONAE_FUNCTIONS_WASM_CACHE. {error}")).into())
 }
 
 impl Preparation {
-    fn from_env() -> Result<Option<Self>> {
-        let wasm = super::runtime::wasm_selected();
+    fn from_env() -> Result<Self> {
         let packaged = Path::new("/usr/local/lib/konae/functions-prepare");
-        let helper = if std::env::var_os("KONAE_FUNCTIONS_PREPARER").is_some() {
-            required_executable("KONAE_FUNCTIONS_PREPARER")?
-        } else if packaged.is_file() {
-            packaged.to_owned() } else if wasm { bail!("The Wasm preparer is missing");
+        let helper = if std::env::var_os("KONAE_FUNCTIONS_PREPARER").is_none() && packaged.is_file() {
+            packaged.to_owned()
         } else {
-            return Ok(None);
+            required_executable("KONAE_FUNCTIONS_PREPARER")?
         };
         let deadline = Instant::now() + PREPARE_LIMIT;
         let identity: HelperIdentity = json_command(&helper, &["identity"], deadline)?;
         ensure!(identity.abi == "konae-functions-wasm/1", "The configured preparer uses an unsupported Wasm ABI");
-        let native = if wasm {
-            let runner = super::runtime::runner_path(true).context("The Wasm runner is missing")?;
+        let runner = super::runtime::runner_path().context("The Wasm runner is missing")?;
+        ensure!(
+            runner.is_absolute() && runner.is_file(),
+            "KONAE_FUNCTIONS_RUNNER must name an absolute executable file");
+        if std::env::var("KONAE_FUNCTIONS_DEVELOPMENT").as_deref() != Ok("1") {
             ensure!(
-                runner.is_absolute() && runner.is_file(),
-                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file");
-            if std::env::var("KONAE_FUNCTIONS_DEVELOPMENT").as_deref() != Ok("1") {
-                #[cfg(not(target_os = "linux"))]
-                bail!(
-                    "The Wasm production worker policy requires Linux; use KONAE_FUNCTIONS_DEVELOPMENT=1 for local development"
-                );
-                #[cfg(target_os = "linux")]
-                konae_functions_executor::validate_linux_worker_identity()
-                    .map_err(|_| anyhow::anyhow!("Set KONAE_FUNCTIONS_UID and KONAE_FUNCTIONS_GID to a separate worker identity and grant the Kernel CAP_KILL, CAP_SETUID and CAP_SETGID"))?;
-            }
-            let directory = cache_directory()?;
-            check_cache_directory(&directory)?;
-            cache_limit()?;
-            let target: NativeTarget = json_command(&runner, &["--native-target"], deadline)?;
-            ensure!(target.wasmtime == "48.0.11", "The configured runner uses an unsupported Wasmtime version");
-            Some(NativeCache {
-                runner,
-                directory,
-                target,
-            }) } else { None };
-        Ok(Some(Self {
-            helper,
-            identity,
-            native,
-        }))
+                cfg!(target_os = "linux"),
+                "Function workers run isolated only on Linux. Set KONAE_FUNCTIONS_DEVELOPMENT=1 for local development");
+            konae_functions_executor::validate_linux_worker_identity()
+                .map_err(|_| anyhow::anyhow!("Set KONAE_FUNCTIONS_UID and KONAE_FUNCTIONS_GID to a separate worker identity and grant the Kernel CAP_KILL, CAP_SETUID and CAP_SETGID"))?;
+        }
+        let directory = cache_directory()?;
+        check_cache_directory(&directory)?;
+        cache_limit()?;
+        let target: NativeTarget = json_command(&runner, &["--native-target"], deadline)
+            .context("KONAE_FUNCTIONS_RUNNER does not name a StarlingMonkey runner")?;
+        ensure!(target.wasmtime == "48.0.11", "The configured runner uses an unsupported Wasmtime version");
+        Ok(Self { helper, identity, cache: NativeCache { runner, directory, target } })
     }
 
     fn prepare(
@@ -195,33 +174,23 @@ impl Preparation {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let cache = self.native.as_ref();
-        let _cache_lock = cache.map(|cache| cache.lock(deadline)).transpose()?;
+        let _cache_lock = self.cache.lock(deadline)?;
         let mut pins = PreparedPin::default();
         let mut aliases = HashSet::new();
         for (name, source) in bundles {
-            let alias = cache.map(|cache| alias_key(source, &self.identity, &cache.target));
-            if let (Some(cache), Some(alias)) = (cache, &alias) {
-                if !aliases.insert(alias.clone()) {
-                    continue;
-                }
-                if let Some(file) = cached_object(&cache.directory, alias)? {
-                    pin_file(&mut pins, alias, file)?;
-                    continue;
-                }
+            let alias = alias_key(source, &self.identity, &self.cache.target);
+            if !aliases.insert(alias.clone()) {
+                continue;
             }
-
-            let scratch = match cache {
-                Some(cache) => cache.directory.clone(),
-                None => std::env::temp_dir().canonicalize()?,
-            };
-            let staging = Staging::new(&scratch)?;
-            let (manifest, component) = self.portable_component(&staging, name, source)?;
-            if let (Some(cache), Some(alias)) = (cache, alias) {
-                let file = cache
-.install(&staging, &alias, &manifest, &component).with_context(|| format!("Prepare native component for {name}"))?;
+            if let Some(file) = cached_object(&self.cache.directory, &alias)? {
                 pin_file(&mut pins, &alias, file)?;
+                continue;
             }
+            let staging = Staging::new(&self.cache.directory)?;
+            let (manifest, component) = self.portable_component(&staging, name, source)?;
+            let file = self.cache.install(&staging, &alias, &manifest, &component)
+                .with_context(|| format!("Prepare native component for {name}"))?;
+            pin_file(&mut pins, &alias, file)?;
         }
         Ok(pins)
     }
@@ -268,7 +237,7 @@ impl Preparation {
         bundles: &BTreeMap<String, String>,
         pin: Option<ReleasePin>,
     ) -> Result<BTreeMap<String, File>> {
-        let cache = self.native.as_ref().context("Wasm runner requires a native component cache")?;
+        let cache = &self.cache;
         check_cache_directory(&cache.directory)?;
         let entries: Vec<_> = bundles
             .iter()
@@ -363,29 +332,19 @@ async fn prepare_artifact_with(
     key: Option<JobKey>,
 ) -> Result<Option<PreparedPin>> {
     let needs_operation_clients = uses_operation_clients(artifact);
-    let prepare = runtime.preparation_enabled();
-    if !prepare && !needs_operation_clients {
+    if !runtime.preparation_enabled() && !needs_operation_clients {
         return Ok(None);
     }
     let job = PreparationJob::claim(key)?;
     super::validate_artifact(Some(&artifact.manifest), Some(artifact))?;
     let bundles = artifact.bundles.clone();
-    let runner = runtime.preparation_runner().map(|(path, wasm)| (path.to_owned(), wasm));
+    let runner = runtime.runner().map(Path::to_owned);
     tokio::task::spawn_blocking(move || {
         if needs_operation_clients {
-            let (runner, _) = runner.as_ref().ok_or_else(|| incompatible("runner"))?;
-            require_operation_ipc(runner, "runner", job.queue_deadline)?;
+            let runner = runner.ok_or_else(|| incompatible("runner"))?;
+            require_operation_ipc(&runner, "runner", job.queue_deadline)?;
         }
-        let needs_wasm_preparation = needs_operation_clients && runner.is_some_and(|(_, wasm)| wasm);
-        if !prepare && !needs_wasm_preparation {
-            return Ok(None);
-        }
-        let Some(preparation) = configuration()? else {
-            if needs_wasm_preparation {
-                return Err(incompatible("preparer"));
-            }
-            return Ok(None);
-        };
+        let preparation = configuration()?;
         if needs_operation_clients {
             require_operation_ipc(&preparation.helper, "preparer", job.queue_deadline)?;
         }
@@ -426,9 +385,7 @@ fn require_operation_ipc(tool: &Path, role: &str, deadline: Instant) -> Result<(
 
 #[cfg(test)]
 pub(super) fn prepare_test_bundles(bundles: &BTreeMap<String, String>) -> Result<PreparedPin> {
-    configuration()?
-        .context("No preparer configured")?
-        .prepare(bundles, PreparationJob::claim(None)?)
+    configuration()?.prepare(bundles, PreparationJob::claim(None)?)
 }
 
 enum CachedComponents {
@@ -795,7 +752,7 @@ fn isolate_preparation_command(command: &mut Command) {
             if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC)
                 != 0 { return Err(io::Error::last_os_error());
             }
-            konae_functions_executor::sandbox::drop_privileges() });
+            konae_functions_executor::drop_privileges() });
     }
     #[cfg(target_os = "macos")]
     unsafe {

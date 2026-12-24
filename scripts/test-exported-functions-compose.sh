@@ -1,12 +1,6 @@
 #!/bin/sh
 set -eu
 
-runner_kind=${1:-wasm}
-case "$runner_kind" in
-  wasm|deno) ;;
-  *) echo "Usage: $0 [wasm|deno]" >&2; exit 2 ;;
-esac
-
 script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 root=$(CDPATH= cd "$script_dir/.." && pwd)
 case "$(uname -m)" in
@@ -25,13 +19,6 @@ export COMPOSE_PROJECT_NAME
 compose() {
   (cd "$scratch/exported" && KONAE_PORT="$port" docker compose "$@")
 }
-request() {
-  if [ "$runner_kind" = deno ]; then
-    compose exec -T kernel curl "$@"
-  else
-    curl "$@"
-  fi
-}
 check_sqlite() {
   compose stop kernel
   readback=$(compose run --rm --no-deps -T kernel sql 'SELECT n FROM count_state LIMIT 2;')
@@ -41,14 +28,14 @@ check_sqlite() {
 check_portability() {
   compose down -v
   start_export 300
-  login_status=$(request --silent --show-error --dump-header "$response_dir/login.headers" \
-    -o "$response_dir/login.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" \
+  login_status=$(curl --silent --show-error --dump-header "$scratch/login.headers" \
+    -o "$scratch/login.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" \
     -H 'Content-Type: application/json' -d '{"email":"worker@example.test","password":"correct horse battery"}' \
     "$request_url/_konae/auth/login")
   test "$login_status" = 200
   restored_cookie=$(awk '/^[Ss]et-[Cc]ookie:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/;.*/, ""); print; exit}' "$scratch/login.headers")
   test -n "$restored_cookie"
-  restored=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $restored_cookie" \
+  restored=$(curl --silent --show-error --fail -H "Host: $host" -H "Cookie: $restored_cookie" \
     "$request_url/api/counter0")
   test "$restored" = '{"n":1}'
   printf 'cold_installation_readback=%s\n' "$restored"
@@ -56,17 +43,13 @@ check_portability() {
 write_report() {
   report=${KONAE_FUNCTIONS_PARITY_REPORT:-}
   [ -n "$report" ] || return 0
-  case "$runner_kind" in
-    wasm) engine=starlingmonkey ;;
-    deno) engine=deno_core ;;
-  esac
   image_id=$(docker image inspect --format '{{.Id}}' "$image")
   capabilities=$(compose exec -T kernel /usr/local/lib/konae/kernel capabilities)
   hashes=$(compose exec -T kernel sha256sum /usr/local/lib/konae/kernel \
-    "/usr/local/lib/konae/functions-runner-$runner_kind")
+    /usr/local/lib/konae/functions-runner-wasm)
   mkdir -p "$(dirname "$report")"
   bun -e '
-    const [report, engine, architecture, image, contract, hashes] = process.argv.slice(1);
+    const [report, architecture, image, contract, hashes] = process.argv.slice(1);
     const { kernel, functionsIpc } = JSON.parse(contract);
     if (!kernel || !functionsIpc) throw Error("Kernel did not report its Functions IPC ABI");
     const binaries = Object.fromEntries(hashes.trim().split("\n").map(line => {
@@ -78,8 +61,8 @@ write_report() {
       "idempotent_mutation_receipt", "response_header_refusal", "deadline_rollback",
       "worker_reuse", "sqlite_readback", "imported_account_and_rows_on_cold_installation",
     ].map(name => ({ name, status: "passed" }));
-    await Bun.write(report, JSON.stringify({ engine, architecture, image, kernel, functionsIpc, binaries, cases }, null, 2) + "\n");
-  ' "$report" "$engine" "$arch" "$image_id" "$capabilities" "$hashes"
+    await Bun.write(report, JSON.stringify({ engine: "starlingmonkey", architecture, image, kernel, functionsIpc, binaries, cases }, null, 2) + "\n");
+  ' "$report" "$arch" "$image_id" "$capabilities" "$hashes"
 }
 cleanup() {
   if [ "${KONAE_KEEP_EXPORT_CHECK:-0}" = 1 ]; then
@@ -169,38 +152,10 @@ EOF
 bun "$root/scripts/konae.ts" export --dir "$scratch/source" --out "$scratch/exported"
 sed "s|^KONAE_KERNEL_IMAGE=.*|KONAE_KERNEL_IMAGE=$image|" "$scratch/exported/.env.example" > "$scratch/exported/.env"
 request_url="http://127.0.0.1:$port"
-response_dir="$scratch"
-if [ "$runner_kind" = deno ]; then
-  cat >> "$scratch/exported/.env" <<'EOF'
-KONAE_FUNCTIONS_RUNNER=/usr/local/lib/konae/functions-runner-deno
-KONAE_FUNCTIONS_RUNNER_KIND=deno
-KONAE_FUNCTIONS_DEVELOPMENT=1
-EOF
-  cat > "$scratch/exported/compose.override.yaml" <<'EOF'
-services:
-  kernel:
-    environment:
-      KONAE_BIND: "127.0.0.1"
-    volumes:
-      - ..:/proof
-EOF
-  request_url="http://127.0.0.1:8787"
-  response_dir=/proof
-  if cgroup_result=$(compose run --rm --no-deps -T \
-    -e KONAE_FUNCTIONS_DEVELOPMENT=0 \
-    -e KONAE_FUNCTIONS_CGROUP=relative-test-path kernel 2>&1); then
-    echo "The Kernel accepted a relative cgroup path" >&2
-    exit 1
-  fi
-  printf '%s\n' "$cgroup_result" | grep -F 'KONAE_FUNCTIONS_CGROUP must be absolute' || {
-    printf '%s\n' "$cgroup_result" >&2
-    exit 1
-  }
-else
-  sed -e '/^KONAE_FUNCTIONS_RUNNER=/d' -e '/^KONAE_FUNCTIONS_RUNNER_KIND=/d' -e '/^KONAE_FUNCTIONS_WASM_CACHE=/d' \
-    "$scratch/exported/.env" > "$scratch/exported/.env.proof"
-  mv "$scratch/exported/.env.proof" "$scratch/exported/.env"
-  cat > "$scratch/preparer" <<'EOF'
+sed -e '/^KONAE_FUNCTIONS_RUNNER=/d' -e '/^KONAE_FUNCTIONS_RUNNER_KIND=/d' -e '/^KONAE_FUNCTIONS_WASM_CACHE=/d' \
+  "$scratch/exported/.env" > "$scratch/exported/.env.proof"
+mv "$scratch/exported/.env.proof" "$scratch/exported/.env"
+cat > "$scratch/preparer" <<'EOF'
 #!/bin/sh
 set -eu
 if [ "$1" = prepare ]; then
@@ -214,8 +169,8 @@ if [ "$1" = prepare ]; then
 fi
 exec /usr/local/lib/konae/functions-prepare "$@"
 EOF
-  chmod +x "$scratch/preparer"
-  cat > "$scratch/exported/compose.override.yaml" <<'EOF'
+chmod +x "$scratch/preparer"
+cat > "$scratch/exported/compose.override.yaml" <<'EOF'
 services:
   kernel:
     environment:
@@ -226,7 +181,14 @@ services:
     volumes:
       - ..:/proof
 EOF
+if refusal=$(compose run --rm --no-deps -T -e KONAE_FUNCTIONS_RUNNER_KIND=deno kernel 2>&1); then
+  echo "The Kernel started with the deno runner selected" >&2
+  exit 1
 fi
+printf '%s\n' "$refusal" | grep -F 'KONAE_FUNCTIONS_RUNNER_KIND=deno is no longer supported' || {
+  printf '%s\n' "$refusal" >&2
+  exit 1
+}
 
 start_export() {
   if ! compose up -d; then
@@ -234,7 +196,7 @@ start_export() {
     return 1
   fi
   for attempt in $(seq 1 "$1"); do
-    if request --fail --silent "$request_url/_konae/health" >/dev/null; then return 0; fi
+    if curl --fail --silent "$request_url/_konae/health" >/dev/null; then return 0; fi
     sleep 1
   done
   compose logs kernel >&2
@@ -243,7 +205,7 @@ start_export() {
 }
 start_export 300
 host=export-functions-check.localhost:$port
-signup_status=$(request --silent --show-error --dump-header "$response_dir/signup.headers" -o "$response_dir/signup.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H 'Content-Type: application/json' -d '{"email":"worker@example.test","password":"correct horse battery"}' "$request_url/_konae/auth/signup")
+signup_status=$(curl --silent --show-error --dump-header "$scratch/signup.headers" -o "$scratch/signup.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H 'Content-Type: application/json' -d '{"email":"worker@example.test","password":"correct horse battery"}' "$request_url/_konae/auth/signup")
 test "$signup_status" = 200 || {
   cat "$scratch/signup.body" >&2
   echo "Signup failed with HTTP $signup_status" >&2
@@ -252,27 +214,27 @@ test "$signup_status" = 200 || {
 }
 cookie=$(awk '/^[Ss]et-[Cc]ookie:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/;.*/, ""); print; exit}' "$scratch/signup.headers")
 test -n "$cookie" || { echo "Signup returned no session cookie" >&2; exit 1; }
-get_result=$(request --silent --show-error -o "$response_dir/get.body" -w '%{http_code} %{time_total}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0")
+get_result=$(curl --silent --show-error -o "$scratch/get.body" -w '%{http_code} %{time_total}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0")
 get_status=${get_result%% *}
 get_seconds=${get_result#* }
 get=$(cat "$scratch/get.body")
 test "$get_status" = 200 && test "$get" = '{"n":0}' || { echo "Unexpected authenticated GET ($get_status): $get" >&2; exit 1; }
-post_status=$(request --silent --show-error -o "$response_dir/post.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-1' -H 'Content-Type: application/json' -d '{}' "$request_url/api/counter0")
+post_status=$(curl --silent --show-error -o "$scratch/post.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-1' -H 'Content-Type: application/json' -d '{}' "$request_url/api/counter0")
 post=$(cat "$scratch/post.body")
 test "$post_status" = 200 && test "$post" = '{"n":1}' || { echo "Unexpected authenticated POST ($post_status): $post" >&2; exit 1; }
-replay_status=$(request --silent --show-error -o "$response_dir/replay.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-1' -H 'Content-Type: application/json' -d '{}' "$request_url/api/counter0")
+replay_status=$(curl --silent --show-error -o "$scratch/replay.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-1' -H 'Content-Type: application/json' -d '{}' "$request_url/api/counter0")
 test "$replay_status" = 409
 bun -e 'if ((await Bun.file(process.argv[1]).json()).code !== "idempotency_replay") process.exit(1);' "$scratch/replay.body"
-stream=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0/stream")
+stream=$(curl --silent --show-error --fail -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0/stream")
 test "$stream" = 'Aé'
-second_status=$(request --silent --show-error --dump-header "$response_dir/second.headers" -o "$response_dir/second.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H 'Content-Type: application/json' -d '{"email":"other@example.test","password":"correct horse battery"}' "$request_url/_konae/auth/signup")
+second_status=$(curl --silent --show-error --dump-header "$scratch/second.headers" -o "$scratch/second.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H 'Content-Type: application/json' -d '{"email":"other@example.test","password":"correct horse battery"}' "$request_url/_konae/auth/signup")
 test "$second_status" = 200
 second_cookie=$(awk '/^[Ss]et-[Cc]ookie:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/;.*/, ""); print; exit}' "$scratch/second.headers")
 test -n "$second_cookie"
-other=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $second_cookie" "$request_url/api/counter0")
+other=$(curl --silent --show-error --fail -H "Host: $host" -H "Cookie: $second_cookie" "$request_url/api/counter0")
 test "$other" = '{"n":0}'
-printf 'runner_kind=%s\nsignup=HTTP_%s\nauthenticated_get=%s %s\nauthenticated_post=%s %s\ncold_get_seconds=%s\n' "$runner_kind" "$signup_status" "$get_status" "$get" "$post_status" "$post" "$get_seconds"
-header_status=$(request --silent --show-error -o "$response_dir/headers.body" -w '%{http_code}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0/headers")
+printf 'signup=HTTP_%s\nauthenticated_get=%s %s\nauthenticated_post=%s %s\ncold_get_seconds=%s\n' "$signup_status" "$get_status" "$get" "$post_status" "$post" "$get_seconds"
+header_status=$(curl --silent --show-error -o "$scratch/headers.body" -w '%{http_code}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0/headers")
 header_body=$(cat "$scratch/headers.body")
 test "$header_status" = 500 && printf '%s' "$header_body" | bun -e 'if ((await Bun.stdin.json()).code !== "function.output-invalid") process.exit(1)' || {
   echo "Response header check returned HTTP $header_status: $header_body" >&2
@@ -285,7 +247,7 @@ worker_count() {
 }
 workers_before=$(worker_count)
 test "$workers_before" -ge 1 || { echo "Expected a warm function worker before the deadline probe" >&2; exit 1; }
-stall_status=$(request --silent --show-error --max-time 4 -o "$response_dir/stall.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-cancel' -H 'Content-Type: application/json' -d '{}' "$request_url/api/stall" || true)
+stall_status=$(curl --silent --show-error --max-time 4 -o "$scratch/stall.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-cancel' -H 'Content-Type: application/json' -d '{}' "$request_url/api/stall" || true)
 test "$stall_status" = 504 || { echo "Deadline probe returned HTTP $stall_status, expected 504" >&2; cat "$scratch/stall.body" >&2; exit 1; }
 for attempt in $(seq 1 30); do
   workers=$(worker_count)
@@ -294,16 +256,9 @@ for attempt in $(seq 1 30); do
 done
 test "$workers" -le "$workers_before" || { echo "Timed-out worker remained alive" >&2; exit 1; }
 printf 'deadline_probe=HTTP_%s worker_count_after_reap=%s\n' "$stall_status" "$workers"
-reuse_status=$(request --silent --show-error -o "$response_dir/reuse.body" -w '%{http_code}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0")
+reuse_status=$(curl --silent --show-error -o "$scratch/reuse.body" -w '%{http_code}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0")
 test "$reuse_status" = 200 && test "$(cat "$scratch/reuse.body")" = '{"n":1}' || { echo "A counter worker did not run after the deadline cleanup" >&2; exit 1; }
 printf 'slot_reuse=HTTP_%s %s\n' "$reuse_status" "$(cat "$scratch/reuse.body")"
-
-if [ "$runner_kind" = deno ]; then
-  check_sqlite
-  check_portability
-  write_report
-  exit 0
-fi
 
 test "$(compose exec -T kernel stat -c %a /kernel/.konae/wasm-cache)" = 700
 printf 'preparer_security=\n'

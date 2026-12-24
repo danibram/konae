@@ -38,13 +38,11 @@ RUN set -- ca-certificates curl util-linux python3 \
 COPY --from=build /src/target/release/kernel /usr/local/lib/konae/kernel
 COPY --from=build /usr/local/bin/typst /usr/local/bin/typst
 ARG FUNCTIONS_RUNNER_SHA256
-ARG FUNCTIONS_DENO_RUNNER_SHA256
 ARG FUNCTIONS_PREPARER_SHA256
 COPY --from=functions-runner /konae-functions-runner-wasm /usr/local/lib/konae/functions-runner-wasm-${FUNCTIONS_RUNNER_SHA256}
-COPY --from=functions-runner /konae-functions-runner-deno /usr/local/lib/konae/functions-runner-deno-${FUNCTIONS_DENO_RUNNER_SHA256}
 COPY --from=functions-runner /konae-functions-prepare /usr/local/lib/konae/functions-prepare-${FUNCTIONS_PREPARER_SHA256}
 COPY ops/install-functions-tools.sh /tmp/install-functions-tools
-RUN sh /tmp/install-functions-tools "$FUNCTIONS_RUNNER_SHA256" "$FUNCTIONS_DENO_RUNNER_SHA256" "$FUNCTIONS_PREPARER_SHA256" \
+RUN sh /tmp/install-functions-tools "$FUNCTIONS_RUNNER_SHA256" "$FUNCTIONS_PREPARER_SHA256" \
   && rm /tmp/install-functions-tools
 COPY ops/kernel-entrypoint.sh /usr/local/bin/kernel
 RUN chmod 755 /usr/local/bin/kernel

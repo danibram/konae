@@ -46,7 +46,7 @@ Konae keeps owners, projects, conversations and credentials in `konae.sqlite`. T
 
 ## Kernel, Konae and the functions executor
 
-The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, the processing adapters and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/7` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0017](./adr/0017-typescript-functions-and-wasm-runner.md)
+The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, the processing adapters and the Functions executor. The runner and the preparer have their own Cargo workspaces and lockfiles. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/7` messages. StarlingMonkey is the JavaScript engine. The Kernel uses the preparer before serving a published bundle. [ADR-0017](./adr/0017-typescript-functions-and-wasm-runner.md)
 
 ```text
 kernel-rs/
@@ -54,9 +54,8 @@ kernel-rs/
 ├── konae/               the Konae binary, which links the Kernel
 ├── backup/              snapshot and copy formats and storage
 ├── processing/          OCR and document render adapters
-├── functions-guest/     module clients shared by both JavaScript runners
+├── functions-guest/     guest runtime and module clients
 ├── functions-executor/  worker supervision and the IPC protocol
-├── functions-runner/    the deno_core worker binary
 ├── functions-runner-wasm/ the StarlingMonkey worker binary
 └── functions-prepare/   the StarlingMonkey component preparer
 ```

@@ -9,7 +9,6 @@ on:
       - kernel-rs/Cargo.toml
       - kernel-rs/functions-executor/**
       - kernel-rs/functions-guest/**
-      - kernel-rs/functions-runner/**
       - kernel-rs/functions-runner-wasm/**
       - kernel-rs/functions-prepare/**
       - kernel-rs/kernel/src/actions/**
@@ -55,20 +54,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  functions-runner:
-    if: github.event_name != 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      RUSTUP_TOOLCHAIN: 1.91.0
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/cargo
-        with:
-          directory: kernel-rs/functions-runner
-          variant: deno
-          command: cargo test --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
-
   preparer:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -167,7 +152,6 @@ jobs:
         env:
           KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
           KONAE_FUNCTIONS_RUNNER: ${{ github.workspace }}/kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm
-          KONAE_FUNCTIONS_RUNNER_KIND: wasm
           KONAE_TEST_FUNCTION_WORKER: ${{ github.workspace }}/kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm
           KONAE_FUNCTIONS_WASM_CACHE: ${{ runner.temp }}/functions-wasm-cache
           KONAE_FUNCTIONS_DEVELOPMENT: "1"
@@ -210,7 +194,7 @@ jobs:
           lookup-only: ${{ github.event_name == 'push' }}
           key: functions-v1-${{ matrix.arch }}-${{ steps.inputs.outputs.hash }}
           path: ${{ runner.temp }}/bundle.tar
-      - name: Build and pack both runners and the Wasm preparer
+      - name: Build and pack the runner and the preparer
         if: steps.bundle.outputs.cache-hit != 'true'
         run: |
           scripts/build-functions-runner.sh "${{ matrix.arch }}" "$RUNNER_TEMP/functions-packaged"
@@ -308,13 +292,7 @@ jobs:
         env:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
           KONAE_FUNCTIONS_PARITY_REPORT: reports/functions-parity-wasm.json
-        run: scripts/test-exported-functions-compose.sh wasm
-      - name: Run exported deno_core app with development polling
-        if: ${{ !cancelled() && github.event_name != 'push' && matrix.image == 'kernel' && steps.images.outcome == 'success' }}
-        env:
-          KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
-          KONAE_FUNCTIONS_PARITY_REPORT: reports/functions-parity-deno.json
-        run: scripts/test-exported-functions-compose.sh deno
+        run: scripts/test-exported-functions-compose.sh
       - name: Compare Functions with the last release on native Linux
         if: ${{ !cancelled() && github.event_name != 'push' && matrix.image == 'kernel' && steps.images.outcome == 'success' }}
         run: python3 spikes/functions-performance/linux.py --image konae-export-ci-kernel --previous "$PREVIOUS_IMAGE" --out reports/functions-performance.json
@@ -333,7 +311,6 @@ jobs:
 
   isolated-worker:
     needs: bundle
-    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix: *linux
@@ -344,6 +321,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: github.event_name != 'push'
         with:
           name: bundle-${{ matrix.arch }}
           path: ${{ runner.temp }}
@@ -357,104 +335,15 @@ jobs:
               jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "kernel" and .profile.test and .executable) | .executable]
                 | if length == 1 then .[0] else error("Expected one Kernel library test executable") end' > "$RUNNER_TEMP/kernel-test-path"
       - name: Run the real-worker tests with the worker isolation of the published images
+        if: github.event_name != 'push'
         run: |
           mkdir "$RUNNER_TEMP/functions-packaged"
           tar -C "$RUNNER_TEMP/functions-packaged" -xf "$RUNNER_TEMP/bundle.tar"
           sudo scripts/ci-isolated-worker.sh "$(cat "$RUNNER_TEMP/kernel-test-path")" "$RUNNER_TEMP/functions-packaged"
 
-  strict-linux:
-    strategy:
-      fail-fast: false
-      matrix: *linux
-    runs-on: ${{ matrix.host }}
-    timeout-minutes: 90
-    env:
-      RUSTUP_TOOLCHAIN: 1.91.0
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        if: github.event_name != 'push'
-      - name: Install editor dependencies
-        if: github.event_name != 'push'
-        run: bun install --frozen-lockfile
-      - uses: ./.github/actions/cargo
-        if: github.event_name != 'push' || matrix.arch == 'arm64'
-        with:
-          directory: kernel-rs/functions-runner
-          variant: deno
-          command: cargo build --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
-      - uses: ./.github/actions/cargo
-        with:
-          profile: debug
-          variant: kernel-tests
-          command: |
-            binary=$(
-              cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --no-run --message-format=json |
-                jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "kernel" and .target.kind == ["lib"] and .profile.test and .executable != null) | .executable]
-                  | if length == 1 then .[0] else error("Expected one Kernel library test executable") end'
-            )
-            test -x "$binary"
-            echo "$binary" > "$RUNNER_TEMP/kernel-test-path"
-      - name: Run ignored real-worker tests under a delegated cgroup v2 scope
-        if: github.event_name != 'push'
-        run: |
-          mkdir -p "$RUNNER_TEMP/functions-runner"
-          install -m 755 kernel-rs/functions-runner/target/release/konae-functions-runner "$RUNNER_TEMP/functions-runner/konae-functions-runner"
-          TEST_BINARY=$(cat "$RUNNER_TEMP/kernel-test-path")
-          test -x "$TEST_BINARY"
-          uname -srmo
-          sudo env KERNEL_UID="$(id -u)" KERNEL_GID="$(id -g)" TEST_BINARY="$TEST_BINARY" \
-            RUNNER_BIN="$RUNNER_TEMP/functions-runner/konae-functions-runner" \
-            systemd-run --scope --quiet --collect --property=Delegate=yes --unit="konae-functions-strict-$$" sh -ec '
-              cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
-              test -f "$cg/cgroup.controllers"
-              grep -qw memory "$cg/cgroup.controllers"
-              grep -qw pids "$cg/cgroup.controllers"
-              mkdir "$cg/setup"
-              echo "$$" > "$cg/setup/cgroup.procs"
-              echo "+memory +pids" > "$cg/cgroup.subtree_control"
-              mkdir "$cg/delegated"
-              echo "+memory +pids" > "$cg/delegated/cgroup.subtree_control"
-              mkdir "$cg/delegated/kernel-manager"
-              echo "$$" > "$cg/delegated/kernel-manager/cgroup.procs"
-              test -e "$cg/delegated/cgroup.kill"
-              chown "$KERNEL_UID:$KERNEL_GID" "$cg/delegated" "$cg/delegated/cgroup.procs" "$cg/delegated/kernel-manager" "$cg/delegated/kernel-manager/cgroup.procs"
-              run_tests() {
-                minimum=$1; shift
-                setpriv --reuid="$KERNEL_UID" --regid="$KERNEL_GID" --clear-groups --bounding-set=-all,+setuid,+setgid,+kill \
-                  --inh-caps=+setuid,+setgid,+kill --ambient-caps=+setuid,+setgid,+kill --no-new-privs \
-                  env HOME=/tmp KONAE_FUNCTIONS_RUNNER_KIND=deno KONAE_FUNCTIONS_UID=65534 KONAE_FUNCTIONS_GID=65534 \
-                  KONAE_TEST_FUNCTION_WORKER="$RUNNER_BIN" KONAE_TEST_FUNCTION_CGROUP="$cg/delegated" \
-                  "$TEST_BINARY" "$@" --ignored --test-threads=1 > "$cglog" || { cat "$cglog"; return 1; }
-                cat "$cglog"
-                test "$(sed -n "s/^test result: ok. \([0-9]*\) passed;.*/\1/p" "$cglog")" -ge "$minimum"
-              }
-              diagnose() {
-                echo "::group::workers and cgroups left after the failure"
-                ps -o pid,ppid,uid,stat,rss,etime,cmd -u 65534 || true
-                for group in "$cg"/delegated/konae-worker-*; do
-                  test -d "$group" || continue
-                  echo "== $group"
-                  ls -ln "$group/cgroup.kill" "$group/cgroup.procs" || true
-                  echo "procs: $(cat "$group/cgroup.procs" | tr "\n" " ")"
-                  cat "$group/cgroup.events" "$group/memory.events" || true
-                  echo "memory.current=$(cat "$group/memory.current") memory.max=$(cat "$group/memory.max")"
-                  for pid in $(cat "$group/cgroup.procs"); do grep -E "^(State|SigPnd|ShdPnd|VmRSS):" "/proc/$pid/status" || true; done
-                  echo "writing cgroup.kill as root"; echo 1 > "$group/cgroup.kill" || true; sleep 1
-                  echo "procs after kill: $(cat "$group/cgroup.procs" | tr "\n" " ")"
-                done
-                dmesg --time-format iso 2>/dev/null | grep -i -E "oom|killed process|memory cgroup" | tail -n 30 || true
-                echo "::endgroup::"
-                exit 1
-              }
-              cglog=$(mktemp)
-              run_tests 5 real_ || diagnose
-              run_tests 1 functions_export_import_executes_the_published_bundle_with_imported_identity || diagnose
-            '
-
   verdict:
     if: always() && github.event_name != 'push'
-    needs: [functions-runner, preparer, wasm-build, wasm-worker, wasm-files, bundle, images, isolated-worker, strict-linux]
+    needs: [preparer, wasm-build, wasm-worker, wasm-files, bundle, images, isolated-worker]
     runs-on: ubuntu-24.04
     steps:
       - name: Check every Functions job

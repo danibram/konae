@@ -4,7 +4,7 @@ import type { McpClient } from "../src/mcp/client";
 import { usageRange } from "../src/lib/usage";
 import { readDeploymentActivity, whatHappened, type Sources } from "../src/lib/what-happened";
 
-type FunctionTrace = { at: number; traceId: string; spanId: string; runnerKind: "deno" | "wasm"; status: number; outcome: string; truncated: boolean; spans: { parent: number | null; name: string; startUs: number; durationUs: number; action?: string | null; origin?: string | null; sequence?: number | null; rowsRead?: number | null; rowsWritten?: number | null; replyBytes?: number | null; sqliteUs?: number | null; errorCode?: string | null }[] };
+type FunctionTrace = { at: number; traceId: string; spanId: string; runnerKind: string; status: number; outcome: string; truncated: boolean; spans: { parent: number | null; name: string; startUs: number; durationUs: number; action?: string | null; origin?: string | null; sequence?: number | null; rowsRead?: number | null; rowsWritten?: number | null; replyBytes?: number | null; sqliteUs?: number | null; errorCode?: string | null }[] };
 
 export type AppEvent = {
   id: string;

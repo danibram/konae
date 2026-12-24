@@ -21,7 +21,7 @@ run_tests() {
   shift
   setpriv --reuid="${kernel%:*}" --regid="${kernel#*:}" --clear-groups --bounding-set=-all,+setuid,+setgid,+kill \
     --inh-caps=+setuid,+setgid,+kill --ambient-caps=+setuid,+setgid,+kill --no-new-privs \
-    env -u KONAE_FUNCTIONS_DEVELOPMENT HOME="$scratch/home" KONAE_FUNCTIONS_RUNNER_KIND=wasm \
+    env -u KONAE_FUNCTIONS_DEVELOPMENT HOME="$scratch/home" \
     KONAE_FUNCTIONS_UID="$worker" KONAE_FUNCTIONS_GID="$worker" \
     KONAE_FUNCTIONS_RUNNER="$scratch/konae-functions-runner-wasm" \
     KONAE_TEST_FUNCTION_WORKER="$scratch/konae-functions-runner-wasm" \
@@ -34,6 +34,6 @@ run_tests() {
   fi
 }
 
-run_tests 5 real_
+run_tests 6 real_
 run_tests 2 functions_export_import_executes_the_published_bundle_with_imported_identity \
   completed_function_calls_have_one_daily_count

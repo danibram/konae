@@ -111,13 +111,13 @@ We also looked at these projects.
 
 ## The experimental V8 runner
 
-[`kernel-rs/functions-runner-v8`](https://github.com/danibram/konae/tree/178cde795568d86401d8dda3ebafcb0fcb2c383e/kernel-rs/functions-runner-v8), in the archive, embeds V8 through the `v8` crate, without deno_core. It speaks the same private protocol as the other two runners, shares their Web API code and passes their conformance cases.
+[`kernel-rs/functions-runner-v8`](https://github.com/danibram/konae/tree/178cde795568d86401d8dda3ebafcb0fcb2c383e/kernel-rs/functions-runner-v8), in the archive, embeds V8 through the `v8` crate, without deno_core. It speaks the same private protocol as StarlingMonkey and the deno_core runner of that commit, shares their Web API code and passes their conformance cases.
 
 By default it creates a new context for each request from a snapshot that already holds the Web APIs. It creates the next one right after a reply, so a request finds its context ready when the worker had time between two requests. Code of the app runs only in a context that serves one request.
 
 With `KONAE_FUNCTIONS_V8_REALM=frozen` the worker keeps one realm. At the start it walks every object that code can reach from the globals and from the variables of the guest code, freezes it and records the globals. Each request runs the module again, so variables of the module start fresh. After the reply the runner deletes new globals and restores the old values. When it cannot restore them, it throws the realm away and creates another. It also throws the realm away when a request ends without a reply, because promise jobs of that request could still be waiting. If a module or a handler tries to change a frozen object, the worker runs that request again in a new context, and does the same for every later request of that Function. When the request had already called an Action or read its body, the worker answers with an error, so a mutation never runs twice.
 
-Both modes run under a separate user, Landlock, seccomp, process limits and memory checks from the Kernel. A worker can start threads and no processes. It needs no delegated cgroup, which deno_core does. The host kernel must support Landlock.
+Both modes run under a separate user, Landlock, seccomp, process limits and memory checks from the Kernel. A worker can start threads and no processes. It needs no delegated cgroup, which deno_core did. The host kernel must support Landlock.
 
 ### What the frozen realm gives up
 
@@ -133,7 +133,7 @@ Code that patches built-in objects falls back to a new context per request, and 
 
 | Platform | State between requests of the same version |
 | --- | --- |
-| Konae, StarlingMonkey, deno_core and V8 `fresh` | None. Every request starts from the same snapshot |
+| Konae, StarlingMonkey and V8 `fresh` | None. Every request starts from the same snapshot |
 | [Fastly Compute](https://www.fastly.com/documentation/guides/compute/developer-guides/sandbox-lifecycle/) | None by default. Reuse is opt-in |
 | [Cloudflare Workers](https://developers.cloudflare.com/workers/reference/how-workers-works/) | Global variables stay in the isolate. The documentation advises against changing them |
 | [Vercel Fluid compute](https://vercel.com/docs/fluid-compute) | Several requests can share one process at the same time, with its global state |

@@ -91,11 +91,6 @@ test("the generated compose configures the packaged Wasm runner and persistent c
   expect(env).toContain("KONAE_FUNCTIONS_GID=10002");
 });
 
-test("the dev Compose passes the deno runner checksum required by the image build", () => {
-  const compose = readFileSync(path.join(repo, "docker-compose.yml"), "utf8");
-  expect(compose).toContain("FUNCTIONS_DENO_RUNNER_SHA256: ${KONAE_FUNCTIONS_DENO_RUNNER_SHA256");
-});
-
 test("an exported function app selects the packaged Wasm runner from its parsed declaration", () => {
   const files = generated({ settings, actionsSource: `{"version":1,"actions":{}}`, schemaSource: "", functionsSource: JSON.stringify({ version: 1, functions: { hello: { entry: "functions/hello.js", methods: ["GET"], mount: "/api/hello", access: "anonymous", actions: [] } } }), runtime: "", staticArtifact: "", localBuilder: "" });
   const compose = files.find((file) => file.path === "compose.yaml")?.contents as string;

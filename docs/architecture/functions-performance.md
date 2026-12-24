@@ -10,6 +10,8 @@ The [comparison with 0.13.0](functions-release-comparison.md) repeats the refere
 
 A warm StarlingMonkey request for a Kaminando read took 35 to 50 ms, against 11 to 29 ms on deno_core. Almost all of it was Hono rebuilding its router in every request. Building the router at the top level of the module removes that work. Each request still starts in a fresh instance and keeps durable state in SQLite.
 
+Konae had two engines when these measurements were taken. [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md#engine-independent-adapters-and-starlingmonkey-default) records the removal of deno_core after v0.30.
+
 ## Run the paired HTTP benchmark
 
 The benchmark needs a checkout with Git history, Python 3 and Docker Buildx. Run each profile from the repository root.

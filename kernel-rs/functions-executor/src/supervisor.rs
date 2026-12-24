@@ -1,8 +1,7 @@
 use crate::{
-    ExecutionBudget, Input, InvocationResources, MemoryPolicy, Output, WorkerLimits,
+    ExecutionBudget, Input, InvocationResources, Output, WorkerLimits,
     budget::AbortRegistration,
-    containment::Containment,
-    protocol::{self, Capability, ChildMessage, ParentMessage},
+    protocol::{self, Capability, ChildMessage, EngineKind, ParentMessage},
     resources::Streams,
 };
 use anyhow::Result;
@@ -27,13 +26,16 @@ use std::{
 
 const CANCEL_GRACE: Duration = Duration::from_millis(100);
 const MEMORY_CHECK_INTERVAL: Duration = Duration::from_millis(5);
-// Reservations for eight linear memories. RSS and the cgroup bound physical memory.
+// Reservations for eight linear memories. Only the resident memory check bounds what the whole process uses.
 #[cfg(target_os = "linux")]
-const WASM_ADDRESS_SPACE_LIMIT: i64 = 40 * 1024 * 1024 * 1024;
+const WASM_ADDRESS_SPACE_LIMIT: libc::rlim_t = 40 * 1024 * 1024 * 1024;
 
-enum WorkerInit {
-    Sources(BTreeMap<String, String>),
-    Prepared(BTreeMap<String, std::fs::File>),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerPolicy {
+    /// Local work only. The worker keeps the identity and the access of its parent.
+    Development,
+    /// Linux only. The worker gets its own UID and GID, no capabilities, no network and finite rlimits.
+    Isolated,
 }
 
 struct BufferedBody {
@@ -109,9 +111,6 @@ fn bounded_detail(detail: &str) -> String {
 fn fail(code: &str) -> anyhow::Error {
     WorkerError::new(code).into()
 }
-fn validate_bundles(bundles: &BTreeMap<String, String>) -> Result<()> {
-    protocol::validate_bundles(bundles).map_err(fail)
-}
 fn nonce() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| fail("entropy_unavailable"))?;
@@ -140,6 +139,7 @@ struct SpawnRequest {
     reply: mpsc::SyncSender<std::io::Result<Child>>,
 }
 
+/// Linux sends the parent-death signal when the thread that spawned the child exits, so one thread that never exits spawns them all.
 fn child_spawner() -> std::io::Result<&'static mpsc::Sender<SpawnRequest>> {
     static SPAWNER: OnceLock<std::result::Result<mpsc::Sender<SpawnRequest>, ()>> = OnceLock::new();
     SPAWNER.get_or_init(|| { let (sender, requests) = mpsc::channel::<SpawnRequest>();
@@ -214,108 +214,40 @@ pub struct Worker {
     request: u64,
     busy: bool,
     synchronized: bool,
-    containment: Containment,
-    oom_kills_at_spawn: Option<u64>,
-    require_rss: bool,
+    policy: WorkerPolicy,
 }
 impl Worker {
-    pub fn spawn_with_policy(
-        executable: &Path,
-        bundles: &BTreeMap<String, String>,
-        budget: &impl ExecutionBudget,
-        limits: WorkerLimits,
-        policy: MemoryPolicy,
-    ) -> Result<Self> {
-        Self::spawn_with_expected_engine(
-            executable,
-            bundles,
-            budget,
-            limits,
-            policy,
-            crate::protocol::EngineKind::Deno,
-        )
-    }
-
-    pub fn spawn_with_expected_engine(
-        executable: &Path,
-        bundles: &BTreeMap<String, String>,
-        budget: &impl ExecutionBudget,
-        limits: WorkerLimits,
-        policy: MemoryPolicy,
-        expected_engine: crate::protocol::EngineKind,
-    ) -> Result<Self> {
-        Self::spawn_initialized(
-            executable,
-            WorkerInit::Sources(bundles.clone()),
-            budget,
-            limits,
-            policy,
-            Some(expected_engine),
-        )
-    }
-
-    pub fn spawn_prepared_with_policy(
+    pub fn spawn(
         executable: &Path,
         components: BTreeMap<String, std::fs::File>,
         budget: &impl ExecutionBudget,
         limits: WorkerLimits,
-        policy: MemoryPolicy,
-    ) -> Result<Self> {
-        Self::spawn_initialized(
-            executable,
-            WorkerInit::Prepared(components),
-            budget,
-            limits,
-            policy,
-            Some(crate::protocol::EngineKind::Starlingmonkey),
-        )
-    }
-
-    fn spawn_initialized(
-        executable: &Path,
-        init: WorkerInit,
-        budget: &impl ExecutionBudget,
-        limits: WorkerLimits,
-        policy: MemoryPolicy,
-        expected_engine: Option<crate::protocol::EngineKind>,
+        policy: WorkerPolicy,
     ) -> Result<Self> {
         remaining(budget)?;
         if !limits.validate() {
             return Err(fail("invalid_worker_limits"));
         }
-        let functions: BTreeSet<String> = match &init {
-            WorkerInit::Sources(bundles) => {
-                validate_bundles(bundles)?;
-                bundles.keys().cloned().collect()
-            }
-            WorkerInit::Prepared(components) => {
-                anyhow::ensure!(!components.is_empty(), fail("invalid_init"));
-                let mut fds = BTreeSet::new();
-                for (name, file) in components {
-                    anyhow::ensure!(
-                        !name.is_empty()
-                            && name.len() <= 64
-                            && name
-.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), fail("invalid_init"));
-                    let fd = file.as_raw_fd();
-                    anyhow::ensure!(fd > 2 && fds.insert(fd), fail("invalid_init"));
-                    let metadata = file.metadata()?;
-                    anyhow::ensure!(
-                        metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() },
-                        fail("invalid_init"));
-                    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-                    anyhow::ensure!(flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY, fail("invalid_init"));
-                }
-                components.keys().cloned().collect() } };
-        remaining(budget)?;
+        anyhow::ensure!(!components.is_empty(), fail("invalid_init"));
+        let mut inherited = BTreeSet::new();
+        for (name, file) in &components {
+            anyhow::ensure!(protocol::worker_function_name(name), fail("invalid_init"));
+            let fd = file.as_raw_fd();
+            anyhow::ensure!(fd > 2 && inherited.insert(fd), fail("invalid_init"));
+            let metadata = file.metadata()?;
+            anyhow::ensure!(
+                metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() },
+                fail("invalid_init"));
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            anyhow::ensure!(flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY, fail("invalid_init"));
+        }
+        let functions = components.keys().cloned().collect();
         let generation = nonce()?;
-        let strict_linux = matches!(policy, MemoryPolicy::LinuxCgroup { .. });
-        let wasm_linux = matches!(policy, MemoryPolicy::Wasm);
+        let isolated = policy == WorkerPolicy::Isolated;
         #[cfg(target_os = "linux")]
-        let worker_identity = if strict_linux || wasm_linux {
-            Some(worker_identity()?) } else { None };
-        let mut containment = Containment::prepare(policy, limits.rss_bytes, &generation)?;
-        let oom_kills_at_spawn = containment.oom_kill_count();
+        let identity = isolated.then(worker_identity).transpose()?;
+        #[cfg(not(target_os = "linux"))]
+        anyhow::ensure!(!isolated, fail("sandbox_unavailable"));
         remaining(budget)?;
         let mut child_command = Command::new(executable);
         child_command
@@ -323,121 +255,90 @@ impl Worker {
             .env_clear()
             .env(
                 "KONAE_INTERNAL_FUNCTIONS_SANDBOX",
-                if strict_linux {
-                    "linux-v1"
-                } else if wasm_linux {
-                    "wasm-v1"
-                } else {
-                    "disabled"
-                },
+                if isolated { "wasm-v1" } else { "disabled" },
 ).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        if let WorkerInit::Prepared(components) = &init {
-            let mut inherited: Vec<RawFd> = components.values().map(AsRawFd::as_raw_fd).collect();
-            inherited.sort_unstable();
-            unsafe {
-                child_command.pre_exec(move || {
-                    for fd in &inherited {
-                        let flags = libc::fcntl(*fd, libc::F_GETFD);
-                        if flags < 0
-                            || libc::fcntl(*fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
-                        {
-                            return Err(std::io::Error::last_os_error());
-                        }
+        unsafe {
+            child_command.pre_exec(move || {
+                for fd in &inherited {
+                    let flags = libc::fcntl(*fd, libc::F_GETFD);
+                    if flags < 0
+                        || libc::fcntl(*fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
+                    {
+                        return Err(std::io::Error::last_os_error());
                     }
-                    let close_from = |start: u32, end: u32| -> std::io::Result<()> {
-                        if start > end {
-                            return Ok(());
-                        }
-                        #[cfg(target_os = "linux")]
-                        if libc::syscall(
-                            libc::SYS_close_range,
-                            start,
-                            end,
-                            libc::CLOSE_RANGE_CLOEXEC,
+                }
+                let close_from = |start: u32, end: u32| -> std::io::Result<()> {
+                    if start > end {
+                        return Ok(());
+                    }
+                    #[cfg(target_os = "linux")]
+                    if libc::syscall(
+                        libc::SYS_close_range,
+                        start,
+                        end,
+                        libc::CLOSE_RANGE_CLOEXEC,
 ) == 0 { return Ok(());
-                        }
-                        let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
-                        if libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) != 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        let end = end.min((limit.assume_init().rlim_cur.min(1_048_576) as u32).saturating_sub(1));
-                        for fd in start..=end {
-                            if libc::fcntl(fd as RawFd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
-                                let error = std::io::Error::last_os_error();
-                                if error.raw_os_error() != Some(libc::EBADF) {
-                                    return Err(error);
-                                }
+                    }
+                    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
+                    if libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let end = end.min((limit.assume_init().rlim_cur.min(1_048_576) as u32).saturating_sub(1));
+                    for fd in start..=end {
+                        if libc::fcntl(fd as RawFd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+                            let error = std::io::Error::last_os_error();
+                            if error.raw_os_error() != Some(libc::EBADF) {
+                                return Err(error);
                             }
                         }
-                        Ok(()) };
-                    let mut start = 3u32;
-                    for fd in &inherited {
-                        let fd = *fd as u32;
-                        close_from(start, fd.saturating_sub(1))?;
-                        start = fd.saturating_add(1);
                     }
-                    close_from(start, u32::MAX)?;
-                    Ok(()) });
-            }
+                    Ok(()) };
+                let mut start = 3u32;
+                for fd in &inherited {
+                    let fd = *fd as u32;
+                    close_from(start, fd.saturating_sub(1))?;
+                    start = fd.saturating_add(1);
+                }
+                close_from(start, u32::MAX)?;
+                Ok(()) });
         }
         #[cfg(target_os = "linux")]
-        if let Some((uid, gid)) = worker_identity {
-            if !wasm_linux {
-                child_command
-.env("KONAE_INTERNAL_FUNCTIONS_UID", uid.to_string()).env("KONAE_INTERNAL_FUNCTIONS_GID", gid.to_string());
-            }
+        if let Some((uid, gid)) = identity {
             let supervisor_pid = std::process::id() as i32;
-            let network_filter = wasm_linux.then(crate::sandbox::network_filter);
+            let network_filter = crate::sandbox::network_filter();
+            let limits = [
+                (libc::RLIMIT_CORE, 0),
+                (libc::RLIMIT_NOFILE, 64),
+                (libc::RLIMIT_NPROC, 64),
+                (libc::RLIMIT_FSIZE, 0),
+                (libc::RLIMIT_AS, WASM_ADDRESS_SPACE_LIMIT),
+            ];
             unsafe {
                 child_command.pre_exec(move || {
+                    let checked = |result: libc::c_int| match result {
+                        0 => Ok(()),
+                        _ => Err(std::io::Error::last_os_error()),
+                    };
                     reset_worker_oom_score()?;
-                    if let Some(network_filter) = &network_filter {
-                        if libc::setgroups(0, std::ptr::null()) != 0
-                            || libc::setresgid(gid, gid, gid) != 0
-                            || libc::setresuid(uid, uid, uid) != 0 { return Err(std::io::Error::last_os_error());
-                        }
-                        crate::sandbox::drop_privileges()?;
-                        network_filter()?;
-                        for (resource, soft, hard) in [
-                            (libc::RLIMIT_CORE, 0, 0),
-                            (libc::RLIMIT_NOFILE, 64, 64),
-                            (libc::RLIMIT_NPROC, 64, 64),
-                            (libc::RLIMIT_FSIZE, 0, 0),
-                            (
-                                libc::RLIMIT_AS,
-                                WASM_ADDRESS_SPACE_LIMIT,
-                                WASM_ADDRESS_SPACE_LIMIT,
-                            ),
-                        ] {
-                            let limit = libc::rlimit {
-                                rlim_cur: soft as libc::rlim_t,
-                                rlim_max: hard as libc::rlim_t,
-                            };
-                            if libc::setrlimit(resource, &limit) != 0 {
-                                return Err(std::io::Error::last_os_error());
-                            }
-                        }
-                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                            || libc::getppid() != supervisor_pid { return Err(std::io::Error::last_os_error());
-                        }
-                    } else if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                        || libc::getppid() != supervisor_pid { return Err(std::io::Error::last_os_error());
+                    checked(libc::setgroups(0, std::ptr::null()))?;
+                    checked(libc::setresgid(gid, gid, gid))?;
+                    checked(libc::setresuid(uid, uid, uid))?;
+                    // Ambient capabilities would survive exec, so the change of UID is not enough.
+                    crate::sandbox::drop_privileges()?;
+                    network_filter()?;
+                    for (resource, limit) in limits {
+                        checked(libc::setrlimit(resource, &libc::rlimit { rlim_cur: limit, rlim_max: limit }))?;
+                    }
+                    // Linux clears the parent-death signal when the UID changes, so set it after the identity.
+                    checked(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL))?;
+                    if libc::getppid() != supervisor_pid {
+                        return Err(std::io::ErrorKind::NotConnected.into());
                     }
                     Ok(()) });
             }
         }
         let mut child = spawn_child(child_command)?;
-        if let Err(error) = containment.attach(child.id()) {
-            discard_child(&mut child);
-            return Err(error);
-        }
-        let mut input = child.stdin.take().unwrap();
-        if strict_linux && input.write_all(&protocol::STRICT_WORKER_BOOTSTRAP).is_err() {
-            discard_child(&mut child);
-            containment.kill();
-            containment.cleanup();
-            return Err(fail("worker_failed"));
-        }
+        let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let mut stderr_pipe = child.stderr.take().unwrap();
         if set_nonblocking(input.as_raw_fd()).and_then(|()| set_nonblocking(output.as_raw_fd())).is_err() {
@@ -474,24 +375,15 @@ impl Worker {
             request: 0,
             busy: false,
             synchronized: true,
-            containment,
-            oom_kills_at_spawn,
-            require_rss: wasm_linux,
+            policy,
         };
         let initialized = (|| {
-            let init_message = match &init {
-                WorkerInit::Sources(bundles) => ParentMessage::Init {
-                    abi: protocol::ABI.into(),
-                    bundles: bundles.clone(),
-                    generation,
-                    limits,
-                },
-                WorkerInit::Prepared(components) => ParentMessage::InitPrepared {
-                    abi: protocol::ABI.into(),
-                    generation,
-                    limits,
-                    components: components
-.iter().map(|(name, file)| (name.clone(), file.as_raw_fd() as u32)).collect(), }, };
+            let init_message = ParentMessage::InitPrepared {
+                abi: protocol::ABI.into(),
+                generation,
+                limits,
+                components: components.iter().map(|(name, file)| (name.clone(), file.as_raw_fd() as u32)).collect(),
+            };
             worker.send(&init_message, budget)?;
             let ready = match worker.receive(budget) {
                 Ok(message) => message,
@@ -509,11 +401,8 @@ impl Worker {
                 ChildMessage::Ready {
                     abi,
                     generation,
-                    engine,
-                } if abi == protocol::ABI
-                    && generation == worker.generation
-                    && engine.is_some()
-                    && expected_engine.is_none_or(|expected| engine == Some(expected)) =>
+                    engine: EngineKind::Starlingmonkey,
+                } if abi == protocol::ABI && generation == worker.generation =>
                 {
                     Ok(())
                 }
@@ -554,7 +443,8 @@ impl Worker {
             if rss > self.limits.rss_bytes {
                 return Err(self.crash_error("worker_memory_limit"));
             }
-        } else if self.require_rss {
+        } else if self.policy == WorkerPolicy::Isolated {
+            // Without a reading nothing bounds the process, so an unknown size counts as too much.
             return Err(self.crash_error("worker_memory_limit"));
         }
         Ok(())
@@ -594,29 +484,22 @@ impl Worker {
     }
     fn receive(&mut self, budget: &impl ExecutionBudget) -> Result<ChildMessage> {
         loop {
-            let frame = protocol::take_frame(&mut self.received).map_err(|_| self.exit_error())?;
+            let frame = protocol::take_frame(&mut self.received).map_err(|_| self.crash_error("worker_failed"))?;
             if let Some(frame) = frame {
-                return protocol::decode_child(frame).map_err(|_| self.exit_error());
+                return protocol::decode_child(frame).map_err(|_| self.crash_error("worker_failed"));
             }
             self.memory_check_when_due()?;
             let wait = remaining(budget)?.min(MEMORY_CHECK_INTERVAL);
-            if !poll_pipe(self.output.as_raw_fd(), libc::POLLIN, wait).map_err(|_| self.exit_error())? {
+            if !poll_pipe(self.output.as_raw_fd(), libc::POLLIN, wait).map_err(|_| self.crash_error("worker_failed"))? {
                 continue;
             }
             let mut chunk = [0u8; 16 * 1024];
             match self.output.read(&mut chunk) {
-                Ok(0) => return Err(self.exit_error()),
+                Ok(0) => return Err(self.crash_error("worker_failed")),
                 Ok(n) => self.received.extend_from_slice(&chunk[..n]),
                 Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
-                Err(_) => return Err(self.exit_error()),
+                Err(_) => return Err(self.crash_error("worker_failed")),
             }
-        }
-    }
-    fn exit_error(&self) -> anyhow::Error {
-        if oom_kill_confirmed(self.oom_kills_at_spawn, self.containment.oom_kill_count()) {
-            self.crash_error("worker_memory_limit")
-        } else {
-            self.crash_error("worker_failed")
         }
     }
     fn crash_error(&self, code: &str) -> anyhow::Error {
@@ -740,12 +623,9 @@ impl Worker {
         self.busy = true;
         self.synchronized = false;
         let abort = self.pid().map(|pid| {
-            let kill_containment = self.containment.kill_handle();
             AbortRegistration::new(budget, move || {
-                if kill_containment() {
-                    kill_worker_group(pid);
-                    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-                }
+                kill_worker_group(pid);
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
             }) });
         let mut can_resynchronize = false;
         let result = (|| {
@@ -956,18 +836,14 @@ impl Worker {
             return Ok(());
         }
         let busy = self.busy;
-        let stopped = self.stop();
+        self.stop();
         if busy {
             return Err(fail("worker_busy"));
         }
-        if !stopped {
-            return Err(fail("containment_cleanup_failed"));
-        }
         Ok(())
     }
-    fn stop(&mut self) -> bool {
+    fn stop(&mut self) {
         self.synchronized = false;
-        self.containment.kill();
         if let Some(mut child) = self.child.take() {
             kill_worker_group(child.id());
             discard_child(&mut child);
@@ -976,7 +852,6 @@ impl Worker {
         if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
         }
-        self.containment.cleanup()
     }
 }
 
@@ -1005,21 +880,6 @@ pub fn validate_linux_worker_identity() -> Result<()> {
     worker_identity().map(|_| ())
 }
 
-pub fn validate_linux_worker_containment(root: &Path) -> Result<()> {
-    let generation = nonce()?;
-    let mut containment = Containment::prepare(
-        MemoryPolicy::LinuxCgroup {
-            delegated_root: root.to_owned(),
-        },
-        1024 * 1024,
-        &generation,
-    )?;
-    if !containment.cleanup() {
-        return Err(fail("containment_unavailable"));
-    }
-    Ok(())
-}
-
 #[cfg(target_os = "linux")]
 fn worker_identity() -> Result<(libc::uid_t, libc::gid_t)> {
     let unavailable = || fail("sandbox_unavailable");
@@ -1045,10 +905,6 @@ fn worker_identity() -> Result<(libc::uid_t, libc::gid_t)> {
 #[cfg(not(target_os = "linux"))]
 pub fn validate_linux_worker_identity() -> Result<()> {
     Err(fail("sandbox_unavailable"))
-}
-
-fn oom_kill_confirmed(before: Option<u64>, after: Option<u64>) -> bool {
-    matches!((before, after), (Some(before), Some(after)) if after > before)
 }
 
 impl Drop for Worker {
@@ -1146,9 +1002,7 @@ mod tests {
             request: 0,
             busy: false,
             synchronized: true,
-            containment: Containment::prepare(MemoryPolicy::Wasm, 0, "generation").unwrap(),
-            oom_kills_at_spawn: None,
-            require_rss: false,
+            policy: WorkerPolicy::Development,
         };
         (worker, thread::spawn(move || play(requests, replies, pid)))
     }
@@ -1251,18 +1105,6 @@ mod tests {
     }
 
     #[test]
-    fn validates_bundle_names_and_source_budgets() {
-        let valid = BTreeMap::from([("orders".into(), "export function handle() {}".into())]);
-        assert!(validate_bundles(&valid).is_ok());
-        let oversized = BTreeMap::from([("orders".into(), "x".repeat(1024 * 1024 + 1))]);
-        assert_eq!(error_code(&validate_bundles(&oversized).unwrap_err()), "bundle_too_large");
-        let total_oversized = (0..9).map(|index| (format!("function-{index}"), "x".repeat(1024 * 1024))).collect::<BTreeMap<_, _>>();
-        assert_eq!(error_code(&validate_bundles(&total_oversized).unwrap_err()), "bundle_too_large");
-        let invalid_name = BTreeMap::from([("orders/1".into(), "x".into())]);
-        assert_eq!(error_code(&validate_bundles(&invalid_name).unwrap_err()), "invalid_function_name");
-    }
-
-    #[test]
     fn a_runner_that_rejects_the_first_message_is_a_protocol_mismatch() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1272,8 +1114,8 @@ mod tests {
         std::fs::write(&runner, "#!/bin/sh\nhead -c 4 >/dev/null\necho invalid_init >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
         let components = BTreeMap::from([("orders".into(), std::fs::File::open(&runner).unwrap())]);
-        let error = Worker::spawn_prepared_with_policy(
-            &runner, components, &crate::Budget::new(Duration::from_secs(10)), WorkerLimits::default(), MemoryPolicy::DevelopmentPolling,
+        let error = Worker::spawn(
+            &runner, components, &crate::Budget::new(Duration::from_secs(10)), WorkerLimits::default(), WorkerPolicy::Development,
         ).err().unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(error_code(&error), "worker_protocol_mismatch");
@@ -1307,14 +1149,6 @@ mod tests {
         assert_eq!(error_detail(&error).unwrap().len(), 4096);
     }
 
-    #[test]
-    fn classifies_only_a_new_cgroup_oom_as_memory_limit() {
-        assert!(oom_kill_confirmed(Some(0), Some(1)));
-        assert!(!oom_kill_confirmed(Some(1), Some(1)));
-        assert!(!oom_kill_confirmed(Some(1), Some(0)));
-        assert!(!oom_kill_confirmed(None, Some(1)));
-        assert!(!oom_kill_confirmed(Some(1), None));
-    }
 }
 fn header_bytes(headers: &[(String, String)]) -> usize {
     headers.iter().fold(0usize, |sum, (k, v)| {
