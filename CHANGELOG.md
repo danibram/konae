@@ -6,6 +6,12 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `konae` and `kernel` refuse a word that is not one of their commands. Before, a mistyped command started a server. With installation storage that second server could take the bucket from the one in service, and its apps answered 503 until a restart.
+- A server that cannot listen on its port stops before it opens the installation storage. Before, it took the bucket first and then stopped.
+- `konae restore --copy` accepts a time such as `2026-12-24T09:55:44Z`, as the guide says. Before, it accepted only the format of `restore --list`.
+
 ## [0.30.0] - 2026-12-24
 
 ### Added

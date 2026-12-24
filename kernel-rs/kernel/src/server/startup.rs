@@ -86,6 +86,7 @@ pub async fn start_locked(
     own_origins: Vec<String>,
     audit: Option<runtime::AuditSink>,
 ) -> Result<Running> {
+    check_port(startup).await?;
     tokio::fs::create_dir_all(crate::layout::apps(&startup.data_root)).await?;
     if crate::app_recovery::StorageConfig::from_env()?.is_some() {
         let old = leftovers::find(&startup.data_root, std::time::SystemTime::now())?;
@@ -851,6 +852,14 @@ fn inherited_listener(fd: i32, address: std::net::SocketAddr) -> Result<tokio::n
     Ok(tokio::net::TcpListener::from_std(listener)?)
 }
 
+/// Opening the storage takes it from another server, so a start that cannot listen stops before that.
+async fn check_port(startup: &Startup) -> Result<()> {
+    if std::env::var_os("KONAE_LISTEN_FD").is_none() {
+        bind(startup).await?;
+    }
+    Ok(())
+}
+
 pub async fn bind(startup: &Startup) -> Result<tokio::net::TcpListener> {
     let (host, port) = (startup.bind.as_str(), startup.port);
     #[cfg(unix)]
@@ -879,6 +888,22 @@ mod bind_tests {
         let message = bind(&startup).await.unwrap_err().to_string();
         assert!(message.contains(&format!("Port {port} on 127.0.0.1 is already in use")), "{message}");
         assert!(message.contains("KONAE_KERNEL_PORT") && message.contains("--port"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_start_on_a_taken_port_stops_before_it_opens_the_storage() {
+        let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = std::env::temp_dir().join(format!("konae-taken-port-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let startup = Startup {
+            port: held.local_addr().unwrap().port(), bind: "127.0.0.1".into(), hosts: hosts::resolve(|_| None).unwrap(),
+            data_root: root.clone(), execution_mode: execution::ExecutionMode::Live,
+        };
+        let lock = file_store::hold_kernel_lock(&root).unwrap();
+        let started = start_locked(&startup, lock, installation::Installation::kernel(), "key", Vec::new(), None).await;
+        assert!(started.err().unwrap().to_string().contains("is already in use"));
+        assert!(!crate::layout::apps(&root).exists() && !root.join("konae.sqlite").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
