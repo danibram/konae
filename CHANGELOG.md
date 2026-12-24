@@ -8,6 +8,9 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- `konae` and `kernel` refuse a word that is not one of their commands. Before, a mistyped command started a server. With installation storage that second server could take the bucket from the one in service, and its apps answered 503 until a restart.
+- A server that cannot listen on its port stops before it opens the installation storage. Before, it took the bucket first and then stopped.
+- `konae restore --copy` accepts a time such as `2026-12-24T09:55:44Z`, as the guide says. Before, it accepted only the format of `restore --list`.
 - When a Function throws, the error names the function and the position where it happened, such as `handle@app.mjs:12:7`. Before, the owner read `p.mjs:12:7`.
 - A Function that throws an error with a very long line in its stack answers at once. Before, a line of a few thousand characters could keep the Function busy until its time limit, and the owner never saw the error.
 
