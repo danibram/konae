@@ -9,7 +9,7 @@ use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::StreamExt;
+use futures_util::future::{join_all, try_join_all};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,8 +25,8 @@ const FORMAT: u32 = 1;
 const V1_SCOPE: &str = "sqlite-wal/v1/";
 const SNAPSHOT_READS: usize = 8;
 const SEGMENT_READS: usize = 16;
+const BLOCK_CHECKS: usize = 32;
 const MAX_READ_AHEAD_BYTES: u64 = 128 * 1024 * 1024;
-const READ_AHEAD_ORPHANS: usize = 16;
 const HEAD_BYTES: usize = 16 * 1024;
 const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
@@ -2085,7 +2085,7 @@ impl Repository {
         let mut chain = Vec::new();
         let mut expected = head.sequence;
         let mut next = head.tail.clone();
-        let mut ahead = self.read_segments_ahead(start, &head, count).await;
+        let mut ahead = self.read_segments_ahead(lease, start, &head, count).await?;
         while next.as_ref() != base.and_then(|old| old.tail.as_ref()) {
             let reference = next.context("Cached WAL history diverged.")?;
             ensure!(chain.len() < MAX_CHAIN, "Durable WAL chain exceeds the recovery limit.");
@@ -2124,31 +2124,38 @@ impl Repository {
     /// trip per segment. The names of layout 2 sort by sequence, which lets a
     /// cold open list them and read them together. The chain still decides what
     /// is applied. A segment missing here is read when the chain names it.
-    async fn read_segments_ahead(&self, start: u64, head: &Head, count: u32) -> HashMap<String, Vec<u8>> {
+    async fn read_segments_ahead(
+        &self, lease: &mut Lease, start: u64, head: &Head, count: u32,
+    ) -> Result<HashMap<String, Vec<u8>>> {
+        let mut segments = HashMap::new();
         if self.layout == BucketLayout::V1 || self.saved.is_some() || count < 3 || head.wal_bytes > MAX_READ_AHEAD_BYTES {
-            return HashMap::new();
+            return Ok(segments);
         }
         let prefix = format!("{}/", self.scope);
         let listed = self.client.list_objects_v2().bucket(&self.bucket)
             .prefix(format!("{prefix}segments/"))
             .start_after(format!("{prefix}segments/{:020}", start.saturating_add(1)))
             .send().await;
-        let Ok(page) = listed else { return HashMap::new() };
+        let Ok(page) = listed else { return Ok(segments) };
         let last = format!("segments/{:020}", head.sequence.saturating_add(1));
+        let mut bytes = 0;
         let keys = page.contents().iter()
-            .filter_map(|object| object.key()?.strip_prefix(&prefix).map(str::to_owned))
-            .take_while(|key| *key < last)
-            .take(count as usize + READ_AHEAD_ORPHANS)
-            .collect::<Vec<_>>();
-        futures_util::stream::iter(keys)
-            .map(|key| async move {
-                let (_, payload) = self.get(&key, SEGMENT_OBJECT_BYTES).await.ok()??;
-                Some((key, payload))
+            .filter_map(|object| Some((object.key()?.strip_prefix(&prefix)?.to_owned(), object.size()? as u64)))
+            .take_while(|(key, size)| {
+                bytes += size;
+                *key < last && bytes <= MAX_READ_AHEAD_BYTES
             })
-            .buffer_unordered(SEGMENT_READS)
-            .filter_map(|read| async { read })
-            .collect()
-            .await
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        for batch in keys.chunks(SEGMENT_READS) {
+            self.renew_during_recovery_if_due(lease).await?;
+            let read = batch.iter().map(|key| async move {
+                let (_, payload) = self.get(key, SEGMENT_OBJECT_BYTES).await.ok()??;
+                Some((key.clone(), payload))
+            });
+            segments.extend(join_all(read).await.into_iter().flatten());
+        }
+        Ok(segments)
     }
 
     /// The blocks a new snapshot may name again. Only the snapshot of the current
@@ -2182,6 +2189,16 @@ impl Repository {
             Some(lease) => self.confirmed_blocks(lease).await,
             None => Vec::new(),
         };
+        let mut present = HashSet::new();
+        for batch in confirmed.chunks(BLOCK_CHECKS) {
+            if let Some(lease) = lease.as_deref_mut() {
+                self.renew_if_due(lease).await?;
+            }
+            let checked = batch.iter().map(|object| async move {
+                Ok::<_, anyhow::Error>(self.stores(&object.key).await?.then_some(&object.key))
+            });
+            present.extend(try_join_all(checked).await?.into_iter().flatten());
+        }
         let mut image = std::fs::File::open(path)?;
         let mut bytes = 0;
         let mut blocks: Vec<Object> = Vec::new();
@@ -2193,7 +2210,7 @@ impl Repository {
             let sha256 = hex::encode(Sha256::digest(&block));
             let unchanged = confirmed.get(blocks.len()).filter(|object| object.sha256 == sha256);
             blocks.push(match unchanged {
-                Some(object) if self.stores(&object.key).await? => object.clone(),
+                Some(object) if present.contains(&object.key) => object.clone(),
                 _ => self.put_object("snapshots", block).await?,
             });
         }

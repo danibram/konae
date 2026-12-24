@@ -93,6 +93,26 @@ impl StorageConfig {
         Ok(Some(config))
     }
 
+    /// The configuration for opening the installation. An empty volume has no
+    /// enrollment, so the bucket says which layout its data uses.
+    pub(crate) async fn settled(root: &Path) -> Result<Option<Self>> {
+        let Some(mut config) = Self::from_env()? else { return Ok(None) };
+        if enrolled_layout(root)?.is_some() {
+            return Ok(Some(config));
+        }
+        for layout in [BucketLayout::V2, BucketLayout::V1] {
+            let mut candidate = config.clone();
+            candidate.s3.layout = layout;
+            if candidate.repository(Store::Installation)?.has_head().await? {
+                ensure!(!config.bootstrap,
+                    "The bucket already holds an installation. Unset KONAE_STORAGE_BOOTSTRAP to recover it.");
+                config = candidate;
+                break;
+            }
+        }
+        Ok(Some(config))
+    }
+
     pub(crate) fn connection() -> Result<Option<Self>> {
         Self::parse(&|name| std::env::var(name).ok())
     }
@@ -246,24 +266,6 @@ fn enrolled_layout(root: &Path) -> Result<Option<BucketLayout>> {
     }
 }
 
-/// A volume without an enrollment learns the layout from the bucket it recovers.
-pub(crate) async fn settle_layout(root: &Path, config: &mut StorageConfig) -> Result<()> {
-    if enrolled_layout(root)?.is_some() {
-        return Ok(());
-    }
-    for layout in [BucketLayout::V2, BucketLayout::V1] {
-        let mut candidate = config.clone();
-        candidate.s3.layout = layout;
-        if candidate.repository(Store::Installation)?.has_head().await? {
-            ensure!(!config.bootstrap,
-                "The bucket already holds an installation. Unset KONAE_STORAGE_BOOTSTRAP to recover it.");
-            *config = candidate;
-            return enroll(root, config);
-        }
-    }
-    Ok(())
-}
-
 fn conversion_document(config: &StorageConfig, app: &str, completed: bool) -> serde_json::Value {
     serde_json::json!({"repository": enrollment(config), "key": config.key.fingerprint(), "app": app, "completed": completed})
 }
@@ -346,7 +348,7 @@ pub async fn start_installation(root: &Path, stores: &AppRecovery, claim: HeadCl
 }
 
 async fn open_installation(root: &Path, stores: &AppRecovery, claim: HeadClaim) -> Result<()> {
-    let config = StorageConfig::from_env()?;
+    let config = StorageConfig::settled(root).await?;
     validate_admission(root, config.as_ref())?;
     let Some(config) = config else {
         return Ok(());

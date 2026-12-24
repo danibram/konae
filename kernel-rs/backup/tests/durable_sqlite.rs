@@ -5,7 +5,7 @@ use aws_sdk_s3::{
     Client,
     config::{
         BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents,
-        interceptors::{ BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef, },
+        interceptors::{ BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef, FinalizerInterceptorContextRef, },
         timeout::TimeoutConfig,
     },
     error::BoxError,
@@ -1022,13 +1022,51 @@ async fn write_snapshots(open: OpenRepository, block: u64) -> Result<()> {
     Ok(())
 }
 
+/// Counts segment reads in flight, and the most that were in flight at once.
+#[derive(Debug, Default)]
+struct SegmentReads(AtomicU64, AtomicU64);
+
+#[derive(Debug)]
+struct CountSegmentReads(Arc<SegmentReads>);
+
+fn reads_segment(method: &str, uri: &str) -> bool {
+    method == "GET" && uri.split('?').next().unwrap_or_default().contains("/segments/")
+}
+
+impl Intercept for CountSegmentReads {
+    fn name(&self) -> &'static str {
+        "count segment reads"
+    }
+
+    fn read_before_transmit(
+        &self, context: &BeforeTransmitInterceptorContextRef<'_>, _: &RuntimeComponents, _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        if reads_segment(context.request().method(), context.request().uri()) {
+            let now = self.0.0.fetch_add(1, Ordering::SeqCst) + 1;
+            self.0.1.fetch_max(now, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn read_after_execution(
+        &self, context: &FinalizerInterceptorContextRef<'_>, _: &RuntimeComponents, _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        if context.request().is_some_and(|request| reads_segment(request.method(), request.uri())) {
+            self.0.0.fetch_sub(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
-async fn a_cold_open_ignores_listed_segments_outside_the_confirmed_chain() -> Result<()> {
+async fn a_cold_open_reads_the_log_together_and_ignores_segments_outside_the_chain() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
-    let (client, bucket) = store()?;
+    let reads = Arc::new(SegmentReads::default());
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(config.interceptor(CountSegmentReads(Arc::clone(&reads))).build());
     let folder = Uuid::new_v4().simple().to_string();
     let repository = Repository::in_folder(
         client.clone(), bucket.clone(), &folder,
@@ -1051,6 +1089,7 @@ async fn a_cold_open_ignores_listed_segments_outside_the_confirmed_chain() -> Re
 
     let successor = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
     assert_eq!(rows(&successor)?.len() as i64, first + 11);
+    assert!(reads.1.load(Ordering::SeqCst) > 1, "A cold open read its log one segment at a time");
     Ok(())
 }
 

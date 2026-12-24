@@ -54,6 +54,13 @@ def scenario(previous, candidate, root):
     assert before and not any(key.startswith(("apps/", "installation/")) for key in before), before
 
     del env["KONAE_COPY_INTERVAL_SECONDS"]
+    command = root / "command"
+    command.mkdir()
+    for bootstrap in ({"KONAE_STORAGE_BOOTSTRAP": "1"}, {}):
+        code = subprocess.run([candidate, "owner-code-create"], capture_output=True, text=True, timeout=60,
+                              env=dict(env, KONAE_DATA_DIR=str(command), **bootstrap))
+        assert bool(code.returncode) == bool(bootstrap), (code.stdout, code.stderr[-2000:])
+        assert not keys("installation/"), "An owner command started a second installation"
     with installation.server(candidate, env) as (port, _):
         add(port, opened(port), file, "candidate")
     for disk in ("second", "third"):
@@ -65,9 +72,19 @@ def scenario(previous, candidate, root):
                 [candidate, "restore", "--from", "s3://konae-test/copies/", "--copy", point],
                 env=env, capture_output=True, text=True, timeout=90)
             assert restored.returncode == 0, restored.stderr[-3000:]
+            # A copy has no builds, so a restored app waits until the operator rebuilds it.
+            build = root / "build.json"
+            build.write_text(json.dumps(fixtures.published(fixtures.APPS[0], 0)))
+
+            def rebuilt():
+                done = subprocess.run([candidate, "rebuild", "--app", fixtures.APPS[0], "--input", str(build)],
+                                      env=env, capture_output=True, text=True, timeout=60)
+                assert not done.returncode or "already has a writer" in done.stderr, done.stderr[-2000:]
+                return not done.returncode
+            installation.wait(rebuilt, "the lease of the restore did not run out", 60)
+            rows[:] = [row for row in rows if row["body"] == "previous"]
         with installation.server(candidate, env) as (port, _):
-            if disk == "second":
-                add(port, opened(port), file, "second disk")
+            add(port, opened(port), file, f"{disk} disk")
         assert json.loads((folder / ".s3-storage-enrollment").read_text())["version"] == 1
     mixed = {key for key in keys() if key.startswith(("apps/", "installation/"))}
     assert not mixed, f"A bucket of the earlier layout received keys of the new one: {sorted(mixed)[:5]}"
