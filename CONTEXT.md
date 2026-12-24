@@ -6,7 +6,7 @@ Konae is the guardrail that lets a person who does not write code, and a person 
 
 Read "Words an app author uses" to make an app, edit its files or take it elsewhere. Read "Words for running an installation" only to operate a Kernel or a Konae installation. Each entry gives the meaning now and the words to avoid; the decision records in `docs/adr/` hold the rules.
 
-Each term below is capitalized in its heading. In a sentence, in docs, in the editor and in Kernel messages, these terms are written in lowercase, because that is how the editor and the Kernel say them: API key, signing secret, guard, callers, app folder, copy, maintenance, revocation record, invitation, invitation code, email job, sender preflight, setup key, custom domain, path address, notice, schedule, signature scheme, call action, outbox, SDK module, sign-in methods, Google client, file store, app user, contact email, schema change, module and module state. Usage, Signal and Action Contract keep their capitals.
+Each term below is capitalized in its heading. In a sentence, in docs, in the editor and in Kernel messages, these terms are written in lowercase, because that is how the editor and the Kernel say them: API key, signing secret, guard, callers, app folder, copy, restore point, maintenance, revocation record, invitation, invitation code, email job, sender preflight, setup key, custom domain, path address, notice, schedule, signature scheme, call action, outbox, SDK module, sign-in methods, Google client, file store, app user, contact email, schema change, module and module state. Usage, Signal and Action Contract keep their capitals.
 
 ## Words an app author uses
 
@@ -279,6 +279,10 @@ _Avoid_: email health
 **Copy**:
 A historical recovery point for the installation. A [signed split v3 copy](docs/adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) can also restore one app on that installation. An [export](docs/adr/0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) moves an app to another installation.
 _Avoid_: backup (one app's snapshot before an import or on request), replica, mirror
+
+**Restore Point**:
+A small object in the bucket that names the history of one app, or of the installation, at one moment. It copies nothing, so it goes back in time and does not survive the loss of the bucket (ADR-0028).
+_Avoid_: copy (complete, and readable without the bucket), snapshot (the SQLite image that a head starts from)
 
 **Disk Replica**:
 The encrypted points that `disk-async` storage sends to S3 in the background while the disk confirms writes. It can lag behind the disk (ADR-0025).
