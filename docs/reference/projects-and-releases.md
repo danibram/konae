@@ -79,18 +79,17 @@ New projects save their files under `app/`. The Kernel does not require `sources
 
 ### Delete a project
 
-`project_delete { projectId, name }` needs `write` and deletes a project for good. `name` must equal the project's name, or the call answers `The name does not match this project. Type the project's name exactly to delete it.`
+`project_delete { projectId, name }` needs `write`. `name` must equal the project's name, or the call answers `The name does not match this project. Type the project's name exactly to delete it.`
 
-The address stops answering at once. Konae deletes:
+Deleting removes access. The project leaves the owner's list, its scheduled work stops, and its hostname, path address and custom domain stop answering at once and can be used by another app. No tool, credential or app account can open it again.
 
-- the app folder, with its database, app accounts, uploaded files, backups and custom domain;
-- the stored artifacts;
-- the saved sources;
-- the signing secrets.
+The installation keeps the stored rows, app accounts, uploaded files, sources and signing secrets, and records the project, its owner and the time in `installation_deleted_projects`. With installation storage they stay in the bucket. Otherwise the app folder moves to `deleted/` in the data directory, and so does the folder of a project that never published. Uploads that live in an S3 file store stay there. Copies made after the deletion do not include the project. No command brings a deleted project back, and its ID cannot be used again.
+
+To erase a person's data, delete their rows, account and files before you delete the project. With installation storage, the history in the bucket still holds the earlier versions.
 
 It answers with the deleted Deployment IDs. Read back with `projects_list`.
 
-An app in maintenance refuses it. Export the app first to keep its data. The build agent does not get this tool.
+It also works on an app in maintenance. Export the app first if you may want it back. The build agent does not get this tool.
 
 ## Build and publish
 

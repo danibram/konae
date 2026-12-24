@@ -39,8 +39,8 @@ export function DeleteProjectDialog({ project, published, onClose, onDelete, onD
     open
     title={`Delete ${project.name}`}
     description={published
-      ? "This app is published. Deleting it stops its address and deletes its database, app accounts, uploaded files and backups. This cannot be undone. Export the app folder first to keep its data."
-      : "This removes the app and its files from your account. This cannot be undone."}
+      ? "This app is published. Deleting it stops its address and closes it to everyone, you included. The installation keeps its stored data, but you cannot open it again from here. Export the app folder first to keep a copy."
+      : "This removes the app and its files from your account. You cannot open it again from here."}
     initialFocus={field}
     onClose={close}
     footer={<>

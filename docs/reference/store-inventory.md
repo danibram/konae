@@ -109,7 +109,7 @@ Paths below the crate names are relative to `kernel-rs/<crate>/src/`. The same r
 
 | Entry point or process | Code and stores it changes |
 | --- | --- |
-| Owner MCP and editor | `konae/mcp/` handles project tools and audit. `konae/projects/` saves source revisions and manages release plans in `konae.sqlite`. Project deletion parks the folder in `deleted/`, removes addresses, and deletes uploaded bytes. `konae/owners/` writes owner identity, sessions, admission codes, and delegated credentials. |
+| Owner MCP and editor | `konae/mcp/` handles project tools and audit. `konae/projects/` saves source revisions and manages release plans in `konae.sqlite`. Project deletion removes addresses and access, records the project in `installation_deleted_projects` and keeps its rows and uploaded bytes. Without installation storage the folder moves to `deleted/`. `konae/owners/` writes owner identity, sessions, admission codes, and delegated credentials. |
 | Source edit, publish and start from a folder | `kernel/app_folders/` reads and writes sources and opens app folders. `kernel/deployments/` stages the artifact and database, activates the release, and records applied settings. `kernel/modules/` writes changes to module state. |
 | Server Actions and Functions | `kernel/actions/` executes statements. `kernel/integrations/http.rs` manages API keys and records replay claims. `kernel/functions/invocation.rs` records idempotency receipts alongside the rows it changes. |
 | App account administration | `kernel/app_accounts/` writes identity, expirations, and sign-in challenges. Account and API key administrators also write the revocation ledger. |
