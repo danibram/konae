@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutPackage, AppCutReuse, AppCutSource, PreparedAppCut, Recovery, Repository};
+use konae_backup::database_log::{AppCutFile, AppCutPackage, AppCutReuse, AppCutSource, PreparedAppCut, Recovery, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -112,7 +112,7 @@ pub(crate) async fn prepare_with_blob_change(
         snapshot_app_databases(&layout::data(&source, &app), &layout::data(&scratch.0, &app))?;
         Ok(scratch)
     }).await??;
-    let (file_versions, reused_files) = capture_files(
+    let captured = capture_files(
         files,
         app_id,
         &file_refs,
@@ -134,7 +134,7 @@ pub(crate) async fn prepare_with_blob_change(
         "permissionsSha256": permissions_sha256,
         "permissionModules": settings.modules.keys().collect::<Vec<_>>(),
         "publishedSchemaSha256": schema_sha256,
-        "fileStoreVersions": file_versions,
+        "fileStoreVersions": captured.versions,
     });
 
     repository
@@ -143,7 +143,8 @@ pub(crate) async fn prepare_with_blob_change(
             metadata,
             release_at,
             &permissions_sha256,
-            previous.as_ref().map(|cut| (cut, reused_files)),
+            previous.as_ref().map(|cut| (cut, captured.reused)),
+            captured.in_place,
         )
         .await
 }
@@ -716,6 +717,15 @@ fn invalidate_sessions_and_links(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct CapturedFiles {
+    versions: BTreeMap<String, Option<String>>,
+    /// Paths that the previous cut already describes.
+    reused: Vec<String>,
+    /// Uploads that the bucket keeps where the app serves them.
+    in_place: Vec<AppCutFile>,
+}
+
 async fn capture_files(
     files: &dyn FileStore,
     app_id: &str,
@@ -725,7 +735,7 @@ async fn capture_files(
     previous: Option<&AppCutReuse>,
     next_index: Option<&[Value]>,
     staged: Option<(&str, &Path)>,
-) -> Result<(BTreeMap<String, Option<String>>, Vec<String>)> {
+) -> Result<CapturedFiles> {
     fs::create_dir_all(directory)?;
     let index: Vec<Value> = if let Some(index) = next_index {
         fs::write(directory.join("index.json"), serde_json::to_vec_pretty(index)?)?;
@@ -742,8 +752,7 @@ async fn capture_files(
                 Vec::new() } Err(error) => return Err(error.into()), } };
     let indexed_hashes: HashMap<_, _> = index
 .iter().filter_map(|file| Some((file["id"].as_str()?, file["sha256"].as_str()?))).collect();
-    let mut reused = Vec::new();
-    let mut versions = BTreeMap::new();
+    let mut captured = CapturedFiles::default();
     let previous_versions: BTreeMap<String, Option<String>> = previous
         .and_then(|cut| cut.metadata().get("fileStoreVersions"))
         .filter(|versions| !versions.is_null())
@@ -751,28 +760,49 @@ async fn capture_files(
     for reference in references {
         ensure!(crate::files::valid_file_id(&reference.id), "Files inventory contains an invalid ID.");
         let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
+        let in_place = files.keeps_uploads_for_cuts(app_id, &reference.id).await?;
         if let Some(previous) = previous
             && let Some(file) = previous.file(&relative)
             && file.size == reference.size
+            && file.is_in_place() == in_place
             && match indexed_hashes.get(reference.id.as_str()) {
                 Some(expected) => file.sha256 == *expected,
                 None => matches!(reference.module.as_str(), "documents" | "file-intake"),
             }
             && let Some(version) = previous_versions.get(&reference.id)
         {
-            versions.insert(reference.id.clone(), version.clone());
-            reused.push(relative);
+            captured.versions.insert(reference.id.clone(), version.clone());
+            captured.reused.push(relative);
             continue;
         }
         let path = directory.join(format!("{}.blob", reference.id));
-        if let Some((_, source)) = staged.filter(|(id, _)| *id == reference.id) {
+        let staged = staged.filter(|(id, _)| *id == reference.id).map(|(_, path)| path);
+        if in_place {
+            let (file, version) = match staged {
+                Some(staged) => {
+                    let bytes = tokio::fs::File::open(staged).await?;
+                    (AppCutFile::in_place(relative, &reference.id, bytes).await?, None)
+                }
+                None => {
+                    let (blob, version) = files.get_for_copy(app_id, &reference.id).await?
+                        .with_context(|| format!("App Files blob {} is missing.", reference.id))?;
+                    (AppCutFile::in_place(relative, &reference.id, blob.reader).await?, version)
+                }
+            };
+            ensure!(file.size == reference.size && indexed_hashes.get(reference.id.as_str())
+                .is_none_or(|expected| *expected == file.sha256), "App Files blob {} changed during capture.", reference.id);
+            captured.versions.insert(reference.id.clone(), version);
+            captured.in_place.push(file);
+            continue;
+        }
+        if let Some(source) = staged {
             let source = source.to_owned();
             let (size, digest) = tokio::task::spawn_blocking(move || {
                 konae_backup::copy_file_with_checksum(&source, &path)
             }).await??;
             ensure!(size == reference.size && indexed_hashes.get(reference.id.as_str())
                 .is_none_or(|expected| *expected == digest), "Upload changed during capture.");
-            versions.insert(reference.id.clone(), None);
+            captured.versions.insert(reference.id.clone(), None);
             continue;
         }
         let (mut blob, version) = files
@@ -783,9 +813,9 @@ async fn capture_files(
         let copied = tokio::io::copy(&mut blob.reader, &mut output).await?;
         output.flush().await?;
         ensure!(copied == reference.size, "App Files blob {} ended early.", reference.id);
-        versions.insert(reference.id.clone(), version);
+        captured.versions.insert(reference.id.clone(), version);
     }
-    Ok((versions, reused))
+    Ok(captured)
 }
 
 fn source_digest_sync(source: &Path) -> Result<String> {

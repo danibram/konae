@@ -1184,6 +1184,93 @@ async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> 
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let (client, bucket) = store()?;
+    let app = Uuid::new_v4().simple().to_string();
+    let repository = Repository::in_folder(
+        client.clone(), bucket.clone(), &format!("{app}/data"),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+    )?;
+    let listed = || async {
+        let page = client.list_objects_v2().bucket(&bucket).prefix(format!("{app}/")).send().await?;
+        Ok::<_, anyhow::Error>(page.contents().iter().filter_map(|object| object.key()).map(str::to_owned).collect::<Vec<_>>())
+    };
+    // Two blocks, so a range in the middle of the object is read too.
+    let bytes = (0..5 * 1024 * 1024u32).map(|index| (index % 251) as u8).collect::<Vec<_>>();
+    let file = Uuid::new_v4().to_string();
+    let upload = format!("{app}/files/{file}");
+    let named = format!("{app}/files/patient/42/{file}.pdf");
+    for key in [&upload, &named] {
+        client.put_object().bucket(&bucket).key(key).body(bytes.clone().into()).send().await?;
+    }
+    let staged = root.0.join("cut");
+    std::fs::create_dir(&staged)?;
+    std::fs::write(staged.join("konae.json"), b"{}")?;
+    let path = format!("apps/{app}/data/files/{file}.blob");
+    let cut = |revision: u64, uploads: Vec<konae_backup::database_log::AppCutFile>| {
+        let (repository, staged) = (repository.clone(), staged.clone());
+        async move {
+            let permissions = format!("{revision:064x}");
+            let metadata = serde_json::json!({"publishedRevision": revision, "permissionsSha256": permissions});
+            repository.prepare_app_cut_reusing(&staged, metadata, revision, &permissions, None, uploads).await
+        }
+    };
+    let described = konae_backup::database_log::AppCutFile::in_place(path.clone(), &file, bytes.as_slice()).await?;
+    assert_eq!((described.size, described.blocks.len(), described.is_in_place()), (bytes.len() as u64, 2, true));
+
+    let working = root.0.join("working.sqlite");
+    let mut initial = repository.seed_recovery(&seed_path, cut(1, vec![described]).await?, &working).await?;
+    let restored = root.0.join("restored");
+    initial.materialize_app_cut(&restored).await?;
+    assert_eq!(std::fs::read(restored.join(&path))?, bytes);
+    initial.mark_app_cut_ready().await?;
+    let database = Database::open_recovered(initial).await?;
+    let stored = listed().await?;
+    assert_eq!(stored.iter().filter(|key| key.contains("/app-data/")).count(), 1, "Only konae.json is a block: {stored:?}");
+
+    let kept = repository.capture_confirmed_head().await?;
+    let history = repository.inventory_confirmed_head(&kept).await?;
+    let mut envelopes = std::collections::HashMap::new();
+    for (index, object) in history.objects().into_iter().enumerate() {
+        let envelope = root.0.join(format!("envelope-{index}"));
+        repository.write_confirmed_ciphertext(object, &envelope).await?;
+        envelopes.insert(object.key.clone(), envelope);
+    }
+
+    database.publish_app_cut(cut(2, Vec::new()).await?).await?;
+    let quiet = Duration::from_millis(50);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let sweep = |heads: Vec<konae_backup::database_log::ConfirmedHead>| {
+        let repository = repository.clone();
+        async move {
+            let roots = repository.roots(&heads).await?;
+            let condemned = repository.sweep(&roots, &Default::default(), quiet, &owner).await?.condemned;
+            repository.sweep(&roots, &condemned, quiet, &owner).await
+        }
+    };
+    sweep(vec![kept.clone()]).await?;
+    assert!(listed().await?.contains(&upload), "A point still names the deleted upload");
+    sweep(Vec::new()).await?;
+    let left = listed().await?;
+    assert!(!left.contains(&upload) && left.contains(&named), "{left:?}");
+    let error = repository.inventory_confirmed_head(&kept).await.unwrap_err();
+    assert!(format!("{error:#}").contains("is missing"), "{error:#}");
+
+    let damaged = history.objects().into_iter().filter(|object| object.key.starts_with("files/"))
+        .map(|object| envelopes[&object.key].clone()).next().context("The copy has no upload.")?;
+    let saved = repository.clone().for_saved_history(&history, envelopes)?;
+    saved.materialize_confirmed_app_cut(&history, &root.0.join("from-copy")).await?;
+    assert_eq!(std::fs::read(root.0.join("from-copy").join(&path))?, bytes);
+    std::fs::write(&damaged, b"changed")?;
+    assert!(saved.materialize_confirmed_app_cut(&history, &root.0.join("from-damaged")).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");

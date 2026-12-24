@@ -16,7 +16,7 @@ from support.s3 import S3Gate
 ALPHA, BETA = fixtures.APPS
 BETA_HOST = "startup-idle-beta.localhost"
 PRIVATE = b"kept by a restore point"
-DELETED = b"deleted after the first point"
+DELETED = os.urandom(300_000)
 UNUSED = f"apps/{ALPHA}/data/sources/{'0' * 64}"
 
 
@@ -73,8 +73,13 @@ def scenario(binary, root):
                 uploaded = app.upload_private(port, host, sessions[host], "kept.txt", PRIVATE)
                 files[host] = uploaded if isinstance(uploaded, str) else uploaded["id"]
                 add(port, host, sessions[host], files[host], "first")
+            start = len(gate.observe())
             uploaded = app.upload_private(port, HOST, sessions[HOST], "deleted.txt", DELETED)
             deleted = uploaded if isinstance(uploaded, str) else uploaded["id"]
+            puts = [(urlsplit(event["path"]).path, len(event["body"]))
+                    for event in gate.observe()[start:] if event["method"] == "PUT"]
+            assert sum(path.endswith(f"/apps/{ALPHA}/files/{deleted}") for path, _ in puts) == 1, puts
+            assert sum(size for _, size in puts) < 1.5 * len(DELETED), f"The upload was stored twice: {puts}"
             subprocess.run(["mc", "pipe", f"lab/{env['KONAE_STORAGE_S3_BUCKET']}/{UNUSED}"],
                            input=b"nothing names this", check=True, capture_output=True)
             first = next_point(port)
