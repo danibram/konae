@@ -1253,6 +1253,12 @@ async fn an_app_cut_names_an_upload_where_the_app_serves_it() -> Result<()> {
     };
     sweep(vec![kept.clone()]).await?;
     assert!(listed().await?.contains(&upload), "A point still names the deleted upload");
+    let roots = repository.roots(&[]).await?;
+    let condemned = repository.sweep(&roots, &Default::default(), quiet, &owner).await?.condemned;
+    drop(repository.write_upload(&file).await);
+    repository.sweep(&roots, &condemned, Duration::from_secs(1), &owner).await?;
+    assert!(listed().await?.contains(&upload), "An import brings the upload back while the sweep runs");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     sweep(Vec::new()).await?;
     let left = listed().await?;
     assert!(!left.contains(&upload) && left.contains(&named), "{left:?}");

@@ -108,14 +108,14 @@ def fixture(live):
     (app / "app/actions.json").write_text(json.dumps({"version": 1, "actions": actions}))
 
 
-def import_version(binary, env, live, model, rng, generation):
-    """Give the importer new rows and bytes at the same file ID."""
+def import_version(binary, env, live, model, generation):
+    """Give the importer new rows, and files that an earlier import took away."""
     owner = MEMBERS[generation % 2]
     title = f"import-{generation}"
     rows = {title: owner}
-    files = {FILE: (owner, "private", rng.randbytes(512))}
+    files = {FILE: (owner, "private", random.Random(FILE).randbytes(512))}
     if generation % 2 == 0:
-        files[EXTRA] = (owner, "public", rng.randbytes(128))
+        files[EXTRA] = (owner, "public", random.Random(EXTRA).randbytes(128))
     with tempfile.TemporaryDirectory(dir=live.parent) as tmp:
         data = Path(tmp) / "data"
         assets = data / "files"
@@ -280,7 +280,7 @@ def campaign(args, root, report):
         save(report, args.report)
         if index in {0, len(dates) // 3, 2 * len(dates) // 3}:
             report["operation"] = "import"
-            import_version(operator, env, live, model, rng, counts["imports"])
+            import_version(operator, env, live, model, counts["imports"])
             counts["imports"] += 1
             if previous:
                 restore(previous)

@@ -397,9 +397,7 @@ fn quarantine_unlisted_publications(root: &Path, catalog: &[String]) -> Result<(
         let entry = entry?;
         let id = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
         if catalog.contains(id.as_str()) || !crate::layout::record(root, &id).is_file() { continue; }
-        let quarantine = root.join(leftovers::APP_QUARANTINE);
-        std::fs::create_dir_all(&quarantine)?;
-        std::fs::rename(entry.path(), quarantine.join(format!("{id}-{}", uuid::Uuid::new_v4())))?;
+        leftovers::set_aside_app(root, &id)?;
     }
     Ok(())
 }
@@ -461,6 +459,15 @@ pub async fn enroll_storage_app(state: &AppState, id: &str, claim: HeadClaim) ->
     }
     let database = crate::layout::database(&state.data_root, id);
     if !database.is_file() { crate::initialize_database(&database)?; }
+    // A restore to before the app's first publication leaves its databases behind. A
+    // bootstrap has no such past, so databases in its bucket belong to someone else.
+    if config.has_points() && !config.bootstrap
+        && crate::app_recovery::storage::app_enrollment(&state.data_root, id)?.is_none()
+    {
+        for store in crate::app_recovery::Store::of_app(id) {
+            config.app_repository(&state.data_root, store)?.retire_head().await?;
+        }
+    }
     crate::app_recovery::storage::begin_app_enrollment(&state.data_root, id)?;
     seed_storage_app(state, id, claim, &config).await?;
     state.app_lifecycle.enrolled(id);
@@ -709,7 +716,7 @@ async fn finish_recovery(
     if !remote_files && state.files.store.kind() == "s3" {
         let replayed_database = recovery.destination().to_owned();
         crate::app_recovery::repository::publish_file_blobs(
-            &materialized, &config.app_id, &replayed_database, &package,
+            &repository, &materialized, &config.app_id, &replayed_database, &package,
             state.files.store.as_ref(), Some(&mut recovery),
         ).await?;
     }

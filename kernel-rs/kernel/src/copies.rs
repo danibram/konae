@@ -292,7 +292,15 @@ async fn run_copy_locked(
                 }).await;
                 prune(state, target, &id, &mut cache).await.context("The copy is complete but pruning failed")
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                // One app that could not be saved must not keep what the others deleted.
+                if *target == points && error.is::<blocks::AppJobFailures>()
+                    && let Err(error) = points::sweep(state).await
+                {
+                    eprintln!("{error:#}");
+                }
+                Err(error)
+            }
         };
         let error = match result {
             Ok(pruned) => {
@@ -828,8 +836,7 @@ async fn check_staged_app(
     );
     validation::check_app(staging, app, rebuild)?;
     check_databases(staging, installation)?;
-    let sources_digest = crate::sources::digest_folder(&layout::sources(staging, app)).await?;
-    crate::installation::source_objects::verify_publication(storage, staging, app, &sources_digest, draft, released).await
+    crate::installation::source_objects::stage_draft(storage, staging, app, draft, released).await
         .context("The saved sources differ from the published ones.")
 }
 

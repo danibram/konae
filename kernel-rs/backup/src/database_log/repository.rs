@@ -2068,7 +2068,7 @@ impl Repository {
         ensure!(bytes.len() <= SOURCE_OBJECT_BYTES, "Source object exceeds 64 MiB.");
         let sha256 = hex::encode(Sha256::digest(bytes));
         let key = format!("sources/{sha256}");
-        let _writing = self.write_source(&key).await;
+        let _writing = self.rewrite(&key).await;
         let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?.send().await;
         let observed = self.read_source_object(&sha256).await;
         match observed {

@@ -20,6 +20,17 @@ pub(crate) const INSTALLATION_STAGING: &str = ".s3-installation-";
 /// As long as the restore points of the bucket.
 const QUARANTINE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// Moves the folder of an app out of the way. The bucket holds what it had.
+pub(crate) fn set_aside_app(root: &Path, app: &str) -> Result<()> {
+    let folder = crate::layout::folder(root, app);
+    if folder.try_exists()? {
+        let quarantine = root.join(APP_QUARANTINE);
+        fs::create_dir_all(&quarantine)?;
+        fs::rename(folder, quarantine.join(format!("{app}-{}", uuid::Uuid::new_v4())))?;
+    }
+    Ok(())
+}
+
 /// Folders that this process can remove. The caller holds the lock of the data
 /// folder and has not started a recovery yet.
 pub(crate) fn find(root: &Path, now: SystemTime) -> Result<Vec<PathBuf>> {
@@ -45,7 +56,7 @@ pub(crate) fn find(root: &Path, now: SystemTime) -> Result<Vec<PathBuf>> {
         for entry in entries {
             let entry = entry?;
             if entry.file_type()?.is_dir()
-                && now.duration_since(set_aside(&entry.metadata()?)?).is_ok_and(|age| age > QUARANTINE)
+                && now.duration_since(moved_at(&entry.metadata()?)?).is_ok_and(|age| age > QUARANTINE)
             {
                 found.push(entry.path());
             }
@@ -56,7 +67,7 @@ pub(crate) fn find(root: &Path, now: SystemTime) -> Result<Vec<PathBuf>> {
 
 /// Moving a folder into quarantine changes its status time and keeps its
 /// modification time.
-fn set_aside(metadata: &fs::Metadata) -> io::Result<SystemTime> {
+fn moved_at(metadata: &fs::Metadata) -> io::Result<SystemTime> {
     let modified = metadata.modified()?;
     #[cfg(unix)]
     {

@@ -291,13 +291,6 @@ async fn replace_configured(
                     &stage, deployment, state, release.input,
                 ).await?;
                 let reference = crate::installation::source_objects::capture_configured(&stage, id, config).await?;
-                fs::create_dir_all(build.join(".konae"))?;
-                fs::copy(layout::settings(&stage,id), build.join(layout::SETTINGS_FILE))?;
-                fs::copy(layout::record(&stage,id), build.join(".konae/deployment.json"))?;
-                for name in ["dist", "server"] {
-                    let from = layout::folder(&stage,id).join(name);
-                    if from.exists() { fs::rename(from, build.join(name))?; }
-                }
                 (Some(ReleaseReference { owner: release.owner, revision: release.revision, metadata: release.metadata, reference }), Some(prepared))
             }
             Replacement::Data(_) => (None, None),
@@ -310,8 +303,18 @@ async fn replace_configured(
         drop(db);
         restore_maintenance(&stage, id, previous.as_deref())?;
         close_staged_sqlite(&stage,id)?;
-        let files=file_store::LocalFolder::new(&stage);
-        let cut=crate::app_recovery::repository::prepare(&config.repository(Store::App(id))?,&stage,id,&files,None).await?;
+        let cut = crate::app_recovery::repository::prepare_staged(
+            &config.repository(Store::App(id))?, &stage, id, state.files.store.as_ref(),
+            state.app_recovery.confirmed_cut(id).await?).await?;
+        if release.is_some() {
+            fs::create_dir_all(build.join(".konae"))?;
+            fs::copy(layout::settings(&stage,id), build.join(layout::SETTINGS_FILE))?;
+            fs::copy(layout::record(&stage,id), build.join(".konae/deployment.json"))?;
+            for name in ["dist", "server"] {
+                let from = layout::folder(&stage,id).join(name);
+                if from.exists() { fs::rename(from, build.join(name))?; }
+            }
+        }
         let package = config.repository(Store::Installation)?.prepare_operation_payload(
             &stage, "installation app import package",
             serde_json::Map::from_iter([("appId".into(), json!(id))]),
@@ -382,6 +385,7 @@ async fn apply(
             ).await?;
         }
         crate::app_recovery::repository::publish_verified_file_blobs(
+            &config.repository(Store::App(id))?,
             &cut_root,
             id,
             &main,
@@ -425,7 +429,8 @@ async fn apply(
             let reference = Some(release.reference.as_str());
             crate::installation::source_objects::record_versions(&tx, id, reference, reference)?;
         }
-        crate::installation::app_catalog::confirm_import(&tx, &cut_root, id, &cut_ref)?;
+        let build = crate::installation::app_catalog::published_build_in(&cut.metadata)?;
+        crate::installation::app_catalog::confirm_import(&tx, &cut_root, id, &cut_ref, build)?;
         crate::installation::app_wakes::confirm_import(&tx, id)?;
         ensure!(tx.execute(
             "DELETE FROM installation_app_imports WHERE app_id=?1 AND pending=?2",
