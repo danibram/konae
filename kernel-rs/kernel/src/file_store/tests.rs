@@ -136,7 +136,7 @@ pub async fn store_contract(store: &dyn FileStore, scratch: &Path) {
     assert!(store.list(&uuid::Uuid::new_v4().to_string()).await.unwrap().is_empty());
     store.delete(&deployment, &a).await.unwrap();
     store.delete(&deployment, &a).await.unwrap();
-    let kept = store.keeps_uploads_for_cuts(&deployment, &a).await.unwrap();
+    let kept = store.keeps_uploads_for_cuts();
     assert_eq!(store.get(&deployment, &a, None).await.unwrap().is_some(), kept);
     assert_eq!(store.list(&deployment).await.unwrap(), if kept { listed } else { vec![b.clone()] });
     store.delete(&deployment, &b).await.unwrap();

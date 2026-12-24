@@ -65,8 +65,8 @@ pub(crate) async fn prepare_staged(
     repository: &Repository, root: &Path, app_id: &str, files: &dyn FileStore, previous: Option<AppCutReuse>,
 ) -> Result<PreparedAppCut> {
     let folder = layout::files(root, app_id);
-    for reference in modules::blob_references_in_data_dir(&layout::data(root, app_id))? {
-        if files.keeps_uploads_for_cuts(app_id, &reference.id).await? {
+    if files.keeps_uploads_for_cuts() {
+        for reference in modules::blob_references_in_data_dir(&layout::data(root, app_id))? {
             let path = folder.join(format!("{}.blob", reference.id));
             let (size, sha256) = copies::checksum_file(&path)
                 .with_context(|| format!("Staged Files blob {} is missing.", reference.id))?;
@@ -470,7 +470,7 @@ pub(crate) async fn publish_file_blobs(
 /// Brings an upload back to the store, unless its bytes are there already. Restore
 /// points name a kept upload by its ID, so other bytes never take its place.
 pub(crate) async fn return_upload(repository: &Repository, files: &dyn FileStore, app_id: &str, blob: &RestoredBlob) -> Result<()> {
-    let kept = files.keeps_uploads_for_cuts(app_id, &blob.id).await?;
+    let kept = files.keeps_uploads_for_cuts();
     let _returning = if kept { Some(repository.write_upload(&blob.id).await) } else { None };
     let expected = (blob.size, blob.sha256.clone());
     if let Some((stored, _)) = files.get_for_copy(app_id, &blob.id).await? {
@@ -811,10 +811,10 @@ async fn capture_files(
         .and_then(|cut| cut.metadata().get("fileStoreVersions"))
         .filter(|versions| !versions.is_null())
 .map(|versions| serde_json::from_value(versions.clone())).transpose()?.unwrap_or_default();
+    let in_place = files.keeps_uploads_for_cuts();
     for reference in references {
         ensure!(crate::files::valid_file_id(&reference.id), "Files inventory contains an invalid ID.");
         let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
-        let in_place = files.keeps_uploads_for_cuts(app_id, &reference.id).await?;
         if let Some(previous) = previous
             && let Some(file) = previous.file(&relative)
             && file.size == reference.size

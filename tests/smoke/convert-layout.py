@@ -303,7 +303,7 @@ def seed(lab):
 
 
 def name_uploads(lab):
-    """`files-place apply` refuses installation storage, so a bucket gets named
+    """`files-place apply` refuses installation storage, so a bucket has named
     uploads there only when they were activated before its databases moved to S3."""
     entry = {"folder": "invoices/2026", "name": "first.txt"}
     files = {APPS[0]: next(file for file, body in lab.files.items() if body == NAMED), DELETED: lab.deleted_named}
@@ -379,12 +379,13 @@ def convert(lab):
     converted = bucket()
     changed = {key for key, _ in layout_1(converted).items() ^ source.items()}
     assert not changed and "installation/conversion" not in converted, sorted(changed)[:20]
-    served = {"apps/" + key.replace("/", "/files/", 1) for key in (*lab.named, f"{DELETED}/{lab.deleted_file}")}
-    assert served <= converted.keys(), served - converted.keys()
+    uploads = {APPS[0]: set(lab.files), DELETED: {lab.deleted_file, lab.deleted_named}}
+    for project, files in uploads.items():
+        folder = f"apps/{project}/files/"
+        assert under(converted, folder).keys() == {folder + file for file in files}, under(converted, folder)
     assert not under(converted, f"apps/{FORGOTTEN}/")
-    # Only an upload with a name of its own has a second copy, in the app cut.
     copies = "".join(key for key in under(converted, "apps/") if "/app-data/" in key)
-    assert [body for body in (PRIVATE, KEPT, NAMED) if hashlib.sha256(body).hexdigest() in copies] == [NAMED]
+    assert not [body for body in (PRIVATE, KEPT, NAMED) if hashlib.sha256(body).hexdigest() in copies], "stored twice"
     lab.run(lab.on("old"), refused="Start Konae on the converted volume or on an empty one")
     lab.migrate(lab.on("old"), "stage-s3", lab.root / "stage", refused="first delete installation/ and apps/")
     lab.migrate(lab.on("final"), "retire", refused="no restore point yet")

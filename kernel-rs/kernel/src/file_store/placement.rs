@@ -18,6 +18,9 @@ pub(super) async fn command(
     let digest = env_var("KONAE_S3_FILE_LAYOUT")
         .context("Set KONAE_S3_FILE_LAYOUT to the candidate layout document's SHA-256.")?;
     let settings = configured_s3()?.context("File placement requires S3.")?;
+    ensure!(
+        settings.layout == BucketLayout::V1,
+        "This installation has one folder per app, where the key of an upload is its file ID. files-place cannot name it.");
     let flat = S3Store::new(settings.clone());
     let named = S3Store::candidate(settings.clone(), &digest).await?;
     let paths = named.paths_for(app)?;
@@ -27,9 +30,6 @@ pub(super) async fn command(
         Some(recover_files_command(root, installation).await?) } else { None };
     let previous = named.active_layout().await?;
     if mode == "retire" {
-        ensure!(
-            settings.layout == BucketLayout::V1,
-            "This bucket removes the original keys by itself. Its sweep waits until no version or restore point of the app names them.");
         ensure!(
             previous
                 .as_ref()
