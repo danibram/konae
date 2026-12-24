@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-24
+
 ### Added
 
 - `storage-migrate stage-s3` and `to-s3` move an installation that already exists to one folder per app in its own bucket, with its apps, accounts, uploads, unpublished projects, owner backups and the data of deleted projects. The old objects stay until `storage-migrate retire` lists them and the operator confirms that list. After the move, 0.30 refuses to start on the old volume, and app users have to sign in again once. [The steps](./docs/operate.md#move-an-installation-to-one-folder-per-app) say how to go back and what to do after an interruption.
