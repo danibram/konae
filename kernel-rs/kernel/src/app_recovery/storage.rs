@@ -163,6 +163,11 @@ impl StorageConfig {
         })
     }
 
+    /// Whether copies are restore points beside the data of each app.
+    pub(crate) fn has_points(&self) -> bool {
+        self.s3.layout == BucketLayout::V2
+    }
+
     /// Where the saved sources of an app live.
     pub(crate) fn sources(&self, app: &str) -> Result<Repository> {
         self.repository(match self.s3.layout {

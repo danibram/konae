@@ -107,12 +107,17 @@ def run(binary, root):
             else:
                 raise AssertionError("The Kernel served a file with the wrong digest.")
 
-        # Upgrades from versions without receipts must replay SQLite independently
-        # of the published files. The first request still checks the current head.
+        # The published build answers a page without the app's databases. Reading
+        # rows replays SQLite apart from the published files, and checks the head.
         env["KONAE_STORAGE_CACHE_BYTES"] = "0"
         with installation.server(binary, env) as (port, _):
             start = len(gate.observe())
             assert smoke.RELEASE_MARKER.encode() in smoke.app_request(port, host, "/")[0]
+            paths = [urlsplit(e["path"]).path for e in gate.observe()[start:]]
+            assert paths and all("/data/sources/" in path for path in paths), paths
+            assert not any(db.exists() for db in databases)
+            _, cookie = smoke.app_login(port, host, smoke.ACCOUNTS[0])
+            assert len(smoke.read_entries(port, host, cookie, function_reads=False)) == 2
             assert_reused(start)
             assert not list(index.parent.glob("*.blob"))
 

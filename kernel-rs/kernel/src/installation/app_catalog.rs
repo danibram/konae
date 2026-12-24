@@ -192,8 +192,12 @@ pub(crate) fn stage_import(
 }
 
 fn build_reference(cut: &PreparedAppCut) -> Result<Option<String>> {
-    Ok(cut.metadata().get("publishedBuild").filter(|v| !v.is_null())
-        .map(serde_json::to_string).transpose()?)
+    published_build_in(cut.metadata())
+}
+
+/// The build that the metadata of an app cut names.
+pub(crate) fn published_build_in(metadata: &serde_json::Value) -> Result<Option<String>> {
+    Ok(metadata.get("publishedBuild").filter(|build| !build.is_null()).map(serde_json::to_string).transpose()?)
 }
 
 fn stage_build(db: &Connection, app: &str, digest: &str, build: Option<String>) -> Result<()> {
@@ -368,13 +372,27 @@ pub(crate) async fn recover(state: &AppState, apps: &[String]) -> Result<()> {
         }
         for (app, publication, cut, build) in publications {
             reconcile(tx, &app, &publication, &cut)?;
-            tx.execute(
-                "UPDATE installation_app_catalog SET build_reference=?2,build_cut=?3 WHERE app_id=?1",
-                params![app, build, cut.sha256],
-            )?;
+            set_build(tx, &app, &cut, build)?;
         }
         Ok(())
     }).await
+}
+
+fn set_build(tx: &Connection, app: &str, cut: &AppCutRef, build: Option<String>) -> Result<()> {
+    tx.execute(
+        "UPDATE installation_app_catalog SET build_reference=?2,build_cut=?3 WHERE app_id=?1",
+        params![app, build, cut.sha256],
+    )?;
+    Ok(())
+}
+
+/// Records the publication that a restore confirmed. A volume without the build
+/// serves the app only when the catalog says where the bucket keeps it.
+pub(super) fn confirm_restored(
+    tx: &Connection, root: &Path, app: &str, cut: &AppCutRef, build: Option<String>,
+) -> Result<()> {
+    confirm_import(tx, root, app, cut)?;
+    set_build(tx, app, cut, build)
 }
 
 pub(crate) fn confirm_import(

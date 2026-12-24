@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{Database, HeadClaim, PreparedAppCut};
+use konae_backup::database_log::{Database, PreparedAppCut};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -542,22 +542,20 @@ async fn apply(
             .await
             .context("The historical installation configuration could not be verified.")?;
     }
-    let files = if plan.app.is_some() {
-        Some(crate::file_store::Files::open(
-            root,
-            crate::file_store::FileLimits::from_env()?,
-            Some(config.s3.clone()),
-        ).await.context("Could not open the configured FileStore for app restore.")?)
-    } else {
-        None
-    };
+    let files = crate::file_store::Files::open(
+        root,
+        crate::file_store::FileLimits::from_env()?,
+        Some(config.s3.clone()),
+    ).await.context("Could not open the configured FileStore for the restore.")?;
     let mut writers = Vec::new();
+    let mut publications = Vec::new();
     for (index, target) in plan.stores.iter().enumerate() {
-        if let (Some(app), Some(files), Some(cut)) = (&plan.app, &files, &target.cut) {
-            let cut_root = scratch.join(format!("historical-app-cut-{app}"));
-            let app_package = config.repository(Store::App(app))?.materialize_prepared(cut, &cut_root).await?;
+        let mut build = None;
+        if let Some(cut) = &target.cut {
+            let app = &target.app;
+            let app_package = config.repository(Store::App(app))?.checked_package(cut).await?;
             crate::app_recovery::repository::publish_verified_file_blobs(
-                &cut_root,
+                &staged,
                 app,
                 &layout::database(&staged, app),
                 &app_package,
@@ -565,24 +563,32 @@ async fn apply(
             )
             .await
             .with_context(|| format!("Could not verify FileStore blobs for restored app {app}."))?;
+            build = super::app_catalog::published_build_in(&app_package.metadata)?;
         }
         phase(root, pending, &format!("replacing {}", target.identity))?;
-        writers.push(
-            replace_store(root, stores, config, target, &staged, &scratch)
-                .await
-                .with_context(|| {
-                    format!(
-                        "Historical restore {} stopped at store {}. Start again to resume.",
-                        pending.operation, target.identity) })?);
+        let writer = replace_store(root, stores, config, target, &staged, scratch)
+            .await
+            .with_context(|| {
+                format!(
+                    "Historical restore {} stopped at store {}. Start again to resume.",
+                    pending.operation, target.identity) })?;
+        if target.cut.is_some() {
+            let cut = writer.app_cut_ref().await?.context("Restored app has no confirmed cut.")?;
+            publications.push(Publication { app: target.app.clone(), cut, build });
+        }
+        writers.push(writer);
         ensure!(
             stop_after != Some(InterruptAfter::Store(index + 1)),
             "Injected historical restore interruption after store {}.",
             index + 1);
     }
+    if config.has_points() {
+        for publication in &publications {
+            crate::copies::points::mark_opened(root, &publication.app)?;
+        }
+    }
     if let Some(app) = &plan.app {
-        let main = plan.stores.iter().position(|target| target.identity == *app)
-            .context("Restore has no app database.")?;
-        let cut = writers[main].app_cut_ref().await?.context("Restored app has no confirmed cut.")?;
+        let publication = publications.pop().context("Restore has no app database.")?;
         // Closing the writers before renaming their directory keeps SQLite from
         // appending to a WAL in the previous folder after the swap.
         for writer in writers.drain(..) {
@@ -596,10 +602,11 @@ async fn apply(
         }
         install_restored_app_folder(root, &staged, app, &plan.operation)
             .context("Could not install the selected app folder.")?;
-        confirm_app_catalog(root, &cut, root, app, &plan)
-            .await
+        confirm_app_catalog(root, publication, &plan)
             .context("Could not confirm the restored app in the installation catalog.")?;
     } else {
+        confirm_catalog(&staged, publications)
+            .context("Could not confirm the restored apps in the installation catalog.")?;
         replace_installation_with_control(root, stores, &staged, confirmed).await?;
     }
     ensure!(
@@ -651,25 +658,37 @@ fn install_restored_app_folder(root: &Path, staged: &Path, app: &str, operation:
     Ok(())
 }
 
-async fn confirm_app_catalog(
-    root: &Path,
-    cut: &konae_backup::database_log::AppCutRef,
-    staged: &Path,
-    app: &str,
-    plan: &Plan,
-) -> Result<()> {
+/// An app as its restored head serves it.
+struct Publication {
+    app: String,
+    cut: konae_backup::database_log::AppCutRef,
+    build: Option<String>,
+}
+
+fn confirm_app_catalog(root: &Path, Publication { app, cut, build }: Publication, plan: &Plan) -> Result<()> {
     let mut connection = database::open(root)?;
     let tx = connection.transaction()?;
-    super::app_catalog::confirm_import(&tx, staged, app, cut)?;
-    super::app_wakes::confirm_import(&tx, app)?;
+    super::app_catalog::confirm_restored(&tx, root, &app, &cut, build)?;
+    super::app_wakes::confirm_import(&tx, &app)?;
     super::source_objects::record_versions(
         &tx,
-        app,
+        &app,
         plan.source_draft.as_deref(),
         plan.source_released.as_deref(),
     )?;
     tx.commit()?;
     connection.verify_read()
+}
+
+/// Fills the catalog that `rebuild_catalog` left empty in the staged installation.
+fn confirm_catalog(staged: &Path, publications: Vec<Publication>) -> Result<()> {
+    let mut connection = Connection::open_with_flags(database::path(staged), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = connection.transaction()?;
+    for Publication { app, cut, build } in publications {
+        super::app_catalog::confirm_restored(&tx, staged, &app, &cut, build)?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 async fn replace_installation_with_control(
@@ -702,8 +721,7 @@ async fn replace_store(
         database } else { let repository = config.app_repository(root, Store::named(&target.app, &target.identity)?)?;
         let directory = scratch.join(&target.identity);
         fs::create_dir(&directory)?;
-        let mut recovery = repository
-.begin_recovery(&directory.join("current.sqlite"), HeadClaim::WhenFree).await?;
+        let mut recovery = repository.begin_recovery_after_lease(&directory.join("current.sqlite")).await?;
         ensure!(
             recovery.app_cut_ref().is_some() == target.cut.is_some(),
             "Historical target does not match the existing S3 store kind.");
@@ -737,7 +755,7 @@ fn test_stop_after() -> Option<InterruptAfter> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use konae_backup::SqliteSnapshot;
+    use konae_backup::{SqliteSnapshot, database_log::HeadClaim};
     use sha2::Digest;
     use std::{sync::Arc, time::Duration};
 

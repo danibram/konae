@@ -1,6 +1,6 @@
 # Historical copies preserve installation and app recovery points
 
-Status: proposed for independent scheduling and provider-side copying. The copy and restore contract below already runs on a single node.
+Status: superseded by [ADR-0028](0028-a-restore-point-names-what-the-bucket-already-holds.md) for the copies that an installation keeps in its own bucket. The contract below still applies to directory copies, to separate copy buckets and to the bucket layout of 0.29.
 
 The [live S3 history](0018-s3-holds-the-confirmed-sqlite-history.md) compacts old segments. An operator who needs to undo a deletion must be able to recover an earlier point after compaction. A historical copy preserves the installation's authority. [Export and import](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import) transfer an app to a new owner or installation.
 
