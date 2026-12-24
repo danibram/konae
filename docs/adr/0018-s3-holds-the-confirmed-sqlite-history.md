@@ -14,7 +14,7 @@ The installation keeps internal records in `konae.sqlite`. Each app keeps separa
 2. It publishes the references and renewed deadline together with `If-Match` on the last head ETag. Creation uses `If-None-Match: *`. A separate app lease would leave a gap between checking ownership and publishing data.
 3. The Kernel acknowledges the write only after confirmation. An ambiguous response requires a read-back matching the exact proposed head. If the result stays unknown, the writer stops admitting writes.
 
-Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Segments split at 64 MiB on commit boundaries. Online snapshots rotate after roughly 32 MiB of WAL or five minutes of writes.
+Up to eight eligible queued SQL mutations can share a publication. Actions with Signals, notices, document issue or `subscribe` stay separate. Segments split at 64 MiB on commit boundaries. Online snapshots rotate after 32 MiB of WAL or 64 segments. A new snapshot uploads only the blocks that differ from the current one.
 
 The Kernel reuses bounded SQLite connections and prepared statements. It attaches the WAL commit fence per transaction. Synchronous durability hooks require a multithread runtime or a blocking thread.
 

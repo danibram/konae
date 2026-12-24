@@ -41,6 +41,7 @@ Update the existing record when a decision changes. Git keeps the previous text.
 | ADR | Question |
 | --- | --- |
 | [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | How does S3 confirm SQLite writes and reopen idle apps? |
+| [0027](0027-each-app-has-one-folder-in-the-bucket.md) | Where does each app keep its objects in the bucket? |
 | [0021](0021-historical-copies-run-per-app-in-object-storage.md) | How do historical copies restore one app or an installation? |
 
 ## Proposals
