@@ -403,15 +403,10 @@ static BODY_PUMP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_n
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
 async fn real_http_stream_accepts_100mb_and_refuses_the_next_byte_without_content_length() {
-    let executable = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
-    let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
-        .map(|root| MemoryPolicy::LinuxCgroup {
-            delegated_root: root.into(),
-        }).unwrap_or(MemoryPolicy::DevelopmentPolling);
     let root = std::env::temp_dir().join(format!("konae-function-100mb-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let mut state = AppState::for_test(&root);
-    state.functions = Arc::new(Runtime::configured(executable.into(), policy, Duration::from_secs(180), Duration::from_secs(1)));
+    state.functions = Runtime::real_worker(Duration::from_secs(180), Duration::from_secs(1));
     let id = "http_functions_100mb";
     let mut payload = release(id, STREAM_HANDLER);
     payload["initialModules"] = json!({"functions":{"on":true}});
@@ -755,15 +750,10 @@ async fn a_manifest_written_in_place_with_the_same_size_is_rechecked() {
 #[tokio::test]
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
 async fn completed_function_calls_have_one_daily_count() {
-    let executable = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap();
     let root = std::env::temp_dir().join(format!("konae-function-usage-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let mut state = AppState::for_test(&root);
-    let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
-        .map(|root| MemoryPolicy::LinuxCgroup {
-            delegated_root: root.into(),
-        }).unwrap_or(MemoryPolicy::DevelopmentPolling);
-    state.functions = Arc::new(Runtime::configured(executable.into(), policy, Duration::from_secs(5), Duration::from_secs(1)));
+    state.functions = Runtime::real_worker(Duration::from_secs(5), Duration::from_secs(1));
     let deployment = publish(&state, &release("function_usage", "export function handle() { return new Response('ok'); }")).await;
     let service = crate::stack(state, axum::Router::new());
     let from = crate::usage::day(crate::now_ms());
@@ -790,23 +780,13 @@ async fn completed_function_calls_have_one_daily_count() {
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
 async fn real_functions_http_auth_transaction_publish_deadline_and_usage() {
     const DEADLINE_MS: u64 = 3500;
-    let executable = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
     if let Some(root) = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP") {
         konae_functions_executor::validate_linux_worker_containment(&PathBuf::from(root)).unwrap();
     }
     let root = std::env::temp_dir().join(format!("konae-function-http-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let mut state = AppState::for_test(&root);
-    let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
-        .map(|root| MemoryPolicy::LinuxCgroup {
-            delegated_root: root.into(),
-        }).unwrap_or(MemoryPolicy::DevelopmentPolling);
-    state.functions = Arc::new(Runtime::configured(
-        executable.into(),
-        policy,
-        Duration::from_millis(DEADLINE_MS),
-        Duration::from_millis(500),
-    ));
+    state.functions = Runtime::real_worker(Duration::from_millis(DEADLINE_MS), Duration::from_millis(500));
     let id = "http_functions";
     let mut payload = release(id, HANDLER);
     payload["initialModules"] = json!({"functions":{"on":true},"auth":{"on":true},"actions":{"on":true}});
@@ -862,34 +842,32 @@ async fn real_functions_http_auth_transaction_publish_deadline_and_usage() {
     assert_eq!(first["rows"][0]["id"], 1);
     assert_eq!(first["cookie"], false);
     assert_eq!(first["authorization"], false);
-    if std::env::var_os("KONAE_TEST_FUNCTION_CGROUP").is_some() {
-        let previous_worker_pid = state
-            .functions
-            .debug_state()
-            .split("worker pid=Some(")
-            .nth(1)
-            .and_then(|worker| worker.split(')').next())
+    let previous_worker_pid = state
+        .functions
+        .debug_state()
+        .split("worker pid=Some(")
+        .nth(1)
+        .and_then(|worker| worker.split(')').next())
 .and_then(|pid| pid.parse::<u32>().ok()).expect("the app must have a worker before the memory pressure request");
-        let pressure = get("/pressure", &accounts[0].0).send().await.unwrap();
-        let status = pressure.status();
-        let failure: Value = pressure.json().await.unwrap();
-        let killed = status == StatusCode::BAD_GATEWAY && failure["code"] == "worker_memory_limit";
-        let deadline = status == StatusCode::GATEWAY_TIMEOUT && failure["code"] == "deadline_exceeded";
-        assert!(killed || deadline, "{status} {failure}");
-        let recovery_started = Instant::now();
-        let body: Value = tokio::time::timeout(Duration::from_millis(DEADLINE_MS), async {
-            let recovered = get("", &accounts[0].0).send().await.unwrap();
-            assert_eq!(recovered.status(), StatusCode::OK);
-            recovered.json().await.unwrap() }).await.expect("the next request must finish within one function deadline");
-        assert_eq!(body["calls"], 1);
-        assert_eq!(body["rows"], json!([{"id": 1, "quantity": 2}]));
-        assert!(
-            !PathBuf::from(format!("/proc/{previous_worker_pid}")).exists(),
-            "the worker must be killed and reaped before the next request returns");
-        let runtime = state.functions.debug_state();
-        assert!(!runtime.contains("worker mutex held"), "{runtime}");
-        println!("kernel_http_oom={} recovery=200 recovery_ms={}", failure["code"], recovery_started.elapsed().as_millis());
-    }
+    let pressure = get("/pressure", &accounts[0].0).send().await.unwrap();
+    let status = pressure.status();
+    let failure: Value = pressure.json().await.unwrap();
+    let killed = status == StatusCode::BAD_GATEWAY && failure["code"] == "worker_memory_limit";
+    let deadline = status == StatusCode::GATEWAY_TIMEOUT && failure["code"] == "deadline_exceeded";
+    assert!(killed || deadline, "{status} {failure}");
+    let recovery_started = Instant::now();
+    let body: Value = tokio::time::timeout(Duration::from_millis(DEADLINE_MS), async {
+        let recovered = get("", &accounts[0].0).send().await.unwrap();
+        assert_eq!(recovered.status(), StatusCode::OK);
+        recovered.json().await.unwrap() }).await.expect("the next request must finish within one function deadline");
+    assert_eq!(body["calls"], 1);
+    assert_eq!(body["rows"], json!([{"id": 1, "quantity": 2}]));
+    assert!(
+        !PathBuf::from(format!("/proc/{previous_worker_pid}")).exists(),
+        "the worker must be killed and reaped before the next request returns");
+    let runtime = state.functions.debug_state();
+    assert!(!runtime.contains("worker mutex held"), "{runtime}");
+    println!("kernel_http_oom={} recovery=200 recovery_ms={}", failure["code"], recovery_started.elapsed().as_millis());
     let second: Value = get("", &accounts[1].0).send().await.unwrap().json().await.unwrap();
     assert_eq!(second["calls"], 1, "{second} runtime={}", state.functions.debug_state());
     assert_eq!(second["rows"][0]["id"], 2);
@@ -1102,8 +1080,7 @@ async fn real_functions_http_auth_transaction_publish_deadline_and_usage() {
     let a_series = series.iter().find(|row| row["version"] == deployed.artifact_version).unwrap();
     let b_series = series.iter().find(|row| row["version"] == b.artifact_version).unwrap();
     let c_series = series.iter().find(|row| row["version"] == c.artifact_version).unwrap();
-    let expected_samples = if std::env::var_os("KONAE_TEST_FUNCTION_CGROUP").is_some() { 23 } else { 21 };
-    assert_eq!(a_series["samples"], expected_samples, "{latency}");
+    assert_eq!(a_series["samples"], 23, "{latency}");
     assert_eq!(a_series["timeouts"], 1, "{latency}");
     assert_eq!(a_series["replays"], 3, "{latency}");
     assert_eq!(a_series["errorCounts"]["handler_error"], 1);

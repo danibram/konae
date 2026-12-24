@@ -1,4 +1,4 @@
-"""Compare packaged Functions runners on a synthetic Hono app on native Linux."""
+"""Compare Functions in a Kernel image and in the last release, on a synthetic Hono app on native Linux."""
 from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
@@ -115,13 +115,11 @@ class Client:
 
 
 @contextmanager
-def kernel(image, kind, folders):
-    security = [] if kind == "wasm" else ["--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined"]
+def kernel(image, folders):
     container = output(
         "docker", "run", "-d", "--cgroupns", "private", "-p", "127.0.0.1::8787",
         "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
-        *security, "-v", f"{folders}:/kernel/apps",
-        "-e", f"KONAE_FUNCTIONS_RUNNER_KIND={kind}", "-e", f"KONAE_FUNCTIONS_IDLE_MS={IDLE_MS}",
+        "-v", f"{folders}:/kernel/apps", "-e", f"KONAE_FUNCTIONS_IDLE_MS={IDLE_MS}",
         "-e", "KONAE_HOST_SUFFIX=localhost", "-e", "KONAE_PUBLIC_ORIGIN=http://localhost", image,
     )
     try:
@@ -138,10 +136,10 @@ def kernel(image, kind, folders):
             finally:
                 connection.close()
             if output("docker", "inspect", "-f", "{{.State.Running}}", container) == "false":
-                raise RuntimeError(f"{kind} Kernel exited during startup")
+                raise RuntimeError(f"{image} exited during startup")
             time.sleep(0.5)
         else:
-            raise RuntimeError(f"{kind} Kernel failed to start")
+            raise RuntimeError(f"{image} failed to start")
         client = Client(port)
         try:
             yield container, client
@@ -188,6 +186,7 @@ def measure(container, client, samples):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
+    parser.add_argument("--previous", required=True, help="Kernel image of the last release")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sessions", type=int, default=5)
     parser.add_argument("--samples", type=int, default=40)
@@ -197,27 +196,28 @@ def main():
     with tempfile.TemporaryDirectory(prefix="konae-functions-perf-") as scratch:
         root = Path(scratch)
         os.chmod(root, 0o755)
-        runs = {"wasm": [], "deno": []}
+        images = {"candidate": args.image, "previous": args.previous}
+        runs = {side: [] for side in images}
         with ExitStack() as stack:
-            kernels = {kind: stack.enter_context(kernel(args.image, kind, export_app(root / kind)))
-                       for kind in runs}
+            kernels = {side: stack.enter_context(kernel(image, export_app(root / side)))
+                       for side, image in images.items()}
             for session in range(args.sessions):
-                for kind in (("wasm", "deno") if session % 2 == 0 else ("deno", "wasm")):
-                    runs[kind].append(measure(*kernels[kind], args.samples))
+                for side in (images if session % 2 == 0 else reversed(images)):
+                    runs[side].append(measure(*kernels[side], args.samples))
 
     ratios = {}
     for case in ("get", "post", "alternating"):
-        for path in runs["wasm"][0][case]:
-            centers = {kind: median(median(run[case][path]) for run in runs[kind]) for kind in runs}
-            ratios[f"{case}:{path}"] = round(centers["wasm"] / centers["deno"], 3)
-    cold_max = max(sample for run in runs["wasm"] for series in run["cold"].values() for sample in series)
-    report = {"kernel": platform.release(), "arch": platform.machine(), "image": args.image,
+        for path in runs["candidate"][0][case]:
+            centers = {side: median(median(run[case][path]) for run in runs[side]) for side in runs}
+            ratios[f"{case}:{path}"] = round(centers["candidate"] / centers["previous"], 3)
+    cold_max = max(sample for run in runs["candidate"] for series in run["cold"].values() for sample in series)
+    report = {"kernel": platform.release(), "arch": platform.machine(), "images": images,
               "git": output("git", "-C", str(ROOT), "rev-parse", "HEAD"),
-              "wasmToDeno": ratios, "wasmColdMaxMs": cold_max, "sessions": runs}
+              "toPrevious": ratios, "coldMaxMs": cold_max, "sessions": runs}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write_json(args.out, report)
     print({key: value for key, value in report.items() if key != "sessions"})
-    assert max(ratios.values()) <= 1.5 and cold_max < 250, "ADR-0020 latency guard failed"
+    assert max(ratios.values()) <= 1.5 and cold_max < 250, "ADR-0017 latency guard failed"
 
 
 if __name__ == "__main__":

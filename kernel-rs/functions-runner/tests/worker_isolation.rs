@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::thread;
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
-#[path = "fixtures/worker.rs"]
+#[path = "../../functions-guest/fixtures/worker.rs"]
 mod fixtures;
 
 type Bundle = BTreeMap<String, String>;
@@ -366,7 +366,7 @@ fn a_shutdown_export_is_an_ordinary_export_that_never_runs() {
 
 #[test]
 fn both_runners_follow_the_portable_web_contract() {
-    let bundles = bundle(include_str!("fixtures/function-contract.js"));
+    let bundles = bundle(include_str!("../../functions-guest/fixtures/function-contract.js"));
     let timeout = Duration::from_secs(5);
     let mut instance = worker(&bundles, timeout);
     let output = invoke(&mut instance, input("/", "alice"), timeout).unwrap();

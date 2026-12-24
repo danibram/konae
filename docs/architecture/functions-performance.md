@@ -113,7 +113,7 @@ Warm GET and POST used 200 samples per session. The alternating case used 100 pe
 
 The follow-up [keeps several components linked per worker](https://github.com/danibram/konae/pull/65). On that VM, alternating p50 fell from 37.6–38.6 ms to 17.3–17.6 ms in a separate comparison. Cold p50 went from 139.8–167.3 ms to 35.0–35.2 ms. Worker spawns reuse verified file descriptors and map native code and memory images from them. [IPC/4 removes `shutdown`](https://github.com/danibram/konae/pull/64), so each request ends with its Store.
 
-The Functions runner workflow runs a synthetic Hono fixture on native Ubuntu 24.04 amd64 and arm64. It compares the two packaged runners on HTTP GET, POST and alternating function paths, checks every response against the expected SQLite count, and verifies that the worker retires before each cold sample. The workflow uploads the samples for [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md).
+The Functions runner workflow runs a synthetic Hono fixture on native Ubuntu 24.04 amd64 and arm64. It compares the Kernel image under test with the last release on HTTP GET, POST and alternating function paths, checks every response against the expected SQLite count, and verifies that the worker retires before each cold sample. Through v0.30 the workflow compared StarlingMonkey with deno_core instead, as in the table below. The workflow uploads the samples for [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md).
 
 ### Native Ubuntu results
 
@@ -134,4 +134,4 @@ On the same Linux VM, the protected app sent eight S3 requests per successful PO
 
 After the optimization, the protected Functions drill observed three head GETs and two PUTs to commit a new POST. A retry with a confirmed idempotency receipt used one head GET and created no WAL segment. The recovery drill also checked interrupted commits and writer takeover. [S3 change and proof](https://github.com/danibram/konae/pull/67)
 
-The [Linux driver](../../spikes/functions-performance/linux.py) compares packaged runners on a synthetic Hono app. Git history before v0.18.1 contains the macOS drivers, Linux VM aggregates and native Linux samples.
+The [Linux driver](../../spikes/functions-performance/linux.py) compares two Kernel images on a synthetic Hono app. Git history before v0.18.1 contains the macOS drivers, Linux VM aggregates and native Linux samples.

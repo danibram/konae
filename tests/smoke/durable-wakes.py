@@ -645,11 +645,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path, help="Kernel service executable")
     parser.add_argument("--kernel-cli", required=True, type=Path, help="same build's Kernel operator executable")
-    parser.add_argument("--functions-runner", required=True, type=Path, help="Konae Deno or Wasm functions runner")
-    parser.add_argument("--functions-preparer", type=Path,
-                        help="Use a Wasm runner with this local component preparer")
-    parser.add_argument("--starling-tools", type=Path,
-                        help="Directory containing the Wasm preparation tools")
+    parser.add_argument("--functions-runner", required=True, type=Path, help="Konae functions runner")
+    parser.add_argument("--functions-preparer", required=True, type=Path,
+                        help="Component preparer from the same build as the runner")
     parser.add_argument("--source-builder", type=Path,
                         help="Konae source checkout used by the supported rebuild command")
     parser.add_argument("--bun", type=Path,
@@ -663,12 +661,9 @@ def main():
     args = parser.parse_args()
     binary, kernel_binary = args.binary.resolve(strict=True), args.kernel_cli.resolve(strict=True)
     runner, typst = args.functions_runner.resolve(strict=True), args.typst.resolve(strict=True)
-    preparer = args.functions_preparer.resolve(strict=True) if args.functions_preparer else None
-    starling_tools = args.starling_tools.resolve(strict=True) if args.starling_tools else None
+    preparer = args.functions_preparer.resolve(strict=True)
     source_builder = args.source_builder.resolve(strict=True) if args.source_builder else None
     bun = args.bun.resolve(strict=True) if args.bun else None
-    if preparer and not starling_tools:
-        parser.error("--functions-preparer requires --starling-tools")
     evidence, failures = [], []
     selected = set(args.case or ("notices-before", "notices-after", "documents-before",
                                  "documents-after", "file-intake-before", "file-intake-after", "cron"))
@@ -696,6 +691,8 @@ def main():
         persist()
     with S3Gate(os.environ["KONAE_TEST_S3_ENDPOINT"]) as gate:
         root = directory / "live"
+        cache = directory / "wasm-cache"
+        cache.mkdir(mode=0o700)
         env = dict(installation.setting(root), KONAE_DOMAIN="localhost",
                    KONAE_PUBLIC_ORIGIN=f"http://{OWNER_HOST}",
                    KONAE_SETUP_KEY=smoke.SETUP_KEY,
@@ -704,17 +701,10 @@ def main():
                    KONAE_STORAGE_LEASE_SECONDS="15", KONAE_STORAGE_REVALIDATE_SECONDS="1",
                    KONAE_MAIL_TRANSPORT="development", KONAE_MAIL_WORKER_INTERVAL_MS="50",
                    KONAE_DOCUMENTS_TYPST_BIN=str(typst), KONAE_FUNCTIONS_RUNNER=str(runner),
-                   KONAE_FUNCTIONS_RUNNER_KIND="wasm" if preparer else "deno",
+                   KONAE_FUNCTIONS_PREPARER=str(preparer), KONAE_FUNCTIONS_WASM_CACHE=str(cache),
                    KONAE_FUNCTIONS_DEVELOPMENT="1",
                    KONAE_FUNCTIONS_TIMEOUT_MS="15000", KONAE_SCHEDULE_MIN_SECONDS="1",
                    TOKIO_WORKER_THREADS="4", RUST_MIN_STACK="16777216")
-        if preparer:
-            cache = directory / "wasm-cache"
-            cache.mkdir(mode=0o700)
-            env.update(KONAE_FUNCTIONS_PREPARER=str(preparer),
-                       KONAE_FUNCTIONS_WASM_CACHE=str(cache), PATH=os.environ["PATH"])
-        if starling_tools:
-            env["KONAE_STARLING_TOOLS"] = str(starling_tools)
         for key in ("BUCKET", "ACCESS_KEY", "SECRET_KEY"):
             env["KONAE_STORAGE_S3_" + key] = os.environ["KONAE_TEST_S3_" + key]
         env["KONAE_STORAGE_BOOTSTRAP"] = "1"

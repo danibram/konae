@@ -1,4 +1,5 @@
-import { open, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { McpClient, encodeBase64, type Transfer } from "../src/mcp/client";
 import type { PackageManifest } from "../src/lib/portable-package";
@@ -12,6 +13,23 @@ export const freshClient = () => { nextClient++; return `198.18.${Math.floor(nex
 export async function buildKernel() {
   const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", path.join(repo, "kernel-rs/Cargo.toml")], { stdout: "ignore", stderr: "inherit" });
   if (await build.exited !== 0) throw Error("cargo build failed.");
+}
+
+const functionsRunner = process.env.KONAE_FUNCTIONS_RUNNER ?? "/usr/local/lib/konae/functions-runner-wasm";
+const functionsPreparer = process.env.KONAE_FUNCTIONS_PREPARER ?? "/usr/local/lib/konae/functions-prepare";
+export const functionsReady = existsSync(functionsRunner) && existsSync(functionsPreparer);
+if (!functionsReady && (process.env.KONAE_FUNCTIONS_RUNNER || process.env.KONAE_FUNCTIONS_PREPARER)) {
+  throw Error("Set KONAE_FUNCTIONS_RUNNER and KONAE_FUNCTIONS_PREPARER to the built Wasm binaries.");
+}
+
+export async function functionsEnv(data: string): Promise<Record<string, string>> {
+  if (!functionsReady) return {};
+  const cache = path.join(data, "wasm-cache");
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  return {
+    KONAE_FUNCTIONS_RUNNER: functionsRunner, KONAE_FUNCTIONS_PREPARER: functionsPreparer, KONAE_FUNCTIONS_WASM_CACHE: cache,
+    KONAE_FUNCTIONS_DEVELOPMENT: "1", KONAE_FUNCTIONS_TIMEOUT_MS: "10000",
+  };
 }
 
 export type Kernel = {

@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,18 +9,11 @@ import { readAppFolder, sourcesPayload } from "../src/lib/import-folder";
 import { applyReviewedPlan, type ReviewedReleasePlan } from "../src/deployments/release";
 import type { PackageManifest } from "../src/lib/portable-package";
 import { McpClient, checksum, type Transfer } from "../src/mcp/client";
-import { account, appFetch, buildKernel, release, runtime, setSignupPolicy, startKernel, type Kernel } from "./kernel-harness";
+import { account, appFetch, buildKernel, functionsEnv, functionsReady, release, runtime, setSignupPolicy, startKernel, type Kernel } from "./kernel-harness";
 import { compileRegistryFixture, create, inspect, projectFixture, reviewed, save } from "./fixtures/managed-release/build";
 import { pullLocal } from "../scripts/pull";
 import { readManagedCandidate } from "../scripts/managed-release";
 
-const wasmRunner = process.env.KONAE_FUNCTIONS_RUNNER ?? "/usr/local/lib/konae/functions-runner-wasm";
-const preparer = process.env.KONAE_FUNCTIONS_PREPARER ?? "/usr/local/lib/konae/functions-prepare";
-const wasm = process.env.KONAE_FUNCTIONS_RUNNER_KIND !== "deno" && existsSync(wasmRunner) && existsSync(preparer);
-const denoRunner = process.env.KONAE_FUNCTIONS_RUNNER_KIND === "deno" && process.env.KONAE_FUNCTIONS_RUNNER
-  || path.resolve("kernel-rs/functions-runner/target/release/konae-functions-runner");
-const runner = wasm ? wasmRunner : existsSync(denoRunner) ? denoRunner : undefined;
-const kind = wasm ? "wasm" : "deno";
 let root: string;
 let source: Kernel;
 let target: Kernel;
@@ -30,19 +22,14 @@ type Reviewed = Awaited<ReturnType<typeof reviewed>>;
 type Plan = { planId: string; expectedRevision: number; expectedSourcesRevision: number };
 
 beforeAll(async () => {
-  if (process.env.KONAE_FUNCTIONS_RUNNER_KIND === "wasm" && !wasm) {
-    throw Error("Set KONAE_FUNCTIONS_RUNNER and KONAE_FUNCTIONS_PREPARER to the installed Wasm binaries.");
-  }
   await buildKernel();
   await compileRegistryFixture();
   root = await mkdtemp(path.join(tmpdir(), "konae-managed-release-"));
   const port = Number(process.env.KONAE_MANAGED_RELEASE_TEST_PORT) || 23000 + 2 * Math.floor(Math.random() * 2000);
   async function boot(name: string, port: number) {
-    if (wasm) await mkdir(path.join(root, name, "wasm-cache"), { recursive: true, mode: 0o700 });
-    return startKernel({ port, data: path.join(root, name), setupKey: "managed-release-fixture", ownerEmail: `owner@${name}.test`, env: {
-      KONAE_MANAGED_BUILDS: "1", ...(runner ? { KONAE_FUNCTIONS_RUNNER: runner, KONAE_FUNCTIONS_RUNNER_KIND: kind,
-        KONAE_FUNCTIONS_DEVELOPMENT: "1", KONAE_FUNCTIONS_TIMEOUT_MS: "10000" } : {}),
-...(wasm ? { KONAE_FUNCTIONS_PREPARER: preparer, KONAE_FUNCTIONS_WASM_CACHE: path.join(root, name, "wasm-cache") } : {}) } });
+    const data = path.join(root, name);
+    return startKernel({ port, data, setupKey: "managed-release-fixture", ownerEmail: `owner@${name}.test`,
+      env: { KONAE_MANAGED_BUILDS: "1", ...await functionsEnv(data) } });
   }
   source = await boot("source", port);
   target = await boot("destination", port + 1);
@@ -442,7 +429,7 @@ test("a managed app folder carries its published page, account, row and actor ru
   expect(await response.text()).toBe("Long published asset");
 }, 120_000);
 
-test.skipIf(!runner)(`the ${kind} handler serves the reviewed ESM before and after transfer`, async () => {
+test.skipIf(!functionsReady)("the handler serves the reviewed ESM before and after transfer", async () => {
   const handler = 'export function handle() { return new Response("member response"); }';
   const project = projectFixture("managed_handler", "handler page", handler);
   await create(source, project);
@@ -472,12 +459,13 @@ test.skipIf(!runner)(`the ${kind} handler serves the reviewed ESM before and aft
     const manifest = JSON.parse(new TextDecoder().decode(exported.folder.server!["manifest.json"]));
     expect(manifest.hashes.member).toBe(await checksum(build.artifacts.files["server/member.mjs"]));
   };
+  await setSignupPolicy(source.owner, active.id, { mode: "open" });
   await call(source, active, await account(source, active.hostname, "signup", "reader@managed.test"));
   const moved = await move(build, active);
   await call(target, moved.receipt, moved.cookie);
 }, 180_000);
 
-test.skipIf(!wasm)("a Wasm initialization failure preserves the previous deployment", async () => {
+test.skipIf(!functionsReady)("a Wasm initialization failure preserves the previous deployment", async () => {
   const valid = 'export function handle() { return new Response("original handler"); }';
   const project = projectFixture("managed_prepare", "old page", valid);
   await create(source, project);
@@ -493,6 +481,7 @@ test.skipIf(!wasm)("a Wasm initialization failure preserves the previous deploym
   await expect(plan(bad)).rejects.toThrow(/initialization|prepar/i);
   expect(await inspect(source, project.id)).toEqual(before);
   expect(await page(source, active)).toEqual(first.artifacts.files["dist/index.html"]);
+  await setSignupPolicy(source.owner, active.id, { mode: "open" });
   const cookie = await account(source, active.hostname, "signup", "reader@prepare.test");
   const handler = await appFetch(source, active.hostname, "/api/member", { headers: { cookie } });
   expect(handler.status).toBe(200);

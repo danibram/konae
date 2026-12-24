@@ -31,7 +31,7 @@ Declarative Server Actions cover most queries and mutations, but some apps need 
 - Functions target a versioned Konae runtime contract independent of the JS engine. Engine-specific preparation, Web APIs, lifecycle, and containment live behind runtime adapters (`functions-runner-wasm` for StarlingMonkey, `functions-runner` for `deno_core`). Both runners must pass the same conformance suite without app code branching on the engine.
 - **StarlingMonkey (Wasm)** is the default production runner. A pinned Rust preparer (`konae-functions-prepare`) snapshots each distinct ESM bundle with Wizer and compiles it with Wasmtime into a destination-owned cache; identical entries can share one prepared component while keeping per-request Store isolation. Workers run with separate Linux UID/GID, rlimits, RSS polling, and Docker's default security profiles without delegated cgroups.
 - **`deno_core` (V8)** remains selectable via `KONAE_FUNCTIONS_RUNNER_KIND=deno` and requires a delegated Linux cgroup v2 subtree (`memory`, `pids`), Landlock, and seccomp.
-- On native Linux amd64 and arm64, StarlingMonkey warm HTTP p50 must stay at most 1.5× `deno_core`, and cold start after preparation under 250 ms ([performance measurements](../architecture/functions-performance.md)).
+- On native Linux amd64 and arm64, StarlingMonkey warm HTTP p50 must stay at most 1.5× the p50 of the last release, measured side by side, and cold start after preparation under 250 ms ([performance measurements](../architecture/functions-performance.md)).
 
 ## Rejected options
 

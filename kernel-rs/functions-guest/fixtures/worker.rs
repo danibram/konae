@@ -10,7 +10,7 @@ pub const NAMED_BUNDLES: &[(&str, &str)] = &[
 pub fn webcrypto_vectors() -> String {
     include_str!("webcrypto.js").replace(
         "__FIXTURE_KEYS__",
-        include_str!("../../../../spikes/node-compat/test-jwks.json"),
+        include_str!("../../../spikes/node-compat/test-jwks.json"),
     )
 }
 
