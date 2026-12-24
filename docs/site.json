@@ -82,6 +82,7 @@
     "mcp-guide.md",
     "architecture/product-direction.md",
     "architecture/functions-performance.md",
+    "architecture/functions-engines.md",
     "architecture/functions-next-comparison.md",
     "architecture/functions-release-comparison.md"
   ],
