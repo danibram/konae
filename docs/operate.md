@@ -279,6 +279,102 @@ Stop the server. Keep the original `KONAE_DURABILITY_*` settings and configured 
 
 The command retains the original app repository, bucket and encryption secret. It copies configured files and historical copies and reads back the destinations before confirming conversion. It preserves the originals. After success, replace `KONAE_DURABILITY_*` with the equivalent `KONAE_STORAGE_*` connection settings and secret, leave bootstrap unset and start the server. The two configurations cannot be combined. If conversion is interrupted, rerun the command with its original settings and directory.
 
+#### Move an installation to one folder per app
+
+An installation created before 0.30 keeps its data in layout 1 of the bucket. A new installation uses layout 2, which has [one folder per app](./adr/0027-each-app-has-one-folder-in-the-bucket.md). To see which one you have, read `version` in `$KONAE_DATA_DIR/.s3-storage-enrollment`. Three commands move an installation in its own bucket. `stage-s3` and `to-s3` never change layout 1. Only `retire` deletes it.
+
+You need free disk space for one full copy of the installation at each step, and two if you archive the staged directory on the same disk. The standalone `kernel` binary runs the same commands.
+
+1. Start 0.30 on the current volume, check the apps and stop it. This finishes any import, publication or restore that was interrupted. `stage-s3` refuses while one is pending.
+2. With Konae stopped, keep the storage settings and leave `KONAE_STORAGE_BOOTSTRAP` unset. Stage into an empty directory outside the data directory.
+
+   ```sh
+   konae storage-migrate stage-s3 /new-volume
+   ```
+
+   The command reads the bucket and writes nothing to it. The new directory gets every app with its rows, accounts, usage, secrets, sources, build and uploads. It also gets unpublished projects, owner backups, the installation's configuration and the data of projects that 0.30 deleted. Every object is checked against the digest that the bucket confirmed.
+
+   It prints JSON. `localOnly` names what it copied from the old volume because the bucket never had it: `email-intake.json`, `certs/`, the secrets of unpublished projects, the backups that the bucket does not list and the folders under `deleted/`. They stay local after the conversion, so an empty disk does not bring them back. `leftBehind` names those whose app is not in the installation. `skippedProjects` names deleted projects that the bucket does not have in full.
+3. Copy the staged directory before you continue. `to-s3` changes it.
+
+   ```sh
+   cp -a /new-volume /new-volume-archive
+   ```
+
+4. Point `KONAE_DATA_DIR` at the staged directory and convert.
+
+   ```sh
+   KONAE_DATA_DIR=/new-volume KONAE_STORAGE_BOOTSTRAP=1 konae storage-migrate to-s3
+   ```
+
+   It refuses if the old installation wrote to the bucket after step 2. In that case stage again. Run one conversion at a time.
+5. Stop and disable the old service, and rename the old volume. Konae 0.29.1 cannot know that the installation moved. It would start there and accept writes that layout 2 never gets.
+6. Unset `KONAE_STORAGE_BOOTSTRAP` and start Konae with `KONAE_DATA_DIR` on the directory that `to-s3` converted. If `to-s3` was interrupted, first wait for `KONAE_STORAGE_LEASE_SECONDS` to pass. App users have to sign in again once, on this directory and on an empty one. Links in emails sent before the move stop working too, for invitations, passwords and address confirmation. The owner can send them again. The next scheduled round writes the first [restore point](#restore-points-in-the-bucket) of every app.
+7. Check the result from the bucket alone. Stop Konae, start it with an empty data directory and check a known row, a private file, an account, an owner backup and an unpublished project in each app that has them.
+
+Keep the old volume until you retire layout 1. Konae 0.30 refuses to start on it while the bucket has layout 2.
+
+In a container, run each command in a new container of the same image, not with `exec` in the running one. Use the network, the environment files and the mounts of the service, and stop the service first. The entrypoint adds `konae`, so pass only `storage-migrate` and its arguments. Mount the new directory from the host and make it writable by uid 10001.
+
+```sh
+install -d -m 0700 -o 10001 -g 10001 /srv/konae-new
+podman run --rm --network <network> --env-file <file> \
+  -v /srv/konae:/data -v /srv/konae-new:/new \
+  ghcr.io/danibram/konae:<version> storage-migrate stage-s3 /new
+cp -a /srv/konae-new /srv/konae-new-archive
+podman run --rm --network <network> --env-file <file> \
+  -v /srv/konae-new:/data -e KONAE_DATA_DIR=/data -e KONAE_STORAGE_BOOTSTRAP=1 \
+  ghcr.io/danibram/konae:<version> storage-migrate to-s3
+```
+
+If a command is interrupted, layout 1 is as it was and the old volume still starts. The table says how to continue.
+
+| Interrupted | What to do |
+| --- | --- |
+| `stage-s3` | Run it again into another empty directory. Delete the unfinished one. |
+| `to-s3` while it uploads files, deleted projects or owner backups | Run it again on the same directory. |
+| `to-s3` while it stores the apps | It says that the directory changed. Run it on a copy of the archive from step 3. It deletes what the interrupted attempt left under `installation/` and `apps/`. |
+| `to-s3` after it stored the installation | Run it again on the same directory. It only removes its own marks. |
+| `retire` | Run it again without `--confirm` and confirm the new digest. |
+
+To go back before you retire layout 1, stop Konae and start the previous version on the old volume. Layout 1 does not have what was written after the conversion. To start 0.30 there, or to convert again, first delete `installation/` and `apps/` from the bucket.
+
+##### Delete layout 1
+
+Do this once the converted installation has worked for as long as you want to be able to go back. Stop Konae and run the command on the volume in use.
+
+```sh
+konae storage-migrate retire
+```
+
+Without `--confirm` it deletes nothing. It reads all of layout 2 from the bucket into a temporary folder of the data directory, checks it and prints JSON. It needs a restore point that has every published app, so wait for the first round after the conversion. Points take the place of layout 1 as the way back. Run `konae restore --verify-only --copy <point>` first to read one in full.
+
+| Field | Meaning |
+| --- | --- |
+| `delete` | Objects and bytes to delete, for databases and for uploads |
+| `databases` | Each database found in layout 1. `converted` is false if the conversion did not read it. |
+| `deletedApps` | Deleted apps whose databases are not in layout 2. They are apps that 0.29.1 or earlier deleted, which left the databases behind, and the `skippedProjects` of `stage-s3`. Retiring deletes them. |
+| `unknown` | Databases that the conversion did not read and whose app the installation did not record as deleted. They stay. |
+| `kept` | Objects that stay, by top folder |
+| `restorePoint` | The newest restore point |
+| `digest` | Identifies the exact list of keys and ETags to delete |
+
+Review `deletedApps`, `unknown` and `kept`. If you do not need a database under `unknown`, delete the objects under `sqlite-wal/v1/<id>/` with an S3 client. Before you confirm, write one complete copy outside the bucket with `konae restore --export <folder>`. Then pass the digest.
+
+```sh
+konae storage-migrate retire --confirm <digest>
+```
+
+The command makes the same list again and refuses if its digest differs. It also refuses if layout 2 does not read back complete, or if layout 1 has writes that the conversion did not see. It deletes the listed databases under `sqlite-wal/v1/` and the uploads that the conversion copied. Scheduled copies, `.konae/`, layout 2 and any key it does not recognize stay in the bucket.
+
+The data of a project that 0.30 deleted moves to its folder in layout 2 and stays there. A project deleted before its first publication finished is only in the `deleted/` folder of the volume.
+
+After the conversion the Kernel writes restore points in place of copies under `copies/`, and it no longer removes old ones there. Delete that folder yourself when you no longer need a state from before the conversion. A repository under `copies-v3/` keeps receiving copies while `KONAE_COPY_V3_S3` is set.
+
+In a bucket with versioning, deleted objects take space until a lifecycle rule removes their noncurrent versions.
+
+A scheduled copy made before the conversion still restores, before and after `retire`. Name it with `konae restore --from s3://<bucket>/copies/ --copy <id>`. Copies have no builds. An app keeps the build on the volume if it is the one of the copy, and otherwise waits until you [rebuild it](#rebuild-a-recovered-publication). If the installation's configuration changed after the copy, the restore keeps the current one and says so. It refuses a copy that contains an app of `deletedApps`, because layout 2 has no history for that app.
+
 #### Rebuild a recovered publication
 
 Recovery keeps drafts separate from published sources. If the confirmed point references [stored build artifacts](#keep-exact-published-artifacts-in-installation-storage), the Kernel can reinstall the original bytes. Use this procedure when the app is waiting for a build and has no usable artifacts. Stop the server and extract the published sources into a new folder.
