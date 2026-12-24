@@ -386,24 +386,15 @@ fn set_build(tx: &Connection, app: &str, cut: &AppCutRef, build: Option<String>)
     Ok(())
 }
 
-/// Records the publication that a restore confirmed. A volume without the build
-/// serves the app only when the catalog says where the bucket keeps it.
-pub(super) fn confirm_restored(
-    tx: &Connection, root: &Path, app: &str, cut: &AppCutRef, build: Option<String>,
-) -> Result<()> {
-    confirm_import(tx, root, app, cut)?;
-    set_build(tx, app, cut, build)
-}
-
+/// Records the publication that an import or a restore confirmed. A volume without
+/// the build serves the app only when the catalog says where the bucket keeps it.
 pub(crate) fn confirm_import(
-    tx: &Connection,
-    root: &Path,
-    app: &str,
-    cut: &AppCutRef,
+    tx: &Connection, root: &Path, app: &str, cut: &AppCutRef, build: Option<String>,
 ) -> Result<()> {
     install(tx)?;
     let publication = Publication::read(root, app)?;
-    reconcile(tx, app, &publication, cut)
+    reconcile(tx, app, &publication, cut)?;
+    set_build(tx, app, cut, build)
 }
 
 pub(crate) async fn clear_unconfirmed(state: &AppState, app: &str) -> Result<()> {

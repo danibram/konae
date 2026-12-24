@@ -196,10 +196,13 @@ async fn start_app(
         if start == Start::Enroll {
             for kind in KINDS {
                 if catalog_state(root, app_id, kind)?.is_none() {
-                    ensure!(
-                        !config
-                            .repository(Store::Auxiliary(app_id, kind))?
-.has_head().await?, "Auxiliary S3 head exists without an installation catalog entry.");
+                    let repository = config.app_repository(root, Store::Auxiliary(app_id, kind))?;
+                    if config.may_start_again() {
+                        repository.retire_head().await?;
+                    } else {
+                        ensure!(!repository.has_head().await?,
+                            "Auxiliary S3 head exists without an installation catalog entry.");
+                    }
                 }
             }
             begin_enrollment(root, app_id)?;

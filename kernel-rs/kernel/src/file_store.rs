@@ -68,6 +68,11 @@ pub trait FileStore: Send + Sync {
         Box::pin(async { false })
     }
     fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>>;
+    /// Whether an app cut can name this file's object instead of copying its bytes.
+    /// `delete` then leaves the object for the sweep, because an earlier cut can need it.
+    fn keeps_uploads_for_cuts<'a>(&'a self, _deployment: &'a str, _file: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     fn list<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<String>>> {
         Box::pin(async move { Ok(self.objects(deployment).await?.into_iter().map(|object| object.id).collect()) })
     }
@@ -343,11 +348,19 @@ pub struct BlockingFiles {
     store: Arc<dyn FileStore>,
     deployment: String,
     handle: tokio::runtime::Handle,
+    history: Option<konae_backup::database_log::Repository>,
 }
 
 impl BlockingFiles {
     pub fn new(store: Arc<dyn FileStore>, deployment: &str) -> Self {
-        Self { store, deployment: deployment.to_owned(), handle: tokio::runtime::Handle::current() }
+        Self { store, deployment: deployment.to_owned(), handle: tokio::runtime::Handle::current(), history: None }
+    }
+
+    /// Names the history of an app whose restore points can need the uploads in the
+    /// store, so `put` never replaces one of them with other bytes.
+    pub(crate) fn beside_history(mut self, history: Option<konae_backup::database_log::Repository>) -> Self {
+        self.history = history;
+        self
     }
 
     pub(crate) async fn run<T: Send + 'static>(
@@ -365,7 +378,13 @@ impl BlockingFiles {
     }
 
     pub fn put(&self, file: &str, source: &Path) -> Result<()> {
-        self.handle.block_on(self.store.put(&self.deployment, file, source))
+        let Some(history) = &self.history else {
+            return self.handle.block_on(self.store.put(&self.deployment, file, source));
+        };
+        let (size, sha256) = crate::copies::checksum_file(source)?;
+        let blob = crate::app_recovery::repository::RestoredBlob { id: file.to_owned(), path: source.to_owned(), size, sha256 };
+        self.handle.block_on(crate::app_recovery::repository::return_upload(
+            history, self.store.as_ref(), &self.deployment, &blob))
     }
 }
 
@@ -625,6 +644,7 @@ pub struct Reconciled {
     pub removed: usize,
     pub kept_recent: usize,
     pub kept_unowned: usize,
+    pub left_to_sweep: usize,
 }
 
 pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry_run: bool) -> Result<Reconciled> {
@@ -656,6 +676,10 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
             }
             if object.modified_ms.is_none_or(|at| now_ms.saturating_sub(at) < ORPHAN_GRACE_MS) {
                 summary.kept_recent += 1;
+                continue;
+            }
+            if store.keeps_uploads_for_cuts(&deployment, &object.id).await? {
+                summary.left_to_sweep += 1;
                 continue;
             }
             if !dry_run {
@@ -829,6 +853,10 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
                 files.store.kind(),
                 summary.kept_recent,
                 summary.kept_unowned);
+            if summary.left_to_sweep > 0 {
+                println!("Left {} files to the bucket's sweep, which removes each one after no version or restore point names it.",
+                    summary.left_to_sweep);
+            }
             Ok(true)
         }
         _ => Ok(false),

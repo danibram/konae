@@ -79,7 +79,7 @@ pub(crate) async fn accept_ftps_staged_held(
             let change = crate::app_recovery::repository::BlobChange {
                 new_blob: Some(crate::modules::BlobReference { module: "files".to_owned(), id: id.clone(), size }),
                 files_index: Some(&index),
-                staged: Some((&id, &staged_bytes)),
+                staged: crate::app_recovery::repository::Staged::File(&id, &staged_bytes),
             };
             state.app_recovery.commit_blob_change(
                 &state.data_root, &deployment.id, state.files.store.as_ref(), change,

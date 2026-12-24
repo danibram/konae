@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutPackage, AppCutReuse, AppCutSource, PreparedAppCut, Recovery, Repository};
+use konae_backup::database_log::{AppCutFile, AppCutPackage, AppCutReuse, AppCutSource, PreparedAppCut, Recovery, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -27,7 +27,17 @@ pub struct RestoredBlob {
 pub(crate) struct BlobChange<'a> {
     pub new_blob: Option<modules::BlobReference>,
     pub files_index: Option<&'a [Value]>,
-    pub staged: Option<(&'a str, &'a Path)>,
+    pub staged: Staged<'a>,
+}
+
+/// Uploads whose bytes are on this disk while the cut is prepared.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Staged<'a> {
+    #[default]
+    None,
+    File(&'a str, &'a Path),
+    /// Every upload is in the app folder that is being captured.
+    Folder,
 }
 
 pub async fn prepare(
@@ -46,6 +56,25 @@ pub async fn prepare(
         BlobChange::default(),
     )
     .await
+}
+
+/// Prepares a cut of a staged copy of the app, for an import or a restore. The store
+/// gets the uploads first, so the cut can name them there. A copy without its build
+/// keeps the one of the previous cut.
+pub(crate) async fn prepare_staged(
+    repository: &Repository, root: &Path, app_id: &str, files: &dyn FileStore, previous: Option<AppCutReuse>,
+) -> Result<PreparedAppCut> {
+    let folder = layout::files(root, app_id);
+    for reference in modules::blob_references_in_data_dir(&layout::data(root, app_id))? {
+        if files.keeps_uploads_for_cuts(app_id, &reference.id).await? {
+            let path = folder.join(format!("{}.blob", reference.id));
+            let (size, sha256) = copies::checksum_file(&path)
+                .with_context(|| format!("Staged Files blob {} is missing.", reference.id))?;
+            return_upload(repository, files, app_id, &RestoredBlob { id: reference.id, path, size, sha256 }).await?;
+        }
+    }
+    let change = BlobChange { staged: Staged::Folder, ..Default::default() };
+    prepare_with_blob_change(repository, root, app_id, files, previous, change).await
 }
 
 pub(crate) async fn prepare_with_blob_change(
@@ -86,7 +115,9 @@ pub(crate) async fn prepare_with_blob_change(
         && metadata.is_object()
     {
         let reference: super::build::Reference = serde_json::from_value(metadata.clone())?;
-        verify_remote_build(root, app_id, &reference)?;
+        ensure!(released.artifact_digest.as_ref() == Some(&reference.static_digest)
+                && released_server_digest(released)? == reference.server_digest,
+            "The stored build of app {app_id} belongs to another publication.");
         Some(super::build::capture(
             repository, &app_folder, &settings, &installed,
             reference.static_digest, reference.server_digest, previous.as_ref(),
@@ -112,7 +143,7 @@ pub(crate) async fn prepare_with_blob_change(
         snapshot_app_databases(&layout::data(&source, &app), &layout::data(&scratch.0, &app))?;
         Ok(scratch)
     }).await??;
-    let (file_versions, reused_files) = capture_files(
+    let captured = capture_files(
         files,
         app_id,
         &file_refs,
@@ -134,7 +165,7 @@ pub(crate) async fn prepare_with_blob_change(
         "permissionsSha256": permissions_sha256,
         "permissionModules": settings.modules.keys().collect::<Vec<_>>(),
         "publishedSchemaSha256": schema_sha256,
-        "fileStoreVersions": file_versions,
+        "fileStoreVersions": captured.versions,
     });
 
     repository
@@ -143,7 +174,8 @@ pub(crate) async fn prepare_with_blob_change(
             metadata,
             release_at,
             &permissions_sha256,
-            previous.as_ref().map(|cut| (cut, reused_files)),
+            previous.as_ref().map(|cut| (cut, captured.reused)),
+            captured.in_place,
         )
         .await
 }
@@ -401,16 +433,18 @@ fn file_inventory(
 }
 
 pub async fn publish_verified_file_blobs(
+    repository: &Repository,
     root: &Path,
     app_id: &str,
     replayed_database: &Path,
     package: &AppCutPackage,
     files: &dyn FileStore,
 ) -> Result<()> {
-    publish_file_blobs(root, app_id, replayed_database, package, files, None).await
+    publish_file_blobs(repository, root, app_id, replayed_database, package, files, None).await
 }
 
 pub(crate) async fn publish_file_blobs(
+    repository: &Repository,
     root: &Path,
     app_id: &str,
     replayed_database: &Path,
@@ -421,22 +455,8 @@ pub(crate) async fn publish_file_blobs(
     for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
         if let Some(recovery) = recovery.as_deref_mut() {
             recovery.renew().await?;
-        } else if let Some((stored, _)) = files.get_for_copy(app_id, &blob.id).await?
-            && crate::file_store::blob_digest(stored).await? == (blob.size, blob.sha256.clone())
-        {
-            continue;
         }
-        files.put(app_id, &blob.id, &blob.path).await?;
-        let stored = if recovery.is_some() {
-            files.get(app_id, &blob.id, None).await?
-        } else {
-            files.get_for_copy(app_id, &blob.id).await?.map(|(stored, _)| stored)
-        }.with_context(|| format!("Restored Files blob {} is absent from its FileStore.", blob.id))?;
-        ensure!(stored.length == blob.size, "Restored Files blob {} changed size in its FileStore.", blob.id);
-        let (size, digest) = crate::file_store::blob_digest(stored).await?;
-        ensure!(
-            digest == blob.sha256 && (recovery.is_none() || size == blob.size),
-            "Restored Files blob {} changed in its FileStore.", blob.id);
+        return_upload(repository, files, app_id, &blob).await?;
         if let Some(recovery) = recovery.as_deref_mut() {
             recovery.renew().await?;
         }
@@ -444,6 +464,28 @@ pub(crate) async fn publish_file_blobs(
     if let Some(recovery) = recovery {
         recovery.verify_lease().await?;
     }
+    Ok(())
+}
+
+/// Brings an upload back to the store, unless its bytes are there already. Restore
+/// points name a kept upload by its ID, so other bytes never take its place.
+pub(crate) async fn return_upload(repository: &Repository, files: &dyn FileStore, app_id: &str, blob: &RestoredBlob) -> Result<()> {
+    let kept = files.keeps_uploads_for_cuts(app_id, &blob.id).await?;
+    let _returning = if kept { Some(repository.write_upload(&blob.id).await) } else { None };
+    let expected = (blob.size, blob.sha256.clone());
+    if let Some((stored, _)) = files.get_for_copy(app_id, &blob.id).await? {
+        if crate::file_store::blob_digest(stored).await? == expected {
+            return Ok(());
+        }
+        ensure!(!kept,
+            "App {app_id} already stored other contents as file {}, and its restore points need them. Give the new contents a file ID of their own.",
+            blob.id);
+    }
+    files.put(app_id, &blob.id, &blob.path).await?;
+    let (stored, _) = files.get_for_copy(app_id, &blob.id).await?
+        .with_context(|| format!("Restored Files blob {} is absent from its FileStore.", blob.id))?;
+    ensure!(crate::file_store::blob_digest(stored).await? == expected,
+        "Restored Files blob {} changed in its FileStore.", blob.id);
     Ok(())
 }
 
@@ -477,6 +519,13 @@ fn artifact_digests(app_folder: &Path, released: &ReleasedSettings) -> Result<Ar
     server_digests(app_folder, released, static_sha256)
 }
 
+fn released_server_digest(released: &ReleasedSettings) -> Result<Option<String>> {
+    Ok(match &released.server {
+        Some(server) => Some(crate::digest(&serde_json::to_vec(server)?)),
+        None => None,
+    })
+}
+
 fn server_digests(app_folder: &Path, released: &ReleasedSettings, static_sha256: String) -> Result<ArtifactDigests> {
     let published = match (
         &released.server,
@@ -489,10 +538,7 @@ fn server_digests(app_folder: &Path, released: &ReleasedSettings, static_sha256:
 .map_err(anyhow::Error::new)?.context("Published Server Artifact is missing.")?;
             ensure!(&actual == expected, "Published Server Artifact differs from its Deployment record.");
             Some(actual) } _ => anyhow::bail!("Published Server Artifact differs from its Deployment record."), };
-    let server_sha256 = match published.as_ref() {
-        Some(artifact) => Some(crate::digest(&serde_json::to_vec(artifact)?)),
-        None => None,
-    };
+    let server_sha256 = released_server_digest(released)?;
     let server_hashes = published.map(|artifact| artifact.hashes).unwrap_or_default();
     Ok(ArtifactDigests {
         static_sha256,
@@ -716,6 +762,15 @@ fn invalidate_sessions_and_links(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct CapturedFiles {
+    versions: BTreeMap<String, Option<String>>,
+    /// Paths that the previous cut already describes.
+    reused: Vec<String>,
+    /// Uploads that the bucket keeps where the app serves them.
+    in_place: Vec<AppCutFile>,
+}
+
 async fn capture_files(
     files: &dyn FileStore,
     app_id: &str,
@@ -724,8 +779,8 @@ async fn capture_files(
     directory: &Path,
     previous: Option<&AppCutReuse>,
     next_index: Option<&[Value]>,
-    staged: Option<(&str, &Path)>,
-) -> Result<(BTreeMap<String, Option<String>>, Vec<String>)> {
+    staged: Staged<'_>,
+) -> Result<CapturedFiles> {
     fs::create_dir_all(directory)?;
     let index: Vec<Value> = if let Some(index) = next_index {
         fs::write(directory.join("index.json"), serde_json::to_vec_pretty(index)?)?;
@@ -742,8 +797,8 @@ async fn capture_files(
                 Vec::new() } Err(error) => return Err(error.into()), } };
     let indexed_hashes: HashMap<_, _> = index
 .iter().filter_map(|file| Some((file["id"].as_str()?, file["sha256"].as_str()?))).collect();
-    let mut reused = Vec::new();
-    let mut versions = BTreeMap::new();
+    let mut captured = CapturedFiles::default();
+    let previous = previous.filter(|_| !matches!(staged, Staged::Folder));
     let previous_versions: BTreeMap<String, Option<String>> = previous
         .and_then(|cut| cut.metadata().get("fileStoreVersions"))
         .filter(|versions| !versions.is_null())
@@ -751,28 +806,53 @@ async fn capture_files(
     for reference in references {
         ensure!(crate::files::valid_file_id(&reference.id), "Files inventory contains an invalid ID.");
         let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
+        let in_place = files.keeps_uploads_for_cuts(app_id, &reference.id).await?;
         if let Some(previous) = previous
             && let Some(file) = previous.file(&relative)
             && file.size == reference.size
+            && file.is_in_place() == in_place
             && match indexed_hashes.get(reference.id.as_str()) {
                 Some(expected) => file.sha256 == *expected,
                 None => matches!(reference.module.as_str(), "documents" | "file-intake"),
             }
             && let Some(version) = previous_versions.get(&reference.id)
         {
-            versions.insert(reference.id.clone(), version.clone());
-            reused.push(relative);
+            captured.versions.insert(reference.id.clone(), version.clone());
+            captured.reused.push(relative);
             continue;
         }
         let path = directory.join(format!("{}.blob", reference.id));
-        if let Some((_, source)) = staged.filter(|(id, _)| *id == reference.id) {
-            let source = source.to_owned();
+        let staged = match staged {
+            Staged::File(id, path) if id == reference.id => Some(path.to_owned()),
+            Staged::Folder => Some(source_directory.join(format!("{}.blob", reference.id))),
+            _ => None,
+        };
+        if in_place {
+            let (file, version) = match staged {
+                Some(staged) => {
+                    let bytes = tokio::fs::File::open(&staged).await
+                        .with_context(|| format!("App Files blob {} is missing.", reference.id))?;
+                    (AppCutFile::in_place(relative, &reference.id, bytes).await?, None)
+                }
+                None => {
+                    let (blob, version) = files.get_for_copy(app_id, &reference.id).await?
+                        .with_context(|| format!("App Files blob {} is missing.", reference.id))?;
+                    (AppCutFile::in_place(relative, &reference.id, blob.reader).await?, version)
+                }
+            };
+            ensure!(file.size == reference.size && indexed_hashes.get(reference.id.as_str())
+                .is_none_or(|expected| *expected == file.sha256), "App Files blob {} changed during capture.", reference.id);
+            captured.versions.insert(reference.id.clone(), version);
+            captured.in_place.push(file);
+            continue;
+        }
+        if let Some(source) = staged {
             let (size, digest) = tokio::task::spawn_blocking(move || {
                 konae_backup::copy_file_with_checksum(&source, &path)
             }).await??;
             ensure!(size == reference.size && indexed_hashes.get(reference.id.as_str())
                 .is_none_or(|expected| *expected == digest), "Upload changed during capture.");
-            versions.insert(reference.id.clone(), None);
+            captured.versions.insert(reference.id.clone(), None);
             continue;
         }
         let (mut blob, version) = files
@@ -783,9 +863,9 @@ async fn capture_files(
         let copied = tokio::io::copy(&mut blob.reader, &mut output).await?;
         output.flush().await?;
         ensure!(copied == reference.size, "App Files blob {} ended early.", reference.id);
-        versions.insert(reference.id.clone(), version);
+        captured.versions.insert(reference.id.clone(), version);
     }
-    Ok((versions, reused))
+    Ok(captured)
 }
 
 fn source_digest_sync(source: &Path) -> Result<String> {

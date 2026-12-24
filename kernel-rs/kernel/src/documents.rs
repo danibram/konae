@@ -665,7 +665,7 @@ async fn store_rendered(
                 module: "documents".to_owned(),
             }),
             files_index: None,
-            staged: Some((&blob, pdf.path())),
+            staged: crate::app_recovery::repository::Staged::File(&blob, pdf.path()),
         };
         let attempt = attempt.clone();
         let blob = blob.clone();
