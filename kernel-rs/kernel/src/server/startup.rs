@@ -9,7 +9,7 @@ use tokio::sync::RwLock;
 
 use crate::limits::{Guards, trusted_proxies};
 use crate::{
-    AppState, LockMap, accounts, copies, domain, env, execution,
+    AppState, LockMap, accounts, app_recovery::leftovers, copies, domain, env, execution,
     file_store, functions, heap, hosts, installation, load_deployments, mail, path, runtime,
     schedule, security,
 };
@@ -87,6 +87,10 @@ pub async fn start_locked(
     audit: Option<runtime::AuditSink>,
 ) -> Result<Running> {
     tokio::fs::create_dir_all(crate::layout::apps(&startup.data_root)).await?;
+    if crate::app_recovery::StorageConfig::from_env()?.is_some() {
+        let old = leftovers::find(&startup.data_root, std::time::SystemTime::now())?;
+        tokio::task::spawn_blocking(|| leftovers::remove(old));
+    }
     let schedule_clock = schedule::Clock::from_env(&startup.bind)?;
     let (mut state, copy_config) = state_from_env(startup, installation, mail_key, own_origins, audit).await?;
     if state.deployments.read().await.values().any(|deployment| crate::modules::is_on(&deployment.modules, "documents")) {
@@ -393,7 +397,7 @@ fn quarantine_unlisted_publications(root: &Path, catalog: &[String]) -> Result<(
         let entry = entry?;
         let id = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
         if catalog.contains(id.as_str()) || !crate::layout::record(root, &id).is_file() { continue; }
-        let quarantine = root.join(".s3-app-quarantine");
+        let quarantine = root.join(leftovers::APP_QUARANTINE);
         std::fs::create_dir_all(&quarantine)?;
         std::fs::rename(entry.path(), quarantine.join(format!("{id}-{}", uuid::Uuid::new_v4())))?;
     }
@@ -575,7 +579,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
         state.files.store.as_ref(),
         None,
     ).await?;
-    let staging = crate::temporary::TemporaryDirectory::create(&state.data_root, ".s3-app-bootstrap-")?;
+    let staging = crate::temporary::TemporaryDirectory::create(&state.data_root, leftovers::APP_BOOTSTRAP_STAGING)?;
     let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
     let seed_image = staging.join("seed.sqlite");
@@ -605,7 +609,7 @@ async fn recover_storage_app(
     ordinary_reopen: bool,
 ) -> Result<()> {
     state.app_lifecycle.record_recovery_open();
-    let staging = crate::temporary::TemporaryDirectory::create(&state.data_root, ".s3-app-recovery-")?;
+    let staging = crate::temporary::TemporaryDirectory::create(&state.data_root, leftovers::APP_STAGING)?;
     let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
     let recovery = state.app_recovery.recover_database(
@@ -731,7 +735,7 @@ async fn finish_recovery(
         } else {
             &state.data_root
         };
-        crate::app_recovery::storage::quarantine_database(previous, ".s3-app-quarantine", &path)?;
+        crate::app_recovery::storage::quarantine_database(previous, leftovers::APP_QUARANTINE, &path)?;
         recovery.relocate_database(&path)?;
         recovery.mark_app_cut_ready().await?;
         let database = konae_backup::database_log::Database::open_recovered(recovery).await?;
@@ -739,7 +743,7 @@ async fn finish_recovery(
         if let Some(publication) = publication { publication.complete(state)?; }
         return Ok(());
     }
-    let quarantine = state.data_root.join(".s3-app-quarantine");
+    let quarantine = state.data_root.join(leftovers::APP_QUARANTINE);
     std::fs::create_dir_all(&quarantine)?;
     let previous_app = quarantine.join(format!("{}-{}", config.app_id, uuid::Uuid::new_v4()));
     let moved_previous = if app_folder.exists() {

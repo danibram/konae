@@ -17,6 +17,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- Local copies that a recovery from the bucket set aside no longer fill the disk. The Kernel removes them after 30 days, when it starts, with the folders of recoveries that stopped halfway.
 - An installation restored to an earlier time on an empty disk serves its apps again, with the build and the uploaded files of that time. Before, the apps answered 404 and a file deleted after the copy did not return.
 
 ## [0.29.1] - 2026-12-24
