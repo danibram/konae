@@ -4,6 +4,8 @@ mod input;
 mod release;
 mod rebuild;
 mod lookup;
+mod live;
+pub use live::LiveDeployments;
 mod records;
 pub(crate) use records::persist_deployment_in_switch;
 mod candidate;

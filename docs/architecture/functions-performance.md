@@ -2,6 +2,8 @@
 
 Use the [Docker benchmark](../../spikes/functions-performance/next-docker.sh) to compare HTTP reads, writes and uploads against the same app and data. The reference also runs with one Wasm component shared across the same Function declarations.
 
+[Functions engines](functions-engines.md) compares the runners with Next.js, Node, Bun, Deno and workerd under k6, and explains which engine changes were worth keeping.
+
 The [Next.js comparison](functions-next-comparison.md) covers local SQLite reads and writes with two and eight worker slots on Linux. It also preserves the original macOS measurements for admission under load and Files uploads.
 
 The [comparison with 0.13.0](functions-release-comparison.md) repeats the reference on Linux and measures grouped writes against MinIO. It also compares preparation for separate and shared Function entries.

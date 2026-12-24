@@ -11,7 +11,7 @@ use std::{
 
 use konae_functions_executor::{
     Budget, Input, InvocationResources, MemoryPolicy, Output, RequestBody, Worker, WorkerError,
-    WorkerLimits,
+    WorkerLimits, protocol::EngineKind,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
@@ -26,7 +26,7 @@ const DEPLOYMENT_ADMISSION: usize = 8;
 struct Config {
     executable: PathBuf,
     policy: MemoryPolicy,
-    wasm: bool,
+    engine: EngineKind,
 }
 
 struct Slot {
@@ -117,10 +117,12 @@ pub struct RunResult {
 
 pub struct Lease {
     allocation: OwnedMutexGuard<WorkerAllocation>,
+    // Fields drop in order. Return execution capacity before waking the next
+    // app waiter, which can otherwise sleep for 5 ms on a full pool.
+    active: Option<OwnedSemaphorePermit>,
     _reservation: Reservation,
     _app_worker: OwnedSemaphorePermit,
     _capacity: Arc<DeploymentCapacity>,
-    active: Option<OwnedSemaphorePermit>,
     active_limit: Arc<Semaphore>,
     _admission: Option<Admission>,
     config: Config,
@@ -147,17 +149,17 @@ impl Runtime {
         deadline: Duration,
         idle: Duration,
     ) -> Self {
-        let wasm = wasm_selected();
+        let engine = selected_engine();
         let mut runtime = Self::new(
             Some(Config {
                 executable,
                 policy,
-                wasm,
+                engine,
             }),
             deadline,
             idle,
         );
-        runtime.preparation_enabled = wasm
+        runtime.preparation_enabled = wasm_selected()
             && std::env::var_os("KONAE_TEST_FUNCTION_WORKER").is_some()
             || std::env::var_os("KONAE_FUNCTIONS_PREPARER").is_some();
         runtime
@@ -205,7 +207,7 @@ impl Runtime {
     pub(super) fn preparation_runner(&self) -> Option<(&Path, bool)> {
         self.config
             .as_ref()
-            .map(|config| (config.executable.as_path(), config.wasm))
+            .map(|config| (config.executable.as_path(), config.engine == EngineKind::Starlingmonkey))
     }
 
     pub(crate) fn retain_prepared(&self, reference: &str, pin: PreparedPin) {
@@ -523,7 +525,7 @@ impl Lease {
                     progress.cold = true;
                     progress.initialization_started = Some(started);
                 }
-                let spawned = if self.config.wasm {
+                let spawned = if self.config.engine == EngineKind::Starlingmonkey {
                     Worker::spawn_prepared_with_policy(
                         &self.config.executable,
                         preparation::configuration()?
@@ -534,12 +536,13 @@ impl Lease {
                         self.config.policy.clone(),
                     )
                 } else {
-                    Worker::spawn_with_policy(
+                    Worker::spawn_with_expected_engine(
                         &self.config.executable,
                         bundles,
                         budget,
                         WorkerLimits::default(),
                         self.config.policy.clone(),
+                        self.config.engine,
 ) };
                 initialization = started.elapsed();
                 match spawned {
@@ -640,20 +643,35 @@ async fn wait<T>(budget: &Budget, future: impl Future<Output = T>) -> Result<T, 
     tokio::pin!(future);
     loop {
         tokio::select! {
+            biased;
             result = &mut future => { check(budget)?; return Ok(result); }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(budget.deadline())) => { check(budget)?; }
-            _ = tokio::time::sleep(Duration::from_millis(5)) => { check(budget)?; }
+            _ = async {
+                let deadline = tokio::time::Instant::from_std(budget.deadline());
+                let next_check = tokio::time::Instant::now() + Duration::from_millis(5);
+                tokio::time::sleep_until(deadline.min(next_check)).await;
+            } => check(budget)?,
         }
     }
 }
 
-pub(crate) fn wasm_selected() -> bool {
-    std::env::var("KONAE_FUNCTIONS_RUNNER_KIND").as_deref() != Ok("deno")
+pub(crate) fn selected_engine() -> EngineKind {
+    match std::env::var("KONAE_FUNCTIONS_RUNNER_KIND").as_deref() {
+        Ok("deno") => EngineKind::Deno,
+        Ok("v8") => EngineKind::V8,
+        _ => EngineKind::Starlingmonkey,
+    }
 }
 
-pub(super) fn runner_path(wasm: bool) -> Option<PathBuf> {
-    let packaged = PathBuf::from(if wasm {
-        "/usr/local/lib/konae/functions-runner-wasm" } else { "/usr/local/lib/konae/functions-runner-deno" });
+pub(crate) fn wasm_selected() -> bool {
+    selected_engine() == EngineKind::Starlingmonkey
+}
+
+pub(super) fn runner_path(engine: EngineKind) -> Option<PathBuf> {
+    let packaged = PathBuf::from(match engine {
+        EngineKind::Starlingmonkey => "/usr/local/lib/konae/functions-runner-wasm",
+        EngineKind::Deno => "/usr/local/lib/konae/functions-runner-deno",
+        EngineKind::V8 => "/usr/local/lib/konae/functions-runner-v8",
+    });
     std::env::var_os("KONAE_FUNCTIONS_RUNNER")
         .map(PathBuf::from)
         .or_else(|| packaged.is_file().then_some(packaged))
@@ -662,18 +680,20 @@ pub(super) fn runner_path(wasm: bool) -> Option<PathBuf> {
 mod kernel_environment {
     use super::*;
 
-    pub(super) fn runner_kind(kind: Option<&str>) -> anyhow::Result<bool> {
+    pub(super) fn runner_kind(kind: Option<&str>) -> anyhow::Result<EngineKind> {
         match kind {
-            Some("wasm") | None => Ok(true),
-            Some("deno") => Ok(false),
-            Some(_) => anyhow::bail!("KONAE_FUNCTIONS_RUNNER_KIND must be deno or wasm"),
+            Some("wasm") | None => Ok(EngineKind::Starlingmonkey),
+            Some("deno") => Ok(EngineKind::Deno),
+            Some("v8") => Ok(EngineKind::V8),
+            Some(_) => anyhow::bail!("KONAE_FUNCTIONS_RUNNER_KIND must be deno, v8 or wasm"),
         }
     }
 
     pub(super) fn create() -> anyhow::Result<Runtime> {
         let kind = crate::optional_env("KONAE_FUNCTIONS_RUNNER_KIND")?;
-        let wasm = runner_kind(kind.as_deref())?;
-        let Some(executable) = runner_path(wasm) else {
+        let engine = runner_kind(kind.as_deref())?;
+        let wasm = engine == EngineKind::Starlingmonkey;
+        let Some(executable) = runner_path(engine) else {
             let mut runtime = Runtime::disabled();
             runtime.preparation_enabled = true;
             return Ok(runtime);
@@ -717,6 +737,10 @@ mod kernel_environment {
             konae_functions_executor::validate_linux_worker_containment(&delegated_root)
                 .map_err(|error| anyhow::anyhow!("KONAE_FUNCTIONS_CGROUP must be a writable cgroup v2 subtree with memory, pids and cgroup.kill enabled: {error}"))?;
             MemoryPolicy::LinuxCgroup { delegated_root }
+        } else if engine == EngineKind::V8 {
+            konae_functions_executor::validate_linux_worker_identity()
+                .map_err(|_| anyhow::anyhow!("KONAE_FUNCTIONS_UID and KONAE_FUNCTIONS_GID must name a separate worker identity, and the Kernel must hold CAP_KILL, CAP_SETUID and CAP_SETGID"))?;
+            MemoryPolicy::Confined { workers: env_capacity_result("KONAE_FUNCTIONS_INSTANCES", INSTANCES)? }
         } else {
             anyhow::bail!(
                 "KONAE_FUNCTIONS_CGROUP is required when KONAE_FUNCTIONS_RUNNER is set, unless KONAE_FUNCTIONS_DEVELOPMENT=1"
@@ -727,7 +751,7 @@ mod kernel_environment {
             Some(Config {
                 executable,
                 policy,
-                wasm,
+                engine,
             }),
             deadline,
             idle,
@@ -748,13 +772,14 @@ mod kernel_environment {
 }
 #[cfg(test)]
 mod environment_tests {
-    use super::kernel_environment::runner_kind;
+    use super::{EngineKind, kernel_environment::runner_kind};
 
     #[test]
     fn runner_kind_defaults_to_wasm_and_rejects_unknown_values() {
-        assert_eq!(runner_kind(None).unwrap(), true);
-        assert_eq!(runner_kind(Some("deno")).unwrap(), false);
-        assert_eq!(runner_kind(Some("wasm")).unwrap(), true);
+        assert_eq!(runner_kind(None).unwrap(), EngineKind::Starlingmonkey);
+        assert_eq!(runner_kind(Some("deno")).unwrap(), EngineKind::Deno);
+        assert_eq!(runner_kind(Some("v8")).unwrap(), EngineKind::V8);
+        assert_eq!(runner_kind(Some("wasm")).unwrap(), EngineKind::Starlingmonkey);
         assert!(runner_kind(Some("other")).is_err());
     }
 }
@@ -904,6 +929,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_next_app_waiter_sees_the_returned_execution_permit() {
+        use std::task::{Context, Wake, Waker};
+
+        struct Waiter {
+            active: Arc<Semaphore>,
+            woke: AtomicBool,
+        }
+        impl Wake for Waiter {
+            fn wake(self: Arc<Self>) {
+                assert_eq!(self.active.available_permits(), 1);
+                self.woke.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let mut pool = runtime(Duration::from_secs(60));
+        let config = Arc::get_mut(&mut pool).unwrap();
+        config.app_slots = 1;
+        config.active = Arc::new(Semaphore::new(1));
+        let mut lease = pool.lease("app:v:hash".into(), &budget()).await.unwrap();
+        lease.active = Some(pool.active.clone().try_acquire_owned().unwrap());
+
+        let waiter = Arc::new(Waiter { active: pool.active.clone(), woke: AtomicBool::new(false) });
+        let waker = Waker::from(waiter.clone());
+        let mut next = Box::pin(lease._capacity.workers.clone().acquire_owned());
+        assert!(next.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        drop(lease);
+        assert!(waiter.woke.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
     async fn request_admission_outlives_the_worker_lease() {
         let runtime = runtime(Duration::from_secs(60));
         let mut lease = runtime.lease("app:orders".into(), &budget()).await.unwrap();
@@ -997,6 +1052,23 @@ mod tests {
         assert!(runtime.admit("available", &budget()).is_ok());
         drop(permits);
         assert!(runtime.admit("busy", &budget()).is_ok());
+    }
+
+    #[test]
+    fn ready_wait_needs_no_timer_and_checks_cancellation_after_acquisition() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            let budget = budget();
+            assert_eq!(wait(&budget, std::future::ready(7)).await.unwrap(), 7);
+            let permit = Arc::new(Semaphore::new(1));
+            let result = wait(&budget, async {
+                let acquired = permit.clone().acquire_owned().await.unwrap();
+                budget.cancel();
+                acquired
+            }).await;
+            assert_eq!(result.unwrap_err(), "cancelled");
+            assert_eq!(permit.available_permits(), 1);
+        });
     }
 
     #[tokio::test]

@@ -16,10 +16,9 @@ use std::{
         unix::{fs::MetadataExt, process::CommandExt},
     },
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -27,6 +26,7 @@ use std::{
 };
 
 const CANCEL_GRACE: Duration = Duration::from_millis(100);
+const MEMORY_CHECK_INTERVAL: Duration = Duration::from_millis(5);
 // Reservations for eight linear memories. RSS and the cgroup bound physical memory.
 #[cfg(target_os = "linux")]
 const WASM_ADDRESS_SPACE_LIMIT: i64 = 40 * 1024 * 1024 * 1024;
@@ -200,13 +200,36 @@ fn reset_worker_oom_score() -> std::io::Result<()> {
     result
 }
 
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+type LimitedResource = libc::c_int;
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+type LimitedResource = libc::__rlimit_resource_t;
+
+#[cfg(target_os = "linux")]
+const WORKER_LIMITS: [(LimitedResource, i64); 3] =
+    [(libc::RLIMIT_CORE, 0), (libc::RLIMIT_NOFILE, 64), (libc::RLIMIT_FSIZE, 0)];
+/// A V8 worker has three. The rest leaves room for workers that are ending.
+#[cfg(target_os = "linux")]
+const THREADS_PER_WORKER: usize = 8;
+
+#[cfg(target_os = "linux")]
+fn limit_resources(limits: &[(LimitedResource, i64)]) -> std::io::Result<()> {
+    for (resource, value) in limits {
+        let limit = libc::rlimit { rlim_cur: *value as libc::rlim_t, rlim_max: *value as libc::rlim_t };
+        if unsafe { libc::setrlimit(*resource, &limit) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 pub struct Worker {
     child: Option<Child>,
     input: Option<ChildStdin>,
-    messages: mpsc::Receiver<ChildMessage>,
-    reader: Option<JoinHandle<()>>,
+    output: ChildStdout,
+    received: Vec<u8>,
+    memory_checked: Option<Instant>,
     stderr_reader: Option<JoinHandle<()>>,
-    reader_failed: Arc<AtomicBool>,
     stderr: Arc<Mutex<Vec<u8>>>,
     limits: WorkerLimits,
     generation: String,
@@ -309,7 +332,17 @@ impl Worker {
                 components.keys().cloned().collect() } };
         remaining(budget)?;
         let generation = nonce()?;
-        let strict_linux = matches!(policy, MemoryPolicy::LinuxCgroup { .. });
+        let confined = matches!(policy, MemoryPolicy::Confined { .. });
+        #[cfg(target_os = "linux")]
+        let confined_threads = match policy {
+            MemoryPolicy::Confined { workers } => {
+                let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: libc::RLIM_INFINITY };
+                unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut limit) };
+                ((workers * THREADS_PER_WORKER).max(64) as libc::rlim_t).min(limit.rlim_max) as i64
+            }
+            _ => 0,
+        };
+        let strict_linux = confined || matches!(policy, MemoryPolicy::LinuxCgroup { .. });
         let wasm_linux = matches!(policy, MemoryPolicy::Wasm);
         #[cfg(target_os = "linux")]
         let worker_identity = if strict_linux || wasm_linux {
@@ -331,6 +364,9 @@ impl Worker {
                     "disabled"
                 },
 ).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(realm) = std::env::var_os("KONAE_FUNCTIONS_V8_REALM") {
+            child_command.env("KONAE_FUNCTIONS_V8_REALM", realm);
+        }
         if let WorkerInit::Prepared(components) = &init {
             let mut inherited: Vec<RawFd> = components.values().map(AsRawFd::as_raw_fd).collect();
             inherited.sort_unstable();
@@ -391,6 +427,10 @@ impl Worker {
             unsafe {
                 child_command.pre_exec(move || {
                     reset_worker_oom_score()?;
+                    if confined {
+                        limit_resources(&WORKER_LIMITS)?;
+                        limit_resources(&[(libc::RLIMIT_NPROC, confined_threads)])?;
+                    }
                     if let Some(network_filter) = &network_filter {
                         if libc::setgroups(0, std::ptr::null()) != 0
                             || libc::setresgid(gid, gid, gid) != 0
@@ -398,25 +438,8 @@ impl Worker {
                         }
                         crate::sandbox::drop_privileges()?;
                         network_filter()?;
-                        for (resource, soft, hard) in [
-                            (libc::RLIMIT_CORE, 0, 0),
-                            (libc::RLIMIT_NOFILE, 64, 64),
-                            (libc::RLIMIT_NPROC, 64, 64),
-                            (libc::RLIMIT_FSIZE, 0, 0),
-                            (
-                                libc::RLIMIT_AS,
-                                WASM_ADDRESS_SPACE_LIMIT,
-                                WASM_ADDRESS_SPACE_LIMIT,
-                            ),
-                        ] {
-                            let limit = libc::rlimit {
-                                rlim_cur: soft as libc::rlim_t,
-                                rlim_max: hard as libc::rlim_t,
-                            };
-                            if libc::setrlimit(resource, &limit) != 0 {
-                                return Err(std::io::Error::last_os_error());
-                            }
-                        }
+                        limit_resources(&WORKER_LIMITS)?;
+                        limit_resources(&[(libc::RLIMIT_NPROC, 64), (libc::RLIMIT_AS, WASM_ADDRESS_SPACE_LIMIT)])?;
                         if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
                             || libc::getppid() != supervisor_pid { return Err(std::io::Error::last_os_error());
                         }
@@ -438,31 +461,12 @@ impl Worker {
             containment.cleanup();
             return Err(fail("worker_failed"));
         }
-        let mut stdout = child.stdout.take().unwrap();
+        let output = child.stdout.take().unwrap();
         let mut stderr_pipe = child.stderr.take().unwrap();
-        if set_nonblocking(input.as_raw_fd()).is_err() {
+        if set_nonblocking(input.as_raw_fd()).and_then(|()| set_nonblocking(output.as_raw_fd())).is_err() {
             discard_child(&mut child);
             return Err(fail("worker_pipe_failed"));
         }
-        let (tx, messages) = mpsc::sync_channel(4);
-        let reader_failed = Arc::new(AtomicBool::new(false));
-        let failed = reader_failed.clone();
-        let reader = thread::spawn(move || {
-            loop {
-                match protocol::read_child(&mut stdout) {
-                    Ok(message) => {
-                        if tx.try_send(message).is_err() {
-                            failed.store(true, Ordering::SeqCst);
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        failed.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                }
-            }
-        });
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let captured = stderr.clone();
         let stderr_reader = thread::spawn(move || {
@@ -482,10 +486,10 @@ impl Worker {
         let mut worker = Self {
             child: Some(child),
             input: Some(input),
-            messages,
-            reader: Some(reader),
+            output,
+            received: Vec::new(),
+            memory_checked: None,
             stderr_reader: Some(stderr_reader),
-            reader_failed,
             stderr,
             limits: limits.clone(),
             generation: generation.clone(),
@@ -495,7 +499,7 @@ impl Worker {
             synchronized: true,
             containment,
             oom_kills_at_spawn,
-            require_rss: wasm_linux,
+            require_rss: wasm_linux || confined,
         };
         let initialized = (|| {
             let init_message = match &init {
@@ -559,7 +563,15 @@ impl Worker {
     pub fn is_synchronized(&self) -> bool {
         self.synchronized && self.child.is_some()
     }
-    fn memory_check(&self) -> Result<()> {
+    /// Reading the resident size costs about as much as sending a small frame.
+    fn memory_check_when_due(&mut self) -> Result<()> {
+        if self.memory_checked.is_some_and(|last| last.elapsed() < MEMORY_CHECK_INTERVAL) {
+            return Ok(());
+        }
+        self.memory_check()
+    }
+    fn memory_check(&mut self) -> Result<()> {
+        self.memory_checked = Some(Instant::now());
         let pid = self.pid().ok_or_else(|| self.crash_error("worker_failed"))?;
         if let Some(rss) = resident_bytes(pid) {
             if rss > self.limits.rss_bytes {
@@ -575,7 +587,7 @@ impl Worker {
         let mut offset = 0;
         while offset < frame.len() {
             remaining(budget)?;
-            self.memory_check()?;
+            self.memory_check_when_due()?;
             let write_result = match self.input.as_mut() {
                 Some(input) => input.write(&frame[offset..]),
                 None => return Err(self.crash_error("worker_failed")),
@@ -605,19 +617,21 @@ impl Worker {
     }
     fn receive(&mut self, budget: &impl ExecutionBudget) -> Result<ChildMessage> {
         loop {
-            let left = remaining(budget)?;
-            self.memory_check()?;
-            match self
-                .messages
-                .recv_timeout(left.min(Duration::from_millis(5)))
-            {
-                Ok(message) => return Ok(message),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.exit_error()),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self.reader_failed.load(Ordering::SeqCst) {
-                        return Err(self.exit_error());
-                    }
-                }
+            let frame = protocol::take_frame(&mut self.received).map_err(|_| self.exit_error())?;
+            if let Some(frame) = frame {
+                return protocol::decode_child(frame).map_err(|_| self.exit_error());
+            }
+            self.memory_check_when_due()?;
+            let wait = remaining(budget)?.min(MEMORY_CHECK_INTERVAL);
+            if !poll_pipe(self.output.as_raw_fd(), libc::POLLIN, wait).map_err(|_| self.exit_error())? {
+                continue;
+            }
+            let mut chunk = [0u8; 16 * 1024];
+            match self.output.read(&mut chunk) {
+                Ok(0) => return Err(self.exit_error()),
+                Ok(n) => self.received.extend_from_slice(&chunk[..n]),
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                Err(_) => return Err(self.exit_error()),
             }
         }
     }
@@ -892,6 +906,7 @@ impl Worker {
                         self.synchronized = true;
                         if let Some(code) = native_error { return Err(fail(&code)); }
                         remaining(budget)?;
+                        self.memory_check()?;
                         validate_output(&output, &self.limits)?;
                         return Ok(output);
                     }
@@ -948,10 +963,12 @@ impl Worker {
             return false;
         }
         match self.receive(&grace) {
+            // A worker that ran out of memory may end right after it says so.
             Ok(ChildMessage::Failure {
                 capability: Some(received),
+                code,
                 ..
-            }) => received == capability,
+            }) => received == capability && code != "worker_memory_limit",
             Ok(ChildMessage::Reply {
                 capability: received,
                 output,
@@ -981,9 +998,6 @@ impl Worker {
             discard_child(&mut child);
         }
         self.input.take();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
         if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
         }
@@ -991,29 +1005,23 @@ impl Worker {
     }
 }
 
-fn poll_writable(fd: std::os::fd::RawFd, budget: &impl ExecutionBudget) -> Result<()> {
+/// Waits until the pipe is ready or closed. `false` when the time ran out.
+fn poll_pipe(fd: RawFd, events: libc::c_short, wait: Duration) -> std::io::Result<bool> {
+    let mut descriptor = libc::pollfd { fd, events, revents: 0 };
+    match unsafe { libc::poll(&mut descriptor, 1, wait.as_millis().max(1) as i32) } {
+        result if result >= 0 => Ok(result > 0),
+        _ => match std::io::Error::last_os_error() {
+            error if error.kind() == std::io::ErrorKind::Interrupted => Ok(false),
+            error => Err(error),
+        },
+    }
+}
+
+fn poll_writable(fd: RawFd, budget: &impl ExecutionBudget) -> Result<()> {
     loop {
-        let left = remaining(budget)?;
-        let milliseconds = left.min(Duration::from_millis(5)).as_millis().max(1) as i32;
-        let mut descriptor = libc::pollfd {
-            fd,
-            events: libc::POLLOUT,
-            revents: 0,
-        };
-        let result = unsafe { libc::poll(&mut descriptor, 1, milliseconds) };
-        if result > 0 {
-            if descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                return Err(fail("worker_failed"));
-            }
+        let wait = remaining(budget)?.min(Duration::from_millis(5));
+        if poll_pipe(fd, libc::POLLOUT, wait).map_err(|_| fail("worker_failed"))? {
             return Ok(());
-        }
-        if result == 0 {
-            remaining(budget)?;
-            continue;
-        }
-        let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(fail("worker_failed"));
         }
     }
 }
@@ -1076,6 +1084,7 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     struct CancellableBudget {
         deadline: Instant,
@@ -1196,13 +1205,9 @@ fn resident_bytes(pid: u32) -> Option<usize> {
 }
 #[cfg(target_os = "linux")]
 fn resident_bytes(pid: u32) -> Option<usize> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    status.lines().find_map(|line| {
-        line.strip_prefix("VmRSS:")
-            .and_then(|s| s.split_whitespace().next())
-            .and_then(|s| s.parse::<usize>().ok())
-            .map(|kib| kib.saturating_mul(1024))
-    })
+    let pages = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?.split(' ').nth(1)?.parse::<usize>().ok()?;
+    // A process that is gone but not yet reaped reports no pages.
+    (pages > 0).then(|| pages.saturating_mul(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize))
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn resident_bytes(_: u32) -> Option<usize> {
