@@ -206,7 +206,7 @@ pub async fn list_s3_keys(s3: &S3Client, bucket: &str, prefix: &str) -> Result<V
     Ok(objects.into_iter().map(|o| o.key.unwrap()).collect())
 }
 
-pub(crate) async fn list_s3_objects(s3: &S3Client, bucket: &str, prefix: &str) -> Result<Vec<aws_sdk_s3::types::Object>> {
+pub async fn list_s3_objects(s3: &S3Client, bucket: &str, prefix: &str) -> Result<Vec<aws_sdk_s3::types::Object>> {
     let mut objects = Vec::new();
     let mut tokens = HashSet::new();
     let mut names = HashSet::new();

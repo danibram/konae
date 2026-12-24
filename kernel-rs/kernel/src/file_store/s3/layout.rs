@@ -92,7 +92,7 @@ impl Layout {
 }
 
 impl S3Store {
-    pub(in crate::file_store) fn open(settings: S3Settings) -> Self {
+    pub(crate) fn open(settings: S3Settings) -> Self {
         let mut store = Self::new(settings);
         store.discover_layout = true;
         store
