@@ -15,7 +15,8 @@ use crate::temporary::TemporaryDirectory;
 #[path = "import_durable/backups.rs"]
 mod backups;
 pub(crate) use backups::{
-    DurableBackup, prepare_for_copy as prepare_backups_for_copy, reference as backup_reference,
+    DurableBackup, catalogue as backup_catalogue, materialize as materialize_backups,
+    prepare_for_copy as prepare_backups_for_copy, reference as backup_reference,
     references_match as backup_references_match,
 };
 

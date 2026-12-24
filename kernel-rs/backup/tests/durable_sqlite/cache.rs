@@ -20,6 +20,10 @@ impl HttpConnector for Objects {
                     Some((tag, body)) => (200, tag.clone(), body.clone()),
                     None => (404, String::new(), vec![]),
                 },
+                "HEAD" => match store.get(&path) {
+                    Some((tag, _)) => (200, tag.clone(), vec![]),
+                    None => (404, String::new(), vec![]),
+                },
                 "PUT" => {
                     let current = store.get(&path).map(|(tag, _)| tag.as_str());
                     if request.headers().get("if-match") != current {

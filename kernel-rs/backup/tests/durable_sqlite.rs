@@ -1095,6 +1095,85 @@ async fn a_cold_open_reads_the_log_together_and_ignores_segments_outside_the_cha
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_sweep_keeps_what_the_head_and_the_points_can_restore() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let (client, bucket) = store()?;
+    let folder = Uuid::new_v4().simple().to_string();
+    let repository = Repository::in_folder(
+        client.clone(), bucket.clone(), &folder,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+    )?;
+    let listed = || async {
+        let page = client.list_objects_v2().bucket(&bucket).prefix(format!("{folder}/")).send().await?;
+        Ok::<_, anyhow::Error>(page.contents().iter()
+            .filter_map(|object| Some(object.key()?.strip_prefix(&format!("{folder}/"))?.to_owned()))
+            .collect::<std::collections::BTreeSet<_>>())
+    };
+    let add = |tx: &rusqlite::Transaction<'_>, value: i64| {
+        tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
+        Ok(())
+    };
+    let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
+    writer.write(|tx| add(tx, 101)).await?;
+    writer.snapshot().await?;
+    let point = "2026-01-02T03-04-05.678Z";
+    let earlier = repository.capture_confirmed_head().await?;
+    repository.put_point(point, serde_json::to_vec(&earlier)?).await?;
+    repository.put_point(point, serde_json::to_vec(&earlier)?).await?;
+    let unused = repository.put_source_object(b"an unused source").await?;
+    let again = repository.put_source_object(b"a source saved again").await?;
+    writer.write(|tx| add(tx, 102)).await?;
+    writer.snapshot().await?;
+    writer.write(|tx| add(tx, 103)).await?;
+    let current = rows(&writer)?;
+
+    assert_eq!(repository.points().await?, [point]);
+    let kept: konae_backup::database_log::ConfirmedHead =
+        serde_json::from_slice(&repository.read_point(point).await?.context("The point is gone.")?)?;
+    assert_eq!(kept.contents()?, earlier.contents()?);
+    assert_ne!(kept.contents()?, repository.capture_confirmed_head().await?.contents()?);
+    let quiet = Duration::from_millis(50);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let mut roots = repository.roots(std::slice::from_ref(&kept)).await?;
+    roots.keep_point(point);
+    let before = listed().await?;
+    let first = repository.sweep(&roots, &Default::default(), quiet).await?;
+    assert_eq!((first.removed, listed().await?), (0, before.clone()), "The first visit only condemns");
+    for source in [&unused, &again] {
+        assert!(first.condemned.contains(&format!("sources/{source}")));
+    }
+    repository.put_source_object(b"a source saved again").await?;
+    let second = repository.sweep(&roots, &first.condemned, Duration::from_secs(1)).await?;
+    let after = listed().await?;
+    assert_eq!(second.removed, before.len() - after.len());
+    assert!(!after.contains(&format!("sources/{unused}")));
+    assert!(after.contains(&format!("sources/{again}")), "A save that names the source again keeps it");
+    let inventory = repository.inventory_confirmed_head(&kept).await?;
+    assert!(!inventory.snapshot.blocks.is_empty(), "The point still reads its own history");
+    drop(writer);
+
+    let roots = repository.roots(&[]).await?;
+    let condemned = repository.sweep(&roots, &Default::default(), quiet).await?.condemned;
+    assert!(condemned.contains(&format!("points/{point}")));
+    repository.sweep(&roots, &condemned, quiet).await?;
+    let last = listed().await?;
+    assert!(last.len() < after.len() && !last.iter().any(|key| key.starts_with("points/")), "{last:?}");
+    let successor = Writer::recover(repository.clone(), &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
+    assert_eq!(rows(&successor)?, current);
+
+    let roots = repository.roots(&[]).await?;
+    let block = last.iter().find(|key| key.starts_with("snapshots/")).context("No snapshot is left.")?;
+    client.delete_object().bucket(&bucket).key(format!("{folder}/{block}")).send().await?;
+    let error = repository.sweep(&roots, &last, quiet).await.unwrap_err().to_string();
+    assert!(error.contains("The sweep removed nothing."), "{error}");
+    assert_eq!(listed().await?.len(), last.len() - 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn confirmed_history_rejects_damaged_and_missing_wal_objects() -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");

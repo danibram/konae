@@ -1,7 +1,9 @@
 mod cache;
 mod head_trace;
+mod sweep;
 use head_trace::HeadTrace;
 pub use cache::ClosedImage;
+pub use sweep::{Roots, Swept};
 use crate::hex_lower;
 use super::CopyObjects;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
@@ -123,8 +125,9 @@ pub struct AppCutRef {
 }
 
 /// An authenticated head captured once for later, read-only inventory.
-/// Fields are private so callers cannot substitute untrusted references.
-#[derive(Clone, Debug)]
+/// Fields are private so callers cannot substitute untrusted references. A
+/// restore point keeps it inside a sealed object.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ConfirmedHead {
     scope: String,
     head: Head,
@@ -318,6 +321,10 @@ pub enum AppCutSource<'a> {
 }
 
 impl AppCutPackage {
+    fn block_keys(&self) -> impl Iterator<Item = String> {
+        self.files.iter().flat_map(|file| &file.blocks).map(|block| block.key.clone())
+    }
+
     fn validate_inventory(&self, max_bytes: u64) -> Result<()> {
         let mut paths = HashSet::new();
         let mut package_bytes = 0u64;
@@ -1471,6 +1478,19 @@ impl Repository {
         self.recover_lease(lease, destination).await
     }
 
+    /// A process that stopped leaves its lease to run out. This waits for that long,
+    /// and refuses when a live writer keeps renewing it.
+    pub async fn begin_recovery_after_lease(&self, destination: &Path) -> Result<Recovery> {
+        let stop = tokio::time::Instant::now() + self.duration + Duration::from_secs(1);
+        loop {
+            match self.begin_recovery(destination, HeadClaim::WhenFree).await {
+                Err(failure) if failure.is::<LeaseHeld>() && tokio::time::Instant::now() < stop =>
+                    tokio::time::sleep(Duration::from_secs(1)).await,
+                result => return result,
+            }
+        }
+    }
+
     /// Captures and validates the immutable objects selected by one
     /// authenticated head. This is a read-only reference snapshot: it does
     /// not claim or renew a lease and does not materialize SQLite locally.
@@ -1973,6 +1993,7 @@ impl Repository {
         ensure!(bytes.len() <= SOURCE_OBJECT_BYTES, "Source object exceeds 64 MiB.");
         let sha256 = hex::encode(Sha256::digest(bytes));
         let key = format!("sources/{sha256}");
+        let _writing = self.write_source(&key).await;
         let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?.send().await;
         let observed = self.read_source_object(&sha256).await;
         match observed {

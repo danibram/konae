@@ -6,7 +6,7 @@ pub(crate) async fn convert_targets(
     target: &crate::app_recovery::StorageConfig,
 ) -> Result<()> {
     let previous = crate::file_store::S3Settings::copies(&crate::file_store::env_var)?;
-    let targets = match CopyConfig::from_env(&state.data_root, previous.is_some())? {
+    let targets = match CopyConfig::configured(&state.data_root, previous.is_some())? {
         Some(config) => config.targets,
         None => return Ok(()),
     };
@@ -32,6 +32,7 @@ pub(crate) async fn convert_targets(
                     let source = Source::S3 { client: crate::file_store::s3_client(settings), bucket: settings.bucket.clone(), prefix };
                     transfer_legacy(&source, &legacy_destination, old_key.as_ref(), new_key, &state.installation, &scratch).await?;
                 }
+                Target::Points => bail!("Restore points cannot be converted."),
                 Target::BlocksDirectory(path) => {
                     if !path.try_exists()? { continue; }
                     let id = blocks::identity(&path).context("Invalid block repository path.")?;

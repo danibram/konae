@@ -665,6 +665,9 @@ impl AppRecovery {
         repository: konae_backup::database_log::Repository,
         database: Database,
     ) -> Result<()> {
+        if repository.has_points() {
+            crate::copies::points::mark_opened(root, &app_id)?;
+        }
         let path = crate::layout::database(root, &app_id);
         self.install_database(app_id, path, repository, database)
     }

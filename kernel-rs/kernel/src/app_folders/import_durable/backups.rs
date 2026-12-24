@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use konae_backup::database_log::Repository;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, path::Path};
 
@@ -78,8 +79,18 @@ pub(crate) async fn prepare_for_copy(
         return Ok(entries);
     }
     let config = StorageConfig::from_env()?.context("Backup references require installation storage.")?;
-    let repository = config.repository(Store::Installation)?;
-    for entry in &entries {
+    materialize(&config.repository(Store::Installation)?, &entries, staging, &mut reserve).await?;
+    Ok(entries)
+}
+
+/// Writes the files of each backup where a copy keeps them.
+pub(crate) async fn materialize(
+    repository: &Repository,
+    entries: &[DurableBackup],
+    staging: &Path,
+    mut reserve: impl FnMut(u64) -> Result<()>,
+) -> Result<()> {
+    for entry in entries {
         reserve(entry.record.size_bytes)?;
         reserve(serde_json::to_vec(&entry.record)?.len() as u64)?;
         let directory = layout::backups(staging, &entry.app);
@@ -99,7 +110,7 @@ pub(crate) async fn prepare_for_copy(
         crate::copies::history::add_empty_copy_marker(&directory, &entry.record.id)?;
         crate::copies::history::checked_record(&directory, &entry.record.id)?;
     }
-    Ok(entries)
+    Ok(())
 }
 
 pub(crate) fn references_match(state: &AppState, expected: &[DurableBackup]) -> Result<bool> {

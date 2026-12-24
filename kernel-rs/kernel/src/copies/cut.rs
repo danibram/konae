@@ -604,9 +604,23 @@ pub(super) async fn capture_histories(
     storage: &crate::app_recovery::StorageConfig,
     exclusive: Option<&crate::app_lifecycle::AppCopyGuard>,
 ) -> Result<ConfirmedAppHistorySet> {
-    use konae_backup::database_log::ConfirmedHead;
+    capture_heads(state, app, storage, exclusive).await?.inventory(storage, app).await
+}
 
-    let (sources, captured) = tokio::time::timeout(PAUSE, async {
+/// The heads of an app's four databases at one moment, before anything reads the
+/// objects they name.
+pub(super) struct CapturedHeads {
+    pub sources: Option<super::blocks::AppSources>,
+    pub heads: Vec<(String, konae_backup::database_log::Repository, konae_backup::database_log::ConfirmedHead)>,
+}
+
+pub(super) async fn capture_heads(
+    state: &AppState,
+    app: &str,
+    storage: &crate::app_recovery::StorageConfig,
+    exclusive: Option<&crate::app_lifecycle::AppCopyGuard>,
+) -> Result<CapturedHeads> {
+    tokio::time::timeout(PAUSE, async {
         let guards = if exclusive.is_none() {
             let barrier = state.app_lifecycle.copy_barrier(app).await?;
             let publication = crate::AppLock::Publication.acquire(state, app, false).await;
@@ -621,46 +635,50 @@ pub(super) async fn capture_histories(
         let repositories = Store::of_app(app).into_iter()
             .map(|store| Ok((store.identity()?, storage.app_repository(&state.data_root, store)?)))
             .collect::<Result<Vec<_>>>()?;
-        let captured = stream::iter(repositories)
+        let heads = stream::iter(repositories)
             .map(|(identity, repository)| async move {
-                let head: ConfirmedHead = repository.capture_confirmed_head().await?;
+                let head = repository.capture_confirmed_head().await?;
                 Ok::<_, anyhow::Error>((identity, repository, head))
             })
             .buffer_unordered(4)
             .try_collect::<Vec<_>>()
             .await?;
         drop(guards);
-        Ok::<_, anyhow::Error>((sources, captured))
+        Ok::<_, anyhow::Error>(CapturedHeads { sources, heads })
     })
     .await
-    .with_context(|| format!("Timed out pinning confirmed database heads for app {app}."))??;
+    .with_context(|| format!("Timed out pinning confirmed database heads for app {app}."))?
+}
 
-    let databases_with_repositories: Vec<(
-        String,
-        konae_backup::database_log::Repository,
-        konae_backup::database_log::ConfirmedHistory,
-    )> = stream::iter(captured)
-        .map(|(identity, repository, head)| async move {
-            let history = repository.inventory_confirmed_head(&head).await?;
-            Ok::<_, anyhow::Error>((identity, repository, history))
-        })
-        .buffer_unordered(4)
-        .try_collect()
-        .await?;
-    let mut databases = Vec::new();
-    let mut repositories = Vec::new();
-    for (identity, repository, history) in databases_with_repositories {
-        repositories.push((identity.clone(), repository));
-        databases.push((identity, history));
+impl CapturedHeads {
+    /// Validates the immutable objects that the captured heads name.
+    pub(super) async fn inventory(
+        self, storage: &crate::app_recovery::StorageConfig, app: &str,
+    ) -> Result<ConfirmedAppHistorySet> {
+        let Self { sources, heads } = self;
+        let inventoried = stream::iter(heads)
+            .map(|(identity, repository, head)| async move {
+                let history = repository.inventory_confirmed_head(&head).await?;
+                Ok::<_, anyhow::Error>((identity, repository, history))
+            })
+            .buffer_unordered(4)
+            .try_collect::<Vec<_>>()
+            .await?;
+        let mut databases = Vec::new();
+        let mut repositories = Vec::new();
+        for (identity, repository, history) in inventoried {
+            repositories.push((identity.clone(), repository));
+            databases.push((identity, history));
+        }
+        let source_repository = sources
+            .as_ref()
+            .map(|_| storage.sources(app))
+            .transpose()?;
+        // Make the signed metadata independent of S3 completion order.
+        // Read each distinct source once, when writing its verified bytes.
+        databases.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(ConfirmedAppHistorySet { databases, repositories, source_repository, sources })
     }
-    let source_repository = sources
-        .as_ref()
-        .map(|_| storage.sources(app))
-        .transpose()?;
-    // Make the signed metadata independent of S3 completion order.
-    // Read each distinct source once, when writing its verified bytes.
-    databases.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(ConfirmedAppHistorySet { databases, repositories, source_repository, sources })
 }
 
 pub(super) struct ConfirmedAppHistorySet {
