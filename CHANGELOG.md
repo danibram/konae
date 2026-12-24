@@ -22,6 +22,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Restoring one app works when it has a saved draft that is not published. The draft of that time returns with it. Before, the restore refused the point.
 - Restoring a whole installation brings back an app that was published again after the chosen time. Before, that app answered 404, because the folder on the disk still held the newer publication.
 - An app that received an import opens on another machine with its published build. Before, the bucket did not keep the build until the next change of the app, and the app answered 404.
+- A first publish that the bucket refuses can be tried again. Before, the project could not be published any more, also after a restart.
 - Another machine can write to the apps as soon as `konae restore` or a `kernel` command such as `kernel import` ends. Before, those apps refused writes from it for up to one lease time.
 - An installation restored to an earlier time on an empty disk serves its apps again, with the build and the uploaded files of that time. Before, the apps answered 404 and a file deleted after the copy did not return.
 

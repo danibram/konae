@@ -56,14 +56,16 @@ def published(app_id, index, visibility="public"):
     return payload
 
 
-def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, record_attempts=False, signup=None):
+def seed_apps(port, owner, apps, *, css=False, private_beta=False, unused=0, record_attempts=False, signup=None,
+              create=True):
     for index, app_id in enumerate(apps):
         visibility = "private" if private_beta and index == 1 else "public"
         payload = published(app_id, index, visibility)
-        app.call(port, APP_HOST, "project_create", {
-            "projectId": app_id, "name": payload["project"]["name"], "slug": payload["project"]["slug"],
-            "manifest": {"version": 1, "visibility": visibility},
-        }, owner, owner=True)
+        if create:
+            app.call(port, APP_HOST, "project_create", {
+                "projectId": app_id, "name": payload["project"]["name"], "slug": payload["project"]["slug"],
+                "manifest": {"version": 1, "visibility": visibility},
+            }, owner, owner=True)
         if record_attempts:
             files = payload["project"]["files"]
             files["schema.sql"] = app.SCHEMA.replace(

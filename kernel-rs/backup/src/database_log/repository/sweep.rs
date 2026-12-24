@@ -148,8 +148,8 @@ impl Repository {
         Ok(Roots { heads, keys, uploads, cuts })
     }
 
-    /// Lets a database start again in a folder whose earlier history only restore
-    /// points name. The points keep their own heads, so they still restore it.
+    /// Removes a head whose history only restore points need. They name that history
+    /// themselves, so they still restore it.
     pub async fn retire_head(&self) -> Result<()> {
         self.ensure_layout_2()?;
         let Some(current) = self.read_head().await? else { return Ok(()) };
@@ -270,7 +270,7 @@ impl Repository {
         self.layout == BucketLayout::V2
     }
 
-    fn ensure_layout_2(&self) -> Result<()> {
+    pub(super) fn ensure_layout_2(&self) -> Result<()> {
         ensure!(self.has_points(), "Restore points need storage layout 2.");
         Ok(())
     }

@@ -469,7 +469,7 @@ pub(crate) async fn publish_file_blobs(
 
 /// Brings an upload back to the store, unless its bytes are there already. Restore
 /// points name a kept upload by its ID, so other bytes never take its place.
-async fn return_upload(repository: &Repository, files: &dyn FileStore, app_id: &str, blob: &RestoredBlob) -> Result<()> {
+pub(crate) async fn return_upload(repository: &Repository, files: &dyn FileStore, app_id: &str, blob: &RestoredBlob) -> Result<()> {
     let kept = files.keeps_uploads_for_cuts(app_id, &blob.id).await?;
     let _returning = if kept { Some(repository.write_upload(&blob.id).await) } else { None };
     let expected = (blob.size, blob.sha256.clone());

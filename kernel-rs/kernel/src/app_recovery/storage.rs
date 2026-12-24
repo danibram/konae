@@ -168,6 +168,13 @@ impl StorageConfig {
         self.s3.layout == BucketLayout::V2
     }
 
+    /// Whether an app without an enrollment can find heads of its own. A restore to
+    /// before its first publication leaves them behind. A bootstrap has no such past,
+    /// so heads in its bucket belong to someone else.
+    pub(crate) fn may_start_again(&self) -> bool {
+        self.has_points() && !self.bootstrap
+    }
+
     /// Where the saved sources of an app live.
     pub(crate) fn sources(&self, app: &str) -> Result<Repository> {
         self.repository(match self.s3.layout {
@@ -445,6 +452,13 @@ pub fn begin_app_enrollment(root: &Path, app_id: &str) -> Result<()> {
     let connection = super::open_read_write(&root.join("konae.sqlite"))?;
     connection.execute_batch("CREATE TABLE IF NOT EXISTS installation_storage_pending_apps (app_id TEXT PRIMARY KEY NOT NULL)")?;
     connection.execute("INSERT OR IGNORE INTO installation_storage_pending_apps(app_id) VALUES (?1)", [app_id])?;
+    connection.verify_read()
+}
+
+/// Forgets an enrollment that never wrote a head, so the app can enroll again.
+pub(crate) fn cancel_app_enrollment(root: &Path, app_id: &str) -> Result<()> {
+    let connection = super::open_read_write(&root.join("konae.sqlite"))?;
+    connection.execute("DELETE FROM installation_storage_pending_apps WHERE app_id=?1", [app_id])?;
     connection.verify_read()
 }
 

@@ -516,10 +516,10 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         restore_point(installation, action, copy.as_deref(), app.as_deref()).await?;
         return Ok(true);
     };
-    ensure!(!list && export.is_none() && !discard_current, "{}", restore_usage());
+    ensure!(!list && export.is_none() && !(discard_current && (verify_only || app.is_some())), "{}", restore_usage());
     #[cfg(unix)]
     if live {
-        ensure!(!verify_only && witness.is_none(), "Live restore requires a signed app point.");
+        ensure!(!verify_only && !discard_current && witness.is_none(), "Live restore requires a signed app point.");
         live::request(from, app.context("Live restore requires --app.")?, copy.context("Live restore requires --copy.")?).await?;
         return Ok(true);
     }
@@ -582,10 +582,15 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             installation, witness.as_deref(), Some(&storage_config),
         ).await?;
         ensure!(summary.reconciled.is_ok(), "Historical restore requires a reconciled revocation record: {:?}", summary.reconciled);
+        let kept = if storage_config.has_points() {
+            format!("{} ", keep_current(&state, None, discard_current).await?)
+        } else {
+            String::new()
+        };
         crate::installation::historical_restore::publish(state, &staging).await?;
         health::record_restore(&source, &status_directory(&destination), &summary.copy_id).await?;
         std::fs::remove_dir_all(&staging)?;
-        println!("Restored copy {} as new S3 versions. Start the installation to load the restored state.", summary.copy_id);
+        println!("Restored copy {} as new S3 versions. {kept}Start the installation to load the restored state.", summary.copy_id);
         return Ok(true);
     }
     let summary = restore_with_receipt(

@@ -391,12 +391,14 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
     let receipt = match confirmation {
         Ok(receipt) => receipt,
         Err(failure) => {
+            let enrolling = storage && !protected
+                && !matches!(crate::app_recovery::storage::app_enrollment(&state.data_root, &id), Ok(None));
             if confirming_app_state && protected {
                 state.app_recovery.reopen_from_history(&id);
                 if let Err(error) = super::rebuild::keep_unconfirmed_build(&state.data_root, &id).await {
                     eprintln!("Could not keep the unconfirmed build of {id}: {error:#}");
                 }
-            } else if confirming_app_state && storage {
+            } else if confirming_app_state && enrolling {
                 state.app_recovery.mark_unavailable(&id);
             }
             let rollback = artifacts.rollback().await;
@@ -408,7 +410,7 @@ async fn deploy_input_in(state: &AppState, mut input: DeployInput, entry: Releas
             remove_database_files(&staged_database);
             let message = if confirming_app_state && protected {
                 format!("S3 did not confirm this release. The app reopens from its last confirmed version. Check which version it serves before you publish again: {failure:#}")
-            } else if confirming_app_state {
+            } else if confirming_app_state && enrolling {
                 format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}")
             } else {
                 format!("The release sources could not be confirmed: {failure:#}") };

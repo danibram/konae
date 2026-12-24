@@ -459,17 +459,18 @@ pub async fn enroll_storage_app(state: &AppState, id: &str, claim: HeadClaim) ->
     }
     let database = crate::layout::database(&state.data_root, id);
     if !database.is_file() { crate::initialize_database(&database)?; }
-    // A restore to before the app's first publication leaves its databases behind. A
-    // bootstrap has no such past, so databases in its bucket belong to someone else.
-    if config.has_points() && !config.bootstrap
-        && crate::app_recovery::storage::app_enrollment(&state.data_root, id)?.is_none()
-    {
-        for store in crate::app_recovery::Store::of_app(id) {
-            config.app_repository(&state.data_root, store)?.retire_head().await?;
-        }
-    }
+    let repository = config.app_repository(&state.data_root, crate::app_recovery::Store::App(id))?;
+    let earlier = repository.head_version().await?;
     crate::app_recovery::storage::begin_app_enrollment(&state.data_root, id)?;
-    seed_storage_app(state, id, claim, &config).await?;
+    if let Err(failure) = seed_storage_app(state, id, claim, &config).await {
+        // Without a head of its own the app did not start, so a later release can enroll it.
+        if repository.head_version().await.is_ok_and(|current| current == earlier) {
+            installation::app_catalog::clear_unconfirmed(state, id).await?;
+            crate::deployments::publication::retire_without_cut(&state.data_root, id)?;
+            crate::app_recovery::storage::cancel_app_enrollment(&state.data_root, id)?;
+        }
+        return Err(failure);
+    }
     state.app_lifecycle.enrolled(id);
     Ok(())
 }
@@ -576,7 +577,10 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
     let database_path = crate::layout::database(&state.data_root, &config.app_id);
     ensure!(database_path.is_file(), "Bootstrap app {} has no local business database to seed.", config.app_id);
     let repository = match crate::app_recovery::StorageConfig::from_env()? {
-        Some(storage) => storage.app_repository(&state.data_root, crate::app_recovery::Store::App(&config.app_id))?,
+        Some(storage) => {
+            let repository = storage.app_repository(&state.data_root, crate::app_recovery::Store::App(&config.app_id))?;
+            if storage.may_start_again() { repository.starting_again()? } else { repository }
+        }
         None => config.repository()?,
     };
     let cut = crate::app_recovery::repository::prepare(

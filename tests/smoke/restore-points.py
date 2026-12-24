@@ -243,10 +243,27 @@ def scenario(binary, root):
         with installation.server(binary, env) as (port, _):
             session = app.app_login(port, GAMMA_HOST, app.ACCOUNTS[0])[1]
             assert bodies(port, GAMMA_HOST, session) == ["later life"]
-        restore("--copy", first)
 
-        restore("--from", str(exported), "--copy", copy)
+        out = restore("--from", str(exported), "--copy", copy)
         reopened({HOST: ["first"], BETA_HOST: ["first"]})
+        with installation.server(binary, env) as (port, _):
+            owner = owner_session(port)
+            gate.arm(lambda path: urlsplit(path).path.endswith(f"/apps/{GAMMA}/data/head"), "unavailable")
+            try:
+                fixtures.seed_apps(port, owner, [GAMMA])
+                refused = False
+            except AssertionError:
+                refused = True
+            gate.open()
+            assert refused, "The first release did not need its head"
+            fixtures.seed_apps(port, owner, [GAMMA], create=False)
+            session = app.app_account(port, GAMMA_HOST, app.ACCOUNTS[0])[1]
+            assert bodies(port, GAMMA_HOST, session) == []
+        restore("--copy", re.search(r"Point (\S+) keeps the state", out)[1])
+        with installation.server(binary, env) as (port, _):
+            session = app.app_login(port, GAMMA_HOST, app.ACCOUNTS[0])[1]
+            assert bodies(port, GAMMA_HOST, session) == ["later life"], "A restore from a copy lost the state it replaced"
+        restore("--copy", first)
 
         empty_disk("empty")
         reopened({HOST: ["first"], BETA_HOST: ["first"]})

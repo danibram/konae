@@ -198,7 +198,12 @@ impl FileImport<'_> {
         let scratch = self.scratch.to_owned();
         let limits = state.files.limits;
         let files = self.destination;
+        let history = match crate::app_recovery::StorageConfig::from_env()?.filter(crate::app_recovery::StorageConfig::has_points) {
+            Some(config) => Some(config.app_repository(&state.data_root, crate::app_recovery::Store::App(id))?),
+            None => None,
+        };
         file_store::BlockingFiles::run(store, id, move |blobs| {
+            let blobs = blobs.beside_history(history);
             let policy = (purpose == RestorePurpose::Requested).then_some(package::ImportFiles {
                 accounts: accounts.as_deref(), limits: &limits,
             });
