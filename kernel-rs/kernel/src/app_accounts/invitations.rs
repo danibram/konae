@@ -747,7 +747,7 @@ mod tests {
 
     fn fixture(mode: SignupMode) -> Fixture {
         let root = std::env::temp_dir().join(format!("konae-invitations-{}", Uuid::new_v4()));
-        let mut deployments = HashMap::new();
+        let mut deployments = crate::deployments::LiveDeployments::default();
         for host in [APP_HOST, OTHER_HOST] {
             let app_id = Uuid::new_v4().to_string();
             let item = Deployment {

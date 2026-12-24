@@ -19,6 +19,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - The Kernel removes the objects that neither the current data nor a kept point needs. It keeps every point for 48 hours after the next one, and the last one of each day for 30 days. `KONAE_STORAGE_SWEEP_SECONDS` sets how long an unused object waits, one day by default, and `0` keeps every object.
 - An offline restore waits for the leases of the server that stopped. Before, it could stop halfway and ask you to start again.
 - Deleting a project removes its access and keeps its data. Its addresses stop answering at once and can be used by another app, and no tool can open it again. The installation keeps the stored rows, accounts, uploaded files and sources, and records who owned the project in `installation_deleted_projects`. The ID of a deleted project cannot be used again. Before, Konae promised to delete everything, removed the uploaded files and left the rest in the bucket. To erase a person's data, delete it from the app before you delete the project.
+- Functions take less work from the server. In a test with six busy apps and the default engine, the Kernel spent 27% to 39% less CPU on each request, and the server answered 7% to 21% more requests per second, depending on the Function. The limits, the isolation of each request and the memory per app stay as they were.
 
 ### Fixed
 
@@ -29,6 +30,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - A first publish that the bucket refuses can be tried again. Before, the project could not be published any more, also after a restart.
 - Another machine can write to the apps as soon as `konae restore` or a `kernel` command such as `kernel import` ends. Before, those apps refused writes from it for up to one lease time.
 - An installation restored to an earlier time on an empty disk serves its apps again, with the build and the uploaded files of that time. Before, the apps answered 404 and a file deleted after the copy did not return.
+- Konae can prepare Functions on a machine with 16 CPUs. The preparation reserved address space for every compiler thread and reached its own memory limit, so a release with Functions could fail there with `init_failed`.
+- A release with Functions no longer fails now and then with `No such file or directory`. While Konae prepared a Function it measured its work folder, and it stopped when a temporary file went away in the middle.
 - On an empty disk, an app's owner backups disappeared from the list when the app first opened and came back at the next restart. They now stay in the list.
 
 ## [0.29.1] - 2026-12-24
