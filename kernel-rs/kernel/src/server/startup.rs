@@ -197,7 +197,7 @@ async fn state_from_configuration(
     let public_origin = startup.hosts.public_origin.clone();
     tokio::fs::create_dir_all(crate::layout::apps(&data_root)).await?;
     let durability = crate::app_recovery::configuration()?;
-    let storage = crate::app_recovery::StorageConfig::from_env()?;
+    let storage = crate::app_recovery::StorageConfig::settled(&data_root).await?;
     if storage.is_some() {
         crate::import::require_local_imports_resolved(&data_root)?;
     }
@@ -412,7 +412,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
     heap::limit_from_env()?;
     if storage::begin_conversion(root, &target, &legacy.app_id).await? { return Ok(()); }
 
-    if target.repository(storage::INSTALLATION_ID)?.has_head().await? {
+    if target.repository(crate::app_recovery::Store::Installation)?.has_head().await? {
         return storage::finish_conversion(root, &crate::app_recovery::AppRecovery::default(), &target, &legacy.app_id).await;
     }
     installation::database::migrate(root)?;
@@ -508,7 +508,7 @@ pub(crate) async fn open_storage_app(state: &AppState, id: &str, ordinary_reopen
     let ordinary_reopen = ordinary_reopen && !pending;
     ensure!(!installation::app_catalog::is_deleted(state, id).await?, "App {id} has a deletion tombstone.");
     let config = storage.app_config(id.to_owned())?;
-    let repository = storage.app_repository(&state.data_root, id)?;
+    let repository = storage.app_repository(&state.data_root, crate::app_recovery::Store::App(id))?;
     if state.app_recovery.database(id).is_some() {
         // A platform operation may have already recovered the app before the
         // first routed request acquires its lifecycle slot. Reuse its active
@@ -565,7 +565,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
     let database_path = crate::layout::database(&state.data_root, &config.app_id);
     ensure!(database_path.is_file(), "Bootstrap app {} has no local business database to seed.", config.app_id);
     let repository = match crate::app_recovery::StorageConfig::from_env()? {
-        Some(storage) => storage.app_repository(&state.data_root, &config.app_id)?,
+        Some(storage) => storage.app_repository(&state.data_root, crate::app_recovery::Store::App(&config.app_id))?,
         None => config.repository()?,
     };
     let cut = crate::app_recovery::repository::prepare(

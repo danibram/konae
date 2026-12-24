@@ -118,7 +118,7 @@ pub(super) async fn restore(
         source_objects::restore_unpublished(root, id, &bytes).await?;
         ensure!(
             config
-                .repository(storage::INSTALLATION_ID)?
+                .sources(id)?
                 .put_source_object(&bytes)
                 .await?
                 == *reference,
@@ -146,14 +146,12 @@ pub(super) async fn require_rebuild(
     root: &Path,
     app: &str,
     config: &StorageConfig,
+    history: &konae_backup::database_log::Repository,
     reference: &konae_backup::database_log::AppCutRef,
     draft: &str,
     released: &str,
 ) -> Result<()> {
-    let bytes = config
-        .app_repository(root, app)?
-        .read_app_cut(reference)
-        .await?;
+    let bytes = history.read_app_cut(reference).await?;
     let package: konae_backup::database_log::AppCutPackage = serde_json::from_slice(&bytes)?;
     let metadata = package.metadata;
     ensure!(

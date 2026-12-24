@@ -165,7 +165,7 @@ fn confirm_versions(root: &Path, id: &str, draft: Option<&str>, released: Option
 
 pub(crate) async fn capture_configured(root: &Path, id: &str, config: &StorageConfig) -> Result<String> {
     let version = capture_version(root, id).await?;
-    config.repository("installation")?.put_source_object(&serde_json::to_vec(&version)?).await
+    config.sources(id)?.put_source_object(&serde_json::to_vec(&version)?).await
 }
 
 pub async fn preserve(root: &Path, id: &str) -> Result<()> {
@@ -199,7 +199,7 @@ pub(crate) async fn capture_configuration_configured(
     let released = if draft.installed.is_some() {
         let previous = load_released(root, id).await?;
         Some(configured_release(&draft, previous)?) } else { None };
-    let repository = config.repository("installation")?;
+    let repository = config.sources(id)?;
     let released = match released {
         Some(released) => Some(
             repository.put_source_object(&serde_json::to_vec(&released)?).await?), None => None, };
@@ -229,7 +229,7 @@ pub fn confirm_configuration(
 }
 
 async fn load(config: &StorageConfig, id: &str, reference: &str) -> Result<Version> {
-    let bytes = config.repository("installation")?.read_source_object(reference).await?;
+    let bytes = config.sources(id)?.read_source_object(reference).await?;
     let version: Version = serde_json::from_slice(&bytes).context("Saved source version is malformed.")?;
     validate(&version, id)?;
     Ok(version)
@@ -630,8 +630,8 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
         } else { None };
         prepared.push((id, published, draft, released));
     }
-    let repository = config.repository("installation")?;
     for (id, published, bytes, separate) in prepared {
+        let repository = config.sources(&id)?;
         let saved_draft = repository.put_source_object(&bytes).await?;
         let released = match separate {
             Some(data) => repository.put_source_object(&data).await?,
@@ -661,9 +661,9 @@ pub async fn preserve_historical(root: &Path) -> Result<()> {
     if !apps.is_dir() {
         return Ok(());
     }
-    let repository = config.repository("installation")?;
     for entry in std::fs::read_dir(apps)? {
         let Some(id) = configured_app(entry?)? else { continue };
+        let repository = config.sources(&id)?;
         let (draft, released) = {
             let db = open_catalogue(root)?;
             (reference(&db, &id, "draft")?, reference(&db, &id, "released")?) };

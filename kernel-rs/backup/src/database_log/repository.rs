@@ -8,12 +8,12 @@ use super::wal::{MAX_SEGMENT_BYTES, Segment};
 use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client;
-use aws_sdk_s3::types::{ChecksumAlgorithm, ChecksumMode, MetadataDirective};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::future::{join_all, try_join_all};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -22,22 +22,67 @@ use std::{
 use uuid::Uuid;
 
 const FORMAT: u32 = 1;
-const BLOCK_BYTES: usize = 4 * 1024 * 1024;
-const SNAPSHOT_READS: usize = 4;
+const V1_SCOPE: &str = "sqlite-wal/v1/";
+const SNAPSHOT_READS: usize = 8;
+const SEGMENT_READS: usize = 16;
+const BLOCK_CHECKS: usize = 32;
+const MAX_READ_AHEAD_BYTES: u64 = 128 * 1024 * 1024;
 const HEAD_BYTES: usize = 16 * 1024;
 const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
+const SEGMENT_OBJECT_BYTES: usize = 4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES;
 const MAX_CHAIN: usize = 4096;
-const ENVELOPE_BYTES: usize = 28;
+/// Nonce and tag, and in layout 2 the codec byte.
+const ENVELOPE_BYTES: usize = 29;
 const SOURCE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 const APP_CUT_BYTES: usize = 8 * 1024 * 1024;
 const APP_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+const CODEC_RAW: u8 = 0;
+const CODEC_ZSTD: u8 = 1;
+const ZSTD_LEVEL: i32 = 3;
+
+/// How the objects of an installation are named and encoded in its bucket.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BucketLayout {
+    /// One folder per database under `sqlite-wal/v1/`, sealed as written.
+    #[default]
+    V1,
+    /// One folder per app, compressed before sealing.
+    V2,
+}
+
+impl BucketLayout {
+    fn block_bytes(self) -> usize {
+        match self {
+            Self::V1 => 4 * 1024 * 1024,
+            Self::V2 => 1024 * 1024,
+        }
+    }
+
+    fn app_data_key(self, sha256: &str) -> String {
+        match self {
+            Self::V1 => format!("app-data/{sha256}"),
+            // A block that is being removed must never come back under its old key.
+            Self::V2 => format!("app-data/{sha256}-{}", id()),
+        }
+    }
+
+    fn of_scope(scope: &str) -> Self {
+        if scope.starts_with(V1_SCOPE) { Self::V1 } else { Self::V2 }
+    }
+}
+
+fn names_app_data(key: &str, sha256: &str) -> bool {
+    hex_lower(sha256, 64)
+        && key.strip_prefix("app-data/").and_then(|name| name.strip_prefix(sha256))
+            .is_some_and(|suffix| suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|id| hex_lower(id, 32)))
+}
 
 fn confirmed_object_limit(key: &str) -> Result<usize> {
     if key.starts_with("snapshots/") {
-        Ok(MANIFEST_BYTES.max(BLOCK_BYTES))
+        Ok(MANIFEST_BYTES)
     } else if key.starts_with("segments/") {
-        Ok(4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES)
+        Ok(SEGMENT_OBJECT_BYTES)
     } else if key.starts_with("app-cuts/") {
         Ok(APP_CUT_BYTES)
     } else if key.starts_with("app-data/") {
@@ -45,29 +90,6 @@ fn confirmed_object_limit(key: &str) -> Result<usize> {
     } else {
         bail!("Confirmed object has an unsupported key.")
     }
-}
-
-fn verify_copied_object(
-    head: &aws_sdk_s3::operation::head_object::HeadObjectOutput,
-    object: &ConfirmedObject,
-) -> Result<()> {
-    ensure!(
-        head.content_length() == Some(object.ciphertext_size as i64),
-        "Copied durable object has the wrong ciphertext size."
-    );
-    let metadata = head.metadata().context("Copied durable object has no identity metadata.")?;
-    ensure!(
-        metadata.get("konae-plaintext-sha256") == Some(&object.sha256)
-            && metadata.get("konae-ciphertext-sha256") == Some(&object.ciphertext_sha256),
-        "Copied durable object identity differs."
-    );
-    if let Some(checksum) = head.checksum_sha256() {
-        ensure!(
-            checksum == STANDARD.encode(hex::decode(&object.ciphertext_sha256)?),
-            "Copied durable object S3 checksum differs."
-        );
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -357,7 +379,7 @@ pub struct AppCutBlock {
 pub struct AppCutReuse {
     scope: String,
     files: BTreeMap<String, AppCutFile>,
-    blocks: HashSet<String>,
+    blocks: HashMap<String, String>,
     metadata: serde_json::Value,
 }
 
@@ -777,12 +799,19 @@ pub struct Repository {
     client: Client,
     bucket: String,
     scope: String,
+    layout: BucketLayout,
     key: Arc<CopyKey>,
     duration: Duration,
     node: Option<String>,
     app_read_window: Option<Duration>,
     installation_read_window: Option<Duration>,
     copy_objects: Option<Arc<CopyObjects>>,
+    saved: Option<Arc<HashMap<String, SavedEnvelope>>>,
+}
+
+struct SavedEnvelope {
+    etag: String,
+    path: PathBuf,
 }
 
 impl Repository {
@@ -798,6 +827,26 @@ impl Repository {
                 && database_id.len() <= 128
                 && database_id
 .bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')), "Invalid durable database ID.");
+        Self::open(client, bucket, format!("{V1_SCOPE}{database_id}"), BucketLayout::V1, key, duration)
+    }
+
+    /// Opens a store of layout 2 in its own folder of the bucket.
+    pub fn in_folder(
+        client: Client,
+        bucket: String,
+        folder: &str,
+        key: Arc<CopyKey>,
+        duration: Duration,
+    ) -> Result<Self> {
+        ensure!(
+            crate::safe_relative_path(folder) && !folder.starts_with(V1_SCOPE),
+            "Invalid durable database folder.");
+        Self::open(client, bucket, folder.to_owned(), BucketLayout::V2, key, duration)
+    }
+
+    fn open(
+        client: Client, bucket: String, scope: String, layout: BucketLayout, key: Arc<CopyKey>, duration: Duration,
+    ) -> Result<Self> {
         ensure!(!bucket.is_empty(), "A durable database needs an S3 bucket.");
         ensure!(
             (Duration::from_millis(250)..=Duration::from_secs(300)).contains(&duration),
@@ -805,13 +854,15 @@ impl Repository {
         Ok(Self {
             client,
             bucket,
-            scope: format!("sqlite-wal/v1/{database_id}"),
+            scope,
+            layout,
             key,
             duration,
             node: None,
             app_read_window: None,
             installation_read_window: None,
             copy_objects: None,
+            saved: None,
         })
     }
 
@@ -819,6 +870,26 @@ impl Repository {
     pub fn with_copy_objects(mut self, objects: Arc<CopyObjects>) -> Self {
         self.copy_objects = Some(objects);
         self
+    }
+
+    /// Reads a history that a copy saved, from the envelopes of that copy. The
+    /// bucket is neither read nor written.
+    pub fn for_saved_history(
+        mut self, history: &ConfirmedHistory, mut envelopes: HashMap<String, PathBuf>,
+    ) -> Result<Self> {
+        let mut saved = HashMap::new();
+        for object in history.objects() {
+            ensure!(
+                object.encryption_scope == history.snapshot.descriptor.encryption_scope,
+                "Saved history mixes encryption scopes.");
+            if let Some(path) = envelopes.remove(&object.key) {
+                saved.insert(object.key.clone(), SavedEnvelope { etag: object.etag.clone(), path });
+            }
+        }
+        self.scope = history.snapshot.descriptor.encryption_scope.clone();
+        self.layout = BucketLayout::of_scope(&self.scope);
+        self.saved = Some(Arc::new(saved));
+        Ok(self)
     }
 
     /// The caller holds the exclusive lock of the volume that owns this identity.
@@ -925,15 +996,12 @@ impl Repository {
             package.version == 1 && reference.matches_metadata(&package.metadata),
             "App-cut manifest differs from its head reference.");
         let mut files = BTreeMap::new();
-        let mut blocks = HashSet::new();
+        let mut blocks = HashMap::new();
         for file in package.files {
             for block in &file.blocks {
-                ensure!(
-                    hex_lower(&block.sha256, 64)
-                        && block.key.strip_prefix("app-data/") == Some(block.sha256.as_str()),
-                    "App-cut file {} has an invalid block reference.",
-                    file.path);
-                blocks.insert(block.sha256.clone());
+                ensure!(names_app_data(&block.key, &block.sha256),
+                    "App-cut file {} has an invalid block reference.", file.path);
+                blocks.insert(block.sha256.clone(), block.key.clone());
             }
             ensure!(files.insert(file.path.clone(), file).is_none(), "Duplicate app-cut path.");
         }
@@ -959,6 +1027,7 @@ impl Repository {
             matches_cut_metadata(&metadata, published_revision, permissions_sha256),
             "App-cut metadata differs from its head reference.");
         let mut files = BTreeMap::new();
+        let mut stored = reuse.as_ref().map(|(previous, _)| previous.blocks.clone()).unwrap_or_default();
         if let Some((previous, paths)) = &reuse {
             ensure!(previous.scope == self.scope, "App cut belongs to another durable database.");
             for path in paths {
@@ -980,11 +1049,15 @@ impl Repository {
                 content_hash.update(&bytes);
                 let block_size = bytes.len() as u32;
                 let sha256 = hex::encode(Sha256::digest(&bytes));
-                let key = format!("app-data/{sha256}");
-                if !reuse
-                    .as_ref()
-.is_some_and(|(previous, _)| previous.blocks.contains(&sha256)) { self.put_app_data(&key, &sha256, bytes).await?;
-                }
+                let key = match stored.get(&sha256) {
+                    Some(key) => key.clone(),
+                    None => {
+                        let key = self.layout.app_data_key(&sha256);
+                        self.put_app_data(&key, &sha256, bytes).await?;
+                        stored.insert(sha256.clone(), key.clone());
+                        key
+                    }
+                };
                 blocks.push(AppCutBlock {
                     key,
                     size: block_size,
@@ -1168,7 +1241,7 @@ impl Repository {
 
     pub(super) fn store_label(&self) -> &str {
         self.scope
-            .strip_prefix("sqlite-wal/v1/")
+            .strip_prefix(V1_SCOPE)
             .unwrap_or(self.scope.as_str())
     }
 
@@ -1335,7 +1408,8 @@ impl Repository {
         proposed.segments += 1;
         ensure!(proposed.segments as usize <= MAX_CHAIN, "Durable WAL chain needs a snapshot.");
         payload.extend(bytes);
-        let object = self.put_object("segments", payload).await?;
+        // The sequence in the name tells whether a segment is still needed without reading the chain.
+        let object = self.put_named(format!("segments/{last:020}-{}", id()), payload).await?;
         proposed.sequence = last;
         proposed.tail = Some(SegmentRef {
             first,
@@ -1576,145 +1650,6 @@ impl Repository {
         Ok(())
     }
 
-    /// Installs one verified encrypted object under its original scope and key.
-    /// This is used to restore a portable app point into another durable store;
-    /// it never changes the authenticated head.
-    pub async fn restore_confirmed_ciphertext(
-        &self,
-        object: &ConfirmedObject,
-        ciphertext: &[u8],
-    ) -> Result<()> {
-        ensure!(object.encryption_scope == self.scope, "Confirmed object belongs to another encryption scope.");
-        ensure!(
-            ciphertext.len() as u64 == object.ciphertext_size
-                && hex::encode(Sha256::digest(ciphertext)) == object.ciphertext_sha256,
-            "Confirmed object ciphertext differs."
-        );
-        let plain = self.key.open(&self.scope, &object.key, ciphertext)
-            .context("Could not authenticate restored durable database object.")?;
-        ensure!(
-            plain.len() as u64 == object.size && hex::encode(Sha256::digest(&plain)) == object.sha256,
-            "Confirmed object plaintext differs."
-        );
-        let destination_key = format!("{}/{key}", self.scope, key = object.key);
-        if let Some((_, existing_plain, existing_ciphertext)) = self
-            .get_envelope(&object.key, confirmed_object_limit(&object.key)?)
-            .await?
-        {
-            ensure!(existing_plain == plain && existing_ciphertext == ciphertext, "Durable restore destination already contains different bytes.");
-            return Ok(());
-        }
-        let checksum = STANDARD.encode(hex::decode(&object.ciphertext_sha256)?);
-        let put = self.client.put_object()
-            .bucket(&self.bucket)
-            .key(destination_key)
-            .if_none_match("*")
-            .metadata("konae-plaintext-sha256", &object.sha256)
-            .metadata("konae-ciphertext-sha256", &object.ciphertext_sha256)
-            .checksum_sha256(checksum)
-            .body(ciphertext.to_vec().into())
-            .send()
-            .await;
-        match put {
-            Ok(_) => {}
-            Err(error) if crate::s3_status(&error) == Some(412) => {}
-            Err(error) => return Err(error).context("Could not install restored durable database object."),
-        }
-        let (_, stored_plain, stored_ciphertext) = self
-            .get_envelope(&object.key, confirmed_object_limit(&object.key)?)
-            .await?
-            .context("Restored durable database object is missing after its write.")?;
-        ensure!(stored_plain == plain && stored_ciphertext == ciphertext, "Restored durable database object differs after its write.");
-        Ok(())
-    }
-
-    /// Copies an authenticated ciphertext envelope server-side into another
-    /// S3 prefix. The copy is conditional on the source ETag captured with the
-    /// head and is verified at the destination before it is considered ready.
-    pub async fn copy_confirmed_object_to(
-        &self,
-        object: &ConfirmedObject,
-        destination: &Client,
-        destination_bucket: &str,
-        destination_key: &str,
-    ) -> Result<()> {
-        ensure!(object.encryption_scope == self.scope, "Confirmed object belongs to another encryption scope.");
-        ensure!(
-            !destination_bucket.is_empty()
-                && !destination_key.is_empty()
-                && !destination_key.starts_with('/')
-                && !destination_key.split('/').any(|part| part == ".."),
-            "Invalid durable copy destination."
-        );
-        let source_key = format!("{}/{key}", self.scope, key = object.key);
-        let expected_ciphertext_sha256 = STANDARD.encode(
-            hex::decode(&object.ciphertext_sha256).context("Invalid confirmed ciphertext SHA-256.")?,
-        );
-        let source = self
-            .client
-            .head_object()
-            .bucket(&self.bucket)
-            .key(&source_key)
-            .checksum_mode(ChecksumMode::Enabled)
-            .send()
-            .await
-            .context("Could not verify the confirmed durable source object.")?;
-        ensure!(
-            source.e_tag() == Some(object.etag.as_str())
-                && source.content_length() == Some(object.ciphertext_size as i64),
-            "Confirmed durable source object changed before copy."
-        );
-        for (name, expected) in [
-            ("konae-plaintext-sha256", object.sha256.as_str()),
-            ("konae-ciphertext-sha256", object.ciphertext_sha256.as_str()),
-        ] {
-            if let Some(actual) = source.metadata().and_then(|metadata| metadata.get(name)) {
-                ensure!(actual == expected, "Durable source metadata {name} differs.");
-            }
-        }
-        if let Some(checksum) = source.checksum_sha256() {
-            ensure!(checksum == expected_ciphertext_sha256, "Durable source S3 checksum differs.");
-        }
-
-        let existing = destination
-            .head_object()
-            .bucket(destination_bucket)
-            .key(destination_key)
-            .checksum_mode(ChecksumMode::Enabled)
-            .send()
-            .await;
-        match existing {
-            Ok(head) => return verify_copied_object(&head, object),
-            Err(error) if crate::s3_status(&error) == Some(404) => {}
-            Err(error) => return Err(error).context("Could not inspect the durable copy destination."),
-        }
-
-        let copy_source = format!("{}/{}", self.bucket, source_key);
-        destination
-            .copy_object()
-            .bucket(destination_bucket)
-            .key(destination_key)
-            .copy_source(copy_source)
-            .copy_source_if_match(&object.etag)
-            .if_none_match("*")
-            .checksum_algorithm(ChecksumAlgorithm::Sha256)
-            .metadata_directive(MetadataDirective::Replace)
-            .metadata("konae-plaintext-sha256", &object.sha256)
-            .metadata("konae-ciphertext-sha256", &object.ciphertext_sha256)
-            .send()
-            .await
-            .context("Could not copy the durable object within S3.")?;
-        let copied = destination
-            .head_object()
-            .bucket(destination_bucket)
-            .key(destination_key)
-            .checksum_mode(ChecksumMode::Enabled)
-            .send()
-            .await
-            .context("Could not verify the copied durable object.")?;
-        verify_copied_object(&copied, object)
-    }
-
     async fn inventory_object(
         &self,
         key: &str,
@@ -1757,8 +1692,9 @@ impl Repository {
             descriptor.bytes >= 512,
             "Durable snapshot descriptor has an invalid size."
         );
+        let block_bytes = self.layout.block_bytes();
         ensure!(
-            descriptor.blocks.len() as u64 == descriptor.bytes.div_ceil(BLOCK_BYTES as u64),
+            descriptor.blocks.len() as u64 == descriptor.bytes.div_ceil(block_bytes as u64),
             "Durable snapshot descriptor has the wrong number of blocks."
         );
         let mut snapshot_bytes = 0u64;
@@ -1769,10 +1705,10 @@ impl Repository {
                 "Durable snapshot descriptor has an invalid block reference."
             );
             let (object, bytes) = self
-                .inventory_object(&block.key, &block.sha256, BLOCK_BYTES)
+                .inventory_object(&block.key, &block.sha256, block_bytes)
                 .await?;
             let remaining = descriptor.bytes.saturating_sub(snapshot_bytes);
-            let expected = remaining.min(BLOCK_BYTES as u64) as usize;
+            let expected = remaining.min(block_bytes as u64) as usize;
             ensure!(
                 !bytes.is_empty() && bytes.len() == expected,
                 "Durable snapshot block {index} has an invalid size."
@@ -1815,7 +1751,7 @@ impl Repository {
                 .inventory_object(
                     &reference.object.key,
                     &reference.object.sha256,
-                    4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES,
+                    SEGMENT_OBJECT_BYTES,
                 )
                 .await?;
             let metadata_size = u32::from_be_bytes(
@@ -1935,8 +1871,7 @@ impl Repository {
             let mut blocks = Vec::with_capacity(file.blocks.len());
             for (index, block) in file.blocks.iter().enumerate() {
                 ensure!(
-                    block.key == format!("app-data/{}", block.sha256)
-                        && hex_lower(&block.sha256, 64)
+                    names_app_data(&block.key, &block.sha256)
                         && block.size > 0
                         && block.size as usize <= APP_BLOCK_BYTES
                         && (index + 1 == file.blocks.len()
@@ -2111,7 +2046,7 @@ impl Repository {
             for (position, block) in blocks.iter().cloned().enumerate() {
                 let repository = self.clone();
                 reads.spawn(async move {
-                    let plain = repository.get_verified(&block.key, &block.sha256, BLOCK_BYTES).await?;
+                    let plain = repository.get_verified(&block.key, &block.sha256, repository.layout.block_bytes()).await?;
                     Ok::<_, anyhow::Error>((position, plain)) });
             }
             let mut received = Vec::with_capacity(blocks.len());
@@ -2150,6 +2085,7 @@ impl Repository {
         let mut chain = Vec::new();
         let mut expected = head.sequence;
         let mut next = head.tail.clone();
+        let mut ahead = self.read_segments_ahead(lease, start, &head, count).await?;
         while next.as_ref() != base.and_then(|old| old.tail.as_ref()) {
             let reference = next.context("Cached WAL history diverged.")?;
             ensure!(chain.len() < MAX_CHAIN, "Durable WAL chain exceeds the recovery limit.");
@@ -2159,7 +2095,11 @@ impl Repository {
                     && reference.first <= reference.last,
                 "Durable WAL chain has an invalid sequence.");
             self.renew_during_recovery_if_due(lease).await?;
-            let (metadata, segment) = self.get_segment(&reference).await?;
+            let (metadata, segment) = match ahead.remove(&reference.object.key) {
+                Some(payload) if hex::encode(Sha256::digest(&payload)) == reference.object.sha256 =>
+                    open_segment(&reference, &payload)?,
+                _ => self.get_segment(&reference).await?,
+            };
             expected = reference.first - 1;
             next = metadata.prev;
             let path = Temporary(directory.join(format!(".sqlite-segment-{}", id())));
@@ -2176,26 +2116,46 @@ impl Repository {
     }
 
     async fn get_segment(&self, reference: &SegmentRef) -> Result<(SegmentMetadata, Segment)> {
-        let payload = self
-            .get_verified(
-                &reference.object.key,
-                &reference.object.sha256,
-                4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES,
-).await?;
-        let size = u32::from_be_bytes(
-            payload.get(..4).context("WAL segment envelope is incomplete.")?.try_into()?) as usize;
-        ensure!(
-            size <= SEGMENT_METADATA_BYTES && size + 4 <= payload.len(),
-            "WAL segment metadata is incomplete.");
-        let metadata: SegmentMetadata = serde_json::from_slice(&payload[4..4 + size])?;
-        ensure!(
-            metadata.first == reference.first && metadata.last == reference.last,
-            "WAL segment sequence differs from its reference.");
-        let segment = Segment::decode(&payload[4 + size..])?;
-        ensure!(
-            reference.last - reference.first + 1 == u64::from(segment.commit_count()),
-            "WAL segment has the wrong commit count.");
-        Ok((metadata, segment))
+        let payload = self.get_verified(&reference.object.key, &reference.object.sha256, SEGMENT_OBJECT_BYTES).await?;
+        open_segment(reference, &payload)
+    }
+
+    /// Each segment names the one before it, so walking the chain costs one round
+    /// trip per segment. The names of layout 2 sort by sequence, which lets a
+    /// cold open list them and read them together. The chain still decides what
+    /// is applied. A segment missing here is read when the chain names it.
+    async fn read_segments_ahead(
+        &self, lease: &mut Lease, start: u64, head: &Head, count: u32,
+    ) -> Result<HashMap<String, Vec<u8>>> {
+        let mut segments = HashMap::new();
+        if self.layout == BucketLayout::V1 || self.saved.is_some() || count < 3 || head.wal_bytes > MAX_READ_AHEAD_BYTES {
+            return Ok(segments);
+        }
+        let prefix = format!("{}/", self.scope);
+        let listed = self.client.list_objects_v2().bucket(&self.bucket)
+            .prefix(format!("{prefix}segments/"))
+            .start_after(format!("{prefix}segments/{:020}", start.saturating_add(1)))
+            .send().await;
+        let Ok(page) = listed else { return Ok(segments) };
+        let last = format!("segments/{:020}", head.sequence.saturating_add(1));
+        let mut bytes = 0;
+        let keys = page.contents().iter()
+            .filter_map(|object| Some((object.key()?.strip_prefix(&prefix)?.to_owned(), object.size()? as u64)))
+            .take_while(|(key, size)| {
+                bytes += size;
+                *key < last && bytes <= MAX_READ_AHEAD_BYTES
+            })
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        for batch in keys.chunks(SEGMENT_READS) {
+            self.renew_during_recovery_if_due(lease).await?;
+            let read = batch.iter().map(|key| async move {
+                let (_, payload) = self.get(key, SEGMENT_OBJECT_BYTES).await.ok()??;
+                Some((key.clone(), payload))
+            });
+            segments.extend(join_all(read).await.into_iter().flatten());
+        }
+        Ok(segments)
     }
 
     /// The blocks a new snapshot may name again. Only the snapshot of the current
@@ -2229,10 +2189,20 @@ impl Repository {
             Some(lease) => self.confirmed_blocks(lease).await,
             None => Vec::new(),
         };
+        let mut present = HashSet::new();
+        for batch in confirmed.chunks(BLOCK_CHECKS) {
+            if let Some(lease) = lease.as_deref_mut() {
+                self.renew_if_due(lease).await?;
+            }
+            let checked = batch.iter().map(|object| async move {
+                Ok::<_, anyhow::Error>(self.stores(&object.key).await?.then_some(&object.key))
+            });
+            present.extend(try_join_all(checked).await?.into_iter().flatten());
+        }
         let mut image = std::fs::File::open(path)?;
         let mut bytes = 0;
         let mut blocks: Vec<Object> = Vec::new();
-        while let Some(block) = read_block(&mut image, BLOCK_BYTES)? {
+        while let Some(block) = read_block(&mut image, self.layout.block_bytes())? {
             if let Some(lease) = lease.as_deref_mut() {
                 self.renew_if_due(lease).await?;
             }
@@ -2240,8 +2210,8 @@ impl Repository {
             let sha256 = hex::encode(Sha256::digest(&block));
             let unchanged = confirmed.get(blocks.len()).filter(|object| object.sha256 == sha256);
             blocks.push(match unchanged {
-                Some(object) => object.clone(),
-                None => self.put_object("snapshots", block).await?,
+                Some(object) if present.contains(&object.key) => object.clone(),
+                _ => self.put_object("snapshots", block).await?,
             });
         }
         let descriptor = serde_json::to_vec(&SnapshotManifest { bytes, blocks })?;
@@ -2251,6 +2221,15 @@ impl Repository {
             created_ms: now_ms()?,
             manifest: self.put_object("snapshots", descriptor).await?,
         })
+    }
+
+    async fn stores(&self, key: &str) -> Result<bool> {
+        let request = self.client.head_object().bucket(&self.bucket).key(format!("{}/{key}", self.scope));
+        match request.send().await {
+            Ok(_) => Ok(true),
+            Err(failure) if crate::s3_status(&failure) == Some(404) => Ok(false),
+            Err(failure) => Err(failure).context("Could not check a durable database object."),
+        }
     }
 
     async fn versioned_head(&self) -> Result<VersionedHead> {
@@ -2457,7 +2436,7 @@ impl Repository {
         &self, key: &str, bytes: Vec<u8>, etag: Option<&str>,
     ) -> Result<aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder> {
         let plaintext_sha256 = hex::encode(Sha256::digest(&bytes));
-        let encrypted = self.key.seal(&self.scope, key, bytes)?;
+        let encrypted = self.key.seal(&self.scope, key, self.encode(bytes)?)?;
         let ciphertext_sha256 = hex::encode(Sha256::digest(&encrypted));
         let checksum = STANDARD.encode(hex::decode(&ciphertext_sha256)?);
         let request = self.client.put_object().bucket(&self.bucket)
@@ -2470,7 +2449,10 @@ impl Repository {
     }
 
     async fn put_object(&self, group: &str, bytes: Vec<u8>) -> Result<Object> {
-        let key = format!("{group}/{}", id());
+        self.put_named(format!("{group}/{}", id()), bytes).await
+    }
+
+    async fn put_named(&self, key: String, bytes: Vec<u8>) -> Result<Object> {
         let sha256 = hex::encode(Sha256::digest(&bytes));
         self.prepare_conditional_put(&key, bytes, None)?
 .send().await.context("Could not write immutable durable database object.")?;
@@ -2495,6 +2477,14 @@ impl Repository {
         key: &str,
         limit: usize,
     ) -> Result<Option<(String, Vec<u8>, Vec<u8>)>> {
+        if let Some(saved) = &self.saved {
+            let envelope = saved.get(key).with_context(|| format!("The copy has no durable object {key}."))?;
+            let ciphertext = std::fs::read(&envelope.path)?;
+            ensure!(ciphertext.len() <= limit + ENVELOPE_BYTES, "Saved durable object exceeds its size limit.");
+            let plain = self.open_envelope(key, &ciphertext, limit)?
+                .context("Could not authenticate saved durable object.")?;
+            return Ok(Some((envelope.etag.clone(), plain, ciphertext)));
+        }
         let immutable = key.starts_with("sources/") || confirmed_object_limit(key).is_ok();
         let Some(objects) = self.copy_objects.as_ref().filter(|_| immutable) else {
             return self.fetch_envelope(key, limit, None).await;
@@ -2502,7 +2492,7 @@ impl Repository {
         let name = objects.name(&self.bucket, &self.scope, key);
         if let Some((etag, ciphertext)) = objects.read(&name)
             && ciphertext.len() <= limit + ENVELOPE_BYTES
-            && let Some(plain) = self.key.open(&self.scope, key, &ciphertext)
+            && let Some(plain) = self.open_envelope(key, &ciphertext, limit)?
         {
             return Ok(Some((etag, plain, ciphertext)));
         }
@@ -2513,6 +2503,42 @@ impl Repository {
             }
         }
         Ok(fetched)
+    }
+
+    fn encode(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        if self.layout == BucketLayout::V1 {
+            return Ok(bytes);
+        }
+        let mut packed = vec![CODEC_ZSTD];
+        zstd::stream::copy_encode(bytes.as_slice(), &mut packed, ZSTD_LEVEL)?;
+        if packed.len() > bytes.len() {
+            packed.clear();
+            packed.push(CODEC_RAW);
+            packed.extend_from_slice(&bytes);
+        }
+        Ok(packed)
+    }
+
+    /// `None` when the envelope was not sealed with this key for this place.
+    fn open_envelope(&self, key: &str, ciphertext: &[u8], limit: usize) -> Result<Option<Vec<u8>>> {
+        let Some(packed) = self.key.open(&self.scope, key, ciphertext) else {
+            return Ok(None);
+        };
+        if self.layout == BucketLayout::V1 {
+            return Ok(Some(packed));
+        }
+        let (codec, body) = packed.split_first().context("Durable database object is empty.")?;
+        let plain = match *codec {
+            CODEC_RAW => body.to_vec(),
+            CODEC_ZSTD => {
+                let mut plain = Vec::new();
+                zstd::stream::Decoder::new(body)?.take(limit as u64 + 1).read_to_end(&mut plain)?;
+                plain
+            }
+            other => bail!("Durable database object uses unknown codec {other}."),
+        };
+        ensure!(plain.len() <= limit, "Durable database object exceeds its size limit.");
+        Ok(Some(plain))
     }
 
     async fn fetch_envelope(
@@ -2536,10 +2562,27 @@ impl Repository {
         let etag = response.e_tag().context("Durable database object has no ETag.")?.to_owned();
         let ciphertext = crate::s3::read_bounded_s3_body(response.body, limit + ENVELOPE_BYTES, || {
             anyhow::anyhow!("Durable database object exceeds its size limit.") }).await?;
-        let plain = self
-.key.open(&self.scope, key, &ciphertext).context("Could not authenticate durable database object.")?;
+        let plain = self.open_envelope(key, &ciphertext, limit)?
+            .context("Could not authenticate durable database object.")?;
         Ok(Some((etag, plain, ciphertext)))
     }
+}
+
+fn open_segment(reference: &SegmentRef, payload: &[u8]) -> Result<(SegmentMetadata, Segment)> {
+    let size = u32::from_be_bytes(
+        payload.get(..4).context("WAL segment envelope is incomplete.")?.try_into()?) as usize;
+    ensure!(
+        size <= SEGMENT_METADATA_BYTES && size + 4 <= payload.len(),
+        "WAL segment metadata is incomplete.");
+    let metadata: SegmentMetadata = serde_json::from_slice(&payload[4..4 + size])?;
+    ensure!(
+        metadata.first == reference.first && metadata.last == reference.last,
+        "WAL segment sequence differs from its reference.");
+    let segment = Segment::decode(&payload[4 + size..])?;
+    ensure!(
+        reference.last - reference.first + 1 == u64::from(segment.commit_count()),
+        "WAL segment has the wrong commit count.");
+    Ok((metadata, segment))
 }
 
 fn read_block(input: &mut impl Read, size: usize) -> Result<Option<Vec<u8>>> {

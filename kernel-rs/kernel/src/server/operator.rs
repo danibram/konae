@@ -714,9 +714,9 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     }
     if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
         ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
-        let config = crate::app_recovery::StorageConfig::from_env()?.context("Set the installation storage configuration.")?;
-        ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
         let root = crate::Startup::from_env()?.data_root;
+        let config = crate::app_recovery::StorageConfig::settled(&root).await?.context("Set the installation storage configuration.")?;
+        ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
         let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
         copies::check_activation(&root)?;
         let stores = crate::app_recovery::AppRecovery::default();

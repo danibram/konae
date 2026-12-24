@@ -4,7 +4,7 @@ mod operator;
 mod revocations;
 
 use super::*;
-use crate::{app_recovery::StorageConfig, file_store};
+use crate::{app_recovery::{StorageConfig, Store}, file_store};
 use konae_backup::blocks::{DEFAULT_PAGES, Repository, valid_repository};
 pub(crate) use operator::command;
 use revocations::flush_revocations;

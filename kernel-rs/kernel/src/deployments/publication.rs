@@ -234,6 +234,7 @@ mod tests {
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
                 path_style: true,
+                layout: konae_backup::database_log::BucketLayout::V2,
             },
             key: std::sync::Arc::new(konae_backup::CopyKey::derive("publication recovery fixture key")),
             copy_objects: None,

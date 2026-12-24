@@ -5,7 +5,7 @@ use aws_sdk_s3::{
     Client,
     config::{
         BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents,
-        interceptors::{ BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef, },
+        interceptors::{ BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef, FinalizerInterceptorContextRef, },
         timeout::TimeoutConfig,
     },
     error::BoxError,
@@ -820,13 +820,20 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> Result<()> {
+    pin_confirmed_history(Repository::new, "sqlite-wal/v1/").await?;
+    pin_confirmed_history(Repository::in_folder, "").await
+}
+
+type OpenRepository = fn(Client, String, &str, Arc<CopyKey>, Duration) -> Result<Repository>;
+
+async fn pin_confirmed_history(open: OpenRepository, scope: &str) -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
     seed(&seed_path)?;
     let id = Uuid::new_v4().simple().to_string();
     let head_writes = Arc::new(AtomicU64::new(0));
     let (config, bucket) = s3_config()?;
-    let repository = Repository::new(
+    let repository = open(
         Client::from_conf(
             config
                 .interceptor(CountHeadWrites(head_writes.clone()))
@@ -899,7 +906,7 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
     assert_eq!(cut.reference.published_revision, 1);
     assert_eq!(cut.files.len(), 1);
     assert_eq!(cut.files[0].path, "apps/inventory_app/app/index.html");
-    assert!(first.objects().iter().all(|object| object.encryption_scope == format!("sqlite-wal/v1/{id}")));
+    assert!(first.objects().iter().all(|object| object.encryption_scope == format!("{scope}{id}")));
     assert!(first.objects().iter().all(|object| !object.sha256.is_empty() && object.size > 0));
     assert_eq!(
         first.sequence, 2,
@@ -913,36 +920,28 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
         let plain = repository.read_confirmed_object(object).await?;
         assert_eq!(plain.len() as u64, object.size);
     }
-    let (copy_client, _) = store()?;
-    let copy_bucket = format!("durable-history-{id}");
-    copy_client.create_bucket().bucket(&copy_bucket).send().await?;
+    let envelopes = root.0.join("copy");
+    let mut saved = std::collections::HashMap::new();
     for object in first.objects() {
-        let target = format!("sqlite-wal/v1/{id}/{}", object.key);
-        repository
-            .copy_confirmed_object_to(object, &copy_client, &copy_bucket, &target)
-            .await?;
-        repository
-            .copy_confirmed_object_to(object, &copy_client, &copy_bucket, &target)
-            .await?;
+        let path = envelopes.join(&object.key);
+        std::fs::create_dir_all(path.parent().context("Envelope has no directory.")?)?;
+        repository.write_confirmed_ciphertext(object, &path).await?;
+        saved.insert(object.key.clone(), path);
     }
 
-    let destination_head_writes = Arc::new(AtomicU64::new(0));
-    let (destination_config, _) = s3_config()?;
-    let destination_repository = Repository::new(
-        Client::from_conf(
-            destination_config
-                .interceptor(CountHeadWrites(destination_head_writes.clone()))
-                .build(),
-        ),
-        copy_bucket.clone(),
-        &id,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
-        LEASE,
-    )?;
+    let (unreachable, _) = s3_config()?;
+    let without_bucket = || {
+        Repository::new(
+            Client::from_conf(unreachable.clone().endpoint_url("http://127.0.0.1:1").build()),
+            "missing".into(),
+            "another-store",
+            Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+            LEASE,
+        )
+    };
+    let copied = without_bucket()?.for_saved_history(&first, saved.clone())?;
     let restored_database = root.0.join("empty-volume/database.sqlite");
-    destination_repository
-        .recover_confirmed_history(&first, &restored_database)
-        .await?;
+    copied.recover_confirmed_history(&first, &restored_database).await?;
     let restored_rows: (i64, i64) = Connection::open(&restored_database)?.query_row(
         "SELECT COUNT(*), MAX(id) FROM writes",
         [],
@@ -950,66 +949,17 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
     )?;
     assert_eq!(restored_rows, (2, 2));
     let restored_cut = root.0.join("empty-volume/app-cut");
-    destination_repository
-        .materialize_confirmed_app_cut(&first, &restored_cut)
-        .await?;
+    copied.materialize_confirmed_app_cut(&first, &restored_cut).await?;
     assert_eq!(
         std::fs::read(restored_cut.join("apps/inventory_app/app/index.html"))?,
         b"published-v1"
     );
-    assert_eq!(destination_head_writes.load(Ordering::Relaxed), 0);
 
-    let (upload_client, _) = store()?;
-    let upload_bucket = format!("durable-upload-{id}");
-    upload_client.create_bucket().bucket(&upload_bucket).send().await?;
-    let upload_head_writes = Arc::new(AtomicU64::new(0));
-    let (upload_config, _) = s3_config()?;
-    let upload_repository = Repository::new(
-        Client::from_conf(
-            upload_config
-                .interceptor(CountHeadWrites(upload_head_writes.clone()))
-                .build(),
-        ),
-        upload_bucket.clone(),
-        &id,
-        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
-        LEASE,
-    )?;
-    let mut uploaded_objects = std::collections::BTreeSet::new();
-    for object in first.objects() {
-        if uploaded_objects.insert(object.key.clone()) {
-            let ciphertext = repository.read_confirmed_ciphertext(object).await?;
-            upload_repository.restore_confirmed_ciphertext(object, &ciphertext).await?;
-        }
-    }
-    let uploaded_database = root.0.join("uploaded-volume/database.sqlite");
-    upload_repository
-        .recover_confirmed_history(&first, &uploaded_database)
-        .await?;
-    let uploaded_rows: (i64, i64) = Connection::open(uploaded_database)?.query_row(
-        "SELECT COUNT(*), MAX(id) FROM writes",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    assert_eq!(uploaded_rows, (2, 2));
-    assert_eq!(upload_head_writes.load(Ordering::Relaxed), 0);
-
-    for object in first.objects() {
-        copy_client
-            .delete_object()
-            .bucket(&copy_bucket)
-            .key(format!("sqlite-wal/v1/{id}/{}", object.key))
-            .send()
-            .await?;
-        upload_client
-            .delete_object()
-            .bucket(&upload_bucket)
-            .key(format!("sqlite-wal/v1/{id}/{}", object.key))
-            .send()
-            .await?;
-    }
-    copy_client.delete_bucket().bucket(&copy_bucket).send().await?;
-    upload_client.delete_bucket().bucket(&upload_bucket).send().await?;
+    let segment = &first.wal_segments[0].object.key;
+    saved.insert(segment.clone(), saved[&first.snapshot.blocks[0].key].clone());
+    let swapped = without_bucket()?.for_saved_history(&first, saved)?;
+    let refused = swapped.recover_confirmed_history(&first, &root.0.join("swapped.sqlite")).await;
+    assert!(refused.is_err(), "a copy served one object under the name of another");
     assert_eq!(
         head_writes.load(Ordering::Relaxed),
         writes_after_later_commit
@@ -1021,6 +971,11 @@ async fn confirmed_history_pins_one_authenticated_head_without_renewing_it() -> 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn a_new_snapshot_uploads_only_the_blocks_that_changed() -> Result<()> {
+    write_snapshots(Repository::new, 4 * 1024 * 1024).await?;
+    write_snapshots(Repository::in_folder, 1024 * 1024).await
+}
+
+async fn write_snapshots(open: OpenRepository, block: u64) -> Result<()> {
     let root = Scratch::new()?;
     let seed_path = root.0.join("seed.sqlite");
     Connection::open(&seed_path)?.execute_batch(
@@ -1030,13 +985,14 @@ async fn a_new_snapshot_uploads_only_the_blocks_that_changed() -> Result<()> {
          INSERT INTO photos SELECT i, randomblob(1048576) FROM n;",
     )?;
     let (client, bucket) = store()?;
-    let repository = Repository::new(
-        client, bucket, &Uuid::new_v4().simple().to_string(),
+    let repository = open(
+        client.clone(), bucket.clone(), &Uuid::new_v4().simple().to_string(),
         Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
     )?;
     let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
     let first = repository.confirmed_history().await?.snapshot;
     ensure!(first.blocks.len() >= 4, "The image is too small to compare blocks.");
+    assert_eq!(first.blocks[0].size, block);
 
     writer.write(|tx| {
         tx.execute("INSERT INTO writes VALUES (1)", [])?;
@@ -1048,13 +1004,92 @@ async fn a_new_snapshot_uploads_only_the_blocks_that_changed() -> Result<()> {
     assert_eq!(second.blocks.len(), first.blocks.len());
     assert_eq!(changed, 1, "One inserted row changed more than its own block");
     assert!(second.blocks.iter().zip(&first.blocks).all(|(new, old)| (new.key == old.key) == (new.sha256 == old.sha256)));
+
+    let lost = &second.blocks[2];
+    client.delete_object().bucket(&bucket).key(format!("{}/{}", lost.encryption_scope, lost.key)).send().await?;
+    writer.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES (2)", [])?;
+        Ok(())
+    }).await?;
+    writer.snapshot().await?;
     drop(writer);
 
     let successor = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
-    assert_eq!(rows(&successor)?, [1]);
+    assert_eq!(rows(&successor)?, [1, 2], "The next snapshot must replace a block that the bucket lost");
     let reader = Connection::open(root.0.join("next.sqlite"))?;
     let photos: i64 = reader.query_row("SELECT SUM(length(bytes)) FROM photos", [], |row| row.get(0))?;
     assert_eq!(photos, 14 * 1048576);
+    Ok(())
+}
+
+/// Counts segment reads in flight, and the most that were in flight at once.
+#[derive(Debug, Default)]
+struct SegmentReads(AtomicU64, AtomicU64);
+
+#[derive(Debug)]
+struct CountSegmentReads(Arc<SegmentReads>);
+
+fn reads_segment(method: &str, uri: &str) -> bool {
+    method == "GET" && uri.split('?').next().unwrap_or_default().contains("/segments/")
+}
+
+impl Intercept for CountSegmentReads {
+    fn name(&self) -> &'static str {
+        "count segment reads"
+    }
+
+    fn read_before_transmit(
+        &self, context: &BeforeTransmitInterceptorContextRef<'_>, _: &RuntimeComponents, _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        if reads_segment(context.request().method(), context.request().uri()) {
+            let now = self.0.0.fetch_add(1, Ordering::SeqCst) + 1;
+            self.0.1.fetch_max(now, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn read_after_execution(
+        &self, context: &FinalizerInterceptorContextRef<'_>, _: &RuntimeComponents, _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        if context.request().is_some_and(|request| reads_segment(request.method(), request.uri())) {
+            self.0.0.fetch_sub(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_cold_open_reads_the_log_together_and_ignores_segments_outside_the_chain() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let reads = Arc::new(SegmentReads::default());
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(config.interceptor(CountSegmentReads(Arc::clone(&reads))).build());
+    let folder = Uuid::new_v4().simple().to_string();
+    let repository = Repository::in_folder(
+        client.clone(), bucket.clone(), &folder,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")), Duration::from_secs(60),
+    )?;
+    let mut writer = Writer::create(repository.clone(), &seed_path, &root.0.join("writer/database.sqlite")).await?;
+    let first = rows(&writer)?.len() as i64 + 1;
+    for value in 0..12 {
+        writer.write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (?1)", [first + value])?;
+            Ok(())
+        }).await?;
+    }
+    drop(writer);
+    for sequence in [3, 12, 13] {
+        client.put_object().bucket(&bucket)
+            .key(format!("{folder}/segments/{sequence:020}-{}", Uuid::new_v4().simple()))
+            .body(b"an interrupted upload".to_vec().into()).send().await?;
+    }
+
+    let successor = Writer::recover(repository, &root.0.join("next.sqlite"), HeadClaim::Startup).await?;
+    assert_eq!(rows(&successor)?.len() as i64, first + 11);
+    assert!(reads.1.load(Ordering::SeqCst) > 1, "A cold open read its log one segment at a time");
     Ok(())
 }
 

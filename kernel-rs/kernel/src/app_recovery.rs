@@ -4,7 +4,7 @@ pub(crate) mod config;
 pub(crate) mod build;
 pub mod repository;
 pub mod storage;
-pub use storage::{StorageConfig, start_installation};
+pub use storage::{StorageConfig, Store, start_installation};
 
 use std::{
     collections::HashMap,

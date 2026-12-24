@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::database;
-use crate::app_recovery::StorageConfig;
+use crate::app_recovery::{StorageConfig, Store};
 use crate::temporary::TemporaryDirectory;
 
 pub(crate) const FILES: &[&str] = &["ftp.json", "mcp-app-clients.json", "mail-key"];
@@ -77,7 +77,7 @@ fn capture(root: &Path) -> Result<Snapshot> {
 
 pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     let snapshot = capture(root)?;
-    let reference = config.repository("installation")?.put_source_object(&serde_json::to_vec(&snapshot)?).await?;
+    let reference = config.repository(Store::Installation)?.put_source_object(&serde_json::to_vec(&snapshot)?).await?;
     let mut connection = database::open(root)?;
     let transaction = connection.transaction()?;
     install(&transaction)?;
@@ -108,7 +108,7 @@ fn saved_reference(root: &Path) -> Result<Option<String>> {
 }
 
 async fn load(config: &StorageConfig, reference: &str) -> Result<Snapshot> {
-    let bytes = config.repository("installation")?.read_source_object(reference).await?;
+    let bytes = config.repository(Store::Installation)?.read_source_object(reference).await?;
     serde_json::from_slice(&bytes).context("Invalid saved installation configuration.")
 }
 
@@ -263,6 +263,7 @@ mod tests {
                 endpoint,
                 region: "us-east-1".into(),
                 path_style: true,
+                layout: konae_backup::database_log::BucketLayout::V2,
                 bucket: std::env::var("KONAE_TEST_S3_BUCKET")?,
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,

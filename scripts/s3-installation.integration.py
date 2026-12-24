@@ -1008,7 +1008,7 @@ def publication_recovery(args, root):
             transfer = smoke.upload(port, 'localhost', cookie, json.dumps(release).encode(), app_id)
             plan = rpc(port, cookie, 'release_plan', {'transferId': transfer,
                 'observedSourcesRevision': model['revision']})
-            app_scope = f'/sqlite-wal/v1/{app_id}'
+            app_scope = f'/apps/{app_id}/data'
             # The writer reads back the new cut before it replaces the head.
             gate.arm(lambda path: urlsplit(path).path.endswith(f'{app_scope}/head'), 'after',
                      after_readback=f'/{os.environ["KONAE_TEST_S3_BUCKET"]}{app_scope}/app-cuts/')

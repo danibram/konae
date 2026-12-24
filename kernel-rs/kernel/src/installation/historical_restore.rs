@@ -15,7 +15,7 @@ use crate::{
     temporary::TemporaryDirectory,
     AppState,
     app_recovery::{
-        AppRecovery, StorageConfig,
+        AppRecovery, StorageConfig, Store,
         auxiliary::{self, Kind},
     },
     layout,
@@ -194,7 +194,7 @@ async fn register_and_apply(
 ) -> Result<()> {
     let operation = plan.operation.clone();
     let fingerprint = crate::digest(serde_json::to_vec(&plan)?.as_slice());
-    let repository = config.repository("installation")?;
+    let repository = config.repository(Store::Installation)?;
     let package = repository
         .prepare_app_cut(
             staged_root,
@@ -292,7 +292,7 @@ impl RestoreStaging {
                 &refs.draft, refs.released.as_deref().context("Rebuild requires released sources.")?,
             ).await?;
         }
-        let main_repository = config.repository(app)?;
+        let main_repository = config.repository(Store::App(app))?;
         ensure!(main_repository.has_head().await?, "Historical app {app} has no existing S3 head.");
         let files = crate::file_store::LocalFolder::new(root);
         let cut = crate::app_recovery::repository::prepare(&main_repository, root, app, &files, None).await?;
@@ -304,7 +304,7 @@ impl RestoreStaging {
         }];
         for kind in KINDS {
             let identity = auxiliary::identity(app, kind)?;
-            let repository = config.repository(&identity)?;
+            let repository = config.repository(Store::Auxiliary(app, kind))?;
             ensure!(repository.has_head().await?, "Historical app {app} has no existing {} S3 head.", kind.name());
             let path = auxiliary::path(root, app, kind)?;
             ensure!(path.is_file(), "Historical app {app} is missing its {} database.", kind.name());
@@ -367,14 +367,13 @@ async fn prepare_targets(root: &Path, config: &StorageConfig) -> Result<Vec<Targ
     let files = crate::file_store::LocalFolder::new(root);
     let mut targets = Vec::new();
     for app in apps {
-        let repository = config.repository(&app)?;
+        let repository = config.repository(Store::App(&app))?;
         ensure!(
             repository.has_head().await?,
             "Historical app {app} has no existing S3 head. Refusing to seed a missing store.");
         for kind in KINDS {
-            let identity = auxiliary::identity(&app, kind)?;
             ensure!(
-                config.repository(&identity)?.has_head().await?,
+                config.repository(Store::Auxiliary(&app, kind))?.has_head().await?,
                 "Historical app {app} has no existing {} S3 head. Refusing to seed a missing store.",
                 kind.name());
             let path = auxiliary::path(root, &app, kind)?;
@@ -534,7 +533,7 @@ async fn apply(
     let temporary = TemporaryDirectory::create(root, ".historical-work-")?;
     let scratch = &temporary.0;
     let staged = scratch.join("target");
-    let package = config.repository("installation")?.materialize_prepared(&pending.package, &staged).await?;
+    let package = config.repository(Store::Installation)?.materialize_prepared(&pending.package, &staged).await?;
     let plan: Plan = serde_json::from_value(package.metadata["historicalRestore"].clone())?;
     validate_plan(&plan)?;
     ensure!(plan.operation == pending.operation, "Historical restore package belongs to another operation.");
@@ -556,7 +555,7 @@ async fn apply(
     for (index, target) in plan.stores.iter().enumerate() {
         if let (Some(app), Some(files), Some(cut)) = (&plan.app, &files, &target.cut) {
             let cut_root = scratch.join(format!("historical-app-cut-{app}"));
-            let app_package = config.repository(app)?.materialize_prepared(cut, &cut_root).await?;
+            let app_package = config.repository(Store::App(app))?.materialize_prepared(cut, &cut_root).await?;
             crate::app_recovery::repository::publish_verified_file_blobs(
                 &cut_root,
                 app,
@@ -700,7 +699,7 @@ async fn replace_store(
     scratch: &Path,
 ) -> Result<Database> {
     let database = if let Some(database) = stores.database(&target.identity) {
-        database } else { let repository = config.app_repository(root, &target.identity)?;
+        database } else { let repository = config.app_repository(root, Store::named(&target.app, &target.identity)?)?;
         let directory = scratch.join(&target.identity);
         fs::create_dir(&directory)?;
         let mut recovery = repository
@@ -860,7 +859,7 @@ mod tests {
 
     async fn recover_installation(root: &Path, config: &StorageConfig) -> Result<AppRecovery> {
         fs::create_dir_all(root)?;
-        let repository = config.repository("installation")?;
+        let repository = config.repository(Store::Installation)?;
         let recovered = repository.begin_recovery(&database::path(root), HeadClaim::WhenFree).await?;
         let writer = Database::open_recovered(recovered).await?;
         let stores = AppRecovery::default();
@@ -888,6 +887,7 @@ mod tests {
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
                 region: "us-east-1".into(),
                 path_style: true,
+                layout: konae_backup::database_log::BucketLayout::V2,
             },
             copy_objects: None,
         };
@@ -906,7 +906,7 @@ mod tests {
         fs::create_dir(&live)?;
         let mut state = AppState::for_test(&live);
         let app = "historical_app";
-        let main_repository = config.repository(app)?;
+        let main_repository = config.repository(Store::App(app))?;
         let cut = crate::app_recovery::repository::prepare(
             &main_repository,
             &historical,
@@ -936,9 +936,9 @@ mod tests {
             Connection::open(&seed)?.execute("UPDATE fixture SET value='newer'", [])?;
             fs::create_dir_all(path.parent().unwrap())?;
             let repository = if identity == "installation" {
-                config.repository(&identity)?
+                config.repository(Store::Installation)?
             } else {
-                config.app_repository(&live, &identity)?
+                config.app_repository(&live, Store::named(app, &identity)?)?
             };
             let writer = match cut {
                 Some(cut) => {
@@ -1143,7 +1143,7 @@ mod tests {
         fs::create_dir_all(layout::dist(&sibling_build, sibling))?;
         fs::write(layout::folder(&sibling_build, sibling).join("app/index.html"), b"sibling source")?;
         fs::write(layout::dist(&sibling_build, sibling).join("index.html"), b"sibling build")?;
-        let sibling_repository = config.app_repository(&live, sibling)?;
+        let sibling_repository = config.app_repository(&live, Store::App(sibling))?;
         let sibling_permissions = "d".repeat(64);
         let sibling_cut = sibling_repository.prepare_app_cut(
             &sibling_build,
@@ -1168,7 +1168,7 @@ mod tests {
             let repository = if identity == sibling {
                 sibling_repository.clone()
             } else {
-                config.app_repository(&live, &identity)?
+                config.app_repository(&live, Store::named(sibling, &identity)?)?
             };
             let destination = root.join(format!("{identity}-v3-live.sqlite"));
             let writer = if identity == sibling {
@@ -1204,7 +1204,7 @@ mod tests {
             paths.push((auxiliary::identity(app, kind)?, auxiliary::path(&live, app, kind)?));
         }
         for (identity, path) in paths {
-            let repo = config.app_repository(&live, &identity)?;
+            let repo = config.app_repository(&live, Store::named(app, &identity)?)?;
             let target = root.join(format!("reopened-{identity}"));
             let mut recovery = repo.begin_recovery(&target, HeadClaim::WhenFree).await?;
             if identity == app {
@@ -1339,10 +1339,10 @@ mod tests {
         let resumed = root.join("resumed");
         let stores = recover_installation(&resumed, &config).await?;
         let pending = read_pending(&resumed)?.context("Disk loss erased the restore journal.")?;
-        let repository = config.repository("installation")?;
+        let repository = config.repository(Store::Installation)?;
         let configuration = repository.read_source_object(&configuration_reference).await?;
         crate::file_store::s3_client(&config.s3)
-.delete_object().bucket(&config.s3.bucket).key(format!("sqlite-wal/v1/installation/sources/{configuration_reference}")).send().await?;
+.delete_object().bucket(&config.s3.bucket).key(format!("installation/sources/{configuration_reference}")).send().await?;
         let error = apply(&resumed, &stores, &config, &pending, None).await.unwrap_err();
         assert!(error.to_string().contains("historical installation configuration"), "{error:#}");
         assert!(read_pending(&resumed)?.is_some());
@@ -1390,7 +1390,7 @@ mod tests {
         for identity in std::iter::once(app.to_owned()).chain(
             KINDS
 .into_iter().map(|kind| auxiliary::identity(app, kind).unwrap())) { let path = latest.join(format!("{identity}.sqlite"));
-            let recovery = config.repository(&identity)?.begin_recovery(&path, HeadClaim::WhenFree).await?;
+            let recovery = config.repository(Store::named(app, &identity)?)?.begin_recovery(&path, HeadClaim::WhenFree).await?;
             assert_eq!(
                 Connection::open_with_flags(
                     recovery.destination(),

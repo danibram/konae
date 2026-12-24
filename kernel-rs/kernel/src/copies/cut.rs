@@ -1,6 +1,6 @@
 use super::history;
 use crate::{
-    app_recovery::{CopyReadFence, ProtectedConnection, open_read_for_copy, open_read_for_response},
+    app_recovery::{CopyReadFence, ProtectedConnection, Store, open_read_for_copy, open_read_for_response},
     file_store::Blob,
     layout, AppState,
 };
@@ -618,18 +618,9 @@ pub(super) async fn capture_histories(
         ensure_no_pending_import(state, app)?;
         let sources = super::blocks::source_references_for_app(&state.data_root, app)?;
 
-        let mut repositories = vec![(app.to_owned(), storage.app_repository(&state.data_root, app)?)];
-        for kind in [
-            crate::app_recovery::auxiliary::Kind::Identity,
-            crate::app_recovery::auxiliary::Kind::Usage,
-            crate::app_recovery::auxiliary::Kind::Secrets,
-        ] {
-            let identity = crate::app_recovery::auxiliary::identity(app, kind)?;
-            repositories.push((
-                identity.clone(),
-                storage.app_repository(&state.data_root, &identity)?,
-            ));
-        }
+        let repositories = Store::of_app(app).into_iter()
+            .map(|store| Ok((store.identity()?, storage.app_repository(&state.data_root, store)?)))
+            .collect::<Result<Vec<_>>>()?;
         let captured = stream::iter(repositories)
             .map(|(identity, repository)| async move {
                 let head: ConfirmedHead = repository.capture_confirmed_head().await?;
@@ -664,7 +655,7 @@ pub(super) async fn capture_histories(
     }
     let source_repository = sources
         .as_ref()
-        .map(|_| storage.repository(crate::app_recovery::storage::INSTALLATION_ID))
+        .map(|_| storage.sources(app))
         .transpose()?;
     // Make the signed metadata independent of S3 completion order.
     // Read each distinct source once, when writing its verified bytes.
@@ -1196,9 +1187,8 @@ pub(super) async fn stage_with_storage(
             db.verified_read((bindings, drafts))?
         };
         if !cut.drafts.is_empty() {
-            let repository = storage.repository(crate::app_recovery::storage::INSTALLATION_ID)?;
             for (id, reference) in &cut.drafts {
-                let content = repository.read_source_object(reference).await?;
+                let content = storage.sources(id)?.read_source_object(reference).await?;
                 super::portable::check_draft(id, reference, &content)?;
                 reserve_bytes(&mut bytes, content.len() as u64)?;
                 let path = staging.join(super::portable::draft_path(reference));
