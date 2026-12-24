@@ -21,6 +21,16 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
     if words == ["to-s3"] {
         return bootstrap(&startup, installation).await;
     }
+    if let ["retire", rest @ ..] = words.as_slice() {
+        let confirm = match rest {
+            [] => None,
+            ["--confirm", digest] => Some(*digest),
+            _ => bail!("Usage: storage-migrate retire [--confirm DIGEST]"),
+        };
+        let _lock = file_store::hold_while_stopped(root, "storage-migrate retire")?;
+        check_activation(root)?;
+        return layout_retirement::retire(root, confirm).await;
+    }
     let _lock = file_store::hold_kernel_lock(root)?;
     match words.as_slice() {
         ["to-disk", dir, scope] => {
@@ -72,7 +82,7 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
             sync(&state, &c, &id).await?;
         }
         _ => bail!(
-            "storage-migrate init | status | sync | points REPOSITORY | inspect REPOSITORY POINT | extract REPOSITORY POINT DIR | to-disk DIR SCOPE | activate | stage-s3 DIR | to-s3 | restore REPOSITORY POINT"
+            "storage-migrate init | status | sync | points REPOSITORY | inspect REPOSITORY POINT | extract REPOSITORY POINT DIR | to-disk DIR SCOPE | activate | stage-s3 DIR | to-s3 | retire [--confirm DIGEST] | restore REPOSITORY POINT"
         ),
     }
     Ok(())
