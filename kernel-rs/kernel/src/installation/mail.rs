@@ -1556,7 +1556,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-mail-{}", Uuid::new_v4()));
         let app = deployment("tasks.localhost", "project-a");
         let other = deployment("notes.localhost", "project-b");
-        let mut deployments = HashMap::new();
+        let mut deployments = crate::deployments::LiveDeployments::default();
         for item in [&app, &other] {
             std::fs::create_dir_all(crate::layout::data(&root, &item.id)).unwrap();
             deployments.insert(item.hostname.clone(), item.clone());

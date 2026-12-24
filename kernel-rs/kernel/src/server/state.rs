@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 #[cfg(any(test, feature = "testing"))]
 use std::path::Path;
@@ -7,14 +7,14 @@ use aws_sdk_s3::Client as S3Client;
 use tokio::sync::RwLock;
 
 use crate::{
-    Deployment, accounts, app_data::LockMap, copies, execution, file_store,
+    deployments::LiveDeployments, accounts, app_data::LockMap, copies, execution, file_store,
     functions, installation, limits::Guards, runtime,
 };
 
 #[derive(Clone)]
 pub struct AppState {
     pub execution_mode: execution::ExecutionMode,
-    pub deployments: Arc<RwLock<HashMap<String, Deployment>>>,
+    pub deployments: Arc<RwLock<LiveDeployments>>,
     pub db_locks: LockMap,
     pub app_recovery: crate::app_recovery::AppRecovery,
     pub(crate) pending_views: crate::usage::PendingViews,
@@ -246,7 +246,7 @@ impl AppState {
     pub fn for_test(root: &Path) -> Self {
         Self {
             execution_mode: execution::ExecutionMode::Live,
-            deployments: Arc::new(RwLock::new(HashMap::new())),
+            deployments: Arc::new(RwLock::new(LiveDeployments::default())),
             db_locks: LockMap::default(),
             pending_views: Default::default(),
             app_recovery: crate::app_recovery::AppRecovery::default(),
