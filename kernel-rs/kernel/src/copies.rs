@@ -459,6 +459,16 @@ async fn prune_s3(s3: &S3Client, bucket: &str, prefix: &str, current: &str, now:
     prune_s3_cached(s3, bucket, prefix, current, now, &mut ManifestCache::new()).await
 }
 
+/// `--copy` also takes a time as people and `date` write it, such as 2026-12-24T09:55:44Z.
+fn as_copy_id(at: &str) -> String {
+    let name = at.replace(':', "-");
+    let name = match name.strip_suffix('Z') {
+        Some(second) if second.len() == 19 => format!("{second}.000Z"),
+        _ => name,
+    };
+    if parse_copy_id(&name).is_some() { name } else { at.to_owned() }
+}
+
 fn restore_usage() -> String {
     let program = crate::program();
     format!("Usage: {program} restore [--from <copy directory | s3://bucket/prefix>] [--copy <copy ID>] [--app <app ID>] [--verify-only | --live] [--require-revocation <entry SHA-256>] [--discard-current]\n       {program} restore --list\n       {program} restore --export <directory> [--copy <restore point>]")
@@ -491,7 +501,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     while let Some(flag) = rest.next() {
         match flag.as_str() {
             "--from" => from = rest.next().cloned(),
-            "--copy" => copy = Some(rest.next().with_context(restore_usage)?.clone()),
+            "--copy" => copy = Some(as_copy_id(rest.next().with_context(restore_usage)?)),
             "--verify-only" => verify_only = true,
             "--list" => list = true,
             "--discard-current" => discard_current = true,
@@ -1414,6 +1424,19 @@ mod tests {
     mod activation;
     mod integrity;
     use super::*;
+
+    #[test]
+    fn restore_takes_a_copy_id_or_a_time() {
+        for (written, id) in [
+            ("2026-12-24T09-55-44.120Z", "2026-12-24T09-55-44.120Z"),
+            ("2026-12-24T09:55:44.120Z", "2026-12-24T09-55-44.120Z"),
+            ("2026-12-24T09:55:44Z", "2026-12-24T09-55-44.000Z"),
+            ("yesterday", "yesterday"),
+            ("2026-12-24T09:55:44+01:00", "2026-12-24T09:55:44+01:00"),
+        ] {
+            assert_eq!(as_copy_id(written), id);
+        }
+    }
 
     #[test]
     fn app_restore_reconciles_only_the_selected_apps_revocations() {

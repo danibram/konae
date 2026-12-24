@@ -637,6 +637,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_word_that_is_no_command_does_not_start_a_server() {
+        assert!(refuse_unknown_command("konae", None).is_ok());
+        let refused = refuse_unknown_command("konae", Some("restor")).unwrap_err().to_string();
+        assert_eq!(refused, "konae has no command \"restor\". Run konae without arguments to start the server.");
+    }
+
+    #[test]
     fn concurrent_mail_key_creation_keeps_one_complete_private_key() -> Result<()> {
         let root = std::env::temp_dir().join(format!("konae-mail-key-{}", Uuid::new_v4()));
         let start = std::sync::Barrier::new(4);
@@ -703,6 +710,14 @@ mod tests {
         assert!(mail_key(&root).unwrap_err().to_string().contains("holds no key"));
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// Call this after every command had its turn. A server that starts by mistake can take the bucket from the one that serves.
+pub fn refuse_unknown_command(binary: &str, name: Option<&str>) -> Result<()> {
+    if let Some(name) = name {
+        bail!("{binary} has no command \"{name}\". Run {binary} without arguments to start the server.");
+    }
+    Ok(())
 }
 
 pub async fn operator_command(installation: &Installation) -> Result<bool> {

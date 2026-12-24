@@ -8,6 +8,7 @@ async fn main() -> anyhow::Result<()> {
     if kernel::operator_command(&installation).await? || kernel::operator::command(&installation).await? {
         return Ok(());
     }
+    kernel::operator::refuse_unknown_command("kernel", std::env::args().nth(1).as_deref())?;
     let startup = kernel::Startup::from_env()?;
     let lock = kernel::file_store::hold_kernel_lock(&startup.data_root)?;
     let mail_key = kernel::operator::mail_key(&startup.data_root)?;
