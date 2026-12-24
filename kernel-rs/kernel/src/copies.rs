@@ -1,5 +1,6 @@
 
 pub(crate) mod blocks;
+mod bucket_image;
 mod cut;
 pub(crate) mod disk;
 #[cfg(unix)]
@@ -10,6 +11,10 @@ pub(crate) mod operation;
 pub(crate) mod points;
 pub use operation::Pending;
 pub(crate) mod history;
+mod deleted_projects;
+pub(crate) mod layout_conversion;
+mod layout_retirement;
+mod local_only;
 mod validation;
 mod portable;
 #[cfg(test)]

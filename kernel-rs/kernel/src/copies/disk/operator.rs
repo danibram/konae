@@ -1,4 +1,5 @@
 use super::*;
+use crate::{app_recovery::auxiliary, installation::saved_sources};
 
 pub(crate) async fn command(installation: &Installation) -> Result<()> {
     let startup = crate::Startup::from_env()?;
@@ -20,12 +21,25 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
     if words == ["to-s3"] {
         return bootstrap(&startup, installation).await;
     }
+    if let ["retire", rest @ ..] = words.as_slice() {
+        let confirm = match rest {
+            [] => None,
+            ["--confirm", digest] => Some(*digest),
+            _ => bail!("Usage: storage-migrate retire [--confirm DIGEST]"),
+        };
+        let _lock = file_store::hold_while_stopped(root, "storage-migrate retire")?;
+        check_activation(root)?;
+        return layout_retirement::retire(root, confirm).await;
+    }
     let _lock = file_store::hold_kernel_lock(root)?;
     match words.as_slice() {
         ["to-disk", dir, scope] => {
             migrate(&startup, installation, Path::new(dir), Some(scope)).await?
         }
-        ["stage-s3", dir] => migrate(&startup, installation, Path::new(dir), None).await?,
+        ["stage-s3", dir] => match StorageConfig::from_env()? {
+            Some(config) => stage_bucket(root, installation, &config, Path::new(dir)).await?,
+            None => migrate(&startup, installation, Path::new(dir), None).await?,
+        },
         ["restore", id, point] => restore(root, installation, id, point).await?,
         ["init"] => {
             ensure_empty(root)?;
@@ -68,7 +82,7 @@ pub(crate) async fn command(installation: &Installation) -> Result<()> {
             sync(&state, &c, &id).await?;
         }
         _ => bail!(
-            "storage-migrate init | status | sync | points REPOSITORY | inspect REPOSITORY POINT | extract REPOSITORY POINT DIR | to-disk DIR SCOPE | activate | stage-s3 DIR | to-s3 | restore REPOSITORY POINT"
+            "storage-migrate init | status | sync | points REPOSITORY | inspect REPOSITORY POINT | extract REPOSITORY POINT DIR | to-disk DIR SCOPE | activate | stage-s3 DIR | to-s3 | retire [--confirm DIGEST] | restore REPOSITORY POINT"
         ),
     }
     Ok(())
@@ -83,7 +97,33 @@ fn validate(stage: &Path, installation: &Installation) -> Result<()> {
     validation::check_restored_cut(stage, installation, &Default::default())
 }
 
-fn clear_remote_bindings(stage: &Path) -> Result<()> {
+/// Folds every journal into its database. The manifest names each file of the
+/// stage, and the next connection to close would remove a journal it names.
+fn close_databases(stage: &Path) -> Result<()> {
+    let mut databases = vec![crate::installation::database::path(stage)];
+    for volume in [stage, &deleted_projects::volume(stage)] {
+        for app in deleted_projects::names(&layout::apps(volume))? {
+            databases.push(layout::database(volume, &app));
+            for kind in auxiliary::KINDS {
+                databases.push(auxiliary::path(volume, &app, kind)?);
+            }
+        }
+    }
+    for path in databases.iter().filter(|path| path.is_file()) {
+        Connection::open(path)?.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        ensure!(!konae_backup::sqlite_files::sidecars(path).any(|file| file.exists()),
+            "Another process has {} open.", path.display());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    ServeFromDisk,
+    ConvertLayout,
+}
+
+fn clear_remote_bindings(stage: &Path, purpose: Purpose) -> Result<()> {
     let mut db = Connection::open(crate::installation::database::path(stage))?;
     let tx = db.transaction()?;
     for table in [
@@ -94,13 +134,80 @@ fn clear_remote_bindings(stage: &Path) -> Result<()> {
         "installation_app_routes",
         "installation_configuration",
         "installation_storage_conversion",
-        "source_versions",
+        "installation_layout_conversion",
     ] {
         if crate::exact_table_exists(&tx, table)? {
-            tx.execute(&format!("DELETE FROM {table}"), [])?;
+            let kept = if purpose == Purpose::ConvertLayout && crate::table_has_column(&tx, table, "deleted_at_ms")? {
+                " WHERE deleted_at_ms IS NULL"
+            } else {
+                ""
+            };
+            tx.execute(&format!("DELETE FROM {table}{kept}"), [])?;
+        }
+    }
+    // Only a conversion stages the source documents and the backups of deleted projects.
+    if purpose == Purpose::ServeFromDisk {
+        crate::app_data::clear_existing_tables(&tx, &["source_versions"])?;
+        if crate::exact_table_exists(&tx, "installation_deleted_projects")?
+            && crate::exact_table_exists(&tx, "installation_app_import_backups")? {
+            tx.execute("DELETE FROM installation_app_import_backups
+                        WHERE app_id IN (SELECT app FROM installation_deleted_projects)", [])?;
         }
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn open_destination(root: &Path, destination: &Path) -> Result<(file_store::StoppedVolume, PathBuf, Staging)> {
+    let resolved = blocks::resolve_existing_ancestors(&std::path::absolute(destination)?)?;
+    let origin = root.canonicalize()?;
+    ensure!(
+        !resolved.starts_with(&origin) && !origin.starts_with(&resolved),
+        "Use a separate destination."
+    );
+    let target = file_store::hold_while_stopped(destination, "storage-migrate")?;
+    ensure_empty(destination)?;
+    let dest = destination.canonicalize()?;
+    ensure!(
+        !dest.starts_with(&origin) && !origin.starts_with(&dest),
+        "Use a separate destination."
+    );
+    let stage = Staging(dest.join(format!(".restore-{}", uuid::Uuid::new_v4())));
+    Ok((target, dest, stage))
+}
+
+/// Stages an installation whose bucket is on layout 1. It reads the bucket
+/// and never writes to it.
+async fn stage_bucket(
+    root: &Path, installation: &Installation, config: &StorageConfig, destination: &Path,
+) -> Result<()> {
+    use konae_backup::database_log::BucketLayout;
+    match crate::app_recovery::storage::enrolled_layout(root)? {
+        Some(BucketLayout::V1) if !config.bootstrap => {}
+        Some(BucketLayout::V2) => bail!("This installation is already on layout 2. There is nothing to stage."),
+        _ => bail!("Expected a confirmed S3 installation without bootstrap. Start Konae on this volume first."),
+    }
+    ensure!(!config.moved().await?,
+        "This installation already moved to one folder per app. To convert this volume again, first delete installation/ and apps/ from the bucket.");
+    crate::app_recovery::storage::validate_admission(root, Some(config))?;
+    ensure!(recovery::hold(root).is_none(), "Reconcile the source before migration.");
+    let (_target, dest, stage) = open_destination(root, destination)?;
+    crate::private_dir_builder().create(&stage.0)?;
+    let conversion = layout_conversion::Conversion::stage(root, config, &stage.0).await?;
+    clear_remote_bindings(&stage.0, Purpose::ConvertLayout)?;
+    conversion.write(&Connection::open(crate::installation::database::path(&stage.0))?)?;
+    let local = local_only::carry(root, &stage.0, &conversion.apps())?;
+    validate(&stage.0, installation)?;
+    close_databases(&stage.0)?;
+    let manifest = Manifest::capture(&stage.0, now_ms())?;
+    crate::write_atomic(&stage.0.join(RETURN), &serde_json::to_vec(&manifest)?).await?;
+    install_stage(stage, &dest)?;
+    validation::check_materialized(&dest, &manifest.files)?;
+    let deleted = deleted_projects::names(&layout::apps(&deleted_projects::volume(&dest)))?.len();
+    println!("{}", json!({"repository":null,"files":manifest.files.len(),
+        "openedApps":conversion.apps().len() - deleted,"deletedApps":deleted,
+        "skippedProjects":deleted_projects::skipped(&dest)?,
+        "localOnly":local.carried,"leftBehind":local.left_behind}));
     Ok(())
 }
 
@@ -140,20 +247,7 @@ async fn migrate(
         recovery::hold(root).is_none(),
         "Reconcile the source before migration."
     );
-    let resolved = blocks::resolve_existing_ancestors(&std::path::absolute(destination)?)?;
-    let origin = root.canonicalize()?;
-    ensure!(
-        !resolved.starts_with(&origin) && !origin.starts_with(&resolved),
-        "Use a separate destination."
-    );
-    let _target = file_store::hold_while_stopped(destination, "storage-migrate")?;
-    ensure_empty(destination)?;
-    let dest = destination.canonicalize()?;
-    ensure!(
-        !dest.starts_with(&origin) && !origin.starts_with(&dest),
-        "Use a separate destination."
-    );
-    let stage = Staging(dest.join(format!(".restore-{}", uuid::Uuid::new_v4())));
+    let (_target, dest, stage) = open_destination(root, destination)?;
     let state = crate::state_from_env(
         startup,
         installation.clone(),
@@ -225,7 +319,7 @@ async fn migrate(
             }
             crate::installation::source_objects::stage_release(root, &stage.0, &app).await?;
         }
-        clear_remote_bindings(&stage.0)?;
+        clear_remote_bindings(&stage.0, Purpose::ServeFromDisk)?;
     }
     validate(&stage.0, installation)?;
     for (repo, head) in heads {
@@ -250,6 +344,7 @@ async fn migrate(
         }
         Some(id)
     } else {
+        close_databases(&stage.0)?;
         None
     };
     let manifest = Manifest::capture(&stage.0, now_ms())?;
@@ -323,52 +418,91 @@ async fn inspect(installation: &Installation, id: &str, point: &str) -> Result<(
 
 const RETURN: &str = ".restore-disk-to-s3";
 
+const RESTAGE: &str = "This directory is not the one that stage-s3 wrote, or an interrupted to-s3 already changed it. The source is unchanged. Put back the copy you made after stage-s3, or run stage-s3 again into an empty directory, then run to-s3 there.";
+
 async fn bootstrap(startup: &crate::Startup, installation: &Installation) -> Result<()> {
+    use crate::app_recovery::storage;
     let root = &startup.data_root;
     let _lock = file_store::hold_while_stopped(root, "storage-migrate to-s3")?;
     let config =
         StorageConfig::from_env()?.context("Set the new synchronous storage configuration.")?;
-    ensure!(
-        config.bootstrap && crate::env("KONAE_STORAGE_PUBLISHED_BUILDS", "") == "*",
-        "Use KONAE_STORAGE_BOOTSTRAP=1 and KONAE_STORAGE_PUBLISHED_BUILDS=* to include every published build."
-    );
+    ensure!(config.bootstrap, "Use KONAE_STORAGE_BOOTSTRAP=1 to create the installation in the bucket.");
     let receipt = root.join(RETURN);
     let manifest: Manifest = serde_json::from_slice(
         &fs::read(&receipt).context("Use a new storage-migrate stage-s3 destination.")?,
     )?;
-    ensure!(
-        !root.join(MARKER).try_exists()? && !root.join(".s3-storage-enrollment").try_exists()?,
-        "Use an unmodified staging directory."
-    );
-    validation::check_materialized(root, &manifest.files)?;
+    refuse_other_stages(root, RETURN)?;
+    let enrolled = storage::enrolled_layout(root)?.is_some();
+    if config.repository(Store::Installation)?.has_head().await? {
+        ensure!(enrolled,
+            "The bucket already holds an installation. Start Konae on an empty volume to recover it.");
+        return finish_bootstrap(root, &config, &receipt).await;
+    }
+    ensure!(!enrolled && !root.join(MARKER).try_exists()?, RESTAGE);
+    validation::check_materialized(root, &manifest.files).context(RESTAGE)?;
     validate(root, installation)?;
-    let client = file_store::s3_client(&config.s3);
-    ensure!(
-        list_s3_keys(&client, &config.s3.bucket, "")
-            .await?
-            .is_empty(),
-        "Use an empty bucket. The source must stay intact."
-    );
-    file_store::convert_files(root, &file_store::LocalFolder::new(root), &config.s3).await?;
-    let state = crate::state_from_env(
-        startup,
-        installation.clone(),
-        &crate::operator::mail_key(root)?,
-        Vec::new(),
-        None,
-    )
-    .await?
-    .0;
-    for app in crate::app_recovery::storage::confirmed_apps_for_copy(root)? {
+    let staged = layout_conversion::Conversion::read(&Connection::open(crate::installation::database::path(root))?)?;
+    if staged.as_ref().is_some_and(|conversion| !conversion.is_in(&config.s3)) {
+        eprintln!("Warning: stage-s3 read another bucket, so to-s3 does not check whether the installation wrote to it since.");
+    }
+    let conversion = staged.filter(|conversion| conversion.is_in(&config.s3));
+    if let Some(conversion) = &conversion {
+        conversion.check_source_unchanged(&config).await?;
+    }
+    let claim = layout_conversion::Claim::take(&config, conversion.is_some()).await?;
+    file_store::upload_again(root, &config.s3).await?;
+    deleted_projects::store(&config, root).await?;
+    saved_sources::store(&config, root).await?;
+    crate::import::seal_local_backups(
+        &config.repository(Store::Installation)?, root, &[root, &deleted_projects::volume(root)]).await?;
+    let state = crate::server::enroll_staged_apps(startup, installation.clone(), &config).await?;
+    for app in storage::confirmed_apps_for_copy(root)? {
         state.app_recovery.verify_available(&app).await?;
         ensure!(
             crate::installation::app_catalog::has_recoverable_build(root, &app)?,
             "Missing remote build for {app}."
         );
     }
+    if let Some(conversion) = &conversion {
+        conversion.check_source_unchanged(&config).await?;
+    }
+    claim.check_held().await?;
+    storage::commit_installation(root, &state.app_recovery, &config).await?;
+    // Another volume can start at once only if this one gives up its leases.
+    state.shutdown_exporters().await;
+    if let Some(installation) = state.app_recovery.database(storage::INSTALLATION_ID) {
+        installation.close().await?;
+    }
+    if let Err(taken) = claim.check_held().await {
+        // The other to-s3 may have deleted objects that this head names.
+        config.repository(Store::Installation)?.retire_head().await?;
+        return Err(taken);
+    }
+    finish_bootstrap(root, &config, &receipt).await
+}
+
+/// The installation head exists, so the bucket is complete and any volume can
+/// recover it. Only the marks of the conversion are left.
+async fn finish_bootstrap(root: &Path, config: &StorageConfig, receipt: &Path) -> Result<()> {
+    layout_conversion::release_claim(config).await?;
+    for staged in [deleted_projects::volume(root), saved_sources::folder(root)] {
+        crate::optional_file(fs::remove_dir_all(staged))?;
+    }
+    local_only::install(root)?;
     fs::remove_file(receipt)?;
     sync_path(root)?;
     println!("Synchronous storage enrolled. Unset bootstrap and verify from a clean volume.");
+    Ok(())
+}
+
+fn refuse_other_stages(root: &Path, expected: &str) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let name = entry?.file_name();
+        ensure!(
+            !name.to_string_lossy().starts_with(".restore-") || name == expected,
+            "Incomplete migration. Stage into a new volume."
+        );
+    }
     Ok(())
 }
 
@@ -401,13 +535,7 @@ async fn activate_disk(root: &Path, installation: &Installation) -> Result<()> {
     let c = Config::read()?;
     let id = c.check(root)?;
     let pending = root.join(PENDING);
-    for entry in fs::read_dir(root)? {
-        let name = entry?.file_name();
-        ensure!(
-            !name.to_string_lossy().starts_with(".restore-") || name == PENDING,
-            "Incomplete migration. Stage into a new volume."
-        );
-    }
+    refuse_other_stages(root, PENDING)?;
     let mut manifest: Manifest =
         serde_json::from_slice(&fs::read(&pending).context("Expected a staged disk migration.")?)?;
     validation::check_materialized(root, &manifest.files)?;

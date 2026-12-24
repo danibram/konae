@@ -16,7 +16,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 mod migration;
 mod placement;
 mod s3;
-pub(crate) use migration::convert_files;
+pub(crate) use migration::{convert_files, upload_again, upload_keys};
 pub use migration::{Migrated, migrate};
 pub use s3::{S3Settings, S3Store, s3_client};
 pub(crate) use s3::parse_flag;
@@ -68,10 +68,10 @@ pub trait FileStore: Send + Sync {
         Box::pin(async { false })
     }
     fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>>;
-    /// Whether an app cut can name this file's object instead of copying its bytes.
-    /// `delete` then leaves the object for the sweep, because an earlier cut can need it.
-    fn keeps_uploads_for_cuts<'a>(&'a self, _deployment: &'a str, _file: &'a str) -> BoxFuture<'a, Result<bool>> {
-        Box::pin(async { Ok(false) })
+    /// Whether an app cut names the objects of this store instead of copying their bytes.
+    /// `delete` then leaves an object for the sweep, because an earlier cut can need it.
+    fn keeps_uploads_for_cuts(&self) -> bool {
+        false
     }
     fn list<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<String>>> {
         Box::pin(async move { Ok(self.objects(deployment).await?.into_iter().map(|object| object.id).collect()) })
@@ -678,7 +678,7 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
                 summary.kept_recent += 1;
                 continue;
             }
-            if store.keeps_uploads_for_cuts(&deployment, &object.id).await? {
+            if store.keeps_uploads_for_cuts() {
                 summary.left_to_sweep += 1;
                 continue;
             }

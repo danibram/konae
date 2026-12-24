@@ -29,7 +29,7 @@ So deleting an upload removes it from the app at once and leaves the object. The
 
 `.s3-storage-enrollment` in the data directory names the layout, 1 or 2. A new installation starts with layout 2. A volume that has no record, such as an empty disk after a loss, looks in the bucket for the installation's head in one layout and then in the other. A bucket that already holds an installation refuses a new one. `files-store.json` records the layout of the uploads too, so a Kernel refuses to look for them in the other one.
 
-The encryption binds each object to its folder. So an object cannot be moved to the new layout, only read and written again. Konae 0.30 reads and writes both layouts, and the next version drops layout 1.
+The encryption binds each object to its folder. So an object cannot be moved to the new layout, only read and written again. An operator does that with `storage-migrate`, which writes layout 2 next to layout 1 in the same bucket and stores the installation's head last. Until that head exists every volume opens layout 1. [Move an installation to one folder per app](../operate.md#move-an-installation-to-one-folder-per-app) has the steps. Konae 0.30 reads and writes both layouts, and the next version drops layout 1.
 
 ## Consequences
 
