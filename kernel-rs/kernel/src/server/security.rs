@@ -177,7 +177,7 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let publication = deployment_for_request(&state, request.headers(), request.uri().path()).await
+    let publication = crate::routing::deployment_for_request(&state, request.headers(), request.uri().path()).await
         .map(|deployment| PublicationHeaders::from_deployment(&state, &deployment));
     if state.execution_mode.is_test() && publication.is_some() {
         request.headers_mut().remove(header::IF_NONE_MATCH);

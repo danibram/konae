@@ -440,8 +440,8 @@ pub async fn import_folder(
             &deployment.id,
             crate::folder::ModuleSource::Installed,
 ).await? { let mut deployments = state.deployments.write().await;
-            if let Some(current) = deployments
-.values_mut().find(|current| current.id == deployment.id) { current.modules = modules;
+            if let Some(current) = deployments.by_id_mut(&deployment.id) {
+                current.modules = modules;
             }
         }
     }
@@ -979,7 +979,7 @@ mod tests {
     }
 
     fn register_deployment(state: &mut AppState, deployment: &Deployment) {
-        state.deployments = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
+        state.deployments = Arc::new(tokio::sync::RwLock::new(crate::deployments::LiveDeployments::from([
             (deployment.hostname.clone(), deployment.clone()),
         ])));
     }
