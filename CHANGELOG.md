@@ -10,6 +10,11 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 - With installation storage, a new snapshot of a database uploads only the 4 MiB blocks that changed. Before, the first write after five minutes uploaded the whole database again and waited for it. The Kernel now rotates a snapshot after 32 MiB of changes or 64 segments, and never because of its age.
 - Deleting a project removes its access and keeps its data. Its addresses stop answering at once and can be used by another app, and no tool can open it again. The installation keeps the stored rows, accounts, uploaded files and sources, and records who owned the project in `installation_deleted_projects`. The ID of a deleted project cannot be used again. Before, Konae promised to delete everything, removed the uploaded files and left the rest in the bucket. To erase a person's data, delete it from the app before you delete the project.
+- Functions answer 9% to 18% more requests per second on a busy server with the default engine. The Kernel uses 18% to 35% less CPU for each request, because it no longer copies the app's whole Deployment record or keeps a thread waiting for each worker. Memory use stays the same.
+
+### Fixed
+
+- Konae can prepare Functions on a machine with 16 CPUs. The preparation reserved address space for every compiler thread and reached its own memory limit, so a release with Functions could fail there with `init_failed`.
 
 ## [0.29.1] - 2026-12-24
 

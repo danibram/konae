@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use super::LiveDeployments;
 
 use crate::{AppState, Deployment};
 
 pub fn find_project_deployment(
-    deployments: &HashMap<String, Deployment>,
+    deployments: &LiveDeployments,
     project_id: &str,
 ) -> Option<Deployment> {
     deployments

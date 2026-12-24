@@ -580,7 +580,7 @@ mod tests {
         let (fake, base) = fake_google().await;
         let root = std::env::temp_dir().join(format!("konae-google-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let mut deployments = HashMap::new();
+        let mut deployments = crate::deployments::LiveDeployments::default();
         for host in [APP, OTHER] {
             let hostname = host.split(':').next().unwrap();
             let app_id = Uuid::new_v4().to_string();

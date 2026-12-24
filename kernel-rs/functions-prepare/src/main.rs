@@ -179,7 +179,12 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
     let mut command = Command::new(&wizer_path);
     command.env_clear();
     #[cfg(target_os = "linux")]
-    command.env("HOME", dir);
+    {
+        command.env("HOME", dir);
+        // glibc reserves up to 128 MiB of addresses per arena and opens one per compiler thread.
+        // On a machine with 16 CPUs that alone reached WIZER_ADDRESS_SPACE_LIMIT.
+        command.env("MALLOC_ARENA_MAX", "4");
+    }
     command
         .env("SOURCE_NAME", "source.js")
         .env("DEBUG", "")

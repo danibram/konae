@@ -1,0 +1,11 @@
+{
+  "name": "konae-load-servers",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@hono/node-server": "1.19.7",
+    "hono": "4.13.19",
+    "workerd": "1.20261217.1",
+    "esbuild": "0.25.12"
+  }
+}

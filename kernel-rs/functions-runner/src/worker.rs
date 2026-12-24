@@ -312,7 +312,7 @@ pub fn worker_main() -> Result<()> {
         if input.read_exact(&mut bootstrap).is_err()
             || bootstrap != protocol::STRICT_WORKER_BOOTSTRAP { return worker_start_failure("sandbox_unavailable");
         }
-        if let Err(error) = drop_worker_identity() {
+        if let Err(error) = executor::sandbox::drop_worker_identity() {
             eprintln!("strict worker identity drop failed: {error:#}");
             return worker_start_failure("sandbox_unavailable");
         }
@@ -421,25 +421,4 @@ fn send_invocation_result(
 fn worker_start_failure(code: &str) -> Result<()> {
     let _ = protocol::write(&mut io::stdout(), &ChildMessage::Failure { capability: None, code: code.into(), detail: None, });
     Err(executor::WorkerError::new(code).into())
-}
-
-#[cfg(target_os = "linux")]
-fn drop_worker_identity() -> Result<()> {
-    let uid = std::env::var("KONAE_INTERNAL_FUNCTIONS_UID")?.parse::<libc::uid_t>()?;
-    let gid = std::env::var("KONAE_INTERNAL_FUNCTIONS_GID")?.parse::<libc::gid_t>()?;
-    let supervisor = unsafe { libc::getppid() };
-    if unsafe { libc::setgroups(0, std::ptr::null()) } != 0
-        || unsafe { libc::setresgid(gid, gid, gid) } != 0
-        || unsafe { libc::setresuid(uid, uid, uid) } != 0
-        || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 { return Err(std::io::Error::last_os_error().into());
-    }
-    if unsafe { libc::getppid() } != supervisor {
-        return Err(anyhow!("worker supervisor exited during identity drop"));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn drop_worker_identity() -> Result<()> {
-    Err(executor::WorkerError::new("sandbox_unavailable").into())
 }

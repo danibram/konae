@@ -15,8 +15,8 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
   function handlerDetail(error) {
     const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     const frames = String(error?.stack ?? '').split('\n')
-      .map(line => line.replace(/(?:file:\/\/)?[^\s()]*(?:\/|)([^/\s()]+\.(?:mjs|js):\d+:\d+)/g, '$1'))
       .filter(line => /\.(?:mjs|js):\d+:\d+/.test(line))
+      .map(line => line.replace(/(?:[^\s()]*\/)?([^/\s()]+\.(?:mjs|js):\d+:\d+)/g, '$1'))
       .slice(0, 8);
     const prefix = (text, limit) => {
       let bounded = '';

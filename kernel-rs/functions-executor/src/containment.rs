@@ -16,6 +16,10 @@ const CGROUP_REMOVAL_INTERVAL: Duration = Duration::from_millis(5);
 pub enum MemoryPolicy {
     DevelopmentPolling,
     LinuxCgroup { delegated_root: PathBuf },
+    /// The worker applies the same file and system call filters as under `LinuxCgroup`, but the Kernel
+    /// polls its memory. The container needs no delegated cgroup. `workers` is how many run at most, because
+    /// the system counts the threads of all of them together.
+    Confined { workers: usize },
     Wasm,
 }
 
@@ -26,7 +30,7 @@ impl Containment {
     pub(crate) fn prepare(policy: MemoryPolicy, bytes: usize, generation: &str) -> Result<Self> {
         match policy {
             MemoryPolicy::DevelopmentPolling => Ok(Self { path: None }),
-            MemoryPolicy::Wasm => Ok(Self { path: None }),
+            MemoryPolicy::Confined { .. } | MemoryPolicy::Wasm => Ok(Self { path: None }),
             MemoryPolicy::LinuxCgroup { delegated_root } => {
                 Self::cgroup(delegated_root, bytes, generation)
             }

@@ -1,0 +1,37 @@
+[package]
+name = "konae-functions-runner-v8"
+version = "0.0.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[dependencies]
+anyhow = "=1.0.104"
+konae-functions-executor = { path = "../functions-executor", features = ["webcrypto"] }
+libc = "=0.2.189"
+oxc_allocator = "=0.67.0"
+oxc_ast = "=0.67.0"
+oxc_ast_visit = "=0.67.0"
+oxc_parser = "=0.67.0"
+oxc_span = "=0.67.0"
+oxc_syntax = "=0.67.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["raw_value"] }
+url = "=2.5.9"
+v8 = "=150.4.0"
+
+[build-dependencies]
+oxc_allocator = "=0.67.0"
+oxc_ast = "=0.67.0"
+oxc_parser = "=0.67.0"
+oxc_span = "=0.67.0"
+v8 = "=150.4.0"
+
+[dev-dependencies]
+oxc_semantic = "=0.67.0"
+
+[profile.release]
+debug = 0
+strip = "debuginfo"
+
+[workspace]

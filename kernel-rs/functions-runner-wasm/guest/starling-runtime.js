@@ -173,3 +173,10 @@ export function hostRuntime(app, readBufferedResponse, fromHost) {
 }
 
 export function initializationFailed() { return initializationEffect; }
+
+// For a realm that serves another request.
+export function resetRuntime() {
+  clearAllTimers();
+  running = handlingRequest = initializationEffect = false;
+  randomState = 0;
+}

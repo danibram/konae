@@ -15,6 +15,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use konae_functions_executor::{
+    protocol::EngineKind,
     Budget, Input, InvocationResources, Output, RequestBody,
     protocol::{DOCUMENTS_RENDER, FILES_OPEN, FILES_SAVE, FILES_SAVE_BEGIN, FILES_SAVE_FINISH, OCR_SCAN},
 };
@@ -684,8 +685,11 @@ pub(super) async fn invoke(
 ) -> Result<Response, Request> {
     let started = Instant::now();
     let verify_read_response = request.extensions().get::<crate::server::DatabaseReadResponse>().is_some();
-    let runner_kind = if super::runtime::wasm_selected() {
-        "wasm" } else { "deno" };
+    let runner_kind = match super::runtime::selected_engine() {
+        EngineKind::Starlingmonkey => "wasm",
+        EngineKind::Deno => "deno",
+        EngineKind::V8 => "v8",
+    };
     let mut trace_context = TraceContext::from_headers(request.headers(), false);
     trace_context.sampled = state
         .otlp
@@ -725,7 +729,7 @@ pub(super) async fn invoke(
     let (locks, deployment) = match tokio::time::timeout_at(deadline, async {
         let generation = state.copies.generations.clone().read_owned().await;
         let publication = crate::AppLock::Publication.acquire(state, &observed.id, false).await;
-        let deployment = crate::deployment_by_id(state, &observed.id).await;
+        let deployment = state.deployments.read().await.shared_by_id(&observed.id);
         let locks = InvocationLocks {
             _publication: publication,
             _generation: generation,

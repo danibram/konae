@@ -433,7 +433,7 @@ mod tests {
         let moved_deployment = deployment_by_id(&state, &legacy.id).await.unwrap();
         let restored = AppState {
             data_root: restored_root.clone(),
-            deployments: Arc::new(RwLock::new(HashMap::from([(
+            deployments: Arc::new(RwLock::new(crate::deployments::LiveDeployments::from([(
                 moved_deployment.hostname.clone(),
                 moved_deployment,
             )]))),

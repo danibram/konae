@@ -281,12 +281,20 @@ mod linux {
             libc::SYS_setgroups,
             libc::SYS_capset,
             libc::SYS_personality,
+            libc::SYS_setsid,
+            libc::SYS_setpgid,
         ] {
             deny_syscall(&mut filter, syscall);
         }
-        filter.push(jump(BPF_JMP_JEQ_K, libc::SYS_clone as u32, 0, 4));
+        #[cfg(target_arch = "x86_64")]
+        for syscall in [libc::SYS_fork, libc::SYS_vfork] {
+            deny_syscall(&mut filter, syscall);
+        }
+        // A worker may start threads, but no process that could outlive it.
+        filter.push(jump(BPF_JMP_JEQ_K, libc::SYS_clone as u32, 0, 5));
         filter.push(stmt(BPF_LD_W_ABS, 16));
-        filter.push(jump(BPF_JMP_JSET_K, 0x7e02_0000, 0, 1));
+        filter.push(jump(BPF_JMP_JSET_K, 0x7e02_0000, 1, 0));
+        filter.push(jump(BPF_JMP_JSET_K, libc::CLONE_THREAD as u32, 1, 0));
         filter.push(stmt(BPF_RET_K, SECCOMP_RET_ERRNO | libc::EPERM as u32));
         filter.push(stmt(BPF_LD_W_ABS, 0));
         filter.push(jump(BPF_JMP_JEQ_K, libc::SYS_clone3 as u32, 0, 1));
@@ -384,6 +392,32 @@ mod linux {
         }
 
         #[test]
+        fn a_worker_starts_threads_and_no_process() {
+            use std::process::Command;
+
+            const PROBE: &str = "KONAE_TEST_WORKER_PROCESSES";
+            if std::env::var_os(PROBE).is_some() {
+                unsafe { libc::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+                install_filter(&seccomp_filter()).unwrap();
+                std::thread::spawn(|| {}).join().unwrap();
+                let refused = |result: libc::c_long| {
+                    assert_eq!((result, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EPERM)));
+                };
+                refused(unsafe { libc::fork() }.into());
+                refused(unsafe { libc::syscall(libc::SYS_clone, libc::SIGCHLD, 0, 0, 0, 0) });
+                refused(unsafe { libc::setsid() }.into());
+                refused(unsafe { libc::setpgid(0, 0) }.into());
+                return;
+            }
+            let output = Command::new(std::env::current_exe().unwrap())
+                .env(PROBE, "1")
+                .args(["--exact", "sandbox::linux::tests::a_worker_starts_threads_and_no_process"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        }
+
+        #[test]
         fn both_filters_deny_network_syscalls() {
             for filter in [network_only_filter(), seccomp_filter()] {
                 for syscall in [
@@ -454,5 +488,26 @@ pub fn enter_worker_sandbox() -> anyhow::Result<()> {
 
 #[cfg(not(target_os = "linux"))]
 pub fn enter_worker_sandbox() -> anyhow::Result<()> {
+    Err(crate::WorkerError::new("sandbox_unavailable").into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn drop_worker_identity() -> anyhow::Result<()> {
+    let uid = std::env::var("KONAE_INTERNAL_FUNCTIONS_UID")?.parse::<libc::uid_t>()?;
+    let gid = std::env::var("KONAE_INTERNAL_FUNCTIONS_GID")?.parse::<libc::gid_t>()?;
+    let supervisor = unsafe { libc::getppid() };
+    if unsafe { libc::setgroups(0, std::ptr::null()) } != 0
+        || unsafe { libc::setresgid(gid, gid, gid) } != 0
+        || unsafe { libc::setresuid(uid, uid, uid) } != 0
+        || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 { return Err(std::io::Error::last_os_error().into());
+    }
+    if unsafe { libc::getppid() } != supervisor {
+        anyhow::bail!("worker supervisor exited during identity drop");
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn drop_worker_identity() -> anyhow::Result<()> {
     Err(crate::WorkerError::new("sandbox_unavailable").into())
 }

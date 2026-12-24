@@ -817,7 +817,9 @@ The repository integration tests use `KONAE_TEST_FUNCTION_WORKER` to name the ru
 
 The product images package both runners and the matching Wasm preparer. StarlingMonkey is the default. Set `KONAE_FUNCTIONS_RUNNER_KIND=deno` to select deno_core. If the installation sets `KONAE_FUNCTIONS_RUNNER` explicitly, update that path when you switch engines.
 
-`scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds all three executables. Image builds check each SHA-256 before they install them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
+A third runner embeds V8 without deno_core. It is experimental and the images do not include it. Build `kernel-rs/functions-runner-v8`, set `KONAE_FUNCTIONS_RUNNER_KIND=v8` and point `KONAE_FUNCTIONS_RUNNER` at the binary. It needs Landlock and seccomp from the host and no delegated cgroup. [Functions engines](./architecture/functions-engines.md) compares it with the other two.
+
+`scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds the two packaged runners and the preparer. Image builds check each SHA-256 before they install them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
 
 The Kernel and runner speak `konae-functions-ipc/7`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
 
@@ -997,7 +999,8 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_BIND` | `127.0.0.1` (`0.0.0.0` in both images) | Address the Kernel listens on. |
 | `KONAE_DATA_DIR` | `/data` (`/kernel` in the `kernel` image, `data/kernel-local` under `bun run dev:local` and `bun run kernel`) | Data directory. See [Data directory and copies](#data-directory-and-copies). |
 | `KONAE_FUNCTIONS_RUNNER` | The packaged runner for the selected kind, when installed | Absolute path to the operator-installed function worker. |
-| `KONAE_FUNCTIONS_RUNNER_KIND` | `wasm` | Selects StarlingMonkey. Set to `deno` for deno_core. An installed preparer checks function initialization for both runners. |
+| `KONAE_FUNCTIONS_RUNNER_KIND` | `wasm` | Selects StarlingMonkey. Set to `deno` for deno_core, or to `v8` for the experimental runner that the images do not include. An installed preparer checks function initialization for every runner. |
+| `KONAE_FUNCTIONS_V8_REALM` | `fresh` | Only for the experimental `v8` runner. `frozen` keeps one JavaScript realm per worker with frozen built-ins and runs the module again in each request. |
 | `KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION` | `8` | Maximum admitted function requests per Deployment. The installation-wide cap remains `KONAE_FUNCTIONS_ADMISSION`. |
 | `KONAE_FUNCTIONS_PREPARER` | `/usr/local/lib/konae/functions-prepare` when installed | Absolute path to the matching Rust preparer. Required to serve function apps with Wasm. |
 | `KONAE_FUNCTIONS_WASM_CACHE` | `$KONAE_DATA_DIR/.konae/wasm-cache` in the images | Absolute path to the operator-owned native component cache. |

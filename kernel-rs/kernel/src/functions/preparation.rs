@@ -152,7 +152,7 @@ impl Preparation {
         let identity: HelperIdentity = json_command(&helper, &["identity"], deadline)?;
         ensure!(identity.abi == "konae-functions-wasm/1", "The configured preparer uses an unsupported Wasm ABI");
         let native = if wasm {
-            let runner = super::runtime::runner_path(true).context("The Wasm runner is missing")?;
+            let runner = super::runtime::runner_path(konae_functions_executor::protocol::EngineKind::Starlingmonkey).context("The Wasm runner is missing")?;
             ensure!(
                 runner.is_absolute() && runner.is_file(),
                 "KONAE_FUNCTIONS_RUNNER must name an absolute executable file");
