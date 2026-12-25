@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
-import { buildLocal, exportLocal } from "./konae";
+import { buildLocal } from "./konae";
+import { exportLocal } from "./native-release.testing";
 
 let root: string;
 

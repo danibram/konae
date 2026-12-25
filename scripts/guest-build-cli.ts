@@ -2,11 +2,12 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inputDigest, type BuildProfile } from "../src/deployments/source-digest-identity";
-import { folderFileEntries } from "../src/lib/source-files";
+import { folderFileEntries, textFiles } from "../src/lib/source-files";
 import { createTar, readTar } from "../src/lib/tar";
 import { buildProfile } from "./guest-toolchain";
 import { KERNEL_VERSION, type AppSettings } from "../src/lib/app-folder";
-import { commitBuildGeneration } from "./build-generation";
+import { commitBuildGeneration, withBuildGeneration } from "./build-generation";
+import { withScratchDirectory } from "./build-scratch";
 import { collectBuildOutputs } from "./build-outputs";
 import { BuildConsole } from "./guest-console";
 import type { GuestJob } from "./guest-build-job";
@@ -17,7 +18,7 @@ import { requirePortableTypeConfig } from "./portable-type-config";
 
 type Option = (name: string, fallback?: string) => string | undefined;
 
-async function stage(root: string, scratch: string, standard: boolean, output: BuildConsole, edit: GuestJob["edit"]) {
+async function readCandidate(root: string, standard: boolean, output: BuildConsole, edit?: GuestJob["edit"]) {
   const settingsFile = await readFile(path.join(root, "konae.json"), "utf8").catch((error: unknown) => {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
   });
@@ -39,9 +40,9 @@ async function stage(root: string, scratch: string, standard: boolean, output: B
   const projects = edit ? undefined : await requirePortableTypeConfig(root, source);
   const files = [...folderFileEntries(source), ...recipe.projection, { path: "konae.json", contents: JSON.stringify(settings) }];
   const roots = buildDependencyRoots(source, recipe.projection);
-  if (!edit) await writeFile(path.join(scratch, "source.tar"), createTar(files));
-  return { roots, projects, source, settings, candidateDigest: candidate.candidateDigest, released: localSettings.released };
+  return { files, roots, projects, source, settings, candidateDigest: candidate.candidateDigest, released: localSettings.released };
 }
+type Candidate = Awaited<ReturnType<typeof readCandidate>>;
 
 function editRequest(option: Option) {
   const root = option("root");
@@ -59,11 +60,11 @@ async function drain(stream: ReadableStream<Uint8Array>, receive: (text: string)
   receive(decoder.decode());
 }
 
-function useBuildProcess(scratch: string, output: BuildConsole, cancellation: AbortSignal) {
+function useBuildProcess(scratch: string, output: BuildConsole, cancellation: AbortSignal, stdin: "inherit" | "ignore") {
   const command = [process.execPath];
   if (process.argv[1]?.endsWith(".ts")) command.push(path.resolve(import.meta.dirname, "konae.ts"));
   const child = Bun.spawn([...command, "__guest-job", scratch], {
-    stdin: "inherit", stdout: "pipe", stderr: "pipe",
+    stdin, stdout: "pipe", stderr: "pipe",
     ipc(message) {
       if (message?.phase === "dependencies" || message?.phase === "build") output.phase(message.phase);
     } });
@@ -90,35 +91,94 @@ async function readOutputs(scratch: string) {
   return destination;
 }
 
+class GuestBuildError extends Error {
+  constructor(message: string, readonly exitCode?: number | null, readonly signal?: number | null) { super(message); }
+}
+
+async function runJob(scratch: string, candidate: Candidate, request: Omit<GuestJob, "roots" | "projects">, output: BuildConsole, cancellation: AbortSignal, stdin: "inherit" | "ignore") {
+  const { files, roots, projects } = candidate;
+  if (!request.edit) await writeFile(path.join(scratch, "source.tar"), createTar(files));
+  await writeFile(path.join(scratch, "request.json"), JSON.stringify({ ...request, roots, projects } satisfies GuestJob), { flag: "wx" });
+  output.phase("queued");
+  cancellation.throwIfAborted();
+  const code = await useBuildProcess(scratch, output, cancellation, stdin);
+  cancellation.throwIfAborted();
+  if (code !== 0) {
+    const file = await readFile(path.join(scratch, "error.json"), "utf8").catch(() => undefined);
+    const error = file && JSON.parse(file);
+    throw new GuestBuildError(error?.message ?? `The build runner exited with code ${code}.`, error?.exitCode, error?.signal);
+  }
+  output.phase("verification");
+}
+
+async function commitArtifacts(root: string, scratch: string, candidate: Candidate, output: BuildConsole, cancellation: AbortSignal) {
+  const { source, settings, candidateDigest, released } = candidate;
+  const build = await collectBuildOutputs(await readOutputs(scratch), source, settings);
+  cancellation.throwIfAborted();
+  const provenance = { candidateDigest, mode: "production" as const, inputDigest: output.inputDigest };
+  const { inventory, artifactDigest } = await commitBuildGeneration(root, build.entries, provenance, released, cancellation);
+  output.result({ status: "succeeded", cause: "completed", exitCode: 0, inventory, artifactDigest });
+  return build;
+}
+
+const buildSeconds = 300;
+const timeoutMessage = `The build exceeded its ${buildSeconds} second deadline.`;
+
+/** Ends the build after the deadline or an interruption, so that its temporary files are removed. */
+async function cancellable<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const interrupt = () => controller.abort("SIGINT");
+  const terminate = () => controller.abort("SIGTERM");
+  const deadline = AbortSignal.timeout(buildSeconds * 1000);
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  try {
+    return await run(AbortSignal.any([controller.signal, deadline]));
+  } catch (error) {
+    if (controller.signal.aborted) throw Error("The build was cancelled.");
+    throw deadline.aborted ? Error(timeoutMessage) : error;
+  } finally {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", terminate);
+  }
+}
+
+/** Returns the current guest build of a standard app and runs the build when the folder has none. Progress goes to stderr. */
+export async function guestReleaseBuild(root: string) {
+  const output = new BuildConsole(false, { stdout: process.stderr, stderr: process.stderr });
+  const candidate = await readCandidate(root, false, output);
+  const { source, settings, candidateDigest, released } = candidate;
+  // A build whose files are missing or changed is built again.
+  const current = await withBuildGeneration(root, "production", async generation =>
+    generation?.provenance?.inputDigest === output.inputDigest ? collectBuildOutputs(generation.directory, source, settings) : undefined)
+    .catch(() => undefined);
+  // `dev` may have left its own files in dist/ since that build.
+  if (current) await commitBuildGeneration(root, current.entries, { candidateDigest, mode: "production", inputDigest: output.inputDigest }, released);
+  const build = current ?? await cancellable(signal =>
+    withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-build-")), async scratch => {
+      await runJob(scratch, candidate, { offline: false, standard: false }, output, signal, "ignore");
+      return commitArtifacts(root, scratch, candidate, output, signal);
+    }));
+  return { ...build, source, files: textFiles(source), settings };
+}
+
 export async function buildCommand(command: string, args: string[], option: Option) {
   const output = new BuildConsole(args.includes("--jsonl"));
   const controller = new AbortController();
   const interrupt = () => controller.abort("SIGINT");
   const terminate = () => controller.abort("SIGTERM");
-  const deadline = AbortSignal.timeout(300_000);
+  const deadline = AbortSignal.timeout(buildSeconds * 1000);
   const cancellation = AbortSignal.any([controller.signal, deadline]);
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
   let scratch: string | undefined;
-  let guestError: { message?: string; exitCode?: number | null; signal?: number | null } | undefined;
   try {
     const root = path.resolve(option("dir", process.cwd())!);
     const standard = args.includes("--standard");
     const edit = command === "dependencies-edit" ? editRequest(option) : undefined;
     scratch = await mkdtemp(path.join(tmpdir(), "konae-build-"));
-    const { roots, projects, source, settings, candidateDigest, released } = await stage(root, scratch, standard, output, edit);
-    output.phase("queued");
-    const request: GuestJob = { roots, offline: args.includes("--offline"), standard, edit, projects };
-    await writeFile(path.join(scratch, "request.json"), JSON.stringify(request), { flag: "wx" });
-    cancellation.throwIfAborted();
-    const code = await useBuildProcess(scratch, output, cancellation);
-    cancellation.throwIfAborted();
-    if (code !== 0) {
-      const file = await readFile(path.join(scratch, "error.json"), "utf8").catch(() => undefined);
-      if (file) guestError = JSON.parse(file);
-      throw Error(guestError?.message ?? `The build runner exited with code ${code}.`);
-    }
-    output.phase("verification");
+    const candidate = await readCandidate(root, standard, output, edit);
+    await runJob(scratch, candidate, { offline: args.includes("--offline"), standard, edit }, output, cancellation, "inherit");
     if (edit) {
       const { manifest, lock } = JSON.parse(await readFile(path.join(scratch, "edit.json"), "utf8"));
       cancellation.throwIfAborted();
@@ -126,11 +186,7 @@ export async function buildCommand(command: string, args: string[], option: Opti
       output.result({ status: "succeeded", cause: "completed", exitCode: 0, dependencyDiff: { files: {
         [prefix + "package.json"]: manifest, [prefix + "package-lock.json"]: lock } } });
     } else {
-      const artifactRoot = await readOutputs(scratch);
-      const { entries } = await collectBuildOutputs(artifactRoot, source, settings);
-      cancellation.throwIfAborted();
-      const { inventory, artifactDigest } = await commitBuildGeneration(root, entries, { candidateDigest, mode: "production" }, released, cancellation);
-      output.result({ status: "succeeded", cause: "completed", exitCode: 0, inventory, artifactDigest });
+      await commitArtifacts(root, scratch, candidate, output, cancellation);
     }
   } catch (error) {
     if (controller.signal.aborted) {
@@ -138,10 +194,11 @@ export async function buildCommand(command: string, args: string[], option: Opti
       process.exitCode = 130;
     } else {
       const phase = output.phaseName;
-      output.diagnostic(deadline.aborted ? "The build exceeded its 300 second deadline." : error instanceof Error ? error.message : String(error));
+      const guest = error instanceof GuestBuildError ? error : undefined;
+      output.diagnostic(deadline.aborted ? timeoutMessage : error instanceof Error ? error.message : String(error));
       output.result({
-        status: "failed", cause: deadline.aborted ? "timeout" : guestError?.signal ? "signal" : phase === "admission" || phase === "verification" ? phase : "exit",
-        exitCode: guestError?.exitCode ?? 1, signal: guestError?.signal ?? undefined });
+        status: "failed", cause: deadline.aborted ? "timeout" : guest?.signal ? "signal" : phase === "admission" || phase === "verification" ? phase : "exit",
+        exitCode: guest?.exitCode ?? 1, signal: guest?.signal ?? undefined });
       process.exitCode = 1;
     }
   } finally {

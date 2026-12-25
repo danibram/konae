@@ -143,8 +143,9 @@ init      --dir <empty folder> [--name <name>] [--template <id>]
           credential and no Kernel, and the first publish registers the project.
           Templates: ${INIT_TEMPLATES.join(", ")}.
 dev       --dir <folder> [--port 8796] [--events-port 8797] [--reset] [--confirm-schema <confirmation>]
-          Builds dist/ with the shared local builder and runs the matching kernel binary on the folder,
-          with data/ as its data. From a checkout it uses that Kernel and builds it with Cargo if absent.
+          Builds dist/ on this computer with the Bun version of the build guest. It runs the matching
+          kernel binary on the folder, with data/ as its data. From a checkout it uses that Kernel and
+          builds it with Cargo if absent.
           The compiled CLI downloads its matching Kernel and verifies SHA256SUMS, unless
           KONAE_KERNEL_BIN names a local binary. The Kernel checks the folder as a release. Its email,
           notices and invitations included, goes to <folder>/.konae/kernel/mail-testbox.jsonl.
@@ -197,7 +198,8 @@ contract  --dir <folder> [--out <folder>]   Writes action-contract.json, its sch
           actions.d.ts, which types miniapp.actions.call.
 publish   --dir <folder> [--url <installation URL>] [--plan [--json]] [--confirm-schema <confirmation>]
           [--build-ref <ref> --reviewed-artifact-digest <sha256>]
-          Builds and publishes to --url or the installation login saved. Set each signing secret
+          Publishes to --url or the installation login saved. It builds a standard app in the guest of
+          konae build, or sends the last guest build of the same sources. Set each signing secret
           with secret set first. The Kernel changes the database to what schema.sql states. A
           change that drops a table or a column, or changes a column's type, prints its plan and
           asks; without a terminal, pass the plan's confirmation. --plan prepares a remote plan
@@ -454,6 +456,28 @@ export async function buildLocal(root: string, options: LocalBuildOptions = {}) 
     resources: folderResources, typeScriptLibs: embeddedResources?.typeScriptLibs });
 }
 
+/** Builds for the local Kernel with the Bun version that the guest uses. */
+async function buildForDevelopment(root: string, settings: AppSettings) {
+  const source = await readSourceTree(appDir(root), settings.sourceEncodings);
+  checkSourceFiles(source);
+  const { nativeBunTools } = await import("./native-bun");
+  return executeLocalBuild(root, { development: true, settings, source }, {
+    resources: folderResources, typeScriptLibs: embeddedResources?.typeScriptLibs, tools: await nativeBunTools(root, source) });
+}
+
+/** With customBuild false, an app with its own recipe uses its last build. */
+export type ReleaseBuild = (root: string, options: { settings?: AppSettings; customBuild?: false }) => ReturnType<typeof buildLocal>;
+
+/** Builds what leaves this computer. A standard app builds in the guest. */
+const buildForRelease: ReleaseBuild = async (root, options) => {
+  const source = await readSourceTree(appDir(root), options.settings?.sourceEncodings);
+  checkSourceFiles(source);
+  const { producers } = await resolveBuildRecipe(root, source, {});
+  if (producers.pages === "recipe") return buildLocal(root, { ...options, source });
+  const { guestReleaseBuild } = await import("./guest-build-cli");
+  return guestReleaseBuild(root);
+};
+
 async function productionRequirements(root: string, confirmation?: string | null) {
   const requirements = confirmation ? [`Pass --confirm-schema ${confirmation} when applying this database change.`] : [];
   try {
@@ -468,7 +492,7 @@ async function productionRequirements(root: string, confirmation?: string | null
   return requirements;
 }
 
-export async function publishLocal(root: string, config: Config, token: string, warn: (message: string) => void = console.warn, confirm: ConfirmSchema = keepData, planOnly = false, review?: ManagedReleaseSelection) {
+export async function publishLocal(root: string, config: Config, token: string, warn: (message: string) => void = console.warn, confirm: ConfirmSchema = keepData, planOnly = false, review?: ManagedReleaseSelection, build: ReleaseBuild = buildForRelease) {
   const installation = config.url;
   if (!installation) throw Error(NO_INSTALLATION);
   const initialModules = config.modules ?? defaultModuleStates();
@@ -483,7 +507,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
   const publishedSettingsDigest = config.settings && settingsDigest(config.settings);
   const marker = await json<{ sourcesRevision: number; installation?: string; projectId?: string }>(path.join(root, ".konae/source-revision.json")).catch(() => undefined);
   const scopedMarker = matchesSourceRevisionScope(marker, installation, project.id) ? marker : undefined;
-  const prepared = await buildLocal(root, { customBuild: false, settings: config.settings });
+  const prepared = await build(root, { customBuild: false, settings: config.settings });
   const sourcePayload = prepared.source;
   checkSourceFiles(sourcePayload);
   checkArtifact(prepared.artifact);
@@ -683,7 +707,7 @@ function writeEntries(root: string, entries: FolderEntry[]) {
   return writeFolderEntries(root, entriesToWrite());
 }
 
-export async function exportLocal(root: string, output: string, remote?: { url: string; token: string }) {
+export async function exportLocal(root: string, output: string, remote?: { url: string; token: string }, build: ReleaseBuild = buildForRelease) {
   await assertEmptyFolder(output);
   const settings = await readSettings(root);
   if (remote) {
@@ -706,14 +730,13 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
     });
   }
   const source = await readSourceTree(appDir(root), settings.sourceEncodings);
-  if (!settings.released) await requirePortableTypeConfig(root, source, message => console.warn(`${message} The root configuration stays in this folder.`));
   const { candidateDigest, directories } = await folderBuildCandidate(root, source, settings);
-  let artifacts = await exportArtifactEntries(root, candidateDigest, settings);
-  if (!artifacts) {
-    const plan = await resolveBuildRecipe(root, source, {});
-    if (plan.producers.pages === "recipe") throw Error(rebuildBeforeReuse);
-    artifacts = (await buildLocal(root, { source, settings })).entries;
+  const usesLastBuild = settings.released || (await resolveBuildRecipe(root, source, {})).producers.pages === "recipe";
+  if (usesLastBuild && !settings.released) {
+    await requirePortableTypeConfig(root, source, message => console.warn(`${message} The root configuration stays in this folder.`));
   }
+  const artifacts = usesLastBuild ? await exportArtifactEntries(root, candidateDigest, settings) : (await build(root, { settings })).entries;
+  if (!artifacts) throw Error(rebuildBeforeReuse);
   const exportSettings = { ...settings, directories, sourceEncodings: source.encodings };
   const inventory = exportProjectInventory([
     { path: SETTINGS_FILE, contents: `${JSON.stringify(exportSettings, null, 2)}\n` },
@@ -1208,7 +1231,7 @@ export async function main() {
   }
   if (command === "rehearse") {
     const settings = await readSettings(root);
-    const candidate = await buildLocal(root, { development: true, settings });
+    const candidate = await buildForDevelopment(root, settings);
     const result = await rehearsePulledSnapshot(root, settings, async (scratch, snapshot) => {
       const kernel = await localKernel(scratch, settings);
       return importWithLocalKernel(kernel, snapshot, option("confirm-schema"));
@@ -1490,7 +1513,7 @@ export async function main() {
       if (!force && digest === attemptedSettings && edits === attemptedAppEdits) return;
       attemptedSettings = digest;
       attemptedAppEdits = edits;
-      const build = await buildLocal(folder, { development: true, settings: latest });
+      const build = await buildForDevelopment(folder, latest);
       return { latest, build };
     };
     const start = async (view: Awaited<ReturnType<typeof devSnapshots>>, force = false): Promise<string | undefined> => {

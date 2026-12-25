@@ -2,7 +2,7 @@ import { withScratchDirectory } from "./build-scratch";
 import { ignoreMissingFile } from "./optional-file";
 import { spawn } from "node:child_process";
 import { constants, type Dirent } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { functionsForBuild } from "../src/kernel/functions";
@@ -39,14 +39,21 @@ type BuildHost = {
 
 const defaultTools = { buildStandardPages, bundleFunctions, appEntry, assembleStaticArtifact, checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck };
 
+/** Puts Bun on the recipe's PATH. The compiled CLI contains it, so a computer needs no other copy. */
 async function runRecipe(root: string, development: boolean | undefined) {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn("npm", ["run", "build", ...(development ? ["--", "--dev"] : [])], {
-      cwd: root, stdio: "inherit", env: {...process.env, KONAE_PRIVATE_BUILD_OUTPUT: "1" } });
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (code === 0) resolve();
-      else reject(Error(`npm run build failed (${signal ?? code}).`));
+  await withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-bun-")), async (bin) => {
+    const executable = process.execPath.replaceAll("'", "'\\''");
+    await writeFile(path.join(bin, "bun"), `#!/bin/sh\nBUN_BE_BUN=1 exec '${executable}' "$@"\n`, { mode: 0o755 });
+    const env = {
+      ...process.env, KONAE_PRIVATE_BUILD_OUTPUT: "1", PATH: [bin, process.env.PATH].filter(Boolean).join(path.delimiter),
+    };
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn("npm", ["run", "build", ...(development ? ["--", "--dev"] : [])], { cwd: root, stdio: "inherit", env });
+      child.once("error", reject);
+      child.once("close", (code, signal) => {
+        if (code === 0) resolve();
+        else reject(Error(`npm run build failed (${signal ?? code}).`));
+      });
     });
   });
 }

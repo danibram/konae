@@ -6,8 +6,17 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `konae publish` and `konae export` build a standard app with Bun in the same guest as `konae build`. Before, they built it again with esbuild, so the published files were not the ones you had checked. When the sources have not changed since the last guest build, they use that build.
+- `konae dev` and `konae rehearse` check types and bundle with Bun 1.5.0, the version of the build guest. The compiled CLI contains it. A recipe script that names `bun` runs that copy.
+
+Before you upgrade, check two things in a standard app. Commit `app/package-lock.json` if the app declares npm dependencies. Move the options of a custom root `tsconfig.json` to `app/tsconfig.json`. `konae publish` now asks for both, as `konae build` does.
+
 ### Fixed
 
+- `konae` recognizes the build script and type settings that every released version from 0.9.0 wrote. Before, it took the script of many versions for a custom build, and `konae build` refused the folder.
+- `konae build` loads installed `@types` packages when `app/tsconfig.json` does not set `types`. TypeScript 7 stopped doing it by default.
 - `konae build` installs apps with many dependencies. Before, it kept two copies of every package in the guest's memory, and an app with about 240 packages stopped with `ENOSPC`.
 - `konae build` accepts a package whose dependency range names a release tag, such as `>=3.0.0 || insiders` in the official Tailwind CSS plugins.
 

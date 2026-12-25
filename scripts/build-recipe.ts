@@ -20,7 +20,11 @@ type Recipe =
   | { kind: "declared"; version: 1 | 2; producers: Producers; projection: FolderEntry[]; nativeInstall: boolean };
 
 // SHA-256 of scripts/build.mjs emitted by tagged versions, from source and by the packaged CLI.
-const previousGeneratedWrappers = new Set([
+const earliestWrappers = new Set([
+  "7345e9474587a3059ecbb63ca08d3af0865b730f5b0e687c4b653e6a6efca612", // v0.12.0 to v0.12.1
+  "f0abd6548cb22648023628ab914ae0a126010065607986e52e35b22b2cfba7f8", // v0.13.0 to v0.14.4
+  "c8296fca841252d2baeeab735392f13ff5892376da0853e5fb812114b2264e68", // v0.15.0
+  "f12f8c0b4696f7536b7a5314a83c821039251b692c90dcd3c95affe5d1b7c9f2", // v0.16.0 to v0.17.1
   "0007b669d200b7e9d8a61e29972d611c3cddcb817fafd380b10f05f41624e0e1", // v0.16.0 and v0.17.0
   "f45ae8d5aeb1e835a207803864f9504afa9e80b3f39021b512a2ffcf3c6720a7",
   "5afcc94c3072fb3f8805228fb42fbfae6dd9b9a6b763ba6ac62ea92f0ed7b7aa", // v0.15.0
@@ -34,7 +38,16 @@ const previousGeneratedWrappers = new Set([
   "f2a67c881262818cf390ad01b704e49ab5232f4e8c546af78db20cec80351b16", // v0.6.0 and v0.7.0
 ]);
 
-const previousManagedWrappers = new Set([
+// When a change alters the generated script, add its new digest here and keep the others.
+const releasedWrappers = new Set([
+  "c22963f931e8f3c8ceab560e6c168ee79cd98e2f0376b85f3d1376e76b9c2965", // v0.18.2
+  "a0c879eeff01db3e755f83cce8797ee26c6d183e8830fd1befe363f8ec69c7df", // v0.19.0 to v0.21.0
+  "3d07977e37c0dad20dc039f0ba5985a7c4fa32587d7db9ab25fb27249e79572f", // v0.22.0
+  "6eeaea15dda3dd546fc7a300101bc9c6faeeac67398cbf4e5cd7b67b32b36549", // v0.23.0 to v0.25.1
+  "2aea3869c14e04a52d785d59c3e1af1a11386f281ceb199c586e8d4596f00b6d", // v0.26.0 to v0.27.0
+  "2af53edbb041af3e76611bc1570acb4d91a270be8c970c28238db0ef1604a42e", // v0.28.0
+  "c01cc23480ba62bb86acba7cde58e6e0a869eb8ecfc6f8881eaa3c2e4587f448", // v0.29.1 to v0.30.0
+  "0ec155bc4ba241613fa66119014e8a45e8142999ea733875156d88b6d7cb9e61", // after v0.30.3
   "9d53938293d437750b7fdb145700730c63b3a3348fa832d6b6eea1871506e4ef",
   "3269c785d5ad8d680eb1e590741334d313d2dd4a0a83bb4c7f5ba2faee6716d9",
   "1ec39b8ffc89e064de79a3573c65d5269235f4f81f999bbc1236f8738aa6273e",
@@ -56,12 +69,16 @@ const previousManagedWrappers = new Set([
   "bda7f5435dad546ec2e73313490d6faa022b358f6d6a0be5c0697abc8be83008",
   "e20e85bfe7d954b043543d01e23cf2647de7505ae7f5abb1e5f0ceca23e3bbd0"]);
 
+const wrapperDigest = (script: string) => createHash("sha256").update(script).digest("hex");
+
+export const isReleasedWrapper = (script: string) => releasedWrappers.has(wrapperDigest(script));
+
 function isGeneratedWrapper(source: FolderEntry["contents"] | undefined, includeLegacy = false) {
   if (typeof source !== "string") return false;
   const text = source.replaceAll("\r\n", "\n");
   if (text === generatedBuildScript()) return true;
-  const digest = createHash("sha256").update(text).digest("hex");
-  return previousManagedWrappers.has(digest) || includeLegacy && previousGeneratedWrappers.has(digest);
+  const digest = wrapperDigest(text);
+  return releasedWrappers.has(digest) || includeLegacy && earliestWrappers.has(digest);
 }
 
 export async function readJson<T>(file: string): Promise<T | undefined> {

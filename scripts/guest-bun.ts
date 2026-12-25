@@ -10,7 +10,9 @@ import { moduleRequests } from "./module-requests";
 import type { TypeProject } from "./portable-type-config";
 import type { StandardTools } from "./standard-build";
 
-async function checkGuestTypes(work: string, entries: string[], projects?: TypeProject[]) {
+async function checkTypes(directory: string, entries: string[], projects?: TypeProject[]) {
+  // Bun names each file relative to the real path of its working directory.
+  const work = await realpath(directory);
   const functions = entries.filter(entry => /\.(?:[cm]?ts|tsx)$/.test(entry)).map(entry => path.join(work, "app", entry));
   const created: string[] = [];
   const checks: string[] = [];
@@ -43,7 +45,7 @@ async function checkGuestTypes(work: string, entries: string[], projects?: TypeP
     } else {
       await save(path.join(work, "konae-" + id + ".json"), {
         ...appTypeScriptConfig,
-        compilerOptions: { strict: false, noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
+        compilerOptions: { strict: false, types: ["*"], noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
         files: functions.length ? functions : undefined,
       });
       checks.push(created[0]);
@@ -59,7 +61,7 @@ async function checkGuestTypes(work: string, entries: string[], projects?: TypeP
 
 async function runCheck(work: string, config: string, references: boolean) {
   const check = Bun.spawn([process.execPath, "check", "--no-script", "--no-pretty", "--force", ...(references ? ["--build"] : []), "-p", config], {
-    cwd: work, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    cwd: work, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, BUN_BE_BUN: "1" },
   });
   const [code, out, err] = await Promise.all([
     check.exited, new Response(check.stdout).text(), new Response(check.stderr).text(),
@@ -72,12 +74,38 @@ const globals = {
   "process.env.NODE_ENV": "__konaeNodeEnv", "global.process.env.NODE_ENV": "__konaeNodeEnv",
 };
 
-function sourcePlugin(app: string, server: boolean): Bun.BunPlugin {
+type AppTree = Awaited<ReturnType<typeof appTree>>;
+
+/** With linkedPackages, a file outside the app belongs to a package. `npm link`, workspaces and staged builds put packages there. */
+async function appTree(directory: string, linkedPackages: boolean) {
+  const app = await realpath(directory);
+  const holds = (file: string) => (path.resolve(file) + path.sep).startsWith(app + path.sep);
+  return {
+    app, holds,
+    parents(folder: string) {
+      const folders: string[] = [];
+      for (let next = path.resolve(folder); linkedPackages || holds(next); next = path.dirname(next)) {
+        folders.push(next);
+        if (next === path.dirname(next)) break;
+      }
+      return folders;
+    },
+    /** Returns a path that starts with ../ for a file that the app may not read. */
+    relative(file: string) {
+      const target = path.resolve(file);
+      if (!linkedPackages || holds(target)) return path.relative(app, target);
+      const installed = target.lastIndexOf("/node_modules/");
+      return installed < 0 ? "node_modules" + target : target.slice(installed + 1);
+    },
+  };
+}
+
+function sourcePlugin(tree: AppTree, server: boolean): Bun.BunPlugin {
   return {
     name: "konae-sources",
     setup(build) {
       build.onLoad({ filter: /.*/ }, async ({ path: file, loader }) => {
-        const relative = path.relative(app, file);
+        const relative = tree.relative(file);
         if (relative.startsWith("../")) throw Error(server
           ? "Server functions can import source files only from app/." : "Browser entries can import source files only from app/.");
         if (!server && relative.startsWith("functions/")) throw Error("Server function sources cannot be imported by a browser entry.");
@@ -103,9 +131,9 @@ function sourcePlugin(app: string, server: boolean): Bun.BunPlugin {
   };
 }
 
-async function packageFile(directory: string, app: string): Promise<string | undefined> {
-  for (; directory.startsWith(app); directory = path.dirname(directory)) {
-    const file = path.join(directory, "package.json");
+async function packageFile(directory: string, tree: AppTree): Promise<string | undefined> {
+  for (const folder of tree.parents(directory)) {
+    const file = path.join(folder, "package.json");
     if (await Bun.file(file).exists()) return file;
   }
 }
@@ -134,11 +162,11 @@ function exportEntry(entries: Record<string, unknown>, subpath: string): [target
 }
 
 /** Finds the browser build of an installed package. Bun.resolveSync alone finds the one for a server. */
-async function installedPackage(request: string, directory: string, app: string, kind: string): Promise<string | undefined> {
+async function installedPackage(request: string, directory: string, tree: AppTree, kind: string): Promise<string | undefined> {
   const [name, ...rest] = request.split("/");
   const subpath = [".", ...rest].join("/");
-  for (; directory.startsWith(app); directory = path.dirname(directory)) {
-    const root = path.join(directory, "node_modules", name);
+  for (const folder of tree.parents(directory)) {
+    const root = path.join(folder, "node_modules", name);
     const manifest = Bun.file(path.join(root, "package.json"));
     if (!await manifest.exists()) continue;
     const { browser, exports } = await manifest.json();
@@ -151,7 +179,7 @@ async function installedPackage(request: string, directory: string, app: string,
       return path.join(root, target.replaceAll("*", () => match));
     }
     if (typeof browser === "string" && subpath === ".") return Bun.resolveSync(path.resolve(root, browser), root);
-    const file = Bun.resolveSync("./node_modules/" + request, directory);
+    const file = Bun.resolveSync("./node_modules/" + request, folder);
     const mapped = browser?.["./" + path.relative(root, file)];
     return typeof mapped === "string" ? Bun.resolveSync(path.resolve(root, mapped), root) : file;
   }
@@ -160,19 +188,19 @@ async function installedPackage(request: string, directory: string, app: string,
 const requestKey = (importer: string, request: string) => path.resolve(importer) + "\0" + request;
 
 /** Prefers an installed package over Bun's module of the same name. Adds to `handled` each request that the sources can do without. */
-function browserModulesPlugin(app: string, handled: Set<string>): Bun.BunPlugin {
+function browserModulesPlugin(tree: AppTree, handled: Set<string>): Bun.BunPlugin {
   return {
     name: "konae-browser-modules",
     setup(build) {
       build.onResolve({ filter: /.*/ }, async ({ path: request, importer, kind }) => {
         if (kind === "entry-point-build" || builtinName(request, importer) === undefined) return;
         const directory = path.dirname(importer);
-        const manifest = await packageFile(directory, app);
+        const manifest = await packageFile(directory, tree);
         const browser = manifest && (await Bun.file(manifest).json()).browser;
         if (browser && typeof browser === "object" && Object.hasOwn(browser, request)) {
           return browser[request] === false ? { path: request, namespace: "konae-empty" } : undefined;
         }
-        const installed = request.startsWith("node:") ? undefined : await installedPackage(request, directory, app, kind);
+        const installed = request.startsWith("node:") ? undefined : await installedPackage(request, directory, tree, kind);
         if (installed) return { path: installed };
         if (kind !== "import-statement" && isBuiltin(request) && moduleRequests(await readFile(importer, "utf8"))?.guarded.has(request)) {
           handled.add(requestKey(importer, request));
@@ -185,7 +213,7 @@ function browserModulesPlugin(app: string, handled: Set<string>): Bun.BunPlugin 
 }
 
 /** Bun builds a page that imports a Node module with its own copy or an empty object. A browser has neither. */
-function checkBrowserModules(inputs: Bun.BuildMetafile["inputs"], app: string, handled: Set<string>) {
+function checkBrowserModules(inputs: Bun.BuildMetafile["inputs"], tree: AppTree, handled: Set<string>) {
   for (const [file, input] of Object.entries(inputs)) {
     if (file.startsWith("node:")) continue;
     for (const dependency of input.imports) {
@@ -193,20 +221,20 @@ function checkBrowserModules(inputs: Bun.BuildMetafile["inputs"], app: string, h
       if (!isBuiltin(dependency.path) || handled.has(requestKey(file, request))) continue;
       const name = dependency.path.replace(/^node:/, "");
       // Bun links a package that only re-exports a Node module straight to that module.
-      const from = isBuiltin(request) ? path.relative(app, file) : request;
+      const from = isBuiltin(request) ? tree.relative(file) : request;
       throw Error(`${from} cannot import the Node.js module node:${name} in a page.`);
     }
   }
 }
 
-function checkPackages(inputs: Bun.BuildMetafile["inputs"], app: string, packages: Record<string, string>) {
+function checkPackages(inputs: Bun.BuildMetafile["inputs"], tree: AppTree, packages: Record<string, string>) {
   for (const [file, input] of Object.entries(inputs)) {
-    if (file.startsWith("konae-node-compat:") || file.startsWith("konae-actions:") || path.relative(app, file).startsWith("node_modules/")) continue;
+    if (file.startsWith("konae-node-compat:") || file.startsWith("konae-actions:") || tree.relative(file).startsWith("node_modules/")) continue;
     for (const dependency of input.imports) {
       const request = dependency.original ?? dependency.path;
       if (dependency.path.startsWith("konae-node-compat") || request === "konae:actions" || request.startsWith("node:")) continue;
       if (/^[a-z]+:/.test(request)) throw Error("Server functions cannot import host modules or URLs.");
-      const installed = path.relative(app, dependency.path).startsWith("node_modules/");
+      const installed = tree.relative(dependency.path).startsWith("node_modules/");
       if (!installed && (request.startsWith(".") || Object.hasOwn(inputs, dependency.path))) continue;
       const name = request.split("/").slice(0, request.startsWith("@") ? 2 : 1).join("/");
       if (!Object.hasOwn(packages, name)) throw Error(`${request} is not in app/package.json dependencies.`);
@@ -214,26 +242,29 @@ function checkPackages(inputs: Bun.BuildMetafile["inputs"], app: string, package
   }
 }
 
-async function bundle(root: string, entries: string[], tsconfig?: string, server?: {
-  packages: Record<string, string>; actions: string;
+async function bundle(root: string, entries: string[], { development, tsconfig, onExternalInput, server, linkedPackages = false }: {
+  linkedPackages?: boolean; development?: boolean; tsconfig?: string; onExternalInput?: () => void;
+  server?: { packages: Record<string, string>; actions: string };
 }) {
-  const app = await realpath(root);
-  const plugins = [sourcePlugin(app, !!server)];
+  const tree = await appTree(root, linkedPackages);
+  const { app } = tree;
+  const plugins = [sourcePlugin(tree, !!server)];
   const handled = new Set<string>();
-  if (!server) plugins.push(browserModulesPlugin(app, handled));
+  if (!server) plugins.push(browserModulesPlugin(tree, handled));
   if (server) plugins.push(...functionBuildPlugins(server.actions, detail => {
     throw Object.assign(Error(detail.message), { code: detail.code });
   }) as unknown as Bun.BunPlugin[]);
   const result = await Bun.build({
     root: app, entrypoints: entries.map(entry => path.join(app, entry)), tsconfig, plugins,
-    target: "browser", format: "esm", minify: true, splitting: false, env: "disable",
-    define: server ? globals : { "process.env.NODE_ENV": '"production"' },
+    target: "browser", format: "esm", minify: !development, splitting: false, env: "disable",
+    define: server ? globals : { "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production") },
     naming: "[dir]/[name]-[hash].[ext]", metafile: true, throw: false,
   });
   if (!result.success) throw Error(result.logs.map(log => log.message).join("\n"));
   const { inputs, outputs } = result.metafile!;
-  if (server) checkPackages(inputs, app, server.packages);
-  else checkBrowserModules(inputs, app, handled);
+  if (server) checkPackages(inputs, tree, server.packages);
+  else checkBrowserModules(inputs, tree, handled);
+  if (Object.keys(inputs).some(file => !tree.holds(file))) onExternalInput?.();
   const assets = new Set(Object.values(outputs).filter(output => !output.entryPoint).flatMap(output => Object.keys(output.inputs)));
   if (!server && assets.size) throw Error("A browser module emitted a separate asset. Put the asset in public/ and refer to it by URL.");
   const files = new Map(result.outputs.map(file => [file.path, file]));
@@ -248,23 +279,23 @@ async function bundle(root: string, entries: string[], tsconfig?: string, server
   return scripts;
 }
 
-export function bunTools(source: SourceFiles, projects?: TypeProject[]): Partial<StandardTools> {
+export function bunTools(source: SourceFiles, projects?: TypeProject[], linkedPackages = false): Partial<StandardTools> {
   return {
-    checkGuestTypes: (work, entries) => checkGuestTypes(work, entries, projects),
+    checkTypesWithBun: (work, entries) => checkTypes(work, entries, projects),
     buildStandardPages: options => buildStandardPages({
       ...options,
       compileModule: async (app: string, entry: string) => {
-        const page = (await bundle(app, [entry], options.tsconfig)).get(entry);
+        const page = (await bundle(app, [entry], { ...options, linkedPackages })).get(entry);
         if (!page) throw Error("The local builder produced no JavaScript.");
         return page;
       },
     }),
-    async bundleFunctions(app: string, manifest: FunctionsManifest, _contract, _development,
-      actions = "export function actions(context) { return context.actions; }", _external, tsconfig) {
+    async bundleFunctions(app: string, manifest: FunctionsManifest, _contract, development,
+      actions = "export function actions(context) { return context.actions; }", onExternalInput, tsconfig) {
       const packages = JSON.parse(source.files["package.json"] ?? "{}").dependencies ?? {};
       for (const [name, version] of Object.entries(packages)) pinnedPackageVersion(name, version);
       const entries = [...new Set(Object.values(manifest.functions).map(fn => fn.entry))];
-      const scripts = await bundle(app, entries, tsconfig, { packages, actions });
+      const scripts = await bundle(app, entries, { development, tsconfig, onExternalInput, linkedPackages, server: { packages, actions } });
       const bundles = Object.fromEntries(Object.entries(manifest.functions).map(([name, fn]) => {
         const output = scripts.get(fn.entry);
         if (!output) throw Object.assign(Error(`Function ${name} bundle must be a self-contained ESM module exporting handle.`), { code: "function.bundle-contract" });
