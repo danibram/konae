@@ -1,4 +1,4 @@
-"""Count what a scheduled copy moves when nothing, or one row, changed.
+"""Count what a scheduled copy moves when nothing, or one row, changed, and what an upload reads.
 
 An installation that an earlier release began keeps its copies in the bucket. A
 new one keeps restore points there."""
@@ -80,6 +80,17 @@ def trial(binary, previous, gate, root):
         report["row"] = moved(gate.observe()[offset:], bucket)
     with installation.server(binary, dict(env, **settings)) as (port, _):
         final, report["restarted"] = copy(port, final)
+        add(port, "opens-the-app")
+        # Files stored by an early release have no digest in the index.
+        index = next(path for path in (root / "live/apps").glob("*/data/files/index.json") if file in path.read_text())
+        index.write_text(json.dumps([{k: v for k, v in entry.items() if k != "sha256"}
+                                     for entry in json.loads(index.read_text())]))
+        offset = len(gate.observe())
+        app.upload_private(port, HOST, session, "second.txt", b"second")
+        read = [event["path"] for event in gate.observe()[offset:] if event["method"] == "GET" and file in event["path"]]
+        assert not read, f"An upload read an earlier file again: {read}"
+        final, _ = copy(port, final)
+        final, _ = copy(port, final)
 
     print(json.dumps(report))
     for phase in ("unchanged", "restarted"):
