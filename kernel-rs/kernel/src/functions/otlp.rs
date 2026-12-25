@@ -427,7 +427,7 @@ mod tests {
             headers.insert("traceparent", HeaderValue::from_str(parent).unwrap());
         }
         let context = TraceContext::from_headers(&headers, true);
-        let trace = TraceBuffer::new(context, std::time::Instant::now(), "deno");
+        let trace = TraceBuffer::new(context, std::time::Instant::now());
         trace.set_completion_hook(Box::new(|_| {}));
         for _ in 1..records {
             trace.push(TraceRecord {

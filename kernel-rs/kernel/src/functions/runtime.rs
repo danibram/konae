@@ -10,8 +10,8 @@ use std::{
 };
 
 use konae_functions_executor::{
-    Budget, Input, InvocationResources, MemoryPolicy, Output, RequestBody, Worker, WorkerError,
-    WorkerLimits,
+    Budget, Input, InvocationResources, Output, RequestBody, Worker, WorkerError, WorkerLimits,
+    WorkerPolicy,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
@@ -25,8 +25,7 @@ const DEPLOYMENT_ADMISSION: usize = 8;
 #[derive(Clone)]
 struct Config {
     executable: PathBuf,
-    policy: MemoryPolicy,
-    wasm: bool,
+    policy: WorkerPolicy,
 }
 
 struct Slot {
@@ -145,22 +144,12 @@ impl Runtime {
 
     pub fn configured(
         executable: PathBuf,
-        policy: MemoryPolicy,
+        policy: WorkerPolicy,
         deadline: Duration,
         idle: Duration,
     ) -> Self {
-        let wasm = wasm_selected();
-        let mut runtime = Self::new(
-            Some(Config {
-                executable,
-                policy,
-                wasm,
-            }),
-            deadline,
-            idle,
-        );
-        runtime.preparation_enabled = wasm
-            && std::env::var_os("KONAE_TEST_FUNCTION_WORKER").is_some()
+        let mut runtime = Self::new(Some(Config { executable, policy }), deadline, idle);
+        runtime.preparation_enabled = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").is_some()
             || std::env::var_os("KONAE_FUNCTIONS_PREPARER").is_some();
         runtime
     }
@@ -169,12 +158,9 @@ impl Runtime {
     #[cfg(test)]
     pub(crate) fn real_worker(deadline: Duration, idle: Duration) -> Arc<Self> {
         let executable = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
-        let policy = if let Some(root) = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP") {
-            MemoryPolicy::LinuxCgroup { delegated_root: root.into() }
-        } else if wasm_selected() && std::env::var("KONAE_FUNCTIONS_DEVELOPMENT").as_deref() != Ok("1") {
-            MemoryPolicy::Wasm
-        } else {
-            MemoryPolicy::DevelopmentPolling
+        let policy = match std::env::var("KONAE_FUNCTIONS_DEVELOPMENT").as_deref() {
+            Ok("1") => WorkerPolicy::Development,
+            _ => WorkerPolicy::Isolated,
         };
         Arc::new(Self::configured(executable.into(), policy, deadline, idle))
     }
@@ -206,10 +192,6 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn has_runner(&self) -> bool {
-        self.config.is_some()
-    }
-
     pub(crate) fn app_slots(&self) -> usize {
         self.app_slots
     }
@@ -218,10 +200,8 @@ impl Runtime {
         self.preparation_enabled
     }
 
-    pub(super) fn preparation_runner(&self) -> Option<(&Path, bool)> {
-        self.config
-            .as_ref()
-            .map(|config| (config.executable.as_path(), config.wasm))
+    pub(super) fn runner(&self) -> Option<&Path> {
+        self.config.as_ref().map(|config| config.executable.as_path())
     }
 
     pub(crate) fn retain_prepared(&self, reference: &str, pin: PreparedPin) {
@@ -539,24 +519,13 @@ impl Lease {
                     progress.cold = true;
                     progress.initialization_started = Some(started);
                 }
-                let spawned = if self.config.wasm {
-                    Worker::spawn_prepared_with_policy(
-                        &self.config.executable,
-                        preparation::configuration()?
-                            .ok_or_else(|| anyhow::anyhow!("The Wasm preparer is missing"))?
-                            .prepared_bundles(bundles, self.prepared_pin.clone())?,
-                        budget,
-                        WorkerLimits::default(),
-                        self.config.policy.clone(),
-                    )
-                } else {
-                    Worker::spawn_with_policy(
-                        &self.config.executable,
-                        bundles,
-                        budget,
-                        WorkerLimits::default(),
-                        self.config.policy.clone(),
-) };
+                let spawned = Worker::spawn(
+                    &self.config.executable,
+                    preparation::configuration()?.prepared_bundles(bundles, self.prepared_pin.clone())?,
+                    budget,
+                    WorkerLimits::default(),
+                    self.config.policy,
+                );
                 initialization = started.elapsed();
                 match spawned {
                     Ok(worker) => self.allocation.worker = Some(worker),
@@ -597,9 +566,7 @@ impl Lease {
                     | "worker_protocol_mismatch"
                     | "worker_memory_limit"
                     | "worker_pipe_failed"
-                    | "sandbox_unavailable"
-                    | "containment_unavailable"
-                    | "containment_cleanup_failed" | "invalid_response" | "pending_work");
+                    | "sandbox_unavailable" | "invalid_response" | "pending_work");
             worker_is_synchronized && !terminal });
         if output.is_err() && !reusable_failure {
             if let Some(mut worker) = self.allocation.worker.take() {
@@ -667,49 +634,34 @@ async fn wait<T>(budget: &Budget, future: impl Future<Output = T>) -> Result<T, 
     }
 }
 
-pub(crate) fn wasm_selected() -> bool {
-    std::env::var("KONAE_FUNCTIONS_RUNNER_KIND").as_deref() != Ok("deno")
-}
-
-pub(super) fn runner_path(wasm: bool) -> Option<PathBuf> {
-    let packaged = PathBuf::from(if wasm {
-        "/usr/local/lib/konae/functions-runner-wasm" } else { "/usr/local/lib/konae/functions-runner-deno" });
+pub(super) fn runner_path() -> Option<PathBuf> {
+    let packaged = Path::new("/usr/local/lib/konae/functions-runner-wasm");
     std::env::var_os("KONAE_FUNCTIONS_RUNNER")
         .map(PathBuf::from)
-        .or_else(|| packaged.is_file().then_some(packaged))
+        .or_else(|| packaged.is_file().then(|| packaged.to_owned()))
 }
 
 mod kernel_environment {
     use super::*;
 
-    pub(super) fn runner_kind(kind: Option<&str>) -> anyhow::Result<bool> {
+    pub(super) fn check_runner_kind(kind: Option<&str>) -> anyhow::Result<()> {
         match kind {
-            Some("wasm") | None => Ok(true),
-            Some("deno") => Ok(false),
-            Some(_) => anyhow::bail!("KONAE_FUNCTIONS_RUNNER_KIND must be deno or wasm"),
+            Some("wasm") | None => Ok(()),
+            Some("deno") => anyhow::bail!("KONAE_FUNCTIONS_RUNNER_KIND=deno is no longer supported. StarlingMonkey is the only engine. Remove this variable, and KONAE_FUNCTIONS_RUNNER if it names the deno runner."),
+            Some(_) => anyhow::bail!("KONAE_FUNCTIONS_RUNNER_KIND accepts only wasm. Remove this variable to use the default."),
         }
     }
 
     pub(super) fn create() -> anyhow::Result<Runtime> {
-        let kind = crate::optional_env("KONAE_FUNCTIONS_RUNNER_KIND")?;
-        let wasm = runner_kind(kind.as_deref())?;
-        let Some(executable) = runner_path(wasm) else {
+        check_runner_kind(crate::optional_env("KONAE_FUNCTIONS_RUNNER_KIND")?.as_deref())?;
+        if std::env::var_os("KONAE_FUNCTIONS_CGROUP").is_some() {
+            eprintln!("konae: KONAE_FUNCTIONS_CGROUP has no effect. Function workers do not use a delegated cgroup. Remove this variable.");
+        }
+        let Some(executable) = runner_path() else {
             let mut runtime = Runtime::disabled();
             runtime.preparation_enabled = true;
             return Ok(runtime);
         };
-        if !wasm {
-            anyhow::ensure!(
-                executable.is_absolute() && executable.is_file(),
-                "KONAE_FUNCTIONS_RUNNER must name an absolute executable file");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                anyhow::ensure!(
-                    executable.metadata()?.permissions().mode() & 0o111 != 0,
-                    "KONAE_FUNCTIONS_RUNNER must be executable");
-            }
-        }
         let development = match crate::optional_env("KONAE_FUNCTIONS_DEVELOPMENT")?.as_deref() {
             Some("1") => true,
             Some("0") | None => false,
@@ -721,37 +673,10 @@ mod kernel_environment {
                 matches!(bind.as_str(), "127.0.0.1" | "localhost" | "::1"),
                 "KONAE_FUNCTIONS_DEVELOPMENT=1 requires a loopback KONAE_BIND");
         }
-        let policy = if wasm {
-            if development {
-                MemoryPolicy::DevelopmentPolling
-            } else {
-                MemoryPolicy::Wasm
-            }
-        } else if development {
-            MemoryPolicy::DevelopmentPolling
-        } else if let Some(root) = std::env::var_os("KONAE_FUNCTIONS_CGROUP") {
-            konae_functions_executor::validate_linux_worker_identity()
-                .map_err(|_| anyhow::anyhow!("KONAE_FUNCTIONS_UID and KONAE_FUNCTIONS_GID must name a separate worker identity, and the Kernel must hold CAP_KILL, CAP_SETUID and CAP_SETGID"))?;
-            let delegated_root = PathBuf::from(root);
-            anyhow::ensure!(delegated_root.is_absolute(), "KONAE_FUNCTIONS_CGROUP must be absolute");
-            konae_functions_executor::validate_linux_worker_containment(&delegated_root)
-                .map_err(|error| anyhow::anyhow!("KONAE_FUNCTIONS_CGROUP must be a writable cgroup v2 subtree with memory, pids and cgroup.kill enabled: {error}"))?;
-            MemoryPolicy::LinuxCgroup { delegated_root }
-        } else {
-            anyhow::bail!(
-                "KONAE_FUNCTIONS_CGROUP is required when KONAE_FUNCTIONS_RUNNER is set, unless KONAE_FUNCTIONS_DEVELOPMENT=1"
-) };
+        let policy = if development { WorkerPolicy::Development } else { WorkerPolicy::Isolated };
         let deadline = env_duration("KONAE_FUNCTIONS_TIMEOUT_MS", 1000)?;
         let idle = env_duration("KONAE_FUNCTIONS_IDLE_MS", 60_000)?;
-        let mut runtime = Runtime::new(
-            Some(Config {
-                executable,
-                policy,
-                wasm,
-            }),
-            deadline,
-            idle,
-        );
+        let mut runtime = Runtime::new(Some(Config { executable, policy }), deadline, idle);
         runtime.preparation_enabled = true;
         Ok(runtime)
     }
@@ -768,14 +693,15 @@ mod kernel_environment {
 }
 #[cfg(test)]
 mod environment_tests {
-    use super::kernel_environment::runner_kind;
+    use super::kernel_environment::check_runner_kind;
 
     #[test]
-    fn runner_kind_defaults_to_wasm_and_rejects_unknown_values() {
-        assert_eq!(runner_kind(None).unwrap(), true);
-        assert_eq!(runner_kind(Some("deno")).unwrap(), false);
-        assert_eq!(runner_kind(Some("wasm")).unwrap(), true);
-        assert!(runner_kind(Some("other")).is_err());
+    fn starlingmonkey_is_the_only_engine() {
+        assert!(check_runner_kind(None).is_ok());
+        assert!(check_runner_kind(Some("wasm")).is_ok());
+        let refusal = check_runner_kind(Some("deno")).unwrap_err().to_string();
+        assert!(refusal.contains("KONAE_FUNCTIONS_RUNNER_KIND=deno is no longer supported"), "{refusal}");
+        assert!(check_runner_kind(Some("other")).is_err());
     }
 }
 
@@ -815,7 +741,7 @@ mod tests {
     fn runtime(idle: Duration) -> Arc<Runtime> {
         Arc::new(Runtime::configured(
             PathBuf::from("/nonexistent/konae-worker"),
-            MemoryPolicy::DevelopmentPolling,
+            WorkerPolicy::Development,
             Duration::from_secs(2),
             idle,
         ))
@@ -854,40 +780,22 @@ mod tests {
         assert!(!runtime.state.lock().unwrap().reaper_running);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires KONAE_TEST_LEGACY_FUNCTION_WORKER pointing to the frozen IPC v1 runner"]
-    async fn legacy_runner_mismatch_is_reaped_and_latched_without_retry() {
-        let executable = PathBuf::from(std::env::var_os("KONAE_TEST_LEGACY_FUNCTION_WORKER").unwrap());
+    #[tokio::test]
+    #[ignore = "requires KONAE_TEST_FUNCTION_WORKER and a preparer"]
+    async fn real_components_on_a_runner_with_another_protocol_stop_later_requests() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = Fixture::new();
+        prepare_fixture(&fixture);
+        let executable = fixture.0.join("runner");
+        std::fs::write(&executable, "#!/bin/sh\nhead -c 4 >/dev/null\necho invalid_init >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let runtime = Arc::new(Runtime::configured(
-            executable.clone(),
-            MemoryPolicy::DevelopmentPolling,
-            Duration::from_secs(5),
-            Duration::from_secs(60),
-        ));
-        let root = std::env::temp_dir().join(format!("konae-worker-abi-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("orders.mjs"), "throw new Error('bundle must not execute')").unwrap();
-        let first_budget = budget();
-        let admission = runtime.admit("a", &first_budget).unwrap();
-        let lease = runtime.lease_admitted("a:orders".into(), &first_budget, admission).await.unwrap();
-        let run_budget = budget();
-        let run_root = root.clone();
-        let (lease, result) = tokio::task::spawn_blocking(move || {
-            let mut lease = lease;
-            let result = lease.run("orders", &run_root, input("alice", "orders"), &run_budget, &mut |_, _| Ok(Value::Null));
-            (lease, result) }).await.unwrap();
-        assert_eq!(konae_functions_executor::error_code(result.output.as_ref().unwrap_err()), "worker_protocol_mismatch");
-        assert!(lease.is_cold());
-        drop(lease);
-        assert_eq!(runtime.admit("a", &budget()).unwrap_err(), "worker_protocol_mismatch");
-        let output = std::process::Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output().unwrap();
-        let ppid = std::process::id().to_string();
-        let command = String::from_utf8_lossy(&output.stdout);
-        assert!(!command.lines().any(|line| {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            fields.get(1) == Some(&ppid.as_str())
-                && line.contains(executable.to_str().unwrap()) && line.contains("--function-worker") }));
-        let _ = std::fs::remove_dir_all(root);
+            executable, WorkerPolicy::Development, Duration::from_secs(5), Duration::from_secs(60)));
+        let (first, pid) = run(&runtime, "app:v1:server-digest-a", &fixture.0, "alice", "").await;
+        assert_eq!(konae_functions_executor::error_code(first.output.as_ref().unwrap_err()), "worker_protocol_mismatch");
+        assert_eq!(pid, None);
+        assert_eq!(runtime.admit("app", &budget()).unwrap_err(), "worker_protocol_mismatch");
     }
 
     #[tokio::test]
@@ -1158,9 +1066,6 @@ export function handle(request, context) {
         Runtime::real_worker(Duration::from_secs(2), idle)
     }
     fn prepare_fixture(fixture: &Fixture) {
-        if !wasm_selected() {
-            return;
-        }
         let source = std::fs::read_to_string(fixture.0.join("example.mjs")).unwrap();
         preparation::prepare_test_bundles(&BTreeMap::from([("example".into(), source)])).unwrap();
     }

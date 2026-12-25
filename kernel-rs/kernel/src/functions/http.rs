@@ -465,7 +465,7 @@ fn executor_failure(code: &str) -> Response {
             409,
             "The mutation outcome is unknown. Repeat this request with the same Idempotency-Key.",
         ),
-        "function.runner-unavailable" | "containment_unavailable" | "function.capacity"
+        "function.runner-unavailable" | "function.capacity"
         | "queue_full" | "cache_busy" => (503, "The function executor is unavailable."),
         "worker_failed" | "worker_initialization_failed" | "worker_execution_failed"
         | "worker_protocol_error" | "invalid_response" | "worker_memory_limit"
@@ -684,15 +684,13 @@ pub(super) async fn invoke(
 ) -> Result<Response, Request> {
     let started = Instant::now();
     let verify_read_response = request.extensions().get::<crate::server::DatabaseReadResponse>().is_some();
-    let runner_kind = if super::runtime::wasm_selected() {
-        "wasm" } else { "deno" };
     let mut trace_context = TraceContext::from_headers(request.headers(), false);
     trace_context.sampled = state
         .otlp
         .as_ref()
 .map(|exporter| exporter.should_sample(&trace_context.trace_id)).unwrap_or(state.execution_mode.is_test());
     let exporter = state.otlp.clone().filter(|_| trace_context.sampled);
-    let trace = TraceBuffer::new_with_exporter(trace_context, started, runner_kind, exporter);
+    let trace = TraceBuffer::new_with_exporter(trace_context, started, exporter);
     let budget = Budget::until(started + state.functions.deadline);
     let _cancel = Cancel(budget.clone());
     let deadline = tokio::time::Instant::from_std(budget.deadline());

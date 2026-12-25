@@ -837,7 +837,7 @@ export async function localKernel(root: string, settings: AppSettings, options: 
   const env: Record<string, string | undefined> = {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KONAE_") && !name.startsWith("VITE_"))),
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => [
-      "KONAE_FUNCTIONS_RUNNER", "KONAE_FUNCTIONS_RUNNER_KIND", "KONAE_FUNCTIONS_DEVELOPMENT", "KONAE_FUNCTIONS_CGROUP",
+      "KONAE_FUNCTIONS_RUNNER", "KONAE_FUNCTIONS_RUNNER_KIND", "KONAE_FUNCTIONS_DEVELOPMENT",
       "KONAE_FUNCTIONS_UID", "KONAE_FUNCTIONS_GID", "KONAE_FUNCTIONS_PREPARER",
       "KONAE_FUNCTIONS_WASM_CACHE", "KONAE_FUNCTIONS_WASM_CACHE_BYTES",
       "KONAE_FUNCTIONS_TIMEOUT_MS", "KONAE_DOCUMENTS_TYPST_BIN", "KONAE_OCR_LANGUAGES",

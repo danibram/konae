@@ -25,9 +25,7 @@ pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
 ];
 
 pub const ABI: &str = "konae-functions-ipc/7";
-pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_OPERATION_BYTES: usize = 1024 * 1024;
 pub const BODY_CHUNK_BYTES: usize = 64 * 1024;
@@ -53,23 +51,6 @@ pub fn select_worker_function<'a, T>(
         Some(name) => functions.get_key_value(name).ok_or("invalid_function_name"),
         None => functions.first_key_value().ok_or("invalid_init"),
     }
-}
-
-pub fn validate_bundles(bundles: &BTreeMap<String, String>) -> Result<(), &'static str> {
-    let mut total = 0usize;
-    for (name, source) in bundles {
-        if !worker_function_name(name) {
-            return Err("invalid_function_name");
-        }
-        if source.len() > 1024 * 1024 {
-            return Err("bundle_too_large");
-        }
-        total = total.saturating_add(source.len());
-    }
-    if bundles.is_empty() || total > MAX_SOURCE_BYTES {
-        return Err("bundle_too_large");
-    }
-    Ok(())
 }
 
 pub fn validate_worker_init(
@@ -172,19 +153,11 @@ pub struct Capability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineKind {
-    Deno,
     Starlingmonkey,
-    Quickjs,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum ParentMessage {
-    Init {
-        abi: String,
-        bundles: BTreeMap<String, String>,
-        generation: String,
-        limits: WorkerLimits,
-    },
     InitPrepared {
         abi: String,
         generation: String,
@@ -327,7 +300,7 @@ pub fn dispatch_worker_messages(
                 true
             }
             ParentMessage::Invoke { .. } | ParentMessage::Spin { .. } => command(message),
-            ParentMessage::Init { .. } | ParentMessage::InitPrepared { .. } => false,
+            ParentMessage::InitPrepared { .. } => false,
         };
         if !delivered {
             break;
@@ -341,8 +314,7 @@ pub enum ChildMessage {
     Ready {
         abi: String,
         generation: String,
-        #[serde(default)]
-        engine: Option<EngineKind>,
+        engine: EngineKind,
     },
     Operation {
         capability: Capability,
@@ -659,12 +631,9 @@ mod tests {
 
     #[test]
     fn init_invoke_and_failure_round_trip() {
-        let init = ParentMessage::Init {
+        let init = ParentMessage::InitPrepared {
             abi: ABI.into(),
-            bundles: BTreeMap::from([
-                ("orders".into(), "export function handle() {}".into()),
-                ("users".into(), "export function handle() {}".into()),
-            ]),
+            components: BTreeMap::from([("orders".into(), 3), ("users".into(), 4)]),
             generation: "generation".into(),
             limits: WorkerLimits::default(),
         };
@@ -707,9 +676,9 @@ mod tests {
             ParentMessage::OperationResult { capability: capability.clone(), sequence: 1, result: Err("deadline_exceeded".into()), },
             ParentMessage::Cancel { capability: capability.clone(), },
             ParentMessage::BodyChunk { capability: capability.clone(), sequence: 2, body_len: 1, bytes: vec![42], done: false, },
-            ParentMessage::Init {
+            ParentMessage::InitPrepared {
                 abi: ABI.into(),
-                bundles: BTreeMap::new(),
+                components: BTreeMap::new(),
                 generation: "g".into(),
                 limits: WorkerLimits::default(),
             },

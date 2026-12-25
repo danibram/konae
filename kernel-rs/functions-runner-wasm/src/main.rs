@@ -84,13 +84,9 @@ enum Command {
 
 fn worker() -> Result<()> {
     let sandbox = std::env::var("KONAE_INTERNAL_FUNCTIONS_SANDBOX").unwrap_or_default();
-    if sandbox == "linux-v1" {
-        bail!("the Wasm runner requires the Wasm launch policy");
-    }
-    #[cfg(target_os = "linux")]
-    if sandbox != "wasm-v1" && sandbox != "disabled" {
-        bail!("the Wasm runner requires the Wasm launch policy");
-    }
+    anyhow::ensure!(
+        !cfg!(target_os = "linux") || matches!(sandbox.as_str(), "wasm-v1" | "disabled"),
+        "the Kernel did not name a worker policy");
     let mut input = io::stdin();
     let (abi, generation, limits, components) = match protocol::read_parent(&mut input)? {
         ParentMessage::InitPrepared {
@@ -101,11 +97,7 @@ fn worker() -> Result<()> {
         } => (abi, generation, limits, components),
         _ => bail!("init_prepared_required"),
     };
-    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || {
-        {
-            PreparedComponents::accepts(&components)
-        }
-    }) {
+    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || PreparedComponents::accepts(&components)) {
         send(&ChildMessage::Failure {
             capability: None,
             code: code.into(),
@@ -173,11 +165,10 @@ fn worker() -> Result<()> {
         }
     });
     let mut prepared = PreparedComponents::open(components, &limits)?;
-    let engine_kind = protocol::EngineKind::Starlingmonkey;
     send(&ChildMessage::Ready {
         abi,
         generation,
-        engine: Some(engine_kind),
+        engine: protocol::EngineKind::Starlingmonkey,
     })?;
 
     while let Ok(command) = command_rx.recv() {

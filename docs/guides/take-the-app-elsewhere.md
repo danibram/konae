@@ -173,7 +173,7 @@ printf '%s' "$SECRET" | docker compose run --rm --no-deps -T kernel secret set o
 docker compose start kernel
 ```
 
-**Functions in a container.** If the published app has functions, the export selects the packaged StarlingMonkey runner and preparer, sets the worker identity and keeps the prepared component cache under the installation volume. The entrypoint creates the cache and drops to the Kernel UID before startup. Compose uses Docker's default security profiles and adds only `SETUID`, `SETGID` and `KILL` for the Kernel. The Wasm worker policy does not need cgroup delegation. A function app's routes run through the runner in the matching Kernel image after `docker compose up -d`.
+**Functions in a container.** If the published app has functions, the export selects the packaged StarlingMonkey runner and preparer, sets the worker identity and keeps the prepared component cache under the installation volume. The entrypoint creates the cache and drops to the Kernel UID before startup. Compose uses Docker's default security profiles and adds only `SETUID`, `SETGID` and `KILL` for the Kernel. The worker needs no delegated cgroup. A function app's routes run through the runner in the matching Kernel image after `docker compose up -d`.
 
 **A checkout's Kernel in a container.** Build the image from the Konae checkout, then set `KONAE_KERNEL_IMAGE=konae-kernel:local` in the exported folder's `.env`.
 
@@ -181,7 +181,6 @@ docker compose start kernel
 scripts/build-functions-runner.sh <amd64|arm64> .konae/functions-runner
 docker buildx build --build-context functions-runner=.konae/functions-runner \
   --build-arg FUNCTIONS_RUNNER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-runner-wasm | awk '{print $1}')" \
-  --build-arg FUNCTIONS_DENO_RUNNER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-runner-deno | awk '{print $1}')" \
   --build-arg FUNCTIONS_PREPARER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-prepare | awk '{print $1}')" \
   -f Dockerfile.kernel -t konae-kernel:local .
 ```

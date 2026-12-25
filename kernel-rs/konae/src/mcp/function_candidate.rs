@@ -112,7 +112,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_preparer_reports_an_unchecked_candidate() {
+    async fn a_runtime_without_preparation_reports_an_unchecked_candidate() {
         let (state, owner, transfer_id, _, fingerprint) = fixture().await;
         let result = check(
             &state, &owner, "owner:owner",
