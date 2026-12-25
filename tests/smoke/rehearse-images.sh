@@ -27,5 +27,6 @@ if [[ $# == 4 ]]; then
   [[ "$arch" == "$3" ]]
   python3 tests/smoke/qualify-images.py "$report" "$arch" "$4"
 elif [[ -n "${KONAE_RELEASE_EVIDENCE:-}" ]]; then
-  python3 tests/smoke/qualify-images.py "$report" "$arch" "$KONAE_RELEASE_EVIDENCE" --release
+  docker pull "$LATENCY_REFERENCE_IMAGE"
+  python3 tests/smoke/qualify-images.py "$report" "$arch" "$KONAE_RELEASE_EVIDENCE" --release --reference "$LATENCY_REFERENCE_IMAGE"
 fi
