@@ -11,18 +11,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - `konae build` installs apps with many dependencies. Before, it kept two copies of every package in the guest's memory, and an app with about 240 packages stopped with `ENOSPC`.
 - `konae build` accepts a package whose dependency range names a release tag, such as `>=3.0.0 || insiders` in the official Tailwind CSS plugins.
 
-## [0.30.2] - 2026-12-25
+## [0.30.3] - 2026-12-25
 
-0.30.1 has no images or release. This version has its changes too, so read both sections.
+0.30.1 and 0.30.2 were never published. This version has their changes.
 
 ### Fixed
 
 - Adding a file to an app no longer downloads the app's older uploads. An early release stored uploads without their SHA-256 digest, and each new upload downloaded all of those files from the bucket to compute it again. In a test with 275 such files and 50 ms per bucket request, an upload took 20 seconds and now takes 1 second.
-
-## [0.30.1] - 2026-12-25
-
-### Fixed
-
 - `konae` and `kernel` refuse a word that is not one of their commands. Before, a mistyped command started a server. With installation storage that second server could take the bucket from the one in service, and its apps answered 503 until a restart.
 - A server that cannot listen on its port stops before it opens the installation storage. Before, it took the bucket first and then stopped.
 - `konae restore --copy` accepts a time such as `2026-12-24T09:55:44Z`, as the guide says. Before, it accepted only the format of `restore --list`.
