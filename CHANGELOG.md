@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Adding a file to an app no longer downloads the app's older uploads. An early release stored uploads without their SHA-256 digest, and each new upload downloaded all of those files from the bucket to compute it again. In a test with 275 such files and 50 ms per bucket request, an upload took 20 seconds and now takes 1 second.
+
 ## [0.30.1] - 2026-12-25
 
 ### Fixed
