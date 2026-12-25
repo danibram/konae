@@ -6,6 +6,11 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `konae build` installs apps with many dependencies. Before, it kept two copies of every package in the guest's memory, and an app with about 240 packages stopped with `ENOSPC`.
+- `konae build` accepts a package whose dependency range names a release tag, such as `>=3.0.0 || insiders` in the official Tailwind CSS plugins.
+
 ## [0.30.3] - 2026-12-25
 
 0.30.1 and 0.30.2 were never published. This version has their changes.
