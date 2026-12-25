@@ -69,6 +69,34 @@ async function verified(root: string, result: BuildEvent) {
     artifactDigest: result.artifactDigest, provenance: { mode: "production" } });
 }
 
+test.skipIf(!cli)("export builds a standard app in the guest once for the same sources", async () => {
+  await scratch(async (root, env) => {
+    const folder = path.join(root, "app-folder");
+    await mkdir(path.join(folder, "app/src"), { recursive: true });
+    await cp(path.join(fixture, "konae.json"), path.join(folder, "konae.json"));
+    await writeFile(path.join(folder, "app/index.html"), "<main>Guest export</main>");
+    const main = path.join(folder, "app/src/main.ts");
+    const run = async (out: string) => {
+      const child = Bun.spawn([cli!, "export", "--dir", folder, "--out", path.join(root, out)], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
+      return { code, stderr, page: await readFile(path.join(root, out, "dist/index.html"), "utf8").catch(() => undefined) };
+    };
+    await writeFile(main, 'document.title = "first";');
+    const first = await run("first");
+    expect(first).toMatchObject({ code: 0, page: expect.stringContaining("first") });
+    expect(first.stderr).toContain("Built dist/");
+    const again = await run("again");
+    expect(again).toMatchObject({ code: 0, page: first.page });
+    expect(again.stderr).not.toContain("Built dist/");
+    await writeFile(main, 'document.title = "second";');
+    expect(await run("second")).toMatchObject({ code: 0, page: expect.stringContaining("second") });
+    await writeFile(main, 'export const wrong: number = "oops";');
+    const refused = await run("refused");
+    expect(refused).toMatchObject({ code: 1, page: undefined });
+    expect(refused.stderr).toContain("TS2322");
+  });
+}, 120_000);
+
 test.skipIf(!cli)("the Bun guest checks both TypeScript entries and keeps private code out of the page", async () => {
   await scratch(async (root, env) => {
     const folder = path.join(root, "app-folder");

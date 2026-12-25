@@ -4,11 +4,15 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { bundleGuestRecipe, readCliResources } from "./guest-toolchain.resources";
 import { version } from "../package.json";
+import { appBunVersion } from "./native-bun";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const os = process.platform === "darwin" ? "darwin" : process.platform === "linux" ? "linux" : undefined;
 const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : undefined;
 if (!os || !arch) throw Error(`No konae binary release target for ${process.platform}/${process.arch}.`);
+
+// `konae dev` builds apps with the Bun inside this binary.
+if (Bun.version !== appBunVersion) throw Error(`Compile konae with Bun ${appBunVersion}. This is Bun ${Bun.version}.`);
 
 const esbuildPlatform = `${process.platform === "darwin" ? "darwin" : "linux"}-${arch}`;
 const output = path.resolve(process.env.KONAE_BINARY_OUTFILE ?? path.join(root, `out/konae-${version}-${os}-${arch}`));

@@ -309,6 +309,8 @@ jobs:
           --s3-publication-import
       - uses: oven-sh/setup-bun@v2
         if: matrix.shard == 'c'
+        with:
+          bun-version: 1.5.0
       - name: Run local test commands beside konae dev
         if: matrix.shard == 'c'
         run: |

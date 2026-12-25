@@ -16,6 +16,10 @@ on:
       - src/runtime/browser-build.ts
       - src/lib/local-builder.js
       - src/lib/node-compat.js
+      - scripts/build-local.ts
+      - scripts/standard-build.ts
+      - scripts/native-bun.ts
+      - scripts/native-bun.test.ts
       - scripts/guest-bun.ts
       - scripts/guest-bun.test.ts
       - scripts/guest-npm.ts
@@ -52,4 +56,4 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: bun test --timeout 30000 scripts/guest-bun.test.ts scripts/guest-npm.test.ts
+      - run: bun test --timeout 30000 scripts/guest-bun.test.ts scripts/guest-npm.test.ts scripts/native-bun.test.ts

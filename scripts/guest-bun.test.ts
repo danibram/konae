@@ -188,7 +188,7 @@ async function typeCheck(files: Record<string, string | object>, entries: string
       await mkdir(path.dirname(path.join(work, "app", file)), { recursive: true });
       await writeFile(path.join(work, "app", file), text);
     }
-    await bunTools(source, checkPortableTypeConfig(ts, source)).checkGuestTypes!(work, entries);
+    await bunTools(source, checkPortableTypeConfig(ts, source)).checkTypesWithBun!(work, entries);
   } finally {
     await rm(work, { recursive: true, force: true });
   }

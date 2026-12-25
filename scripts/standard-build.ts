@@ -30,7 +30,7 @@ export type StandardTools = {
   formatAppTypeDiagnostics: typeof formatAppTypeDiagnostics;
   needsTypeCheck: typeof needsTypeCheck;
   loadTypeScript?: () => typeof import("typescript");
-  checkGuestTypes?: (work: string, entries: string[]) => Promise<void>;
+  checkTypesWithBun?: (work: string, entries: string[]) => Promise<void>;
 };
 
 export async function buildDirectoryExists(directory: string) {
@@ -81,8 +81,8 @@ async function writeFunctionClientTypes(root: string, functions: FunctionsManife
 export async function prepareBuildTypes(work: string, source: SourceTree, functions: FunctionsManifest | undefined, tools: StandardTools, libs?: Record<string, string>, folder?: string, pagesOnly = false) {
   const loadCompiler = async () => tools.loadTypeScript ? tools.loadTypeScript() : (await import("typescript")).default;
   const portable = Object.hasOwn(source.files, appTypeConfigPath);
-  const guestCheck = !folder && tools.checkGuestTypes;
-  const ts = portable && !guestCheck ? await loadCompiler() : undefined;
+  const bunCheck = tools.checkTypesWithBun;
+  const ts = portable && !bunCheck ? await loadCompiler() : undefined;
   if (ts) checkPortableTypeConfig(ts, source);
   const tsconfig = portable ? path.join(work, "app", appTypeConfigPath) : undefined;
   if (pagesOnly) return { tsconfig };
@@ -90,8 +90,8 @@ export async function prepareBuildTypes(work: string, source: SourceTree, functi
   const paths = Object.keys(source.files);
   const entries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
   const checkTypes = portable || tools.needsTypeCheck(paths, entries);
-  if (checkTypes && guestCheck) {
-    await guestCheck(work, entries);
+  if (checkTypes && bunCheck) {
+    await bunCheck(work, entries);
     return { tsconfig };
   }
   if (!checkTypes) {
