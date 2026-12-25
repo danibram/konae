@@ -18,6 +18,11 @@ on:
       - src/lib/node-compat.js
       - scripts/build-local.ts
       - scripts/standard-build.ts
+      - scripts/build-recipe.ts
+      - scripts/build-recipe.test.ts
+      - scripts/guest-build-cli.ts
+      - scripts/guest-build-cli.test.ts
+      - scripts/build-generation.ts
       - scripts/native-bun.ts
       - scripts/native-bun.test.ts
       - scripts/guest-bun.ts
@@ -49,11 +54,15 @@ jobs:
           KONAE_TEST_BROWSER: chromium
   guest-bun:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: bun test --timeout 30000 scripts/guest-bun.test.ts scripts/guest-npm.test.ts scripts/native-bun.test.ts
+      - run: bun test --timeout 30000 scripts/guest-bun.test.ts scripts/guest-npm.test.ts scripts/native-bun.test.ts scripts/build-recipe.test.ts
+      - name: Export and build with the compiled CLI in the guest
+        run: |
+          KONAE_BINARY_OUTFILE="$RUNNER_TEMP/konae" bun run scripts/build-konae-binary.ts
+          KONAE_TEST_COMPILED_CLI="$RUNNER_TEMP/konae" bun test scripts/guest-build-cli.test.ts -t 'export builds|checks both TypeScript'

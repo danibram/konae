@@ -122,19 +122,43 @@ async function commitArtifacts(root: string, scratch: string, candidate: Candida
 }
 
 const buildSeconds = 300;
+const timeoutMessage = `The build exceeded its ${buildSeconds} second deadline.`;
+
+/** Ends the build after the deadline or an interruption, so that its temporary files are removed. */
+async function cancellable<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const interrupt = () => controller.abort("SIGINT");
+  const terminate = () => controller.abort("SIGTERM");
+  const deadline = AbortSignal.timeout(buildSeconds * 1000);
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  try {
+    return await run(AbortSignal.any([controller.signal, deadline]));
+  } catch (error) {
+    if (controller.signal.aborted) throw Error("The build was cancelled.");
+    throw deadline.aborted ? Error(timeoutMessage) : error;
+  } finally {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", terminate);
+  }
+}
 
 /** Returns the current guest build of a standard app and runs the build when the folder has none. Progress goes to stderr. */
 export async function guestReleaseBuild(root: string) {
   const output = new BuildConsole(false, { stdout: process.stderr, stderr: process.stderr });
   const candidate = await readCandidate(root, false, output);
-  const { source, settings } = candidate;
+  const { source, settings, candidateDigest, released } = candidate;
+  // A build whose files are missing or changed is built again.
   const current = await withBuildGeneration(root, "production", async generation =>
-    generation?.provenance?.inputDigest === output.inputDigest ? collectBuildOutputs(generation.directory, source, settings) : undefined);
-  const build = current ?? await withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-build-")), async scratch => {
-    const cancellation = AbortSignal.timeout(buildSeconds * 1000);
-    await runJob(scratch, candidate, { offline: false, standard: false }, output, cancellation, "ignore");
-    return commitArtifacts(root, scratch, candidate, output, cancellation);
-  });
+    generation?.provenance?.inputDigest === output.inputDigest ? collectBuildOutputs(generation.directory, source, settings) : undefined)
+    .catch(() => undefined);
+  // `dev` may have left its own files in dist/ since that build.
+  if (current) await commitBuildGeneration(root, current.entries, { candidateDigest, mode: "production", inputDigest: output.inputDigest }, released);
+  const build = current ?? await cancellable(signal =>
+    withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-build-")), async scratch => {
+      await runJob(scratch, candidate, { offline: false, standard: false }, output, signal, "ignore");
+      return commitArtifacts(root, scratch, candidate, output, signal);
+    }));
   return { ...build, source, files: textFiles(source), settings };
 }
 
@@ -171,7 +195,7 @@ export async function buildCommand(command: string, args: string[], option: Opti
     } else {
       const phase = output.phaseName;
       const guest = error instanceof GuestBuildError ? error : undefined;
-      output.diagnostic(deadline.aborted ? `The build exceeded its ${buildSeconds} second deadline.` : error instanceof Error ? error.message : String(error));
+      output.diagnostic(deadline.aborted ? timeoutMessage : error instanceof Error ? error.message : String(error));
       output.result({
         status: "failed", cause: deadline.aborted ? "timeout" : guest?.signal ? "signal" : phase === "admission" || phase === "verification" ? phase : "exit",
         exitCode: guest?.exitCode ?? 1, signal: guest?.signal ?? undefined });

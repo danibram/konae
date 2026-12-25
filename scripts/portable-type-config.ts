@@ -26,7 +26,15 @@ export async function requirePortableTypeConfig(root: string, source: SourceFile
   if (contents === undefined) return;
   const { default: compiler } = await import("typescript");
   const { config, error } = compiler.parseConfigFileTextToJson("tsconfig.json", contents);
-  if (error || settingsDigest(config) !== settingsDigest(appTypeScriptConfig)) report(migration);
+  if (error || !isGeneratedTypeConfig(config)) report(migration);
+}
+
+/** Earlier versions wrote the same options and included fewer files. */
+function isGeneratedTypeConfig(config: { include?: unknown }) {
+  const { include, ...options } = appTypeScriptConfig;
+  const { include: included, ...written } = config;
+  return settingsDigest(written) === settingsDigest(options)
+    && Array.isArray(included) && included.includes("app/src") && included.every(file => include.includes(file));
 }
 
 export type TypeProject = {
@@ -125,6 +133,7 @@ export function checkPortableTypeConfig(compiler: typeof ts, source: SourceFiles
     }
     const compilerOptions: Record<string, unknown> = {
       strict: options.strict ?? false,
+      types: options.types ?? ["*"],
       noUncheckedSideEffectImports: options.noUncheckedSideEffectImports ?? false,
       ...withoutRemovedOptions(compiler, options),
     };
