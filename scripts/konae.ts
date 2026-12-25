@@ -730,14 +730,13 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
     });
   }
   const source = await readSourceTree(appDir(root), settings.sourceEncodings);
-  if (!settings.released) await requirePortableTypeConfig(root, source, message => console.warn(`${message} The root configuration stays in this folder.`));
   const { candidateDigest, directories } = await folderBuildCandidate(root, source, settings);
-  let artifacts = await exportArtifactEntries(root, candidateDigest, settings);
-  if (!artifacts) {
-    const plan = await resolveBuildRecipe(root, source, {});
-    if (plan.producers.pages === "recipe") throw Error(rebuildBeforeReuse);
-    artifacts = (await build(root, { settings })).entries;
+  const usesLastBuild = settings.released || (await resolveBuildRecipe(root, source, {})).producers.pages === "recipe";
+  if (usesLastBuild && !settings.released) {
+    await requirePortableTypeConfig(root, source, message => console.warn(`${message} The root configuration stays in this folder.`));
   }
+  const artifacts = usesLastBuild ? await exportArtifactEntries(root, candidateDigest, settings) : (await build(root, { settings })).entries;
+  if (!artifacts) throw Error(rebuildBeforeReuse);
   const exportSettings = { ...settings, directories, sourceEncodings: source.encodings };
   const inventory = exportProjectInventory([
     { path: SETTINGS_FILE, contents: `${JSON.stringify(exportSettings, null, 2)}\n` },

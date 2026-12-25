@@ -325,6 +325,10 @@ test("CLI export reads both trees from the recorded generation after the project
   const root = await appFolder("konae-export-generation-");
   const output = `${root}-out`;
   try {
+    await mkdir(path.join(root, "app/build"), { recursive: true });
+    await writeFile(path.join(root, "app/build.json"), JSON.stringify({ version: 1, files: ["package.json", "package-lock.json"] }));
+    await writeFile(path.join(root, "app/build/package.json"), JSON.stringify({ private: true, scripts: { build: "bun page.mjs" } }));
+    await writeFile(path.join(root, "app/build/package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {} } }));
     const entries = [
       { path: "dist/index.html", contents: "pinned page" },
       { path: "server/manifest.json", contents: "{}" }, { path: "server/health.mjs", contents: "pinned ESM" }];

@@ -1,4 +1,4 @@
-import { lstat, realpath, readFile, rm, writeFile } from "node:fs/promises";
+import { realpath, readFile, rm, writeFile } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import path from "node:path";
 import { FUNCTIONS_ABI, type FunctionsManifest } from "../src/kernel/functions";
@@ -7,7 +7,6 @@ import { builtinName, functionBuildPlugins, nodeCompatGlobals, pinnedPackageVers
 import type { SourceFiles } from "../src/lib/source-files";
 import { appTypeScriptConfig } from "../src/lib/typecheck-app.mjs";
 import { moduleRequests } from "./module-requests";
-import { ignoreMissingFile } from "./optional-file";
 import type { TypeProject } from "./portable-type-config";
 import type { StandardTools } from "./standard-build";
 
@@ -46,7 +45,7 @@ async function checkTypes(directory: string, entries: string[], projects?: TypeP
     } else {
       await save(path.join(work, "konae-" + id + ".json"), {
         ...appTypeScriptConfig,
-        compilerOptions: { strict: false, noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
+        compilerOptions: { strict: false, types: ["*"], noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
         files: functions.length ? functions : undefined,
       });
       checks.push(created[0]);
@@ -77,26 +76,26 @@ const globals = {
 
 type AppTree = Awaited<ReturnType<typeof appTree>>;
 
-/** A build outside the guest links the installed packages into the staged app, and Bun reports their real paths. */
-async function appTree(directory: string) {
+/** With linkedPackages, a file outside the app belongs to a package. `npm link`, workspaces and staged builds put packages there. */
+async function appTree(directory: string, linkedPackages: boolean) {
   const app = await realpath(directory);
-  const linkedPackages = async (folder: string) => {
-    const packages = path.join(folder, "node_modules");
-    if ((await lstat(packages).catch(ignoreMissingFile))?.isSymbolicLink()) return realpath(packages).catch(ignoreMissingFile);
-  };
-  const own = await linkedPackages(app);
-  const shared = await linkedPackages(path.dirname(app));
-  const within = (folder: string | undefined, file: string) => !!folder && (file + path.sep).startsWith(folder + path.sep);
-  const roots = [app, own && path.dirname(own), ...(shared ? [path.dirname(shared), path.dirname(app)] : [])];
+  const holds = (file: string) => (path.resolve(file) + path.sep).startsWith(app + path.sep);
   return {
-    app,
-    contains: (folder: string) => roots.some(root => within(root, folder)),
-    isShared: (file: string) => within(shared, path.resolve(file)),
-    /** Returns a path that starts with ../ for a file outside the app and its packages. */
+    app, holds,
+    parents(folder: string) {
+      const folders: string[] = [];
+      for (let next = path.resolve(folder); linkedPackages || holds(next); next = path.dirname(next)) {
+        folders.push(next);
+        if (next === path.dirname(next)) break;
+      }
+      return folders;
+    },
+    /** Returns a path that starts with ../ for a file that the app may not read. */
     relative(file: string) {
       const target = path.resolve(file);
-      const packages = [own, shared].find(folder => within(folder, target));
-      return packages ? path.join("node_modules", path.relative(packages, target)) : path.relative(app, target);
+      if (!linkedPackages || holds(target)) return path.relative(app, target);
+      const installed = target.lastIndexOf("/node_modules/");
+      return installed < 0 ? "node_modules" + target : target.slice(installed + 1);
     },
   };
 }
@@ -133,8 +132,8 @@ function sourcePlugin(tree: AppTree, server: boolean): Bun.BunPlugin {
 }
 
 async function packageFile(directory: string, tree: AppTree): Promise<string | undefined> {
-  for (; tree.contains(directory); directory = path.dirname(directory)) {
-    const file = path.join(directory, "package.json");
+  for (const folder of tree.parents(directory)) {
+    const file = path.join(folder, "package.json");
     if (await Bun.file(file).exists()) return file;
   }
 }
@@ -166,8 +165,8 @@ function exportEntry(entries: Record<string, unknown>, subpath: string): [target
 async function installedPackage(request: string, directory: string, tree: AppTree, kind: string): Promise<string | undefined> {
   const [name, ...rest] = request.split("/");
   const subpath = [".", ...rest].join("/");
-  for (; tree.contains(directory); directory = path.dirname(directory)) {
-    const root = path.join(directory, "node_modules", name);
+  for (const folder of tree.parents(directory)) {
+    const root = path.join(folder, "node_modules", name);
     const manifest = Bun.file(path.join(root, "package.json"));
     if (!await manifest.exists()) continue;
     const { browser, exports } = await manifest.json();
@@ -180,7 +179,7 @@ async function installedPackage(request: string, directory: string, tree: AppTre
       return path.join(root, target.replaceAll("*", () => match));
     }
     if (typeof browser === "string" && subpath === ".") return Bun.resolveSync(path.resolve(root, browser), root);
-    const file = Bun.resolveSync("./node_modules/" + request, directory);
+    const file = Bun.resolveSync("./node_modules/" + request, folder);
     const mapped = browser?.["./" + path.relative(root, file)];
     return typeof mapped === "string" ? Bun.resolveSync(path.resolve(root, mapped), root) : file;
   }
@@ -243,11 +242,11 @@ function checkPackages(inputs: Bun.BuildMetafile["inputs"], tree: AppTree, packa
   }
 }
 
-async function bundle(root: string, entries: string[], { development, tsconfig, onExternalInput, server }: {
-  development?: boolean; tsconfig?: string; onExternalInput?: () => void;
+async function bundle(root: string, entries: string[], { development, tsconfig, onExternalInput, server, linkedPackages = false }: {
+  linkedPackages?: boolean; development?: boolean; tsconfig?: string; onExternalInput?: () => void;
   server?: { packages: Record<string, string>; actions: string };
 }) {
-  const tree = await appTree(root);
+  const tree = await appTree(root, linkedPackages);
   const { app } = tree;
   const plugins = [sourcePlugin(tree, !!server)];
   const handled = new Set<string>();
@@ -265,7 +264,7 @@ async function bundle(root: string, entries: string[], { development, tsconfig, 
   const { inputs, outputs } = result.metafile!;
   if (server) checkPackages(inputs, tree, server.packages);
   else checkBrowserModules(inputs, tree, handled);
-  if (Object.keys(inputs).some(tree.isShared)) onExternalInput?.();
+  if (Object.keys(inputs).some(file => !tree.holds(file))) onExternalInput?.();
   const assets = new Set(Object.values(outputs).filter(output => !output.entryPoint).flatMap(output => Object.keys(output.inputs)));
   if (!server && assets.size) throw Error("A browser module emitted a separate asset. Put the asset in public/ and refer to it by URL.");
   const files = new Map(result.outputs.map(file => [file.path, file]));
@@ -280,13 +279,13 @@ async function bundle(root: string, entries: string[], { development, tsconfig, 
   return scripts;
 }
 
-export function bunTools(source: SourceFiles, projects?: TypeProject[]): Partial<StandardTools> {
+export function bunTools(source: SourceFiles, projects?: TypeProject[], linkedPackages = false): Partial<StandardTools> {
   return {
     checkTypesWithBun: (work, entries) => checkTypes(work, entries, projects),
     buildStandardPages: options => buildStandardPages({
       ...options,
       compileModule: async (app: string, entry: string) => {
-        const page = (await bundle(app, [entry], options)).get(entry);
+        const page = (await bundle(app, [entry], { ...options, linkedPackages })).get(entry);
         if (!page) throw Error("The local builder produced no JavaScript.");
         return page;
       },
@@ -296,7 +295,7 @@ export function bunTools(source: SourceFiles, projects?: TypeProject[]): Partial
       const packages = JSON.parse(source.files["package.json"] ?? "{}").dependencies ?? {};
       for (const [name, version] of Object.entries(packages)) pinnedPackageVersion(name, version);
       const entries = [...new Set(Object.values(manifest.functions).map(fn => fn.entry))];
-      const scripts = await bundle(app, entries, { development, tsconfig, onExternalInput, server: { packages, actions } });
+      const scripts = await bundle(app, entries, { development, tsconfig, onExternalInput, linkedPackages, server: { packages, actions } });
       const bundles = Object.fromEntries(Object.entries(manifest.functions).map(([name, fn]) => {
         const output = scripts.get(fn.entry);
         if (!output) throw Object.assign(Error(`Function ${name} bundle must be a self-contained ESM module exporting handle.`), { code: "function.bundle-contract" });

@@ -13,7 +13,7 @@ export async function nativeBunTools(root: string, source: SourceTree) {
   }
   let customRootConfig = false;
   const projects = await requirePortableTypeConfig(root, source, () => { customRootConfig = true; });
-  const tools = bunTools(source, projects);
+  const tools = bunTools(source, projects, true);
   // Only the TypeScript package reads a custom tsconfig.json from the folder's root.
   return customRootConfig ? { ...tools, checkTypesWithBun: undefined } : tools;
 }
