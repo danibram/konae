@@ -240,6 +240,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KONAE_RELEASE_EVIDENCE: ${{ runner.temp }}/capacity.json
           CANDIDATE_IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/konae@${{ steps.build.outputs.digest }}
+          # The owner decides when this changes. A newer reference forgets the latency lost since this one.
+          LATENCY_REFERENCE_IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/konae:0.30.0
         run: |
           repo="${REGISTRY}/${OWNER}/konae"
           previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName' |
