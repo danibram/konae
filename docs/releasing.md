@@ -88,7 +88,9 @@ The compiled CLI downloads the Kernel that matches its version and verifies it a
 
 For each Linux architecture, the workflow builds both function runners and the Wasm preparer once. It passes them to both image jobs as the `functions-runner` BuildKit context. Each Dockerfile verifies the SHA-256 of all three executables.
 
-Before tagging a Konae image, the native runner pulls the previous release and the candidate by digest, rehearses the round trip, and extracts both binaries. It runs 30 handoffs of the candidate and five paired load trials with one dormant app, alternating the order. The workflow retains `upgrade.json` and `capacity.json`. A candidate failure blocks tagging. The previous binary can fail the new load test and still provide a baseline. The upgrade and rollback must both pass.
+Before tagging a Konae image, the native runner pulls the previous release and the candidate by digest, rehearses the round trip, and extracts both binaries. It runs 30 handoffs of the candidate and five paired load trials with one dormant app, alternating the order. The workflow retains `upgrade.json` and `capacity.json`. The upgrade and rollback must both pass.
+
+The load trials run beside the version in `LATENCY_REFERENCE_IMAGE`, in the workflow, on the same worker. A load blocks tagging when its median passes 1.2 times the idle latency and is at least 10% worse than the median of that version. A failed request, a late load generator or an idle p95 of 10 ms also blocks. The reference stays the same between releases, so small losses add up until they block. The log and the `latency` field of `capacity.json` give the change for each load. Only the owner of Konae changes the reference.
 
 The [operator rehearsal](operate.md#supervise-a-kernel-update) uses the installed digest, checks session continuity and repeats the trials at 100 and 1,000 additional apps. A release cannot certify the installation's reverse proxy, supervisor or storage provider.
 
