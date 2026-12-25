@@ -819,10 +819,7 @@ async fn capture_files(
             && let Some(file) = previous.file(&relative)
             && file.size == reference.size
             && file.is_in_place() == in_place
-            && match indexed_hashes.get(reference.id.as_str()) {
-                Some(expected) => file.sha256 == *expected,
-                None => matches!(reference.module.as_str(), "documents" | "file-intake"),
-            }
+            && indexed_hashes.get(reference.id.as_str()).is_none_or(|expected| file.sha256 == *expected)
             && let Some(version) = previous_versions.get(&reference.id)
         {
             captured.versions.insert(reference.id.clone(), version.clone());
