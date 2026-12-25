@@ -39,14 +39,20 @@ type BuildHost = {
 
 const defaultTools = { buildStandardPages, bundleFunctions, appEntry, assembleStaticArtifact, checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck };
 
+/** Puts Bun on the recipe's PATH. The compiled CLI contains it, so a computer needs no other copy. */
 async function runRecipe(root: string, development: boolean | undefined) {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn("npm", ["run", "build", ...(development ? ["--", "--dev"] : [])], {
-      cwd: root, stdio: "inherit", env: {...process.env, KONAE_PRIVATE_BUILD_OUTPUT: "1" } });
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (code === 0) resolve();
-      else reject(Error(`npm run build failed (${signal ?? code}).`));
+  await withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-bun-")), async (bin) => {
+    await symlink(process.execPath, path.join(bin, "bun"));
+    const env = {
+      ...process.env, KONAE_PRIVATE_BUILD_OUTPUT: "1", BUN_BE_BUN: "1", PATH: [bin, process.env.PATH].filter(Boolean).join(path.delimiter),
+    };
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn("npm", ["run", "build", ...(development ? ["--", "--dev"] : [])], { cwd: root, stdio: "inherit", env });
+      child.once("error", reject);
+      child.once("close", (code, signal) => {
+        if (code === 0) resolve();
+        else reject(Error(`npm run build failed (${signal ?? code}).`));
+      });
     });
   });
 }

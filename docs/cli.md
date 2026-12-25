@@ -94,13 +94,13 @@ The CLI uses Konae's standard recipe for newly initialized apps. Run `konae buil
 bun run konae -- dev --dir ./my-app [--port 8796] [--events-port 8797] [--reset] [--confirm-schema <confirmation>]
 ```
 
-Builds with the shared local builder and starts the matching `kernel` binary with a private copy of that build's sources, pages and Functions. When a source file in `app/` or the settings in `konae.json` change, `dev` builds again and switches the Kernel to the new copy. A failed build leaves the current Kernel running. If the Kernel rejects the new copy at startup, `dev` restarts it with the previous copy. Local accounts and rows stay in `data/`. Each build updates `actions.d.ts` beside `konae.json`, which types `miniapp.actions.call`.
+Checks types and builds with Bun 1.5.0, the version that `konae build` uses in its guest, and starts the matching `kernel` binary with a private copy of that build's sources, pages and Functions. When a source file in `app/` or the settings in `konae.json` change, `dev` builds again and switches the Kernel to the new copy. A failed build leaves the current Kernel running. If the Kernel rejects the new copy at startup, `dev` restarts it with the previous copy. Local accounts and rows stay in `data/`. Each build updates `actions.d.ts` beside `konae.json`, which types `miniapp.actions.call`.
 
 The Kernel checks the copy as a release and brings the local `data/database.sqlite` to the schema in that build. The local Kernel needs no owner account or connection to production.
 
 **Schema changes.** A change that loses data is refused with the plan's confirmation. Run `dev` again with `--confirm-schema` and that confirmation to apply it.
 
-`dev` builds on the host. It accepts a declared recipe or a legacy root script. Install the packages the app imports before starting it. A legacy root script runs in a temporary copy with the installed dependencies available. The Kernel opens the settings and app declarations left in that copy, alongside the built pages and Functions. When you edit the app during the build, `dev` queues another build with the edits.
+`dev` builds on the host with the Bun inside the compiled CLI, so a computer needs no other copy. A recipe script that names `bun` runs that copy too. From a repository checkout, run the CLI with Bun 1.5.0 or later. Development bundles are not minified and use the development version of React. `dev` accepts a declared recipe or a legacy root script. Install the packages the app imports before starting it. A legacy root script runs in a temporary copy with the installed dependencies available. The Kernel opens the settings and app declarations left in that copy, alongside the built pages and Functions. When you edit the app during the build, `dev` queues another build with the edits.
 
 **Which Kernel.** From a checkout, `dev` uses that checkout's Kernel binary and builds it with Cargo if absent. The compiled CLI downloads the Kernel release for its version and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary.
 
@@ -340,7 +340,7 @@ konae publish --dir ./my-app --url <installation> \
   --build-ref <reference> --reviewed-artifact-digest <sha256>
 ```
 
-An installation with managed builds disabled accepts the current `app/` sources and client artifacts. The standard recipe builds as part of publish. A custom recipe uses the `dist/` already produced by `konae build`. [Build and publish](reference/projects-and-releases.md#build-and-publish)
+An installation with managed builds disabled accepts the current `app/` sources and client artifacts. `publish` builds a standard app in the same guest as `konae build` and sends those files. When the last `konae build` or `publish` used the same sources, settings and toolchain, it sends that build again. A build in the guest needs `app/package-lock.json` when the app declares npm dependencies, and TypeScript options in `app/tsconfig.json`. An app with its own recipe uses the `dist/` already produced by `konae build`. [Build and publish](reference/projects-and-releases.md#build-and-publish)
 
 Set each signing secret with [`secret set`](#secret) first, because a release that signs with an unset secret is refused.
 
@@ -454,7 +454,7 @@ A refusal names the largest offending file and the totals.
 bun run konae -- export --dir ./my-app --out <empty folder> [--with-data]
 ```
 
-Writes the app folder into an empty folder: `konae.json`, `app/`, a fresh `dist/` and the files `init` writes. Secrets and `.konae/` never go with it.
+Writes the app folder into an empty folder: `konae.json`, `app/`, a current `dist/` and the files `init` writes. It builds a standard app in the guest when `dist/` is behind, as `publish` does. Secrets and `.konae/` never go with it.
 
 `--with-data` adds the published app's `data/` from `project_export`. It needs a credential from `login --export-data`.
 

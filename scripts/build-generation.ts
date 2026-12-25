@@ -9,7 +9,10 @@ import { isRelativePath } from "../src/lib/relative-path";
 
 type InventoryEntry = { path: string; sha256: string; size: number };
 export type BuildMode = "production" | "development";
-export type BuildProvenance = { candidateDigest: string; mode: BuildMode; configDigest?: string; externalInputs?: true };
+export type BuildProvenance = { candidateDigest: string; mode: BuildMode; configDigest?: string; externalInputs?: true;
+  /** Identifies the sources and the guest toolchain of a build made in the guest. */
+  inputDigest?: string;
+};
 type Receipt = { artifactDigest: string; provenance?: BuildProvenance };
 type BuildPointers = {
   version: 1;
@@ -140,6 +143,7 @@ async function readPointers(store: string): Promise<BuildPointers> {
     if (receipt !== undefined && (!validDigest(receipt?.artifactDigest) ||
         (receipt.provenance !== undefined && (!validDigest(receipt.provenance?.candidateDigest) || receipt.provenance.mode !== mode ||
           (receipt.provenance.configDigest !== undefined && !validDigest(receipt.provenance.configDigest)) ||
+          (receipt.provenance.inputDigest !== undefined && !validDigest(receipt.provenance.inputDigest)) ||
           (receipt.provenance.externalInputs !== undefined && receipt.provenance.externalInputs !== true))))) {
       throw Error(`Invalid build pointer at ${pointer}`);
     }

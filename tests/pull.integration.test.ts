@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { McpClient, type Transfer } from "../src/mcp/client";
 import { readTar } from "../src/lib/tar";
-import { INIT_TEMPLATES, buildLocal, configOf, initLocal, localKernel, publishLocal, readSettings, resetData, setDevSecrets } from "../scripts/konae";
+import { INIT_TEMPLATES, buildLocal, configOf, initLocal, localKernel, readSettings, resetData, setDevSecrets } from "../scripts/konae";
+import { publishLocal } from "../scripts/native-release.testing";
 import { pullLocal, readPulled } from "../scripts/pull";
 import { provideLocalAppDependencies } from "./local-app-deps";
 

@@ -26,7 +26,7 @@ export class BuildConsole {
   phaseName = "admission";
   private diagnostics: Diagnostic[] = [];
   private tail = { stdout: "", stderr: "" };
-  constructor(private readonly jsonl: boolean) {}
+  constructor(private readonly jsonl: boolean, private readonly terminal: Record<Channel, NodeJS.WritableStream> = process) {}
 
   private event(kind: string, fields: object) {
     this.seq++;
@@ -42,7 +42,7 @@ export class BuildConsole {
   output(stream: Channel, text: string) {
     if (!text) return;
     this.tail[stream] = (this.tail[stream] + text).slice(-16_384);
-    if (!this.jsonl) process[stream].write(terminalText(text));
+    if (!this.jsonl) this.terminal[stream].write(terminalText(text));
     let offset = 0;
     while (offset < text.length) {
       // A UTF-16 code unit takes at most three UTF-8 bytes.
@@ -70,14 +70,14 @@ export class BuildConsole {
     for (const item of items) {
       this.diagnostics.push(item);
       this.event("diagnostic", item);
-      if (!this.jsonl) process.stderr.write(terminalText(item.message) + "\n");
+      if (!this.jsonl) this.terminal.stderr.write(terminalText(item.message) + "\n");
     }
   }
 
   result(result: Result) {
     this.event("result", { ...result, inputDigest: this.inputDigest, lastSeq: this.seq + 1, diagnostics: this.diagnostics });
     if (!this.jsonl && result.status === "succeeded") {
-      process.stdout.write(result.dependencyDiff ? JSON.stringify(result.dependencyDiff) + "\n" : `Built dist/ with artifact digest ${result.artifactDigest}\n`);
+      this.terminal.stdout.write(result.dependencyDiff ? JSON.stringify(result.dependencyDiff) + "\n" : `Built dist/ with artifact digest ${result.artifactDigest}\n`);
     }
   }
 }

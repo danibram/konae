@@ -69,7 +69,7 @@ The Functions interface, actor binding, action allowlist, replay behavior, and e
 
 The editor in `src/` and the CLI in `scripts/konae.ts` talk to Konae over the owner's MCP. Both use `publishProject` in `src/deployments/release.ts` to send the candidate, ask for a plan and apply it. The Kernel checks the candidate again during release. `konae tool <name>` calls an owner tool by name.
 
-The editor runs the Validation Gate before Apply and builds the candidate in the browser. The CLI and the script inside an exported folder can build on the local machine. They share the compiler and artifact assembler. Each still coordinates its own build. `konae dev` builds locally and runs the `kernel` binary on the app folder. [Current build contract](./adr/0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md) · [Local and preview differences](./divergences.md)
+The editor runs the Validation Gate before Apply and builds the candidate in the browser. `konae build`, `publish` and `export` build a standard app with Bun in an Unkernel guest. `konae dev` runs the same Bun version on the local machine. The script inside an exported folder builds with esbuild. All of them share the artifact assembler. `konae dev` runs the `kernel` binary on the app folder. [Current build contract](./adr/0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md) · [Local and preview differences](./divergences.md)
 
 ### Modules of `kernel`
 

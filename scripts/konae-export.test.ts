@@ -10,7 +10,8 @@ import { verifyServerFolder } from "../src/kernel/functions";
 import type { MiniAppProject } from "../src/lib/types";
 import { readAppFolder, sourcesPayload } from "../src/lib/import-folder";
 import { sourceBytes } from "../src/lib/source-files";
-import { buildLocal, exportLocal } from "./konae";
+import { buildLocal } from "./konae";
+import { exportLocal } from "./native-release.testing";
 import { folderBuildCandidate } from "./folder-build-candidate";
 import { readSourceTree } from "./source-tree";
 
