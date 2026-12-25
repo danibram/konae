@@ -18,6 +18,8 @@ on:
       - src/lib/node-compat.js
       - scripts/guest-bun.ts
       - scripts/guest-bun.test.ts
+      - scripts/guest-npm.ts
+      - scripts/guest-npm.test.ts
       - scripts/module-requests.ts
       - scripts/portable-type-config.ts
       - spikes/unified-build/preview-latency.mjs
@@ -50,4 +52,4 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: bun test --timeout 30000 scripts/guest-bun.test.ts
+      - run: bun test --timeout 30000 scripts/guest-bun.test.ts scripts/guest-npm.test.ts
