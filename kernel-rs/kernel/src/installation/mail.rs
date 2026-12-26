@@ -2685,6 +2685,93 @@ mod tests {
         assert_eq!(missing_reflection, None, "a failed app mirror must remain recoverable");
     }
 
+    fn pending_notices(db: &Connection, count: usize, next_attempt_at: i64) -> Result<()> {
+        db.execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO jobs(id, purpose, recipient, scope, app_name, token_hash, link_expires_at,
+                              state, next_attempt_at, created_at, updated_at)
+             SELECT 'job-' || i, 'notify', 'owner@example.test', 'deployment:a', 'Tasks', '', 0,
+                    'pending', ?2, 1, 1 FROM n",
+            params![count, next_attempt_at],
+        )?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn due_mail_respects_protected_scopes_and_expired_smtp_leases() -> Result<()> {
+        let fixture = fixture(Scripted::new()).await;
+        let db = fixture.db();
+        let other = fixture.queue();
+        let smtp = queue_in(&fixture.root, scripted_as(Scripted::new(), "smtp"), Limits::default());
+        let protected = r#"["deployment:a"]"#;
+        pending_notices(&db, 1, 100)?;
+        assert!(!other.has_due_jobs(99, "[]")?);
+        assert!(other.has_due_jobs(100, "[]")?);
+        assert!(!other.has_due_jobs(100, protected)?);
+        db.execute("UPDATE jobs SET leased_until=120", [])?;
+        assert!(!smtp.has_due_jobs(120, "[]")?);
+        assert!(other.has_due_jobs(121, "[]")?);
+        db.execute("UPDATE jobs SET next_attempt_at=200", [])?;
+        assert!(!other.has_due_jobs(121, "[]")?);
+        assert!(smtp.has_due_jobs(121, "[]")?);
+        assert!(!smtp.has_due_jobs(121, protected)?);
+        db.execute("UPDATE jobs SET purpose='invitation'", [])?;
+        assert!(!smtp.has_due_jobs(121, "[]")?);
+        db.execute("UPDATE jobs SET purpose='notify', state='failed'", [])?;
+        assert!(!smtp.has_due_jobs(201, "[]")?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "measures mail queue polling and lease writes"]
+    async fn bench_round5_maildue() -> Result<()> {
+        let protected = r#"["deployment:other"]"#;
+        for (case, transport, count, due) in [
+            ("small", "scripted", 8, false),
+            ("future_10000", "scripted", 10_000, false),
+            ("smtp_future_10000", "smtp", 10_000, false),
+            ("smtp_due_10000", "smtp", 10_000, true),
+        ] {
+            let fixture = fixture(scripted_as(Scripted::new(), transport)).await;
+            let queue = fixture.queue();
+            let at = now();
+            pending_notices(&fixture.db(), count, at + DAY_MS)?;
+            if due {
+                fixture.db().execute("UPDATE jobs SET next_attempt_at=?1 WHERE id='job-1'", [at])?;
+            }
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let ready = queue.has_due_jobs(at, protected)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(ready, due);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("maildue case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+
+        let fixture = fixture(Scripted::new()).await;
+        let queue = fixture.queue();
+        pending_notices(&fixture.db(), BATCH as usize, 0)?;
+        let mut samples = Vec::new();
+        for run in 0..36 {
+            fixture.db().execute("UPDATE jobs SET leased_until=NULL, attempts=0", [])?;
+            let start = std::time::Instant::now();
+            let claimed = queue.claim(protected)?;
+            let elapsed = start.elapsed().as_nanos();
+            assert_eq!(claimed.len(), BATCH as usize);
+            if run >= 5 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("maildue case=claim_20 n=31 p50={} p95={} ns", samples[15], samples[29]);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_restarted_smtp_worker_keeps_an_expired_inflight_notice_uncertain() {
         let transport = Scripted::new();
