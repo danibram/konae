@@ -615,6 +615,114 @@ fn page_query_input(
 mod page_path_tests {
     use super::*;
 
+    fn page_program(paths: impl IntoIterator<Item = String>) -> String {
+        let mut actions = serde_json::Map::new();
+        for (i, path) in paths.into_iter().enumerate() {
+            actions.insert(format!("posts.item{i:02}"), json!({
+                "kind":"query", "access":"anonymous",
+                "statement":"SELECT title FROM posts WHERE slug = ?1 LIMIT 1",
+                "bindings":[{"source":"input","key":"slug","type":"string"}],
+                "page":{"path":path,"file":"post.html"}
+            }));
+        }
+        json!({"version":1,"actions":actions}).to_string()
+    }
+
+    fn ordered_match(pattern: &str, path: &str) -> Option<serde_json::Map<String, Value>> {
+        let mut segments = path.trim_start_matches('/').split('/');
+        let mut params = serde_json::Map::new();
+        for pattern in pattern.trim_start_matches('/').split('/') {
+            let value = segments.next()?;
+            if let Some(key) = pattern.strip_prefix(':') {
+                params.insert(key.to_owned(), Value::String(value.to_owned()));
+            } else if pattern != value {
+                return None;
+            }
+        }
+        segments.next().is_none().then_some(params)
+    }
+
+    #[test]
+    fn page_lookup_matches_ordered_patterns_and_keeps_captures() {
+        // Include overlapping and legacy patterns because RouteTable also parses unchecked actions.
+        for first in ["/shop/:id", "/:shop/new"] {
+            let paths = [
+                first, "/shop/new", "/shop/:name", "/posts/:slug/more", "/posts/:slug",
+                "/posts/:slug/by/:author", "/posts/:slug/by/:author/edit",
+            ];
+            let table = RouteTable::parse(&page_program(paths.map(str::to_owned)));
+            let mut reference = paths;
+            reference.sort_by_key(|path| {
+                std::cmp::Reverse(path.split('/').filter(|part| !part.starts_with(':')).count())
+            });
+            for path in [
+                "/shop/new", "/shop/item", "///shop/", "/other/new", "/posts/100%",
+                "/posts/xy/by/abc", "/posts/xy/by/abc/edit", "/posts/xy/by/abc/view",
+                "posts/雪/more", "/posts//more", "/posts/a/", "/posts", "/", "/post/one",
+            ] {
+                let expected = reference.iter().find_map(|pattern| {
+                    ordered_match(pattern, path).map(|params| (*pattern, params))
+                });
+                let actual = table.find_page(path).map(|(action, page, params)| {
+                    assert_eq!(action.page.as_ref(), Some(page));
+                    (page["path"].as_str().unwrap(), params)
+                });
+                assert_eq!(actual, expected, "{path}");
+            }
+        }
+        assert!(!RouteTable::parse(&page_program([])).has_pages());
+    }
+
+    #[test]
+    #[ignore = "measures page lookup separately from route table construction"]
+    fn bench_round5_pagepaths() {
+        use std::{hint::black_box, time::Instant};
+
+        fn report(case: &str, mut samples: Vec<u128>) {
+            samples.sort_unstable();
+            eprintln!("pagepaths case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+
+        for (label, count, shared) in [("single", 1, false), ("distinct", 100, false), ("shared", 100, true)] {
+            let source = page_program((0..count).map(|i| {
+                if shared { format!("/posts/:slug/view{i:02}") } else { format!("/s{i:02}/:slug") }
+            }));
+            let table = RouteTable::parse(&source);
+            assert_eq!(table.program.actions.len(), count);
+            crate::action_shape::check_program(&table.program).unwrap();
+            let hit = if shared { "/posts/abc/view99" } else if count == 1 { "/s00/abc" } else { "/s99/abc" };
+            let miss = if shared { "/posts/abc/absent" } else { "/absent/abc" };
+            for (kind, path, found) in [("hit", hit, true), ("miss", miss, false)] {
+                let mut samples = Vec::new();
+                for run in 0..36 {
+                    let start = Instant::now();
+                    let mut matches = 0;
+                    for _ in 0..64 {
+                        matches += usize::from(black_box(table.find_page(black_box(path))).is_some());
+                    }
+                    let elapsed = start.elapsed().as_nanos();
+                    assert_eq!(matches, if found { 64 } else { 0 });
+                    if run >= 5 {
+                        samples.push(elapsed / 64);
+                    }
+                }
+                report(&format!("{label}_{kind}"), samples);
+            }
+            assert_eq!(table.find_page(hit).unwrap().2["slug"], "abc");
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = Instant::now();
+                let parsed = RouteTable::parse(black_box(&source));
+                let elapsed = start.elapsed().as_nanos();
+                assert!(parsed.has_pages());
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            report(&format!("{label}_parse"), samples);
+        }
+    }
+
     #[test]
     fn page_path_keeps_axum_decoded_percent_values() {
         assert_eq!(match_page("/posts/:slug", "/posts/100%"), Some(serde_json::json!({"slug": "100%"}).as_object().unwrap().clone()));
