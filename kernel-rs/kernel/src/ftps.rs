@@ -611,8 +611,7 @@ pub async fn start(state: &AppState) -> Result<Option<Runtime>> {
         if !installation_storage || !state.app_recovery.protects(&credential.app_id)
         {
             let deployment = deployments
-                .values()
-                .find(|deployment| deployment.id == credential.app_id)
+                .by_id(&credential.app_id)
                 .with_context(|| {
                     format!(
                         "FTPS credential {} names app {}, which is not served by this installation",

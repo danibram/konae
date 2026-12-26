@@ -418,7 +418,7 @@ async fn sign_in(
     identity: VerifiedIdentity,
 ) -> std::result::Result<auth::IdentitySignIn, AuthError> {
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
-    if state.deployments.read().await.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)) {
+    if state.deployments.read().await.by_id_where(&deployment.id, super::policy::passkeys_only).is_some() {
         return Err(AuthError::InvalidChallenge);
     }
     let auth = invitations::store(state, deployment)?;
@@ -432,15 +432,13 @@ async fn sign_in(
             |email| {
                 deployments
                     .blocking_read()
-                    .values()
-                    .find(|current| current.id == new_id)
+                    .by_id(&new_id)
                     .is_some_and(|current| current.signup_policy.allows(email))
             },
             |email| {
                 deployments_too
                     .blocking_read()
-                    .values()
-                    .find(|current| current.id == invited_id)
+                    .by_id(&invited_id)
                     .is_some_and(|current| current.signup_policy.allows_invitation(email))
             },
             invitations::mark_accepted,

@@ -162,7 +162,8 @@ pub async fn auth_request(
                     .deployments
                     .read()
                     .await
-.values().find(|current| current.id == deployment.id).map(|current| current.signup_policy.allows(&requested));
+                    .by_id(&deployment.id)
+                    .map(|current| current.signup_policy.allows(&requested));
                 match allowed {
                     None => return error(StatusCode::NOT_FOUND, "Deployment not found."),
                     Some(false) => return error(StatusCode::FORBIDDEN, SIGNUP_REFUSED),

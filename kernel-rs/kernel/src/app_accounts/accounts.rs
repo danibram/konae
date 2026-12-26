@@ -305,8 +305,7 @@ fn send(mail: &dyn AccountMail, challenge: IssuedChallenge, page: &str) -> Resul
 
 fn current_deployment_admits(deployments: &crate::deployments::LiveDeployments, id: &str, email: &str) -> bool {
     deployments
-        .values()
-        .find(|current| current.id == id)
+        .by_id(id)
         .is_some_and(|current| current.signup_policy.allows(email))
 }
 
@@ -357,14 +356,22 @@ pub async fn complete_app(
     let password = password.to_owned();
     let chosen = blocking(move || NewPassword::prepare(&password)).await?;
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
-    let deployments = state.deployments.read().await.clone();
-    if super::policy::passkeys_only(deployment) || deployments.values().any(|d| d.id == deployment.id && super::policy::passkeys_only(d)) { return Err(AuthError::SignupClosed); }
-    let id = deployment.id.clone();
+    let current = {
+        let deployments = state.deployments.read().await;
+        if super::policy::passkeys_only(deployment)
+            || deployments.by_id_where(&deployment.id, super::policy::passkeys_only).is_some()
+        {
+            return Err(AuthError::SignupClosed);
+        }
+        deployments.shared_by_id(&deployment.id)
+    };
     let auth = app_store(state, deployment)?;
     let token = token.to_owned();
     let session = blocking(move || {
         auth.complete_challenge(purpose, &token, chosen, |email| {
-            current_deployment_admits(&deployments, &id, email) }) }).await?;
+            current.as_ref().is_some_and(|app| app.signup_policy.allows(email))
+        })
+    }).await?;
     let operation = if purpose == Purpose::Recovery { crate::usage::Operation::Login } else { crate::usage::Operation::Signup };
     crate::usage::count(&state.data_root, &deployment.id, operation);
     Ok(session)
