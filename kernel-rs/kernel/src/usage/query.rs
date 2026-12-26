@@ -448,6 +448,45 @@ pub(super) fn retained_states(
     Ok(json!({"states": states, "retainedOnly": true}))
 }
 
+#[cfg(test)]
+#[test]
+#[ignore]
+fn bench_round7_rowpage() -> Result<()> {
+    for (case, count) in [("empty", 0), ("one", 1), ("full", 100), ("more", 101)] {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE signals(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                                  at INTEGER NOT NULL, properties TEXT NOT NULL);
+             CREATE INDEX signals_by_name ON signals(name, id);",
+        )?;
+        for id in 1..=count {
+            let properties = json!({"id": id, "sku": "sku-217", "quantity": 3, "paid": true});
+            db.execute(
+                "INSERT INTO signals(name, at, properties) VALUES ('order.placed', ?1, ?2)",
+                params![id, properties.to_string()],
+            )?;
+        }
+        let mut samples = Vec::with_capacity(31);
+        for run in 0..36 {
+            let start = std::time::Instant::now();
+            let page = read_signals_in(Some(&db), Some("order.placed"), i64::MAX)?;
+            let elapsed = start.elapsed().as_nanos();
+            let rows = page["signals"].as_array().unwrap();
+            assert_eq!(rows.len(), count.min(100) as usize);
+            if count > 0 {
+                assert_eq!(rows[0]["properties"]["id"], count);
+            }
+            assert_eq!(page["nextCursor"], if count > 100 { json!("2") } else { Value::Null });
+            if run >= 5 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("rowpage case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+    }
+    Ok(())
+}
+
 pub fn read_signals(path: &Path, name: Option<&str>, cursor: Option<&str>) -> Result<Value> {
     let before = crate::row_page::before(cursor)?;
     read_snapshot(path, |snapshot| read_signals_in(snapshot, name, before))
