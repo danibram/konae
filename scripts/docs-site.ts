@@ -111,7 +111,11 @@ export function sections(page: Page) {
     const heading = fenced ? null : /^(#{1,6}) (.+)$/.exec(line);
     if (heading) {
       const id = slug(heading[2].replace(/[`*]/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1"), seen);
-      if (heading[1] === "##") { close(); current = { path: `${page.route}#${id}`, title: plain(heading[2]), lines: [] }; continue; }
+      if (heading[1].length > 1) {
+        close();
+        current = { path: `${page.route}#${id}`, title: plain(heading[2]), lines: [] };
+        continue;
+      }
     }
     if (!/^# /.test(line) || fenced) current.lines.push(line);
   }
@@ -131,10 +135,12 @@ export function seedStatements(site: Site) {
     size = 0;
   };
   for (const row of site.pages.flatMap(sections)) {
-    const values = `(${[row.path, row.page, row.title, row.body.slice(0, 20_000)].map(quote).join(", ")})`;
-    if (size + Buffer.byteLength(values) > 80_000) flush();
+    const values = `(${[row.path, row.page, row.title, row.body].map(quote).join(", ")})`;
+    const bytes = Buffer.byteLength(values);
+    if (bytes > 80_000) throw Error(`Split the docs section at ${row.path} before seeding search.`);
+    if (size + bytes > 80_000) flush();
     batch.push(values);
-    size += Buffer.byteLength(values);
+    size += bytes + 2;
   }
   flush();
   return statements;

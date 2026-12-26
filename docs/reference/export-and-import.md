@@ -12,7 +12,20 @@ If you import a copy from before enrollment, the account disappears from the lis
 
 When replacing data, matching accounts keep their current password, email verification, passkeys and suspensions. An ID with a different email stops the import.
 
-Verify the original hostname on the destination and select it for passkeys before signing in. If the hostname changes, the new host refuses both the old credentials and sessions from the previous host. Email users can sign in and add a new passkey. For a user without email, [reset access](../accounts-and-access.md#keep-a-second-way-in) for the existing ID on the selected host. Creating another account with the same name gives it a different ID and different access to rows and files.
+```mermaid
+flowchart TB
+  A{"Same passkey host?"} -->|Yes| B["Verify and select<br/>the original host"]
+  B --> C["Use the existing passkey"]
+  A -->|No| D{"How did the user join?"}
+  D -->|Without email| F["Owner resets access<br/>for the same account ID"]
+  D -->|With email| G{"Password enabled?"}
+  G -->|Yes| E["Sign in and add<br/>a new passkey"]
+  G -->|No| H["Keep the old host<br/>before moving"]
+```
+
+Verify the original hostname on the destination and select it for passkeys before signing in. If the hostname changes, the new host refuses both the old credentials and sessions from the previous host. Users with another sign-in method can sign in and add a new passkey. For an account without email, [reset access](../accounts-and-access.md#keep-a-second-way-in) for the existing ID on the selected host. Creating another account with the same name gives it a different ID and different access to rows and files.
+
+If a passkeys-only app has users who joined by email, keep the original hostname. The editor offers no reset for these accounts, and an email invitation does not give them a password. See [the recovery rules](../adr/0023-passkeys-for-private-apps.md#loss-and-recovery).
 
 ## Export and import an app
 

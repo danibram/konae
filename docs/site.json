@@ -64,7 +64,7 @@
       "operate.md",
       { "page": "disk-async.md", "label": "Persistent disk with an S3 replica" },
       "ftps.md",
-      "reference/store-inventory.md",
+      { "page": "reference/store-inventory.md", "label": "Recovery and store inventory" },
       "reference/block-copies.md",
       "app-recovery.md",
       "recovery-drill.md",

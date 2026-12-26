@@ -12,7 +12,7 @@ Someone who builds an app for personal use should be able to open it without con
 
 The app controls which methods it offers. Each account owns its credentials. For a public or private app with Auth on and an isolated hostname, allow `["passkey"]`, `["password","passkey"]` and `["password","google","passkey"]`. Preserve email and Google sign-in and the existing signup policy when adding passkeys. The exclusive mode requires invitation signup, or open signup where [people enroll themselves](#an-open-app-can-let-people-enroll-themselves). Keep the top-level `signInMethods` field in `konae.json` as [ADR-0015](0015-an-app-turns-on-the-modules-it-uses.md) specifies.
 
-An owner can add a passkey without migrating existing accounts. Refuse removing password sign-in while accounts or invitations exist. Refuse removing passkeys while a user has no email, a key remains active or a registration link is live. A user without email never gains password recovery or impersonation by joining a mixed app. Owner sign-in to Konae stays unchanged.
+An owner can add a passkey without migrating existing accounts. Refuse removing password sign-in while any account or unexpired pending invitation exists. Refuse removing passkeys while a user has no email, a key remains active or a registration link is live. A user without email never gains password recovery or impersonation by joining a mixed app. Owner sign-in to Konae stays unchanged.
 
 ### The owner authorizes enrollment and the user creates the passkey
 
@@ -46,7 +46,9 @@ Use a maintained server library for [WebAuthn registration and authentication](h
 
 Users can add a second passkey after proving possession of an existing one. Access > Users lists credentials and lets the owner revoke one. Revocation ends the account's sessions and outstanding authorizations. Warn before removing the last usable credential, but allow immediate revocation after loss.
 
-If all credentials are lost, the owner can explicitly reset access for an account without email. Accounts with email keep their existing recovery methods. Require fresh owner authentication, identify the account by ID, record the operation, revoke old credentials and sessions, and issue a new enrollment link. Recovery preserves the ID and rows. It cannot resume a suspended account. A standalone Kernel needs an equivalent local administrative operation.
+The editor offers an owner reset for accounts without email. An account with email can use email recovery when the app offers passwords. In a passkeys-only app, the Kernel also accepts an owner reset for an email account that has accepted its invitation. The [editor dialog](../../src/components/AccountPasskeyDialog.tsx) hides that control for all email accounts. Keep the [original hostname](../reference/export-and-import.md#moving-passkeys) when moving such an app.
+
+For a reset, use the [owner session](../../kernel-rs/konae/src/mcp/mod.rs) and the [Kernel account checks](../../kernel-rs/kernel/src/app_accounts/passkeys.rs). Require fresh owner authentication, identify the account by ID, record the operation, revoke old credentials and sessions, and issue a new enrollment link. Recovery preserves the ID and rows. It cannot resume a suspended account. A standalone Kernel needs an equivalent local administrative operation.
 
 This gives the owner the power to take over a personal account through a visible reset. Limit that power to accounts created under this policy. Delegated credentials, including those with `manage_users`, cannot obtain enrollment or recovery links. Never put a link or challenge in audit logs.
 

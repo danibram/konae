@@ -91,4 +91,6 @@ You can start in the editor, change the files in a terminal and take the app to 
 - [Carry data through schema changes](./guides/schema-transformations.md)
 - [Example apps](./examples.md)
 - [Operate an installation](./operate.md), for whoever runs a Kernel
+- [Choose a recovery path](./reference/store-inventory.md#which-operation-to-run) after losing a disk or changing the wrong rows
+- [Move an existing S3 installation to one folder per app](./operate.md#move-an-installation-to-one-folder-per-app)
 - [Run Konae on persistent disk with an S3 replica](./disk-async.md), an experimental storage mode

@@ -85,7 +85,7 @@ Deleting removes access. The project leaves the owner's list, its scheduled work
 
 The installation keeps the stored rows, app accounts, uploaded files, sources and signing secrets, and records the project, its owner and the time in `installation_deleted_projects`. With installation storage they stay in the bucket. Otherwise the app folder moves to `deleted/` in the data directory, and so does the folder of a project that never published. Uploads that live in an S3 file store stay there. Copies made after the deletion do not include the project. No command brings a deleted project back, and its ID cannot be used again.
 
-To erase a person's data, delete their rows, account and files before you delete the project. With installation storage, the restore points of the app still hold the earlier versions, and the last of them leaves the bucket up to six weeks later. An installation with the layout of 0.29 keeps them.
+To erase a person's data, delete their rows, account and files before you delete the project. Earlier versions can survive in [restore points](../operate.md#restore-points-in-the-bucket) and independent copies. Their removal depends on retention and cleanup. Disabling the sweep keeps old objects in layout 2. Layout 1 has no sweep.
 
 It answers with the deleted Deployment IDs. Read back with `projects_list`.
 
