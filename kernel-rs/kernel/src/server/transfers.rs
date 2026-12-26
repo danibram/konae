@@ -146,33 +146,42 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)) })?)
     }).await?;
     let mut expired = Vec::new();
-    let mut uploads = HashMap::<PathBuf, std::collections::HashSet<String>>::new();
+    let mut uploads = HashMap::<PathBuf, HashMap<String, PathBuf>>::new();
     for (id, principal, body) in ids {
         if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
             .contains_key(&format!("transfer:{id}"))
         {
             continue;
         }
-        let _ = tokio::fs::remove_file(transfer_path(state, &id)?).await;
+        let path = transfer_path(state, &id)?;
         if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true)
             && let Some(deployment) = principal.strip_prefix("runtime:").and_then(|rest| rest.split(':').next())
         {
             let directory = crate::layout::files(&state.data_root, deployment);
-            uploads.entry(directory).or_default().insert(id.clone());
+            uploads.entry(directory).or_default().insert(id.clone(), path);
+        } else {
+            let _ = tokio::fs::remove_file(path).await;
         }
         expired.push(id);
     }
-    for (directory, ids) in uploads {
-        let Ok(mut entries) = tokio::fs::read_dir(directory).await else { continue };
-        while let Some(entry) = entries.next_entry().await? {
-            let name = entry.file_name();
-            if let Some(name) = name.to_str().and_then(|name| name.strip_prefix('.'))
-                && let Some((id, _)) = name.split_once(".blob.upload-")
-                && ids.contains(id)
-            {
-                let _ = tokio::fs::remove_file(entry.path()).await;
+    for (directory, paths) in uploads {
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            for path in paths.values() {
+                let _ = std::fs::remove_file(path);
             }
-        }
+            let Ok(entries) = std::fs::read_dir(directory) else { return Ok(()) };
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                if let Some(name) = name.to_str().and_then(|name| name.strip_prefix('.'))
+                    && let Some((id, _)) = name.split_once(".blob.upload-")
+                    && paths.contains_key(id)
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            Ok(())
+        }).await??;
     }
     for batch in expired.chunks(128) {
         let ids = batch.to_vec();
@@ -639,13 +648,17 @@ mod tests {
                     if id == &live { now_ms() + 60_000 } else { 0 }],
             )?;
         }
+        std::fs::create_dir_all(root.join("transfers"))?;
         let remove = [
+            transfer_path(&state, &first)?,
+            transfer_path(&state, &ordinary)?,
             a.join(format!(".{first}.blob.upload-one")),
             a.join(format!(".{first}.blob.upload-retry")),
             a.join(format!(".{second}.blob.upload-one")),
             b.join(format!(".{other}.blob.upload-one")),
         ];
         let keep = [
+            transfer_path(&state, &live)?,
             a.join(format!(".{first}.blob")),
             a.join(format!(".{first}0.blob.upload-one")),
             a.join(format!(".{first}.blob.upload")),
