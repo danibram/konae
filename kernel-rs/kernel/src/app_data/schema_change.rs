@@ -280,6 +280,7 @@ fn install_search_and_check_actions(
 
 fn derive(transaction: &Connection, scratch: &Scratch, change: &mut Change) -> Result<()> {
     let live = Schema::read(transaction)?;
+    let before_tables = change.statements.len();
     for wanted in &scratch.schema.tables {
         match live.table(&wanted.name) {
             None => run(transaction, change, wanted.sql.clone())?,
@@ -298,7 +299,12 @@ fn derive(transaction: &Connection, scratch: &Scratch, change: &mut Change) -> R
             run(transaction, change, format!("DROP TABLE {}", quote(&current.name)))?;
         }
     }
-    let indexes = Schema::read(transaction)?.indexes;
+    // Dropping or rebuilding a table also removes its indexes.
+    let indexes = if change.statements.len() == before_tables {
+        live.indexes
+    } else {
+        Schema::read(transaction)?.indexes
+    };
     for current in &indexes {
         let wanted = scratch.schema.index(&current.name);
         if !wanted.is_some_and(|wanted| same_sql(&wanted.sql, &current.sql)) {
