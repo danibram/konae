@@ -104,21 +104,37 @@ enum Revision {
 
 struct CachedIndex {
     revision: Revision,
-    search: Search,
     index: Connection,
 }
 
 type IndexSlot = Arc<Mutex<Option<CachedIndex>>>;
 
-static INDEXES: Mutex<VecDeque<(uuid::Uuid, IndexSlot)>> = Mutex::new(VecDeque::new());
+struct Projection {
+    generation: uuid::Uuid,
+    table: String,
+    columns: Vec<String>,
+    slot: IndexSlot,
+}
 
-fn cache_slot(generation: uuid::Uuid) -> IndexSlot {
+static INDEXES: Mutex<VecDeque<Projection>> = Mutex::new(VecDeque::new());
+
+fn cache_slot(generation: uuid::Uuid, search: &Search) -> IndexSlot {
     let mut indexes = INDEXES.lock().unwrap_or_else(|error| error.into_inner());
     let entry = indexes
         .iter()
-        .position(|(id, _)| *id == generation)
-.and_then(|position| indexes.remove(position)).unwrap_or_else(|| (generation, Arc::default()));
-    let index = entry.1.clone();
+        .position(|entry| {
+            entry.generation == generation
+                && entry.table == search.table
+                && entry.columns == search.columns
+        })
+        .and_then(|position| indexes.remove(position))
+        .unwrap_or_else(|| Projection {
+            generation,
+            table: search.table.clone(),
+            columns: search.columns.clone(),
+            slot: Arc::default(),
+        });
+    let index = entry.slot.clone();
     indexes.push_back(entry);
     if indexes.len() > MAX_INDEXES_RETAINED {
         indexes.pop_front();
@@ -129,7 +145,7 @@ fn cache_slot(generation: uuid::Uuid) -> IndexSlot {
 unsafe extern "C" fn drop_connection_key(pointer: *mut c_void) {
     // SQLite passes back the boxed key when it drops the connection's client data.
     let key = unsafe { Box::from_raw(pointer.cast::<uuid::Uuid>()) };
-    INDEXES.lock().unwrap_or_else(|error| error.into_inner()).retain(|(id, _)| id != key.as_ref());
+    INDEXES.lock().unwrap_or_else(|error| error.into_inner()).retain(|entry| entry.generation != *key);
 }
 
 fn connection_key(connection: &Connection) -> Result<uuid::Uuid> {
@@ -209,22 +225,16 @@ fn cached_matches(
     phrase: &str,
     deadline: Instant,
 ) -> Result<String> {
-    let index = cache_slot(generation);
+    let index = cache_slot(generation, &search);
     let mut cache = index.lock().unwrap_or_else(|error| error.into_inner());
     ensure!(Instant::now() <= deadline, "Search index exceeded its time limit.");
-    if let Some(entry) = cache.as_ref().filter(|entry| {
-        entry.revision == revision
-            && entry.search.table == search.table
-            && entry.search.columns == search.columns }) { return matching_ids(&entry.index, phrase, deadline);
+    if let Some(entry) = cache.as_ref().filter(|entry| entry.revision == revision) {
+        return matching_ids(&entry.index, phrase, deadline);
     }
     *cache = None;
     let index = build_index(source, &search, deadline)?;
     let matches = matching_ids(&index, phrase, deadline)?;
-    *cache = Some(CachedIndex {
-        revision,
-        search,
-        index,
-    });
+    *cache = Some(CachedIndex { revision, index });
     Ok(matches)
 }
 fn build_index(source: &Connection, search: &Search, deadline: Instant) -> Result<Connection> {
@@ -306,6 +316,69 @@ mod tests {
         Ok(())
     }
 
+    fn notes_column(column: &str) -> ActionDefinition {
+        let mut action = notes_action();
+        action.extra.get_mut("search").unwrap()["columns"] = json!([column]);
+        action
+    }
+
+    #[test]
+    fn alternating_columns_follow_writes_and_rollback() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("konae-columns-{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Connection::open(&path)?;
+        notes(&db)?;
+        let other = Connection::open(&path)?;
+        let title = notes_column("title");
+        let body = notes_column("body");
+        let check = |titles: &[i64], bodies: &[i64]| {
+            assert_eq!(query_as(&db, &title, "alice", "apple"), titles);
+            assert_eq!(query_as(&db, &body, "alice", "apple"), bodies);
+        };
+        check(&[], &[1]);
+        db.execute_batch("UPDATE notes SET title='Apple', body='Pie' WHERE id=1")?;
+        check(&[1], &[]);
+        other.execute_batch("UPDATE notes SET title='Pear', body='Apple' WHERE id=1")?;
+        check(&[], &[1]);
+        db.execute_batch("BEGIN; UPDATE notes SET title='Apple', body='Pie' WHERE id=1")?;
+        check(&[1], &[]);
+        db.execute_batch("ROLLBACK")?;
+        check(&[], &[1]);
+        drop(other);
+        drop(db);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures repeated and alternating full-text queries"]
+    fn bench_round4_projections() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        notes(&db)?;
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+             INSERT INTO notes SELECT i,'alice',CASE WHEN i=3 THEN 'Apple' ELSE 'Title' END,'Text' FROM n;"
+        )?;
+        crate::restrict_database(&db)?;
+        let actions = [notes_column("body"), notes_column("title")];
+        for (case, width) in [("hot", 1), ("alternate", 2)] {
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let column = run % width;
+                crate::app_data::arm_deadline(&db)?;
+                let start = Instant::now();
+                let ids = query_as(&db, &actions[column], "alice", "apple");
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(ids, [[1], [3]][column]);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("projections case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
+
     #[test]
     fn search_respects_the_actor_refreshes_the_index_and_rebuilds_after_reopen() {
         let root = std::env::temp_dir().join(format!("konae-search-{}", uuid::Uuid::new_v4()));
@@ -316,19 +389,20 @@ mod tests {
         notes(&source).unwrap();
         crate::restrict_database(&source).unwrap();
         let action = notes_action();
+        let projection = read(&action, "notes.search").unwrap().unwrap().0;
         crate::validate_action("notes.search", &action).unwrap();
         assert!(crate::resolve_bindings(&action, &json!({ "terms": "Apple" }), None).is_err());
         assert_eq!(query_as(&source, &action, "alice", "apple"), [1]);
         assert!(source.prepare("SELECT * FROM documents_data LIMIT 1").is_err());
         assert!(source.execute_batch("CREATE VIRTUAL TABLE unmanaged USING fts5(body)").is_err());
         {
-            let slot = cache_slot(connection_key(&source).unwrap());
+            let slot = cache_slot(connection_key(&source).unwrap(), &projection);
             let cache = slot.lock().unwrap();
             cache.as_ref().unwrap().index.execute_batch("PRAGMA user_version = 1").unwrap();
         }
         assert_eq!(query_as(&source, &action, "bob", "apple"), [2]);
         assert_eq!(
-            cache_slot(connection_key(&source).unwrap())
+            cache_slot(connection_key(&source).unwrap(), &projection)
 .lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 
         let other = Connection::open(&path).unwrap();
@@ -362,30 +436,33 @@ mod tests {
         notes(&source)?;
         let (search, _) = read(&notes_action(), "notes.search")?.unwrap();
         let generation = uuid::Uuid::new_v4();
-        let cache = cache_slot(generation);
-        let found = |sequence, snapshot: &str| {
+        let cache = cache_slot(generation, &search);
+        let found = |sequence, snapshot_sequence, snapshot: &str| {
             cached_matches(
                 generation,
                 &source,
                 search.clone(),
                 Revision::Protected(ReadRevision {
                     sequence,
+                    snapshot_sequence,
                     snapshot_sha256: snapshot.into(),
                 }),
                 "\"apple\"",
                 Instant::now() + Duration::from_secs(2),
 ) };
-        assert_eq!(found(10, "a")?, "[1,2]");
+        assert_eq!(found(10, 10, "a")?, "[1,2]");
         cache.lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
-        assert_eq!(found(10, "a")?, "[1,2]");
+        assert_eq!(found(10, 10, "a")?, "[1,2]");
         let marker = || {
             cache.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)) };
         assert_eq!(marker()?, 1);
         source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-        assert_eq!(found(11, "a")?, "[2]");
+        assert_eq!(found(11, 10, "a")?, "[2]");
         assert_eq!(marker()?, 0);
         source.execute("UPDATE notes SET body='Apple' WHERE id=1", [])?;
-        assert_eq!(found(11, "b")?, "[1,2]");
+        assert_eq!(found(11, 11, "a")?, "[1,2]");
+        source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
+        assert_eq!(found(11, 11, "b")?, "[2]");
         Ok(())
     }
 
@@ -418,6 +495,8 @@ mod tests {
         let seed = root.join("seed.sqlite");
         let path = root.join("app.sqlite");
         notes(&Connection::open(&seed)?)?;
+        let replacement = root.join("replacement.sqlite");
+        std::fs::copy(&seed, &replacement)?;
         let repository = Repository::new(
             client,
             std::env::var("KONAE_TEST_S3_BUCKET")?,
@@ -428,6 +507,7 @@ mod tests {
         let database = Database::create(repository.clone(), seed, path.clone()).await?;
         state.app_recovery.install_database(id, path.clone(), repository, database.clone())?;
         let action = notes_action();
+        let projection = read(&action, "notes.search")?.unwrap().0;
         let search = |actor: &str| -> Result<_> {
             let connection = crate::app_recovery::open_read_for_response(&path)?;
             let revision = connection.read_revision()?.unwrap();
@@ -437,12 +517,12 @@ mod tests {
 
         let ((generation, cold), alice) = search("alice")?;
         assert_eq!(alice, vec![json!({ "id": 1 })]);
-        cache_slot(generation).lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
+        cache_slot(generation, &projection).lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
         let ((_, warm), bob) = search("bob")?;
         assert_eq!(cold, warm);
         assert_eq!(bob, vec![json!({ "id": 2 })]);
         assert_eq!(
-            cache_slot(generation)
+            cache_slot(generation, &projection)
 .lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 1);
 
         database.write(|transaction| { transaction.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
@@ -451,16 +531,31 @@ mod tests {
         assert!(updated.sequence > warm.sequence);
         assert!(alice.is_empty());
         assert_eq!(
-            cache_slot(generation)
+            cache_slot(generation, &projection)
 .lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 0);
 
-        let replacement = root.join("replacement.sqlite");
-        notes(&Connection::open(&replacement)?)?;
+        assert!(updated.snapshot_sequence < updated.sequence);
         database.replace_image(replacement).await?;
-        let ((_, replaced), alice) = search("alice")?;
+        let ((current, replaced), alice) = search("alice")?;
+        assert_eq!(current, generation);
+        assert_eq!(replaced.snapshot_sha256, updated.snapshot_sha256);
         assert_eq!(replaced.sequence, updated.sequence);
-        assert_ne!(replaced.snapshot_sha256, updated.snapshot_sha256);
+        assert_eq!(replaced.snapshot_sequence, replaced.sequence);
+        assert!(replaced.snapshot_sequence > updated.snapshot_sequence);
         assert_eq!(alice, vec![json!({ "id": 1 })]);
+
+        let different = root.join("different.sqlite");
+        {
+            let db = Connection::open(&different)?;
+            notes(&db)?;
+            db.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
+        }
+        database.replace_image(different).await?;
+        let ((_, changed), alice) = search("alice")?;
+        assert_eq!(changed.sequence, replaced.sequence);
+        assert_eq!(changed.snapshot_sequence, replaced.snapshot_sequence);
+        assert_ne!(changed.snapshot_sha256, replaced.snapshot_sha256);
+        assert!(alice.is_empty());
         drop(database);
         let root = state.data_root.clone();
         drop(state);
