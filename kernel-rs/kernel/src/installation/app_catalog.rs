@@ -148,24 +148,30 @@ fn write_routes(
         "DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=?2",
         params![app, pending],
     )?;
+    if publication.routes.is_empty() {
+        return Ok(());
+    }
+    let mut reservation = db.prepare(
+        "SELECT app_id FROM installation_app_routes
+         WHERE kind=?1 AND address=?2 AND app_id<>?3 LIMIT 1",
+    )?;
+    let mut insert = None;
     for ((kind, address), serves) in &publication.routes {
-        let holder: Option<String> = db
-            .query_row(
-                "SELECT app_id FROM installation_app_routes
-             WHERE kind=?1 AND address=?2 AND app_id<>?3 LIMIT 1",
-                params![kind, address, app],
-                |row| row.get(0),
-            )
+        let holder: Option<String> = reservation
+            .query_row(params![kind, address, app], |row| row.get(0))
             .optional()?;
         ensure!(
             holder.is_none(),
             "Address {address} is already reserved by app {}.",
             holder.unwrap_or_default()
         );
-        db.execute(
-            "INSERT INTO installation_app_routes(kind,address,app_id,pending,serves) VALUES(?1,?2,?3,?4,?5)",
-            params![kind, address, app, pending, serves],
-        )?;
+        let writer = match &mut insert {
+            Some(statement) => statement,
+            None => insert.insert(db.prepare(
+                "INSERT INTO installation_app_routes(kind,address,app_id,pending,serves) VALUES(?1,?2,?3,?4,?5)",
+            )?),
+        };
+        writer.execute(params![kind, address, app, pending, serves])?;
     }
     Ok(())
 }
@@ -712,6 +718,80 @@ mod tests {
         assert_eq!(confirmed_build(&db, "menu", host)?.as_deref(), Some("manifest"));
         db.execute("UPDATE installation_app_catalog SET deleted_at_ms=1", [])?;
         assert!(confirmed_build(&db, "menu", host)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn route_writes_preserve_reservations_and_roll_back_late_conflicts() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        install(&db)?;
+        let mut publication = projection("menu");
+        publication.routes.insert(("host".into(), "old.localhost".into()), false);
+        for pending in [false, true] {
+            let tx = db.transaction()?;
+            write_routes(&tx, "menu", &publication, !pending)?;
+            let mut other = projection("menu");
+            other.routes.insert(("host".into(), "free.localhost".into()), true);
+            let error = write_routes(&tx, "other", &other, pending).unwrap_err();
+            assert_eq!(error.to_string(), "Address menu is already reserved by app menu.");
+            tx.rollback()?;
+        }
+
+        write_routes(&db, "menu", &publication, false)?;
+        write_routes(&db, "menu", &publication, true)?;
+        publication.routes.clear();
+        write_routes(&db, "menu", &publication, true)?;
+        let rows = crate::query_rows(&db,
+            "SELECT address, serves FROM installation_app_routes
+             WHERE app_id='menu' AND pending=0 ORDER BY address",
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?;
+        assert_eq!(rows, [("menu".to_owned(), true), ("old.localhost".to_owned(), false)]);
+        let count: usize = db.query_row("SELECT count(*) FROM installation_app_routes", [], |row| row.get(0))?;
+        assert_eq!(count, 2);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "times route replacement inside a publication transaction"]
+    fn bench_round6_routewrites() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        install(&db)?;
+        write_routes(&db, "menu", &projection("old"), false)?;
+        for case in ["empty", "single", "mixed", "history"] {
+            let mut publication = projection("menu");
+            publication.routes.clear();
+            if case != "empty" {
+                publication.routes.insert(("host".into(), publication.hostname.clone()), true);
+            }
+            if matches!(case, "mixed" | "history") {
+                publication.routes.insert(("host".into(), "menu.example.com".into()), true);
+                publication.routes.insert(("path".into(), "menu".into()), true);
+                publication.routes.insert(("path".into(), "lunch".into()), true);
+            }
+            if case == "history" {
+                for i in 0..16 {
+                    publication.routes.insert(("host".into(), format!("old-{i}.localhost")), false);
+                }
+            }
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let tx = db.transaction()?;
+                let start = std::time::Instant::now();
+                write_routes(&tx, "menu", &publication, false)?;
+                let elapsed = start.elapsed().as_nanos();
+                let count: usize = tx.query_row(
+                    "SELECT count(*) FROM installation_app_routes WHERE app_id='menu' AND pending=0",
+                    [], |row| row.get(0),
+                )?;
+                assert_eq!(count, publication.routes.len());
+                tx.rollback()?;
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("routewrites case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
         Ok(())
     }
 
