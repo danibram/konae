@@ -7,14 +7,20 @@ use std::{collections::HashMap, fs, sync::Mutex};
 
 // In-process transport for the exact same SDK requests used by the MinIO case.
 #[derive(Clone, Debug, Default)]
-struct Objects(Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>);
+struct Objects {
+    store: Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>,
+    app_data: Arc<Mutex<Vec<String>>>,
+}
 
 impl HttpConnector for Objects {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
         let objects = self.clone();
         HttpConnectorFuture::new(async move {
             let path = request.uri().split('?').next().unwrap().to_string();
-            let mut store = objects.0.lock().unwrap();
+            if path.contains("/app-data/") {
+                objects.app_data.lock().unwrap().push(request.method().to_owned());
+            }
+            let mut store = objects.store.lock().unwrap();
             let (status, etag, body) = match request.method() {
                 "GET" => match store.get(&path) {
                     Some((tag, body)) => (200, tag.clone(), body.clone()),
@@ -69,17 +75,64 @@ impl Intercept for HistoryReads {
     }
 }
 
-#[tokio::test]
-async fn verified_cache_offline() -> Result<()> {
-    let objects = Objects::default();
-    let transport = objects.clone();
-    let config = aws_sdk_s3::Config::builder()
+fn offline_config(transport: Objects) -> aws_sdk_s3::config::Builder {
+    aws_sdk_s3::Config::builder()
         .behavior_version(BehaviorVersion::latest())
         .region(Region::new("us-east-1"))
         .credentials_provider(Credentials::new("test", "test", None, None, "test"))
         .http_client(http_client_fn(move |_, _| {
             SharedHttpConnector::new(transport.clone())
-        }));
+        }))
+}
+
+#[tokio::test]
+async fn repeated_app_blocks_need_one_download_per_run_in_each_pass() -> Result<()> {
+    for open in [Repository::new, Repository::in_folder] {
+        for (pattern, uploads, runs) in [(&[42u8; 16][..], 1, 1), (&[1, 2, 1][..], 2, 3)] {
+            let objects = Objects::default();
+            let requests = || std::mem::take(&mut *objects.app_data.lock().unwrap());
+            let repo = open(
+                Client::from_conf(offline_config(objects.clone()).build()),
+                "test-bucket".into(),
+                "published",
+                Arc::new(CopyKey::derive("test")),
+                Duration::from_secs(60),
+            )?;
+            let root = Scratch::new()?;
+            let image = root.0.join("seed.sqlite");
+            seed(&image)?;
+            let stage = root.0.join("stage");
+            fs::create_dir(&stage)?;
+            let content: Vec<_> = pattern.iter().map(|&byte| vec![byte; 65536]).collect();
+            for (i, bytes) in content.iter().enumerate() {
+                fs::write(stage.join(format!("asset-{i}")), bytes)?;
+            }
+            let cut = repo.prepare_operation_payload(&stage, "test", Default::default()).await?;
+            assert_eq!(requests(), vec!["PUT"; uploads]);
+            let _lease = repo.create_with_app_cut(&image, cut).await?;
+            assert!(requests().is_empty());
+            let history = repo.confirmed_history().await?;
+            let inventory = requests();
+            let target = root.0.join("restored");
+            repo.materialize_confirmed_app_cut(&history, &target).await?;
+            let restore = requests();
+            for (i, bytes) in content.iter().enumerate() {
+                assert_eq!(fs::read(target.join(format!("asset-{i}")))?, *bytes);
+            }
+            assert_eq!(inventory, vec!["GET"; runs]);
+            assert_eq!(restore, vec!["GET"; 2 * runs]);
+            objects.store.lock().unwrap().retain(|key, _| !key.contains("/app-data/"));
+            assert!(repo.confirmed_history().await.is_err());
+            assert_eq!(requests(), ["GET"]);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_cache_offline() -> Result<()> {
+    let objects = Objects::default();
+    let config = offline_config(objects.clone());
     exercise(config.clone(), "test-bucket".into()).await?;
     let repo = Repository::new(
         Client::from_conf(config.build()),
@@ -129,7 +182,7 @@ async fn verified_cache_offline() -> Result<()> {
         .await?
         .unwrap()
         .stage(&cached)?;
-    objects.0.lock().unwrap().clear();
+    objects.store.lock().unwrap().clear();
     assert!(repo.begin_cached_recovery(&path, &cached).await.is_err());
     assert!(!path.exists());
     Ok(())
