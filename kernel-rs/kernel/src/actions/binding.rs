@@ -34,7 +34,11 @@ pub fn resolve_bindings(
                     let text = value
 .as_str().filter(|value| !value.trim().is_empty()).ok_or_else(|| format!("{key} must be a non-empty string."))?;
 
-                    if text.encode_utf16().count() > binding.max_length.unwrap_or(10_000) {
+                    let limit = binding.max_length.unwrap_or(10_000);
+                    // UTF-8 needs one to three bytes per UTF-16 unit, including surrogate pairs.
+                    if text.len() > limit.saturating_mul(3)
+                        || (text.len() > limit && text.encode_utf16().count() > limit)
+                    {
                         return Err(format!("{key} is too long."));
                     }
                     Ok(SqlValue::Text(text.to_owned()))
