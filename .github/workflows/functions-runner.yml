@@ -25,6 +25,8 @@ on:
       - scripts/build-functions-runner.sh
       - scripts/build-functions-images.sh
       - scripts/dependency-manifests.sh
+      - scripts/ci-scope.py
+      - .github/workflows/ci-scope.yml
       - ops/kernel-entrypoint.sh
       - ops/konae-entrypoint.sh
       - ops/install-functions-tools.sh
@@ -48,8 +50,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    uses: ./.github/workflows/ci-scope.yml
+
   functions-runner:
-    if: github.event_name != 'push'
+    needs: scope
+    if: github.event_name != 'push' && needs.scope.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -63,6 +69,8 @@ jobs:
           command: cargo test --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
 
   preparer:
+    needs: scope
+    if: needs.scope.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -103,6 +111,8 @@ jobs:
           compression-level: 0
 
   wasm-build:
+    needs: scope
+    if: needs.scope.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -185,6 +195,8 @@ jobs:
           grep -q 'test result: ok. 2 passed' "$RUNNER_TEMP/kernel-tests.txt"
 
   bundle:
+    needs: scope
+    if: needs.scope.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix: &linux
@@ -288,7 +300,10 @@ jobs:
         run: scripts/test-exported-functions-compose.sh deno
       - name: Measure packaged runners on native Linux
         if: ${{ !cancelled() && github.event_name != 'push' && matrix.image == 'kernel' && steps.images.outcome == 'success' }}
-        run: python3 spikes/functions-performance/linux.py --image konae-export-ci-kernel --out reports/functions-performance.json
+        run: >-
+          python3 spikes/functions-performance/linux.py --image konae-export-ci-kernel
+          --sessions ${{ github.event_name == 'pull_request' && 3 || 5 }}
+          --out reports/functions-performance.json
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name != 'push' && matrix.image == 'kernel'
         with:
@@ -303,6 +318,8 @@ jobs:
           if-no-files-found: warn
 
   strict-linux:
+    needs: scope
+    if: needs.scope.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix: *linux
@@ -394,10 +411,16 @@ jobs:
 
   verdict:
     if: always() && github.event_name != 'push'
-    needs: [functions-runner, preparer, wasm-build, wasm-worker, wasm-files, bundle, images, strict-linux]
+    needs: [scope, functions-runner, preparer, wasm-build, wasm-worker, wasm-files, bundle, images, strict-linux]
     runs-on: ubuntu-24.04
     steps:
       - name: Check every Functions job
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+        run: |
+          jq -e '.scope.result == "success"' <<< "$RESULTS"
+          if jq -e '.scope.outputs.skip == "true"' <<< "$RESULTS"; then
+            echo "Only the release version, documentation or editor presentation changed."
+            exit 0
+          fi
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

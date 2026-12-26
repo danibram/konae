@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+LOADS = ("writers1", "writers8", "files")
+LATENCY_LIMIT = 1.2
 
 
 def measure(work, name, test, binary, *args):
@@ -29,23 +31,35 @@ def compare_latency(candidate, reference):
 
     The reference is one fixed release. Compared with the previous release, small losses would add up unseen."""
     verdict = {}
-    for label in ("writers1", "writers8", "files"):
+    for label in LOADS:
         new, old = (median(run["neighborP95Ratio"][label] for run in runs) for runs in (candidate, reference))
         verdict[label] = {"candidate": new, "reference": old, "change": round(new / old - 1, 3),
-                          "blocked": new >= 1.2 and new >= 1.1 * old}
+                          "blocked": new >= LATENCY_LIMIT and new >= 1.1 * old}
     return verdict
+
+
+def valid_run(run):
+    return run.get("functionalOk") and not run.get("generatorDelayed") and "exitCode" not in run
+
+
+def latency_settled(report):
+    """Three ratios below the limit keep the median of five below it for that load."""
+    runs = report["capacity"]
+    return (len(runs) >= 3 and all(map(valid_run, runs))
+            and sum(1 for run in report["baseline"] if valid_run(run)) >= 3
+            and all(sum(run["neighborP95Ratio"][label] < LATENCY_LIMIT for run in runs) >= 3
+                    for label in LOADS))
 
 
 def release_failures(report):
     failures = [] if report["traffic"]["ok"] else ["the traffic check failed"]
-    valid = {role: [run for run in report[role]
-                    if run.get("functionalOk") and not run.get("generatorDelayed") and "exitCode" not in run]
+    valid = {role: [run for run in report[role] if valid_run(run)]
              for role in ("capacity", "baseline")}
     if len(valid["capacity"]) < len(report["capacity"]):
         failures.append("a capacity run failed or its load generator was late")
     if any("neighborIdle" in run["budgetFailures"] for run in valid["capacity"]):
         failures.append("the idle latency reached 10 ms")
-    if not valid["capacity"] or len(valid["baseline"]) < 3:
+    if len(valid["capacity"]) < 3 or len(valid["baseline"]) < 3:
         return [*failures, "too few valid runs to compare"]
     report["latency"] = compare_latency(valid["capacity"], valid["baseline"])
     return failures + [f"{label} is {row['change']:.1%} worse than the reference"
@@ -83,6 +97,9 @@ def qualify(work, upgrade, architecture, release=False, reference=None):
                         break
                     result["inconclusive"].append({"role": role, "run": run})
                 result["capacity" if role == "candidate" else "baseline"].append(run)
+            if release and index < 4 and latency_settled(result):
+                print(f"Each load has three ratios below {LATENCY_LIMIT} after {index + 1} pairs.")
+                break
     return result
 
 

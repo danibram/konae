@@ -30,25 +30,7 @@ concurrency:
 
 jobs:
   scope:
-    runs-on: ubuntu-24.04
-    outputs:
-      skip: ${{ steps.changes.outputs.skip }}
-    steps:
-      - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
-        with:
-          fetch-depth: 2
-      - name: Check for changes outside documentation and editor presentation
-        id: changes
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if git diff --quiet --no-renames "$BASE" HEAD -- . \
-            ':(exclude)README.md' ':(exclude)CHANGELOG.md' ':(exclude,glob)docs/**/*.md' \
-            ':(exclude,glob)src/components/*.tsx' ':(exclude,glob)src/components/*.css'; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+    uses: ./.github/workflows/ci-scope.yml
 
   supervisor:
     if: inputs.supervised
@@ -452,7 +434,7 @@ jobs:
         run: |
           jq -e '.scope.result == "success"' <<< "$RESULTS"
           if jq -e '.scope.outputs.skip == "true"' <<< "$RESULTS"; then
-            echo "Only documentation or editor presentation changed."
+            echo "Only the release version, documentation or editor presentation changed."
             exit 0
           fi
           if [[ "$SUPERVISED" == true ]]; then jq -e '.supervisor.result == "success"' <<< "$RESULTS"; fi
