@@ -244,9 +244,12 @@ fn query_result(mut statement: rusqlite::Statement<'_>, first: &str, started: st
             anyhow::bail!("SQL returned more than 1000 rows.");
         }
     }
-    Ok(
-        json!({"columns": names, "rows": values, "changes": 0, "elapsedMs": started.elapsed().as_millis(), "statement": first}),
-    )
+    let mut result = json!({
+        "columns": names, "rows": null, "changes": 0,
+        "elapsedMs": started.elapsed().as_millis(), "statement": first
+    });
+    result["rows"] = Value::Array(values);
+    Ok(result)
 }
 
 #[cfg(test)]
