@@ -767,6 +767,67 @@ mod tests {
     use axum::http::{header, HeaderMap};
     use serde_json::json;
 
+    async fn mcp_schemas(state: &crate::AppState, cookie: Option<&str>, call: serde_json::Value) -> serde_json::Value {
+        use crate::accounts::tests::{APP_HOST, request};
+        let mut request = request("POST", APP_HOST, "/_konae/mcp", call);
+        if let Some(cookie) = cookie {
+            request.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+        }
+        let response = super::runtime(axum::extract::State(state.clone()), request).await;
+        let body = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn runtime_schemas_follow_the_session_and_current_publication() {
+        use crate::accounts::tests::{APP_HOST, app_signup, cookie_of, fixture};
+        let app = fixture(crate::auth::Verification::Local, false);
+        let cookie = cookie_of(&app_signup(&app, APP_HOST, "member@example.test").await).unwrap();
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.modules.insert("mcp".into(), json!({"on": true}));
+        deployment.modules.insert("actions".into(), json!({"on": true}));
+        deployment.actions = json!({"version":1,"actions":{"notes.mine":{
+            "kind":"query","access":"authenticated","statement":"SELECT ?1 AS owner LIMIT 1",
+            "bindings":[{"source":"actor","field":"id"}],"mcp":{"description":"List my notes."}
+        }}}).to_string();
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        let list = || json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let mut expected = super::runtime_tools();
+        expected.extend(super::published_mcp_tools(&deployment));
+        let member = mcp_schemas(&app.state, Some(&cookie), list()).await;
+        assert_eq!(member["result"]["tools"], json!(expected));
+        let visitor = mcp_schemas(&app.state, None, list()).await;
+        assert_eq!(visitor["result"]["tools"], json!(super::anonymous_runtime_tools()));
+        let denied = mcp_schemas(&app.state, None, json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"notes.mine","arguments":{}}
+        })).await;
+        assert_eq!(denied["error"]["code"], -32602);
+        deployment.modules.insert("mcp".into(), json!({"on": false}));
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        let changed = mcp_schemas(&app.state, Some(&cookie), list()).await;
+        assert_eq!(changed["result"]["tools"], json!(super::runtime_tools()));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_runtime_schemas() {
+        use crate::accounts::tests::{APP_HOST, fixture, request};
+        let app = fixture(crate::auth::Verification::Local, false);
+        for method in ["ping", "tools/list"] {
+            let call = json!({"jsonrpc":"2.0","id":1,"method":method});
+            let mut times = Vec::new();
+            for iteration in 0..1100 {
+                let request = request("POST", APP_HOST, "/_konae/mcp", call.clone());
+                let start = std::time::Instant::now();
+                let response = super::runtime_reply(app.state.clone(), request).await.unwrap();
+                assert!(response.status().is_success());
+                if iteration >= 100 { times.push(start.elapsed().as_nanos()); }
+            }
+            times.sort_unstable();
+            eprintln!("MCP {method} n=1000 p50={} ns p95={} ns", times[499], times[949]);
+        }
+    }
+
     #[tokio::test]
     async fn only_an_app_session_can_authorize_an_http_upload() {
         use super::RuntimeCredential;
