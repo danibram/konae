@@ -2,6 +2,7 @@
 use crate::*;
 use crate::transfers::{ADMIN_CHUNK, CHUNK, MAX_TRANSFER, download_body, transfer, transfer_call, transfer_path};
 use rusqlite::params;
+use std::sync::LazyLock;
 
 pub use super::mcp_protocol::{
     MCP_BODY_BYTES, MCP_BODY_REFUSED, McpDispatch, VERSION, answer, dispatch, parse_call, read_body_up_to, read_call,
@@ -34,11 +35,14 @@ fn oauth_challenge(resource_metadata: &str) -> Response {
     response
 }
 
+static SESSION_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(runtime_tools);
+static VISITOR_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(anonymous_runtime_tools);
+static ACCOUNT_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(account_tools);
+
 struct RuntimeCaller {
     deployment: Deployment,
     principal: String,
-    tools: Vec<Value>,
-    app_tools: Vec<Value>,
+    granted_tools: Vec<Value>,
     credential: RuntimeCredential,
     _release_guard: crate::NamedLockGuard,
 }
@@ -120,7 +124,7 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
         Ok(user) => user,
         Err(_) => return Err(app_unauthorized(state, headers)),
     }};
-    let full_app_tools = published_mcp_tools(&deployment);
+    let full_app_tools = if has_app_oauth_bearer { published_mcp_tools(&deployment) } else { Vec::new() };
     let oauth = if session_user.is_none() {
         match crate::server::app_oauth::authenticate(state, &deployment, headers, &full_app_tools).await {
             Ok(value) => value,
@@ -134,19 +138,13 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
     };
     let principal = credential.actor().map(|user| limits::action_principal(&deployment.id, &user.user_id))
         .unwrap_or_else(visitor);
-    let (mut tools, app_tools) = match &credential {
-        RuntimeCredential::Session(_) => (runtime_tools(), full_app_tools),
-        RuntimeCredential::AppMcp(grant) => (
-            Vec::new(),
-            full_app_tools.into_iter()
-                .filter(|tool| tool["name"].as_str().is_some_and(|name| grant.scopes.contains(name)))
-                .collect(),
-        ),
-        RuntimeCredential::Visitor if is_private(&deployment) => (account_tools(), Vec::new()),
-        RuntimeCredential::Visitor => (anonymous_runtime_tools(), Vec::new()),
+    let granted_tools = match &credential {
+        RuntimeCredential::AppMcp(grant) => full_app_tools.into_iter()
+            .filter(|tool| tool["name"].as_str().is_some_and(|name| grant.scopes.contains(name)))
+            .collect(),
+        _ => Vec::new(),
     };
-    tools.extend(app_tools.clone());
-    Ok(RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard: release_guard })
+    Ok(RuntimeCaller { deployment, principal, granted_tools, credential, _release_guard: release_guard })
 }
 
 async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<String>, request: Request) -> Result<Response, Response> {
@@ -218,7 +216,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
     let deferred = request.extensions().get::<super::http::RuntimeAppCheck>().cloned();
     let headers = request.headers().clone();
     let peer = crate::request_peer(&request);
-    let RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard } = runtime_caller(&state, &headers, peer).await?;
+    let RuntimeCaller { deployment, principal, granted_tools, credential, _release_guard } = runtime_caller(&state, &headers, peer).await?;
     let timing = timing.map(|(request, routed)| (request, routed, std::time::Instant::now()));
     let actor = credential.actor();
     let anonymous = actor.is_none();
@@ -237,22 +235,31 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
             return Err(super::http::unconfirmed(&failure));
         }
     }
+    let (fixed_tools, app_tools): (&[Value], Vec<Value>) = match &credential {
+        RuntimeCredential::Session(_) => {
+            let needs_catalog = method == "tools/list" || tool.is_some_and(|name| name.contains('.'));
+            (&SESSION_TOOLS, if needs_catalog { published_mcp_tools(&deployment) } else { Vec::new() })
+        }
+        RuntimeCredential::AppMcp(_) => (&[], granted_tools),
+        RuntimeCredential::Visitor if account_only => (&ACCOUNT_TOOLS, Vec::new()),
+        RuntimeCredential::Visitor => (&VISITOR_TOOLS, Vec::new()),
+    };
+    let tools = || fixed_tools.iter().chain(&app_tools);
     if account_only
         && !(["initialize", "ping"].contains(&method)
             || method.starts_with("notifications/")
-            || (method == "tools/call"
-                && call["params"]["name"].as_str().is_some_and(|name| tools.iter().any(|t| t["name"] == name))))
+            || tool.is_some_and(|name| tools().any(|t| t["name"] == name)))
     {
         return Err(app_unauthorized(&state, &headers));
     }
     let mut limited_response = session;
     let mut session_cookie: Option<HeaderValue> = None;
-    let (id, name) = match dispatch(&call, env!("CARGO_PKG_VERSION"), INSTRUCTIONS, || &tools) {
+    let (id, name) = match dispatch(&call, env!("CARGO_PKG_VERSION"), INSTRUCTIONS, || tools().collect::<Vec<_>>()) {
         McpDispatch::Tool { id, name } => (id, name),
         McpDispatch::Reply(response) => return Ok(response),
     };
-    let Some(definition) = tools.iter().find(|t| t["name"] == name) else {
-        if runtime_tools().iter().any(|t| t["name"] == name) {
+    let Some(definition) = tools().find(|t| t["name"] == name) else {
+        if SESSION_TOOLS.iter().any(|t| t["name"] == name) {
             return Err(Json(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"authentication-required"}],"isError":true}})).into_response());
         }
         return Err(rpc_error(id, -32602, "Unknown tool or insufficient permission."));
@@ -291,7 +298,7 @@ async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Re
             }
             None => Err(anyhow::anyhow!("authentication-required")),
         }
-    } else if account_tools().iter().any(|t| t["name"] == name) {
+    } else if ACCOUNT_TOOLS.iter().any(|t| t["name"] == name) {
         let client = state.guards.client_ip(peer, &headers);
         match crate::accounts::runtime_tool(&state, &headers, client, name, &arguments).await {
             Ok((value, cookie)) => {
