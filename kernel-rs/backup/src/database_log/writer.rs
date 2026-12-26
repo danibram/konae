@@ -312,6 +312,7 @@ impl Writer {
     pub(super) fn confirmed_read_revision(&self) -> Result<super::ReadRevision> {
         Ok(super::ReadRevision {
             sequence: self.confirmed_sequence()?,
+            snapshot_sequence: self.lease.snapshot_sequence(),
             snapshot_sha256: self.lease.snapshot_sha256().into(),
         })
     }

@@ -631,6 +631,10 @@ impl Lease {
             .map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(tokio::time::Instant::now()))
     }
 
+    pub(super) fn snapshot_sequence(&self) -> u64 {
+        self.version.head.snapshot.at
+    }
+
     pub(super) fn snapshot_sha256(&self) -> &str {
         &self.version.head.snapshot.manifest.sha256
     }

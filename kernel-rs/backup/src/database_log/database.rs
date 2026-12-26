@@ -54,6 +54,8 @@ pub struct Database {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadRevision {
     pub sequence: u64,
+    // Restoring the original image can clear the WAL without changing the head sequence or digest.
+    pub snapshot_sequence: u64,
     pub snapshot_sha256: String,
 }
 
