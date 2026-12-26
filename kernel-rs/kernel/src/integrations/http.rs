@@ -332,10 +332,63 @@ pub fn verify_signature(
 }
 
 
+struct PageRoute {
+    name: String,
+    pattern: String,
+    literals: usize,
+}
+
+enum PageRoutes {
+    Ordered(Vec<PageRoute>),
+    ByPrefix(HashMap<String, Vec<PageRoute>>),
+}
+
+fn first_segment(path: &str) -> &str {
+    path.trim_start_matches('/').split('/').next().unwrap_or_default()
+}
+
+impl PageRoutes {
+    fn new(program: &ActionProgram) -> Self {
+        let mut pages = program.actions.iter().filter_map(|(name, action)| {
+            let pattern = action.page.as_ref()?.get("path")?.as_str()?;
+            Some(PageRoute {
+                name: name.clone(),
+                pattern: pattern.to_owned(),
+                literals: pattern.split('/').filter(|part| !part.starts_with(':')).count(),
+            })
+        }).collect::<Vec<_>>();
+        pages.sort_unstable_by(|a, b| b.literals.cmp(&a.literals).then_with(|| a.name.cmp(&b.name)));
+
+        // A leading parameter can compete with any prefix, so keep the full priority order.
+        if pages.len() < 2 || pages.iter().any(|page| first_segment(&page.pattern).starts_with(':')) {
+            return Self::Ordered(pages);
+        }
+        let first = first_segment(&pages[0].pattern);
+        if pages.iter().all(|page| first_segment(&page.pattern) == first) {
+            return Self::Ordered(pages);
+        }
+        let mut groups = HashMap::<String, Vec<PageRoute>>::new();
+        for page in pages {
+            groups
+                .entry(first_segment(&page.pattern).to_owned())
+                .or_insert_with(|| Vec::with_capacity(1))
+                .push(page);
+        }
+        Self::ByPrefix(groups)
+    }
+
+    fn candidates(&self, path: &str) -> &[PageRoute] {
+        match self {
+            Self::Ordered(pages) => pages,
+            Self::ByPrefix(groups) => groups.get(first_segment(path)).map_or(&[], Vec::as_slice),
+        }
+    }
+}
+
 pub struct RouteTable {
     program: ActionProgram,
     routes: HashMap<String, (String, HttpBinding)>,
-    pages: Vec<(String, String)>,
+    pages: PageRoutes,
 }
 
 impl RouteTable {
@@ -354,16 +407,7 @@ impl RouteTable {
                 )),
                 _ => None,
             }).collect();
-        let mut pages = program
-            .actions
-            .iter()
-            .filter_map(|(name, action)| {
-                action
-.page.as_ref()?.get("path")?.as_str().map(|path| (name.clone(), path.to_owned())) }).collect::<Vec<_>>();
-        pages.sort_by(|(left_name, left), (right_name, right)| {
-            let literals = |path: &str| {
-                path.split('/').filter(|segment| !segment.starts_with(':')).count() };
-            literals(right).cmp(&literals(left)).then_with(|| left_name.cmp(right_name)) });
+        let pages = PageRoutes::new(&program);
         Self {
             program,
             routes,
@@ -379,16 +423,16 @@ impl RouteTable {
         &self,
         path: &str,
     ) -> Option<(&ActionDefinition, &Value, serde_json::Map<String, Value>)> {
-        self.pages.iter().find_map(|(name, pattern)| {
-            let action = self.program.actions.get(name)?;
+        self.pages.candidates(path).iter().find_map(|route| {
+            let params = match_page(&route.pattern, path)?;
+            let action = self.program.actions.get(&route.name)?;
             let page = action.page.as_ref()?;
-            let params = match_page(pattern, path)?;
             Some((action, page, params))
         })
     }
 
     pub(crate) fn has_pages(&self) -> bool {
-        !self.pages.is_empty()
+        !matches!(&self.pages, PageRoutes::Ordered(pages) if pages.is_empty())
     }
 
     fn allowed(&self, path: &str) -> &'static str {
@@ -570,17 +614,22 @@ async fn page_not_found(state: &AppState, deployment: &Deployment) -> Response {
 }
 
 fn match_page(pattern: &str, path: &str) -> Option<serde_json::Map<String, Value>> {
-    let mut segments = path.trim_start_matches('/').split('/');
-    let mut params = serde_json::Map::new();
-    for pattern in pattern.trim_start_matches('/').split('/') {
-        let value = segments.next()?;
-        if let Some(key) = pattern.strip_prefix(':') {
-            params.insert(key.to_owned(), Value::String(value.to_owned()));
-        } else if pattern != value {
+    let pattern = pattern.trim_start_matches('/').split('/');
+    let segments = path.trim_start_matches('/').split('/');
+    let mut values = segments.clone();
+    for part in pattern.clone() {
+        let value = values.next()?;
+        if !part.starts_with(':') && part != value {
             return None;
         }
     }
-    segments.next().is_none().then_some(params)
+    if values.next().is_some() {
+        return None;
+    }
+    let params = pattern.zip(segments).filter_map(|(part, value)| {
+        Some((part.strip_prefix(':')?.to_owned(), Value::String(value.to_owned())))
+    });
+    Some(params.collect())
 }
 
 fn typed_route_input(kind: Option<&str>, text: &str) -> Option<Value> {
