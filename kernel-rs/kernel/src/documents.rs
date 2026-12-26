@@ -363,9 +363,15 @@ fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
     let job = tx.query_row(
         "UPDATE __konae_documents
          SET state='rendering',attempt=attempt+1,attempt_token=?1,error=NULL
-         WHERE issue_key=(
-           SELECT issue_key FROM __konae_documents WHERE state IN ('pending','failed','rendering')
-           ORDER BY CASE state WHEN 'failed' THEN 1 ELSE 0 END,created_at,issue_key LIMIT 1
+         WHERE issue_key=COALESCE(
+           (SELECT issue_key FROM (
+             SELECT issue_key,created_at FROM __konae_documents WHERE state='pending'
+             UNION ALL
+             SELECT issue_key,created_at FROM __konae_documents WHERE state='rendering'
+             ORDER BY created_at,issue_key LIMIT 1
+           )),
+           (SELECT issue_key FROM __konae_documents WHERE state='failed'
+            ORDER BY created_at,issue_key LIMIT 1)
          )
          RETURNING issue_key,attempt,attempt_token,snapshot_json,template,resources_json,typst_version",
         [token],
