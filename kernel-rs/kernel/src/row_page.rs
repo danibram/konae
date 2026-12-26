@@ -1,5 +1,5 @@
 use rusqlite::{Connection, Row, ToSql, params};
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 pub(crate) fn before(cursor: Option<&str>) -> anyhow::Result<i64> {
     match cursor {
@@ -19,7 +19,10 @@ pub(crate) fn read(
     let next = if rows.len() > size {
         rows.truncate(size);
         rows.last().map(|(id, _)| id.to_string()) } else { None };
-    Ok(json!({ field: rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), "nextCursor": next }))
+    let mut page = Map::new();
+    page.insert(field.into(), Value::Array(rows.into_iter().map(|(_, value)| value).collect()));
+    page.insert("nextCursor".into(), next.map_or(Value::Null, Value::String));
+    Ok(Value::Object(page))
 }
 
 #[cfg(test)]
