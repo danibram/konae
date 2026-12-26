@@ -84,9 +84,15 @@ pub fn check_program(program: &ActionProgram) -> Result<(), crate::refusal::Refu
 }
 
 fn page_paths_overlap(left: &str, right: &str) -> bool {
-    let left = left.split('/').skip(1).collect::<Vec<_>>();
-    let right = right.split('/').skip(1).collect::<Vec<_>>();
-    left.len() == right.len() && left.iter().zip(right).all(|(left, right)| left.starts_with(':') || right.starts_with(':') || left == &right)
+    let mut left = left.split('/').skip(1);
+    let mut right = right.split('/').skip(1);
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) if a == b || a.starts_with(':') || b.starts_with(':') => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn selected_columns(statement: &str) -> Option<HashSet<String>> {
