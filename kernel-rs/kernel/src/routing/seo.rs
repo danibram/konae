@@ -597,6 +597,84 @@ fn find_head_tag(html: &str, lowercase: &str, element: &str, name: &str, value: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::tests::{APP_HOST, Fixture, fixture};
+    use axum::{body::Body, extract::Request, http::{StatusCode, header}};
+    use tower::ServiceExt;
+
+    async fn seo_app(actions: &str, html: &[u8]) -> Fixture {
+        let app = fixture(crate::auth::Verification::Local, false);
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.actions = actions.to_owned();
+        deployment.modules.insert("seo".into(), serde_json::json!({"on": true}));
+        let dist = crate::layout::dist(&app.root, &deployment.id);
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("post.html"), html).unwrap();
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        app
+    }
+
+    fn request(tag: Option<&HeaderValue>) -> Request {
+        let mut request = Request::get("/post.html").header(header::HOST, APP_HOST);
+        if let Some(tag) = tag {
+            request = request.header(header::IF_NONE_MATCH, tag);
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn seo_html_keeps_template_policy_and_revalidates_the_rendered_document() {
+        let actions = include_str!("../../../../examples/product-fit/blog/actions.json");
+        let html = b"<head><title>Post</title><script>window.ready=true</script></head>";
+        let app = seo_app(actions, html).await;
+        let service = crate::stack(app.state.clone(), axum::Router::new());
+        let first = service.clone().oneshot(request(None)).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()["x-robots-tag"], "noindex");
+        let hash = &crate::security::inline_script_hashes(html)[0];
+        assert!(first.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains(hash));
+        let tag = first.headers()[header::ETAG].clone();
+        let control = first.headers()[header::CACHE_CONTROL].clone();
+        let body = axum::body::to_bytes(first.into_body(), 4096).await.unwrap();
+        let mut deployment = app.app(APP_HOST).await;
+        let digest = crate::digest(&[&body[..], deployment.url.as_bytes(), br#"{"on":true}"#].concat());
+        assert_eq!(tag, format!("\"{}-{digest}\"", deployment.artifact_version));
+        let cached = service.clone().oneshot(request(Some(&tag))).await.unwrap();
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(cached.headers()[header::ETAG], tag);
+        assert_eq!(cached.headers()[header::CACHE_CONTROL], control);
+        assert!(axum::body::to_bytes(cached.into_body(), 0).await.unwrap().is_empty());
+
+        deployment.actions = actions.replace("post.html", "other.html");
+        deployment.modules.get_mut("seo").unwrap()["image"] = serde_json::json!("cover.jpg");
+        crate::deployments::register_deployment(&app.state, &deployment).await;
+        let changed = service.oneshot(request(Some(&tag))).await.unwrap();
+        assert_eq!(changed.status(), StatusCode::OK);
+        assert_ne!(changed.headers()[header::ETAG], tag);
+        assert!(!changed.headers().contains_key("x-robots-tag"));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_seo_html() {
+        let actions = include_str!("../../../../examples/showcase/starter/actions.json");
+        let html = include_bytes!("../../../../examples/showcase/starter/index.html");
+        crate::action_shape::read(actions).unwrap();
+        let app = seo_app(actions, html).await;
+        let service = crate::stack(app.state.clone(), axum::Router::new());
+        let first = service.clone().oneshot(request(None)).await.unwrap();
+        let tag = &first.headers()[header::ETAG];
+        for (validator, status) in [(None, StatusCode::OK), (Some(tag), StatusCode::NOT_MODIFIED)] {
+            let mut times = Vec::new();
+            for iteration in 0..1100 {
+                let start = std::time::Instant::now();
+                let response = service.clone().oneshot(request(validator)).await.unwrap();
+                assert_eq!(response.status(), status);
+                if iteration >= 100 { times.push(start.elapsed().as_nanos()); }
+            }
+            times.sort_unstable();
+            eprintln!("SEO {status} n=1000 p50={} ns p95={} ns", times[499], times[949]);
+        }
+    }
 
     #[test]
     fn adds_canonical_and_card_tags_with_escaped_app_text() {
