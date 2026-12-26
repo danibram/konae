@@ -114,11 +114,14 @@ impl RateLimiter {
         if buckets.len() < self.max_keys {
             return;
         }
-        let mut ages = buckets.iter().map(|(key, bucket)| (bucket.updated, key.clone())).collect::<Vec<_>>();
-        ages.sort();
-        for (_, key) in ages.into_iter().take(self.max_keys.div_ceil(4)) {
-            buckets.remove(&key);
-        }
+        let count = self.max_keys.div_ceil(4);
+        if count == 0 { return; }
+        let (cutoff, last_key) = {
+            let mut ages = buckets.iter().map(|(key, bucket)| (bucket.updated, key.as_str())).collect::<Vec<_>>();
+            let (_, (updated, key), _) = ages.select_nth_unstable(count - 1);
+            (*updated, (*key).to_owned())
+        };
+        buckets.retain(|key, bucket| (bucket.updated, key.as_str()) > (cutoff, last_key.as_str()));
     }
 
     #[cfg(test)]
