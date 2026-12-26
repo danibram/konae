@@ -87,16 +87,18 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
     let mut key_fingerprint = None;
     if mail_path.is_file() {
         let db = Connection::open_with_flags(&mail_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let user_tables: usize = db.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        let (user_tables, has_jobs): (usize, bool) = db.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE name='jobs')
+             FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         ensure!(
-            user_tables == 0 || table_exists(&db, "jobs")?,
+            user_tables == 0 || has_jobs,
             "mail.sqlite has tables but no supported jobs queue. Preserve it and use the Kernel release that owns its format."
         );
-        if table_exists(&db, "jobs")? {
+        if has_jobs {
+            let existing = crate::table_column_names(&db, "jobs")?;
             let columns = [
                 "id",
                 "purpose",
@@ -113,7 +115,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
             ];
             for column in columns {
                 ensure!(
-                    crate::table_has_column(&db, "jobs", column)?,
+                    existing.contains(column),
                     "mail.sqlite uses an unsupported jobs format (missing {column}). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
                 );
             }
