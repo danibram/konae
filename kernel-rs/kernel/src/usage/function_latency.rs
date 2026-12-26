@@ -357,19 +357,22 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
             *group.errors.entry(code).or_default() += 1;
         }
     }
-    let mut series: Vec<Value> = groups
-.into_iter().map(|((name, version, budget), mut group)| { let total = percentiles(&mut group.total);
-            json!({"name": name, "version": version, "limitMs": budget as f64 / 1000.0,
+    let mut recent: Vec<_> = groups.iter_mut().collect();
+    recent.sort_by_key(|(_, group)| std::cmp::Reverse(group.last_at));
+    let truncated = recent.len() > MAX_SERIES;
+    recent.truncate(MAX_SERIES);
+    let series: Vec<Value> = recent.into_iter()
+        .map(|((name, version, budget), group)| {
+            let total = percentiles(&mut group.total);
+            json!({"name": name, "version": version, "limitMs": *budget as f64 / 1000.0,
             "samples": group.total.len(), "coldStarts": group.cold, "timeouts": group.timeouts,
             "failures": group.failures, "uncertain": group.unknown, "replays": group.replays,
-            "budgetP95Percent": total["p95Ms"].as_f64().unwrap() * 100_000.0 / budget as f64,
+            "budgetP95Percent": total["p95Ms"].as_f64().unwrap() * 100_000.0 / *budget as f64,
             "total": total, "queue": percentiles(&mut group.queue),
             "initialization": percentiles(&mut group.initialization),
             "execution": percentiles(&mut group.execution), "lastAt": group.last_at,
-            "errorCounts": group.errors}) }).collect();
-    series.sort_by_key(|row| std::cmp::Reverse(row["lastAt"].as_i64().unwrap_or(0)));
-    let truncated = series.len() > MAX_SERIES;
-    series.truncate(MAX_SERIES);
+            "errorCounts": group.errors})
+        }).collect();
     Ok(
         json!({"series": series, "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
         "seriesTruncated": truncated, "retainedOnly": true,
