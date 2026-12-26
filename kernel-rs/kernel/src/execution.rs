@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -184,21 +184,38 @@ pub(crate) async fn serve_serial_work(
 
 #[derive(Default)]
 pub struct AppTimers {
-    deadlines: BTreeMap<String, Instant>,
+    deadlines: BTreeSet<(Instant, String)>,
+    by_app: HashMap<String, Instant>,
     retries: std::collections::HashMap<String, u32>,
 }
 
 impl AppTimers {
     pub fn schedule(&mut self, app: String, deadline: Instant) {
-        self.deadlines.entry(app).and_modify(|old| *old = (*old).min(deadline)).or_insert(deadline);
+        use std::collections::hash_map::Entry;
+        match self.by_app.entry(app) {
+            Entry::Occupied(mut entry) => {
+                if *entry.get() <= deadline {
+                    return;
+                }
+                let previous = entry.insert(deadline);
+                self.deadlines.remove(&(previous, entry.key().clone()));
+                self.deadlines.insert((deadline, entry.key().clone()));
+            }
+            Entry::Vacant(entry) => {
+                self.deadlines.insert((deadline, entry.key().clone()));
+                entry.insert(deadline);
+            }
+        }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        self.deadlines.values().copied().min()
+        self.deadlines.first().map(|(at, _)| *at)
     }
 
     pub fn cancel(&mut self, app: &str) {
-        self.deadlines.remove(app);
+        if let Some((id, at)) = self.by_app.remove_entry(app) {
+            self.deadlines.remove(&(at, id));
+        }
     }
 
     pub fn schedule_retry(&mut self, app: String, now: Instant) {
@@ -218,11 +235,23 @@ impl AppTimers {
     }
 
     fn take_due(&mut self, now: Instant) -> Vec<String> {
-        let due: Vec<String> = self
-.deadlines.iter().filter(|(_, deadline)| **deadline <= now).map(|(app, _)| app.clone()).collect();
-        for app in &due {
-            self.deadlines.remove(app);
+        if self.deadlines.last().is_some_and(|(at, _)| *at <= now) {
+            self.by_app.clear();
+            let mut due = std::mem::take(&mut self.deadlines)
+                .into_iter()
+                .map(|(_, app)| app)
+                .collect::<Vec<_>>();
+            due.sort_unstable();
+            return due;
         }
+        let mut due = Vec::new();
+        while self.next_deadline().is_some_and(|at| at <= now) {
+            let (_, app) = self.deadlines.pop_first().unwrap();
+            self.by_app.remove(&app);
+            due.push(app);
+        }
+        // Dispatch in app order even when several different deadlines have passed.
+        due.sort_unstable();
         due
     }
 }
@@ -545,6 +574,91 @@ mod tests {
         assert!(handled.contains("app-2084"));
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn timers_keep_app_order_across_reschedules_cancellation_and_drain() {
+        let start = Instant::now();
+        let later = start + std::time::Duration::from_secs(2);
+        let mut timers = AppTimers::default();
+        for app in ["c", "a", "b", "d"] {
+            timers.schedule(app.into(), later);
+        }
+        timers.schedule("c".into(), start);
+        timers.schedule("c".into(), later);
+        timers.schedule("b".into(), start);
+        timers.cancel("b");
+        timers.cancel("b");
+        timers.schedule("z".into(), later + std::time::Duration::from_secs(1));
+        assert_eq!(timers.next_deadline(), Some(start));
+        assert_eq!(timers.take_due(later), ["a", "c", "d"]);
+        assert!(timers.take_due(later).is_empty());
+        timers.cancel("z");
+        assert_eq!(timers.next_deadline(), None);
+        timers.schedule("b".into(), start);
+        assert_eq!(timers.take_due(start), ["b"]);
+        assert_eq!(timers.next_deadline(), None);
+    }
+
+    #[test]
+    #[ignore = "measures scheduling and dispatch for local worker deadlines"]
+    fn bench_round4_timers() {
+        use std::{hint::black_box, time::Duration};
+
+        for (case, count, due) in [
+            ("small", 8, 1),
+            ("idle_128", 10_000, 0),
+            ("single", 10_000, 1),
+            ("all", 10_000, 10_000),
+            ("mixed", 10_000, 10_000),
+        ] {
+            let now = Instant::now();
+            let apps = (0..count).map(|i| format!("app-{i:05}")).collect::<Vec<_>>();
+            let cutoff = if case == "mixed" { now + Duration::from_secs(89) } else { now };
+            let mut setup = Vec::new();
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let mut timers = AppTimers::default();
+                let start = Instant::now();
+                for (i, app) in apps.iter().enumerate() {
+                    let delay = if case == "mixed" {
+                        (i % 90) as u64
+                    } else if i < due {
+                        0
+                    } else {
+                        (i % 90 + 1) as u64
+                    };
+                    timers.schedule(app.clone(), now + Duration::from_secs(delay));
+                }
+                let scheduled = start.elapsed().as_nanos();
+                let start = Instant::now();
+                if due == 0 {
+                    for _ in 1..128 {
+                        black_box(black_box(&timers).next_deadline());
+                    }
+                }
+                let deadline = black_box(black_box(&timers).next_deadline());
+                let ready = if deadline.is_some_and(|at| at <= cutoff) {
+                    timers.take_due(cutoff)
+                } else {
+                    Vec::new()
+                };
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(ready, apps[..due]);
+                assert_eq!(deadline, Some(if due == 0 { now + Duration::from_secs(1) } else { now }));
+                assert_eq!(timers.next_deadline().is_none(), due == count);
+                if run >= 5 {
+                    setup.push(scheduled);
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("timers case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            if case == "single" {
+                setup.sort_unstable();
+                eprintln!("timers case=schedule n=31 p50={} p95={} ns", setup[15], setup[29]);
+            }
+        }
     }
 
     #[test]
