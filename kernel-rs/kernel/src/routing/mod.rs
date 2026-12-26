@@ -8,6 +8,8 @@ pub mod path_name;
 pub mod seo;
 
 mod serving;
+#[cfg(test)]
+mod hostreads;
 pub(crate) use serving::remote_failure;
 mod public_asset;
 pub(crate) use public_asset::public_asset;
