@@ -1,0 +1,38 @@
+name: Prepare the Linux Functions bundle
+description: Reuse the exact bundle from main or build it for this architecture.
+inputs:
+  arch:
+    description: Linux architecture
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Identify runner sources and base images
+      id: inputs
+      shell: bash
+      run: |
+        git ls-files -s -- Dockerfile.functions-runner .dockerignore scripts/build-functions-runner.sh 'kernel-rs/functions-*' > "$RUNNER_TEMP/inputs"
+        awk '/^FROM (node|rust):/ {print $2}' Dockerfile.functions-runner | while read -r image; do
+          docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}' >> "$RUNNER_TEMP/inputs"
+        done
+        echo "hash=$(sha256sum "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v4
+      if: github.event_name != 'workflow_dispatch'
+      id: bundle
+      with:
+        lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        key: functions-v1-${{ inputs.arch }}-${{ steps.inputs.outputs.hash }}
+        path: ${{ runner.temp }}/bundle.tar
+    - name: Build and pack both runners and the Wasm preparer
+      if: steps.bundle.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        scripts/build-functions-runner.sh "${{ inputs.arch }}" "$RUNNER_TEMP/functions-packaged"
+        cd "$RUNNER_TEMP/functions-packaged"
+        sha256sum konae-functions-* > SHA256SUMS
+        tar -cf "$RUNNER_TEMP/bundle.tar" SHA256SUMS konae-functions-*
+    - uses: actions/cache/save@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/bundle.tar
+        key: ${{ steps.bundle.outputs.cache-primary-key }}

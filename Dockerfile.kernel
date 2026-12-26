@@ -1,8 +1,13 @@
 FROM functions-runner AS functions-runner
-FROM rust:1.91-bookworm AS build
+FROM rust:1.91-bookworm AS manifests
+WORKDIR /manifests
+COPY kernel-rs/Cargo.toml kernel-rs/Cargo.lock scripts/dependency-manifests.sh ./
+RUN mkdir /deps && sh dependency-manifests.sh
+
+FROM rust:1.91-bookworm AS dependencies
 
 WORKDIR /src
-COPY kernel-rs/Cargo.toml kernel-rs/Cargo.lock ./
+COPY --from=manifests /deps/ ./
 COPY kernel-rs/backup/Cargo.toml backup/Cargo.toml
 COPY kernel-rs/functions-executor/Cargo.toml functions-executor/Cargo.toml
 COPY kernel-rs/processing/Cargo.toml processing/Cargo.toml
@@ -12,6 +17,9 @@ COPY kernel-rs/vendor/thirtyftp vendor/thirtyftp
 RUN mkdir backup/src functions-executor/src processing/src kernel/src konae/src \
   && touch backup/src/lib.rs functions-executor/src/lib.rs processing/src/lib.rs && printf '' > kernel/src/lib.rs && printf 'fn main() {}\n' > kernel/src/main.rs && printf 'fn main() {}\n' > konae/src/main.rs \
   && cargo build --release --locked -p kernel --bin kernel && rm -rf backup/src functions-executor/src processing/src kernel/src
+
+FROM dependencies AS build
+COPY kernel-rs/Cargo.toml kernel-rs/Cargo.lock ./
 COPY kernel-rs/backup/src ./backup/src
 COPY kernel-rs/functions-executor/src ./functions-executor/src
 COPY kernel-rs/processing/src ./processing/src

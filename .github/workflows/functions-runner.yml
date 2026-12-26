@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/functions-runner.yml
+      - .github/actions/functions-bundle/**
       - kernel-rs/Cargo.toml
       - kernel-rs/functions-executor/**
       - kernel-rs/functions-guest/**
@@ -23,6 +24,7 @@ on:
       - kernel-rs/kernel/src/app_folders/folder.rs
       - scripts/build-functions-runner.sh
       - scripts/build-functions-images.sh
+      - scripts/dependency-manifests.sh
       - ops/kernel-entrypoint.sh
       - ops/konae-entrypoint.sh
       - ops/install-functions-tools.sh
@@ -34,11 +36,8 @@ on:
       - .dockerignore
       - scripts/test-exported-functions-compose.sh
       - spikes/functions-performance/linux.py
-      - docs/operate.md
       - src/lib/app-folder.ts
       - src/lib/app-folder.test.ts
-      - docs/functions.md
-      - docs/guides/take-the-app-elsewhere.md
   workflow_dispatch:
 
 permissions:
@@ -199,34 +198,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Identify runner sources and base images
-        id: inputs
-        shell: bash
-        run: |
-          git ls-files -s -- Dockerfile.functions-runner .dockerignore scripts/build-functions-runner.sh kernel-rs/functions-* > "$RUNNER_TEMP/inputs"
-          awk '/^FROM (node|rust):/ {print $2}' Dockerfile.functions-runner | while read -r image; do
-            docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}' >> "$RUNNER_TEMP/inputs"
-          done
-          echo "hash=$(sha256sum "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        if: github.event_name != 'workflow_dispatch'
-        id: bundle
+      - uses: ./.github/actions/functions-bundle
         with:
-          lookup-only: ${{ github.event_name == 'push' }}
-          key: functions-v1-${{ matrix.arch }}-${{ steps.inputs.outputs.hash }}
-          path: ${{ runner.temp }}/bundle.tar
-      - name: Build and pack both runners and the Wasm preparer
-        if: steps.bundle.outputs.cache-hit != 'true'
-        run: |
-          scripts/build-functions-runner.sh "${{ matrix.arch }}" "$RUNNER_TEMP/functions-packaged"
-          cd "$RUNNER_TEMP/functions-packaged"
-          sha256sum konae-functions-* > SHA256SUMS
-          tar -cf "$RUNNER_TEMP/bundle.tar" SHA256SUMS konae-functions-*
-      - uses: actions/cache/save@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/bundle.tar
-          key: ${{ steps.bundle.outputs.cache-primary-key }}
+          arch: ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'push'
         with:
@@ -265,26 +239,21 @@ jobs:
           cd "$RUNNER_TEMP/functions-packaged"
           tar -xf "$RUNNER_TEMP/bundle.tar"
           sha256sum --strict -c SHA256SUMS
-      - name: Build the image or seed its dependency layers
+      - name: Seed the Rust dependency layers
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.${{ matrix.image }}
+          target: dependencies
+          cache-from: type=gha,scope=dependencies-${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=min,scope=dependencies-${{ matrix.image }}-${{ matrix.arch }}
+      - name: Build the image
+        if: github.event_name != 'push'
         id: images
-        uses: actions/github-script@v7
         env:
           KONAE_IMAGE_CACHE: dependencies-${{ matrix.image }}-${{ matrix.arch }}
-          IMAGE: ${{ matrix.image }}
-        with:
-          script: |
-            const { IMAGE, KONAE_IMAGE_CACHE, RUNNER_TEMP } = process.env
-            if (context.eventName === 'push') {
-              const fs = require('fs')
-              const dockerfile = fs.readFileSync('Dockerfile.' + IMAGE, 'utf8')
-              const prefix = dockerfile.split('COPY kernel-rs/backup/src ')
-              if (prefix.length !== 2) throw Error('Cannot locate the dependency stage')
-              const cache = 'type=gha,scope=' + KONAE_IMAGE_CACHE
-              await exec.exec('docker', ['buildx', 'build', '--target', 'build', '--cache-from', cache,
-                '--cache-to', cache + ',mode=min', '-f', '-', '.'], { input: Buffer.from(prefix[0]) })
-            } else {
-              await exec.exec('scripts/build-functions-images.sh', [RUNNER_TEMP + '/functions-packaged', 'konae-export-ci', IMAGE])
-            }
+        run: scripts/build-functions-images.sh "$RUNNER_TEMP/functions-packaged" konae-export-ci "${{ matrix.image }}"
       - name: Upgrade the last release and read candidate writes after rollback
         if: github.event_name != 'push' && matrix.image == 'konae'
         env:
