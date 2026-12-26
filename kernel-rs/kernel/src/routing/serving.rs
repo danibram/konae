@@ -4,9 +4,10 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use super::shared_deployment_for;
 use crate::{
     AppState, Deployment, SignupMode, SignupPolicy, artifact, auth, authenticate_deployment,
-    content_type, deployment_for, enter, error, google, http, is_private, layout, modules,
+    content_type, enter, error, google, http, is_private, layout, modules,
     own_page, safe_relative_path, seo, usage,
 };
 
@@ -17,7 +18,7 @@ pub async fn serve_root(State(state): State<AppState>, headers: HeaderMap) -> Re
 pub async fn login_page(
     State(state): State<AppState>, Query(back): Query<crate::app_accounts::session::ReturnQuery>, headers: HeaderMap,
 ) -> Response {
-    let Some(deployment) = deployment_for(&state, &headers).await else {
+    let Some(deployment) = shared_deployment_for(&state, &headers).await else {
         return artifact::no_app(&headers);
     };
     if !modules::is_on(&deployment.modules, "auth") {
@@ -66,12 +67,12 @@ pub(crate) async fn serve_key_with_routes(
     path: String,
     check_pages: bool,
 ) -> Response {
-    let selected_id = match deployment_for(&state, &headers).await {
-        Some(deployment) => deployment.id,
+    let selected_id = match shared_deployment_for(&state, &headers).await {
+        Some(deployment) => deployment.id.clone(),
         None => return artifact::no_app(&headers),
     };
     let _serving = crate::AppLock::Serving.acquire(&state, &selected_id, false).await;
-    let deployment = match deployment_for(&state, &headers).await {
+    let deployment = match shared_deployment_for(&state, &headers).await {
         Some(value) if value.id == selected_id => value,
         _ => return artifact::no_app(&headers),
     };
@@ -91,11 +92,12 @@ pub(crate) async fn serve_key_with_routes(
 
 async fn serve_deployment(
     state: AppState,
-    deployment: Deployment,
+    deployment: impl Into<std::sync::Arc<Deployment>>,
     headers: HeaderMap,
     path: String,
     check_pages: bool,
 ) -> Response {
+    let deployment = deployment.into();
     if is_private(&deployment) && path == "robots.txt" {
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "User-agent: *\nAllow: /\n").into_response();
     }
