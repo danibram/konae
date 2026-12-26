@@ -105,7 +105,8 @@ async fn serve_deployment(
     if artifact::kernel_path(&path) {
         return artifact::not_found_page();
     }
-    let address = modules::is_on(&deployment.modules, "seo").then(|| seo::address(&state, &deployment));
+    let address = modules::is_on(&deployment.modules, "seo")
+        .then(|| std::sync::LazyLock::new(|| seo::address(&state, &deployment)));
     let cache = ArtifactCache::of(&deployment);
     if address.is_some() && !cache.private && path.starts_with(".well-known/")
         && let Some(response) = seo::discovery::catalog(&state, &deployment, &path, &headers, &cache).await
@@ -482,5 +483,81 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), publisher)
 .await.expect("the publisher should continue after the release snapshot ends").unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod asset_domain {
+    use super::*;
+    use crate::accounts::tests::{APP_HOST, Fixture, fixture};
+    use crate::domain::TEST_DOMAIN_READS;
+    use serde_json::json;
+
+    async fn published() -> (Fixture, Deployment) {
+        let app = fixture(crate::auth::Verification::Local, false);
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.modules.insert("seo".into(), json!({"on":true}));
+        let dist = layout::dist(&app.root, &deployment.id);
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("app.css"), "body{}").unwrap();
+        std::fs::write(dist.join("index.html"), "<head><title>Home</title></head>").unwrap();
+        let private = layout::private(&app.root, &deployment.id);
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join(crate::domain::RECORD_FILE), json!({
+            "hostname":"site.example.test", "token":"test", "verified":true, "createdAt":1,
+        }).to_string()).unwrap();
+        (app, deployment)
+    }
+
+    #[tokio::test]
+    async fn asset_validators_and_html_follow_the_current_publication() {
+        let (app, deployment) = published().await;
+        let serve = |headers, path: &str| serve_deployment(app.state.clone(), deployment.clone(), headers, path.into(), false);
+        TEST_DOMAIN_READS.set(0);
+        let css = serve(HeaderMap::new(), "app.css").await;
+        assert_eq!(css.status(), StatusCode::OK);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, css.headers()[header::ETAG].clone());
+        let cached = serve(headers.clone(), "app.css").await;
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(TEST_DOMAIN_READS.get(), 0);
+        assert_eq!(cached.headers()[header::CACHE_CONTROL], css.headers()[header::CACHE_CONTROL]);
+        assert_eq!(crate::tests::body_text(cached).await, "");
+        assert_eq!(crate::tests::body_text(css).await, "body{}");
+        let page = serve(headers, "index.html").await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let mut previous = HeaderMap::new();
+        previous.insert(header::IF_NONE_MATCH, page.headers()[header::ETAG].clone());
+        assert!(crate::tests::body_text(page).await.contains("site.example.test"));
+        std::fs::remove_file(layout::private(&app.root, &deployment.id).join(crate::domain::RECORD_FILE)).unwrap();
+        let page = serve(previous, "index.html").await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(crate::tests::body_text(page).await.contains(APP_HOST));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark of static asset responses on a verified domain"]
+    async fn bench_round2_assets() {
+        let (app, deployment) = published().await;
+        for status in [StatusCode::OK, StatusCode::NOT_MODIFIED] {
+            let mut headers = HeaderMap::new();
+            if status == StatusCode::NOT_MODIFIED {
+                let tag = ArtifactCache::of(&deployment).version_tag();
+                headers.insert(header::IF_NONE_MATCH, tag.parse().unwrap());
+            }
+            let mut samples = Vec::new();
+            for run in 0..550 {
+                let response = serve_deployment(app.state.clone(), deployment.clone(), headers.clone(), "app.css".into(), false);
+                if run == 50 { TEST_DOMAIN_READS.set(0); }
+                let start = std::time::Instant::now();
+                let result = response.await;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result.status(), status);
+                if run >= 50 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("assets status={} n=500 p50={} p95={} ns domain_reads={}",
+                status.as_u16(), samples[249], samples[474], TEST_DOMAIN_READS.get());
+        }
     }
 }
