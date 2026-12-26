@@ -127,14 +127,16 @@ fn install(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS installation_app_routes_by_app
             ON installation_app_routes(app_id,pending);",
     )?;
-    for column in ["build_cut", "build_reference", "pending_build"] {
-        if !crate::table_has_column(db, "installation_app_catalog", column)? {
-            db.execute(&format!("ALTER TABLE installation_app_catalog ADD COLUMN {column} TEXT"), [])?;
-        }
-    }
-    if !crate::table_has_column(db, "installation_app_catalog", "deleted_at_ms")? {
-        db.execute("ALTER TABLE installation_app_catalog ADD COLUMN deleted_at_ms INTEGER", [])?;
-    }
+    crate::ensure_table_columns(
+        db,
+        "installation_app_catalog",
+        &[
+            ("build_cut", "TEXT"),
+            ("build_reference", "TEXT"),
+            ("pending_build", "TEXT"),
+            ("deleted_at_ms", "INTEGER"),
+        ],
+    )?;
     Ok(())
 }
 
