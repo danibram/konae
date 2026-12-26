@@ -593,13 +593,14 @@ impl MailQueue {
         let smtp = self.transport.name() == "smtp";
         Ok(connection.query_row(
             "SELECT EXISTS(
-                SELECT 1 FROM jobs
-                WHERE state = 'pending'
-                  AND scope NOT IN (SELECT value FROM json_each(?2))
-                  AND (
-                      (next_attempt_at <= ?1 AND (leased_until IS NULL OR leased_until < ?1))
-                      OR (?3 = 1 AND purpose = 'notify' AND leased_until IS NOT NULL AND leased_until < ?1)
-                  )
+                SELECT 1 FROM (
+                    SELECT scope FROM jobs
+                    WHERE state='pending' AND next_attempt_at <= ?1
+                      AND (leased_until IS NULL OR leased_until < ?1)
+                    UNION ALL
+                    SELECT scope FROM jobs
+                    WHERE ?3=1 AND state='pending' AND purpose='notify' AND leased_until < ?1
+                ) WHERE scope NOT IN (SELECT value FROM json_each(?2))
             )",
             params![at, protected_scopes, i64::from(smtp)],
             |row| row.get(0),
@@ -1150,6 +1151,8 @@ fn jobs_table(name: &str) -> String {
 }
 
 const JOB_INDEXES: &str = "CREATE INDEX IF NOT EXISTS jobs_due ON jobs(state, next_attempt_at);
+     CREATE INDEX IF NOT EXISTS jobs_notice_leases ON jobs(state, leased_until)
+       WHERE state='pending' AND purpose='notify' AND leased_until IS NOT NULL;
      CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at);
      CREATE INDEX IF NOT EXISTS jobs_recipient ON jobs(scope, recipient, purpose, state);";
 
@@ -3009,6 +3012,6 @@ mod tests {
         db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at, action) VALUES ('n', 'notify', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1, 'alerts.raise')", []).unwrap();
         assert!(db.execute("INSERT INTO jobs (id, purpose, recipient, scope, app_name, token_hash, link_expires_at, state, next_attempt_at, created_at, updated_at) VALUES ('x', 'marketing', 'a', 's', 'T', '', 1, 'pending', 1, 1, 1)", []).is_err());
         let indexes: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'jobs_%'", [], |row| row.get(0)).unwrap();
-        assert_eq!(indexes, 3);
+        assert_eq!(indexes, 4);
     }
 }
