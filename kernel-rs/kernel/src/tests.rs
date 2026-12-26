@@ -1117,6 +1117,113 @@ async fn seo_lists_only_titled_pages_and_revalidates_the_chosen_address() {
     assert_eq!(fallback.headers()["x-robots-tag"], "noindex");
 }
 
+async fn page_for_revalidation(root: &Path) -> (AppState, Deployment) {
+    tokio::fs::create_dir_all(crate::layout::apps(root)).await.unwrap();
+    let state = test_state(root);
+    let template = format!(
+        "<html><head><title>Template</title></head><body>{}</body></html>",
+        "x".repeat(64 * 1024)
+    );
+    deploy_files(&state, json!({"index.html":"<title>Home</title>", "post.html":template})).await;
+    let mut app = state.deployments.read().await.iter().next().unwrap().1.clone();
+    app.artifact_version.push_str("-page");
+    app.modules.get_mut("seo").unwrap()["on"] = json!(true);
+    app.actions = json!({"version":1,"actions":{"posts.head":{
+        "kind":"query", "access":"anonymous",
+        "statement":"SELECT title, description, image FROM posts WHERE slug = ?1 LIMIT 1",
+        "bindings":[{"source":"input","key":"slug","type":"string"}],
+        "page":{"path":"/posts/:slug","file":"post.html"}
+    }}}).to_string();
+    Connection::open(crate::layout::database(root, &app.id)).unwrap().execute_batch(
+        "CREATE TABLE posts(slug TEXT PRIMARY KEY, title TEXT, description TEXT, image TEXT);
+         INSERT INTO posts VALUES('hello','First','Intro','card.png');"
+    ).unwrap();
+    (state, app)
+}
+
+#[tokio::test]
+async fn page_revalidation_checks_the_session_row_and_template_and_counts_views() {
+    let root = TempRoot::new("konae-page-revalidation");
+    let (state, mut app) = page_for_revalidation(&root).await;
+    let routes = http::route_table(&app);
+    let get = async |app: &Deployment, headers: &HeaderMap| {
+        http::serve_page_path(&state, app, &routes, "/posts/hello", headers).await.unwrap()
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+    let first = get(&app, &headers).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let tag = first.headers()[header::ETAG].clone();
+    let html = body_text(first).await;
+    assert!(html.contains("<title>First</title>"));
+    assert!(html.contains("http://republish.localhost/posts/hello"));
+    assert!(html.contains("http://republish.localhost/card.png"));
+    headers.insert(header::IF_NONE_MATCH, tag.clone());
+    let cached = get(&app, &headers).await;
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(cached.headers()[header::ETAG], tag);
+    assert_eq!(cached.headers()[header::CACHE_CONTROL], "no-cache");
+    assert!(!cached.headers().contains_key("x-robots-tag"));
+    assert!(body_text(cached).await.is_empty());
+    usage::flush();
+    let today = usage::day(now_ms());
+    let usage = usage::read_usage(&crate::layout::usage(&root, &app.id), &today, &today).unwrap();
+    assert!(usage["totals"].as_array().unwrap().contains(
+        &json!({"kind":"page_view","name":"post.html","count":2})
+    ));
+
+    headers.remove("sec-fetch-dest");
+    let db = Connection::open(crate::layout::database(&root, &app.id)).unwrap();
+    db.execute("UPDATE posts SET title=NULL WHERE slug='hello'", []).unwrap();
+    let changed = get(&app, &headers).await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert_ne!(changed.headers()[header::ETAG], tag);
+    assert_eq!(changed.headers()["x-robots-tag"], "noindex");
+    headers.insert(header::IF_NONE_MATCH, changed.headers()[header::ETAG].clone());
+    assert!(body_text(changed).await.contains("konae-page-params"));
+    let untitled = get(&app, &headers).await;
+    assert_eq!(untitled.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(untitled.headers()["x-robots-tag"], "noindex");
+
+    app.manifest["visibility"] = json!("private");
+    let login = get(&app, &headers).await;
+    assert!(body_text(login).await.contains("Sign in"));
+    app.manifest["visibility"] = json!("public");
+    std::fs::remove_file(crate::layout::dist(&root, &app.id).join("post.html")).unwrap();
+    assert_eq!(get(&app, &headers).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "manual benchmark of a page query with a 64 KiB HTML body"]
+async fn bench_round2_pages() {
+    let root = TempRoot::new("konae-bench-pages");
+    let (state, app) = page_for_revalidation(&root).await;
+    let routes = http::route_table(&app);
+    let get = async |headers: &HeaderMap| {
+        http::serve_page_path(&state, &app, &routes, "/posts/hello", headers).await.unwrap()
+    };
+    let mut headers = HeaderMap::new();
+    let first = get(&headers).await;
+    let tag = first.headers()[header::ETAG].clone();
+    for status in [StatusCode::OK, StatusCode::NOT_MODIFIED] {
+        if status == StatusCode::NOT_MODIFIED {
+            headers.insert(header::IF_NONE_MATCH, tag.clone());
+        }
+        for _ in 0..20 {
+            assert_eq!(get(&headers).await.status(), status);
+        }
+        let mut samples = [0; 201];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let response = get(&headers).await;
+            *sample = start.elapsed().as_nanos();
+            assert_eq!(response.status(), status);
+        }
+        samples.sort_unstable();
+        eprintln!("serve_page_path status={} median_ns={} p95_ns={}", status.as_u16(), samples[100], samples[190]);
+    }
+}
+
 #[tokio::test]
 async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
     let root = TempRoot::new("konae-page-swap");
