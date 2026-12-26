@@ -363,9 +363,15 @@ fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
     let job = tx.query_row(
         "UPDATE __konae_documents
          SET state='rendering',attempt=attempt+1,attempt_token=?1,error=NULL
-         WHERE issue_key=(
-           SELECT issue_key FROM __konae_documents WHERE state IN ('pending','failed','rendering')
-           ORDER BY CASE state WHEN 'failed' THEN 1 ELSE 0 END,created_at,issue_key LIMIT 1
+         WHERE issue_key=COALESCE(
+           (SELECT issue_key FROM (
+             SELECT issue_key,created_at FROM __konae_documents WHERE state='pending'
+             UNION ALL
+             SELECT issue_key,created_at FROM __konae_documents WHERE state='rendering'
+             ORDER BY created_at,issue_key LIMIT 1
+           )),
+           (SELECT issue_key FROM __konae_documents WHERE state='failed'
+            ORDER BY created_at,issue_key LIMIT 1)
          )
          RETURNING issue_key,attempt,attempt_token,snapshot_json,template,resources_json,typst_version",
         [token],
@@ -794,6 +800,93 @@ mod tests {
         assert_eq!((issued, total, count), (0, 1800, 1), "the conflicting action change rolls back and the old issue stays intact");
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn render_claims_share_one_queue_and_retry_failures_last() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure_schema(&db).unwrap();
+        for (key, state, created) in [
+            ("paused", "paused", 0),
+            ("ready", "ready", 0),
+            ("b", "failed", 1),
+            ("a", "failed", 1),
+            ("z", "rendering", 2),
+            ("d", "rendering", 3),
+            ("c", "pending", 3),
+            ("f", "pending", 4),
+            ("e", "rendering", 4),
+        ] {
+            db.execute(
+                "INSERT INTO __konae_documents(issue_key,release,read_rule_json,snapshot_json,
+                 template,resources_json,typst_version,state,created_at)
+                 VALUES(?1,'r1','{}','{}','invoice','{}',?2,?3,?4)",
+                params![key, DEFAULT_TYPST_VERSION, state, created],
+            ).unwrap();
+        }
+        for key in ["z", "c", "d", "e", "f", "a", "b"] {
+            let job = claim_render(&db).unwrap().unwrap();
+            assert_eq!(job.attempt.key, key);
+            assert!(job.attempt.complete(&db, "blob", 1).unwrap());
+        }
+        assert!(claim_render(&db).unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round4_renderqueue() {
+        const WARMUPS: usize = 5;
+        const N: usize = 31;
+        for (case, rows, active) in [
+            ("small", 8, true),
+            ("at_capacity", MAX_PENDING_PER_APP, true),
+            ("stress_10000", 10_000, true),
+            ("inactive_10000", 10_000, false),
+        ] {
+            let db = Connection::open_in_memory().unwrap();
+            ensure_schema(&db).unwrap();
+            db.execute(
+                "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<?1)
+                 INSERT INTO __konae_documents(issue_key,release,read_rule_json,snapshot_json,
+                 template,resources_json,typst_version,state,created_at)
+                 SELECT 'doc-' || i,'r1','{}',json_object('id',i),'invoice','{}',?2,
+                   CASE WHEN NOT ?3 THEN CASE i%2 WHEN 0 THEN 'ready' ELSE 'paused' END
+                        WHEN i=3 THEN 'rendering'
+                        WHEN i%5=1 THEN 'failed'
+                        ELSE 'pending' END,i FROM seq",
+                params![rows, DEFAULT_TYPST_VERSION, active],
+            ).unwrap();
+            let mut samples = Vec::with_capacity(N);
+            let mut last_token = String::new();
+            for run in 0..WARMUPS + N {
+                let start = std::time::Instant::now();
+                let job = claim_render(&db).unwrap();
+                let elapsed = start.elapsed().as_nanos();
+                if run >= WARMUPS {
+                    samples.push(elapsed);
+                }
+                if active {
+                    let job = job.unwrap();
+                    assert_eq!(job.attempt.key, "doc-2");
+                    assert_eq!(job.input.snapshot, json!({"id": 2}));
+                    assert_eq!(job.attempt.number, run as i64 + 1);
+                    assert_ne!(job.attempt.token, last_token);
+                    last_token = job.attempt.token;
+                    db.execute(
+                        "UPDATE __konae_documents SET state='pending' WHERE issue_key='doc-2'",
+                        [],
+                    ).unwrap();
+                } else {
+                    assert!(job.is_none());
+                }
+            }
+            samples.sort_unstable();
+            println!(
+                "renderqueue case={case} n={N} p50={} p95={} ns",
+                samples[N / 2],
+                samples[(N * 95).div_ceil(100) - 1]
+            );
+        }
     }
 
     #[test]
