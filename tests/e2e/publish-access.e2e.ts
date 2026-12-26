@@ -44,6 +44,7 @@ test("a private family app tests two identities and publishes with passkeys only
   await dialog.getByRole("button", { name: "Manage users" }).click();
   await expect(page.getByRole("banner").locator(".app-status-access")).toHaveText("Private");
   const users = page.getByRole("region", { name: "App users" });
+  await expect(users.getByText("No app accounts yet.", { exact: false })).toBeVisible();
   await users.getByLabel("Display name").fill("Family guest");
   await users.getByRole("button", { name: "Invite without email" }).click();
   await expect(users.locator("svg").filter({ hasText: "Scan to register a passkey" })).toHaveCount(1);
@@ -289,6 +290,86 @@ test("the owner creates a separate app account from the first deployment receipt
   await expect(app.getByRole("button", { name: "Sign in with a passkey" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel link" }).click();
   await expect(page.getByText("Link cancelled.")).toBeVisible();
+});
+
+test("an emailed member of a passkeys-only app can recover the same account", async ({ page, context }) => {
+  const path = await createProject(page, "Invited notes", "notes");
+  const dialog = await deployDialog(page);
+  await dialog.getByLabel("How people sign in").selectOption("personal");
+  await dialog.getByRole("button", { name: "Deploy private", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Manage users" })).toBeVisible();
+
+  const client = await mcpClientFor(page);
+  const projectId = path.split("/").at(-1);
+  const email = "invited@example.test";
+  const { results } = await client.call<{ results: { acceptUrl: string }[] }>("app_invitations_create", {
+    projectId, emails: [email], idempotencyKey: "invite-member",
+  });
+  const account = async () => {
+    const { users } = await client.call<{ users: { userId: string; state: string; verified: boolean; passkeys: { id: string }[] }[] }>("app_users_list", { projectId });
+    expect(users).toHaveLength(1);
+    return users[0];
+  };
+  const invited = await account();
+  expect(invited).toMatchObject({ state: "pending", verified: false });
+  await dialog.getByRole("button", { name: "Manage users" }).click();
+  const manage = page.getByRole("button", { name: "Manage passkeys for " + email });
+  const keys = page.getByRole("dialog", { name: "Manage passkeys" });
+  await manage.click();
+  await expect(keys).toContainText("Resend");
+  await expect(keys.getByText("Reset access")).toHaveCount(0);
+  await keys.getByRole("button", { name: "Close", exact: true }).click();
+
+  const app = await context.newPage();
+  const cdp = await context.newCDPSession(app);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+  await app.goto(results[0].acceptUrl);
+  await app.getByRole("button", { name: "Accept with a passkey" }).click();
+  await app.getByPlaceholder("Keep a thought…").fill("My original note");
+  await app.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(app.getByText("My original note")).toBeVisible();
+  const before = await account();
+  expect(before).toMatchObject({ userId: invited.userId, state: "active", verified: true });
+  await page.reload();
+  await expect(manage).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open the app as " + email })).toHaveCount(0);
+  await manage.click();
+  await keys.getByText("Reset access", { exact: true }).click();
+  await expect(keys).toContainText("take over this account");
+  const issue = keys.getByRole("button", { name: "Revoke all and issue link" });
+  await keys.getByLabel("Enter the account ID").fill("wrong-account");
+  await keys.getByLabel("Your Konae password").fill("Owner-test-password-2026");
+  await expect(issue).toBeDisabled();
+  await keys.getByLabel("Enter the account ID").fill(invited.userId);
+  await issue.click();
+  const link = keys.getByRole("link", { name: /Create passkey on/ });
+  await expect(link).toBeVisible();
+  const firstLink = await link.getAttribute("href");
+  expect(await account()).toMatchObject({ userId: invited.userId, state: "pending", verified: true, passkeys: [] });
+  await keys.getByRole("button", { name: "Done" }).click();
+  await manage.click();
+  await expect(keys.getByText("Reset access", { exact: true })).toBeVisible();
+  await expect(keys.getByRole("button", { name: "Add passkey" })).toHaveCount(0);
+  await keys.getByText("Reset access", { exact: true }).click();
+  await keys.getByLabel("Enter the account ID").fill(invited.userId);
+  await keys.getByLabel("Your Konae password").fill("Owner-test-password-2026");
+  await issue.click();
+  await expect(link).toBeVisible();
+  const replacement = await link.getAttribute("href");
+  expect(replacement).not.toBe(firstLink);
+  await app.reload();
+  await expect(app.getByRole("button", { name: "Sign in with a passkey" })).toBeVisible();
+  await app.goto(replacement!);
+  await app.getByRole("button", { name: "Create passkey" }).click();
+  await expect(app.getByText("My original note")).toBeVisible();
+  const after = await account();
+  expect(after).toMatchObject({ userId: invited.userId, state: "active" });
+  expect(after.passkeys).toHaveLength(1);
+  expect(after.passkeys[0].id).not.toBe(before.passkeys[0].id);
 });
 
 test("cancelling the first enrollment leaves a pending account with a way back in", async ({ page, context }) => {

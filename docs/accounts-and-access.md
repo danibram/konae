@@ -121,7 +121,7 @@ The app's sign-in page at `/_konae/login` then asks new people for a name and cr
 
 Agents send `"signupPolicy": {"mode": "open", "allowlist": [], "passkeys": true}` in `module_set` on `auth`, with `passkey` among `signInMethods`. On a Kernel that runs without the editor, turn on passkeys first and use `kernel signup-policy open --passkeys`. The same command without `--passkeys` turns the option off.
 
-Konae cannot tell whether two of these accounts belong to the same person, because nothing proves an email. If someone loses every passkey, only the owner can [reset the account](#keep-a-second-way-in). Konae refuses new accounts of this kind once the app's account database holds 32 MiB, half its limit. That leaves room for sign-ins. An app account cannot be deleted, so passkeys have to stay on after the first person joins this way, and the app cannot turn on a shared path address.
+Konae cannot tell whether two of these accounts belong to the same person, because nothing proves an email. If someone loses every passkey, only the owner can [reset the account](#recover-a-lost-passkey). Konae refuses new accounts of this kind once the app's account database holds 32 MiB, half its limit. That leaves room for sign-ins. An app account cannot be deleted, so passkeys have to stay on after the first person joins this way, and the app cannot turn on a shared path address.
 
 Changing signup to another mode, or making the app private, turns the option off. Existing accounts keep working.
 
@@ -129,9 +129,11 @@ Changing signup to another mode, or making the app private, turns the option off
 
 Open **Settings > Access > Users > App accounts** on a published app. Passkeys need the app's own HTTPS hostname. Turn off shared paths first. The editor preview cannot register a key.
 
-- Choose **Create user**, enter a display name and leave the email blank. Choose **Create user and register passkey**. Open the link yourself or send it privately to the intended user. Anyone with this first link can register a key for that account within seven days. The account stays pending until the person confirms on their device. **Replace enrollment link** cancels the previous link.
+If the app uses [passkeys only](#passkeys-only), choose **Invite without email** or send an email invitation. If the app offers passwords, use **Create user**.
+
+- To create an account without email in **Create user**, enter a display name and leave the email blank. Choose **Create user and register passkey**. Open the link yourself or send it privately to the intended user. Anyone with this first link can register a key for that account within seven days. The account stays pending until the person confirms on their device. **Replace enrollment link** cancels the previous link.
 - To create a user with email, enter the address and choose **Send invitation**. The link lets them accept with any method the app offers: a password, Google or a passkey.
-- For an existing account, choose **Passkeys > Add passkey**. The user signs in to the app in the same browser and opens the one-time link. A different account or an **Open as** session cannot register the key.
+- To add a key for an active account with email, choose **Passkeys > Add passkey**. The user signs in to the app in the same browser and opens the one-time link. A different account or an **Open as** session cannot register the key.
 
 A customer with a verified email can also open `/_konae/passkeys` or call `miniapp.auth.managePasskeys()` without an owner link. Confirm the app password or sign in again with Google or a passkey. On installations that skip email verification, use password recovery to prove the email first. Removing a key ends all sessions for that account.
 
@@ -143,15 +145,27 @@ The first passkey adds a button to the sign-in page. It keeps existing sign-in m
 
 For a family app, select **Private** and **Passkeys only**. After deployment, choose **Create my account and enter** to make your own app account. This leaves your editor login separate. In **Settings > Access > Users**, enter a display name and choose **Invite without email**. Each person scans their own QR code or opens their link and confirms on their device. **Invite another person** keeps previous links active. To withdraw one, open **Passkeys** beside that account and choose **Cancel link**.
 
-Choose **Passkeys only** on the first deployment to keep email and Google off. For an empty app, choose **Use passkeys only** in **Settings > Access > Sign-in**. You can also invite people by email if the installation sends mail. Their link creates a passkey and never asks for a password. Signup is then either **Invitation only**, where you choose each person, or **Open**, where anyone creates an account with a passkey. The Kernel refuses to remove password sign-in while any account or unexpired pending invitation exists. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
+Choose **Passkeys only** on the first deployment to keep passwords and Google sign-in off. For an empty app, choose **Use passkeys only** in **Settings > Access > Sign-in**. You can also invite people by email if the installation sends mail. Their link creates a passkey and never asks for a password. Signup is then either **Invitation only**, where you choose each person, or **Open**, where anyone creates an account with a passkey. The Kernel refuses to remove password sign-in while any account or unexpired pending invitation exists. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
 
 ### Keep a second way in
 
-Open `/_konae/passkeys` on the app host. **Add another passkey** first asks for an existing one, then asks where to store the new one. In **App accounts > Passkeys**, **Revoke** ends that account's sessions and cancels outstanding enrollment links. Revoking the last usable passkey locks an account without email.
+Open `/_konae/passkeys` on the app host. **Add another passkey** first asks for an existing one, then asks where to store the new one. In **App accounts > Passkeys**, **Revoke** ends that account's sessions and cancels outstanding enrollment links. Revoking the last usable passkey locks anyone who relies on passkeys alone.
 
-For a lost device or a [new hostname](./reference/export-and-import.md#moving-passkeys), people with another sign-in method can use it and register a replacement. For an account without email, choose **Reset lost passkeys**, enter the account ID and confirm your Konae password. With Clerk, sign in again first. This lets the owner take over the account. It revokes all old passkeys and issues a new enrollment link for the same ID, rows and files. A suspended account stays locked. Delegated credentials cannot request a link.
+### Recover a lost passkey
 
-If someone accepted an email invitation to a passkeys-only app, the editor has no reset button for that account. The email address alone cannot recover it. Register a second passkey while the first works and [keep the same hostname when moving the app](./reference/export-and-import.md#moving-passkeys).
+After a lost device or a [change of hostname](./reference/export-and-import.md#moving-passkeys), keep the original account ID so the person keeps access to their rows and files. Open **Settings > Access > Users** and choose **Passkeys** beside the account.
+
+| Account | What to do |
+| --- | --- |
+| Accepted email invitation in a passkeys-only app | Choose **Reset access**, then **Revoke all and issue link** after confirming the ID. |
+| No email, previously registered | Choose **Reset lost passkeys**, then **Reset and issue link** after confirming the ID. |
+| Email account in an app that offers passwords | Ask the person to sign in or recover their password, then add a passkey. |
+| Invitation still waiting for acceptance | Resend the invitation. For a first enrollment without email, choose **Replace enrollment link**. |
+| Suspended | A reset cannot lift a suspension. |
+
+To reset access, enter the account ID and confirm your Konae password. With Clerk, sign in to Konae again and complete the reset within five minutes. A delegated credential cannot issue the link.
+
+A reset revokes the old passkeys, signs the person out and cancels earlier links. Anyone with the new link can take over the account. Share it privately with the intended person. It works once for ten minutes. If it expires, reset the same account again. The account stays pending until the person registers a replacement.
 
 ## Sign in with Google
 
@@ -196,7 +210,7 @@ An app account is in one of three states. Only an active account gets a session.
 
 ## Entering as a user
 
-In an app with email accounts, the owner can see the app as one of its people. **Open as**, beside an active account in the editor's Settings > Access > Users, calls `app_user_enter`. It opens a link on the app's own address that works once, for two minutes, and signs that tab in as the account.
+When the app offers passwords, the owner can enter as an active user with an email address. Passkeys-only apps disable **Open as**, even for people who joined by email. **Open as**, beside an active account in the editor's Settings > Access > Users, calls `app_user_enter`. It opens a link on the app's own address that works once, for two minutes, and signs that tab in as the account.
 
 - The owner's audit log records who entered as whom.
 - The session is marked, so Usage and Signals do not count what it does as that person. Its writes are real rows of that account.

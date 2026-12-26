@@ -7,7 +7,7 @@ import {
   type AppInvitation, type AppUser, type AppUserState, type InvitationResult, type MailStatus,
 } from "../deployments/client";
 import {
-  batchKey, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signInFacts,
+  batchKey, canResetPasskeys, expiryText, formatDate, invitationResultMessage, invitationView, mailReadiness, parseEmailBatch, signInFacts,
   userStateView, MAX_INVITATION_BATCH, type PendingBatch } from "./app-access";
 import { Badge, Button, Card, EmptyState, Field, LoadingBlock, Outcome, Select, Textarea } from "./ui";
 import { CopyLine } from "./IntegrationsView";
@@ -252,18 +252,18 @@ function sqlId(id: string) {
   return `'${id.replaceAll("'", "''")}'`;
 }
 
-function accountNotice(user: AppUser, host?: string) {
+function accountNotice(user: AppUser, passkeysOnly: boolean, host?: string) {
   if (user.state === "suspended") return "";
   if (user.email && user.state === "active" && !user.verified) return "Email not verified";
   if (user.passkeys?.length) {
     if (host && !user.passkeys.some((key) => key.rp === host)) {
-      return user.email ? "Add a passkey for this address" : "Reset needed for this address";
+      return canResetPasskeys(user, passkeysOnly) ? "Reset needed for this address" : "Add a passkey for this address";
     }
     return "";
   }
-  if (user.email) return "";
+  if (!canResetPasskeys(user, passkeysOnly)) return "";
   if (user.enrollmentExpiresAt) return "Waiting for passkey";
-  return user.state === "active" ? "Reset needed" : "No active link";
+  return user.state === "active" || user.credentials?.length ? "Reset needed" : "No active link";
 }
 
 function AccountList({ manage, deploymentId, changed, onSignedOut, personal, passkeyHost, isFormTemplate }: { manage: (user: AppUser | "create") => void; personal: boolean; passkeyHost?: string; isFormTemplate?: boolean; deploymentId: string; changed: number; onSignedOut: () => void }) {
@@ -369,10 +369,10 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
                 <tr key={user.userId}>
                   <td className="access-email">{user.name ?? user.email}<small className="access-user-id" title="The account ID an action binds as actor.id">{user.userId}</small></td>
                   <td>
-                    <Badge tone={userStateView[user.state].tone} title={personal && user.state === "pending" ? "This person has not registered a passkey yet." : userStateView[user.state].sentence}>
+                    <Badge tone={userStateView[user.state].tone} title={personal && user.state === "pending" ? "This person needs to register a passkey to sign in." : userStateView[user.state].sentence}>
                       {userStateView[user.state].label}
                     </Badge>{" "}
-                    <small>{accountNotice(user, passkeyHost)}</small>
+                    <small>{accountNotice(user, personal, passkeyHost)}</small>
                   </td>
                   <td className="access-date"><small>{formatDate(user.createdAt)}</small></td>
                   <td className="access-row-actions">
@@ -380,7 +380,7 @@ function AccountList({ manage, deploymentId, changed, onSignedOut, personal, pas
                       ? <Button size="sm" onClick={() => updateInbox(user, false)}>Remove inbox access</Button>
                       : user.state === "active" && <Button size="sm" onClick={() => updateInbox(user, true)}>Give inbox access</Button>)}
                     {user.email ? <Button size="sm" aria-label={`Manage passkeys for ${user.email}`} onClick={() => manage(user)}>Passkeys</Button> : <Button size="sm" onClick={() => setSelectedId(selectedId === user.userId ? "" : user.userId)}>Passkeys</Button>}
-                    {user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.email}`} onClick={() => void enter(user)}>Open as</Button>}
+                    {!personal && user.email && user.state === "active" && <Button size="sm" variant="ghost" aria-label={`Open the app as ${user.email}`} onClick={() => void enter(user)}>Open as</Button>}
                     {user.state === "suspended"
                       ? <Button size="sm" aria-label={`Resume ${user.name ?? user.email}`} onClick={() => void resume(user)}>Resume</Button>
                       : <Button size="sm" variant="ghost" aria-label={`Suspend ${user.name ?? user.email}`} onClick={() => confirm.ask({

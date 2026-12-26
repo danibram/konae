@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { HostedDatabaseClient, enableAccountMethod, createAppInvitations, deployProject, listAppUsers, resendAppInvitation } from "./client";
+import { HostedDatabaseClient, enableAccountMethod, createAppInvitations, deployProject, listAppUsers, managePasskey, resendAppInvitation } from "./client";
 import { checksum, decodeBase64, encodeBase64 } from "../mcp/client";
 import { starterProject } from "../lib/starter";
 
@@ -81,6 +81,19 @@ function fakeKernel(answer: (name: string, args: Record<string, unknown>) => unk
   }) as typeof fetch;
   return calls;
 }
+
+test("a superseded passkey reset link stays hidden even while the account is pending", async () => {
+  const calls = fakeKernel(() => ({
+    users: [{ userId: "member", state: "pending", enrollmentId: "newer" }], nextCursor: null,
+  }));
+  const mcp = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    input === "/_konae/owner/passkeys"
+      ? Response.json({ userId: "member", enrollmentId: "older", url: "https://app.example.test/#enroll=old" })
+      : mcp(input, init)) as typeof fetch;
+  await expect(managePasskey("project", "reset", "member")).rejects.toThrow("Could not confirm");
+  expect(calls).toEqual([{ name: "app_users_list", args: { projectId: "project", userId: "member" } }]);
+});
 
 test("adding passkeys keeps the other methods and signup policy", async () => {
   let state = { on: true, signInMethods: ["password", "google"], signupPolicy: { mode: "invitation" } };
