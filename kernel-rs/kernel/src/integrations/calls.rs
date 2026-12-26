@@ -1392,27 +1392,20 @@ async fn recover_wakes(state: &AppState, timers: &mut crate::execution::AppTimer
             timers.schedule(app, app_wakes::instant(at));
         }
         let mut apps = crate::deployments::deployment_ids(state).await;
-        apps.sort();
-        let mut after = app_wakes::backfill_after(state, resource).await?;
-        loop {
-            let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
-                .take(8).cloned().collect::<Vec<_>>();
-            if batch.is_empty() {
-                app_wakes::finish_migration(state, resource).await?;
-                break;
-            }
+        let after = app_wakes::backfill_after(state, resource).await?;
+        for batch in app_wakes::backfill_batches(&mut apps, after.as_deref()) {
             for app in batch {
-                let _app_handle = state.open_app(&app).await?;
-                state.app_recovery.allow_store_change(&app, "backfill app call deadlines")?;
-                let deadline = call_deadline(state, &app).await?;
-                app_wakes::record_backfill(state, resource, &app, deadline).await?;
+                let _app_handle = state.open_app(app).await?;
+                state.app_recovery.allow_store_change(app, "backfill app call deadlines")?;
+                let deadline = call_deadline(state, app).await?;
+                app_wakes::record_backfill(state, resource, app, deadline).await?;
                 if let Some(deadline) = deadline {
                     timers.schedule(app.clone(), app_wakes::instant(deadline));
                 }
-                after = Some(app);
             }
             tokio::task::yield_now().await;
         }
+        app_wakes::finish_migration(state, resource).await?;
     }
     Ok(())
 }

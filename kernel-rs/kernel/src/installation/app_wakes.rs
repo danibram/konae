@@ -189,6 +189,12 @@ pub(crate) async fn finish_migration(state: &AppState, resource: WorkResource) -
     Ok(())
 }
 
+pub(crate) fn backfill_batches<'a>(apps: &'a mut [String], after: Option<&str>) -> std::slice::Chunks<'a, String> {
+    apps.sort_unstable();
+    let start = after.map_or(0, |last| apps.partition_point(|id| id.as_str() <= last));
+    apps[start..].chunks(8)
+}
+
 /// Last durably inspected app for an interrupted legacy queue backfill.
 pub(crate) async fn backfill_after(state: &AppState, resource: WorkResource) -> Result<Option<String>> {
     if !enabled(state) { return Ok(None); }
@@ -212,6 +218,9 @@ pub(crate) async fn record_backfill(
     app: &str,
     deadline: Option<i64>,
 ) -> Result<()> {
+    if !enabled(state) {
+        return Ok(());
+    }
     reconcile(state, resource, app, async || Ok(deadline)).await?;
     let resource = name(resource);
     let app = app.to_owned();
@@ -294,6 +303,70 @@ pub(super) fn delete_app(db: &Connection, app: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backfill_resumes_after_the_saved_id_even_if_it_disappeared() {
+        let mut apps = (0..20).rev().map(|n| format!("id{n:02}")).collect::<Vec<_>>();
+        let mut batches = backfill_batches(&mut apps, Some("id10"));
+        assert_eq!(batches.next().unwrap().len(), 8);
+        assert_eq!(batches.next().unwrap(), ["id19"]);
+        assert!(batches.next().is_none());
+        apps.remove(10);
+        assert_eq!(backfill_batches(&mut apps, Some("id10")).flatten().next().unwrap(), "id11");
+        assert_eq!(backfill_batches(&mut apps, Some("id19")).count(), 0);
+        assert_eq!(backfill_batches(&mut apps, None).flatten().count(), 19);
+    }
+
+    #[tokio::test]
+    async fn local_backfill_does_not_write_a_cursor() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-wake-local-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let db = Connection::open(root.join("konae.sqlite"))?;
+        let state = AppState::for_test(&root);
+        record_backfill(&state, WorkResource::Calls, "local", Some(42)).await?;
+        assert!(!crate::exact_table_exists(&db, "installation_app_wake_backfill")?);
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    fn bench_backfill_batches() {
+        use std::{hint::black_box, time::Instant};
+        let apps = (0..10_000).map(|n| format!("app{:05}", (n * 7919) % 10_000)).collect::<Vec<_>>();
+        let mut times = [Vec::new(), Vec::new()];
+        for i in 0..22 {
+            for j in [i % 2, 1 - i % 2] {
+                let mut ids = apps.clone();
+                let mut seen = 0;
+                let start = Instant::now();
+                if j == 0 {
+                    ids.sort();
+                    let mut after: Option<String> = None;
+                    loop {
+                        let batch = ids.iter().filter(|id| after.as_ref().is_none_or(|last| *id > last))
+                            .take(8).cloned().collect::<Vec<_>>();
+                        if batch.is_empty() { break; }
+                        for id in batch {
+                            black_box(&id);
+                            after = Some(id);
+                            seen += 1;
+                        }
+                    }
+                } else {
+                    for id in backfill_batches(&mut ids, None).flatten() {
+                        black_box(id);
+                        seen += 1;
+                    }
+                }
+                if i > 0 { times[j].push(start.elapsed().as_nanos()); }
+                assert_eq!(seen, apps.len());
+            }
+        }
+        for ns in &mut times { ns.sort_unstable(); }
+        eprintln!("10000 app IDs, median ns before={} after={}", times[0][10], times[1][10]);
+    }
 
     #[tokio::test]
     async fn legacy_backfill_persists_deadlines_before_finishing_migration() -> Result<()> {
