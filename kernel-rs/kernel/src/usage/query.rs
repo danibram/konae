@@ -473,3 +473,68 @@ fn read_signals_in(
         },
     )?)
 }
+
+#[cfg(test)]
+mod activity_lookup {
+    use super::*;
+
+    fn summary(count: i64) -> AccountSummary {
+        let mut page = AccountSummary::empty();
+        page.most_active = (0..count).rev().map(|i| ActiveAccount {
+            id: format!("u{i}"), opens: i, actions: i + 1, days: 1, last_at: 20 + i,
+        }).collect();
+        page
+    }
+
+    #[test]
+    fn activity_names_follow_the_ranked_ids_and_support_older_databases() -> Result<()> {
+        let root = crate::tests::TempRoot::new("activity-names");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("identity.sqlite");
+        let absent = summary(3).with_emails(&path)?;
+        assert_eq!(absent["top"][0]["account"], "u2");
+        assert!(absent["top"][0]["email"].is_null());
+        assert!(!path.exists());
+        let db = Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT);
+            INSERT INTO app_users VALUES('u0','a@example.test'), ('u2',NULL);")?;
+        let old = summary(3).with_emails(&path)?;
+        assert_eq!(old["top"][2]["email"], "a@example.test");
+        assert!(old["top"][2]["displayName"].is_null());
+        db.execute_batch("ALTER TABLE app_users ADD COLUMN display_name TEXT;
+            UPDATE app_users SET display_name = 'Bo' WHERE id = 'u2';")?;
+        let page = summary(3).with_emails(&path)?;
+        assert_eq!(page["top"][0], json!({"account":"u2","email":null,"displayName":"Bo",
+            "opens":2,"actions":3,"activeDays":1,"lastAt":22}));
+        assert_eq!(page["top"][1]["account"], "u1");
+        assert!(page["top"][1]["displayName"].is_null());
+        assert_eq!(page["top"][2]["email"], "a@example.test");
+        assert_eq!(summary(0).with_emails(&path)?["top"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark of identity lookup and response assembly"]
+    fn bench_round2_activity() -> Result<()> {
+        let root = crate::tests::TempRoot::new("activity-page");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("identity.sqlite");
+        Connection::open(&path)?.execute_batch("CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, display_name TEXT);
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<9999)
+            INSERT INTO app_users SELECT 'u'||i, i||'@example.test', 'Name '||i FROM n;")?;
+        for count in [1, ACCOUNTS_PAGE] {
+            let mut samples = Vec::new();
+            for run in 0..220 {
+                let page = summary(count);
+                let start = std::time::Instant::now();
+                let result = page.with_emails(&path)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result["top"][0]["displayName"], format!("Name {}", count - 1));
+                if run >= 20 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("activity accounts={count} n=200 p50={} p95={} ns", samples[99], samples[189]);
+        }
+        Ok(())
+    }
+}
