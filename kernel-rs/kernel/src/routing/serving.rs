@@ -105,7 +105,8 @@ async fn serve_deployment(
     if artifact::kernel_path(&path) {
         return artifact::not_found_page();
     }
-    let address = modules::is_on(&deployment.modules, "seo").then(|| seo::address(&state, &deployment));
+    let address = modules::is_on(&deployment.modules, "seo")
+        .then(|| std::sync::LazyLock::new(|| seo::address(&state, &deployment)));
     let cache = ArtifactCache::of(&deployment);
     if address.is_some() && !cache.private && path.starts_with(".well-known/")
         && let Some(response) = seo::discovery::catalog(&state, &deployment, &path, &headers, &cache).await
@@ -512,12 +513,14 @@ mod asset_domain {
     async fn asset_validators_and_html_follow_the_current_publication() {
         let (app, deployment) = published().await;
         let serve = |headers, path: &str| serve_deployment(app.state.clone(), deployment.clone(), headers, path.into(), false);
+        TEST_DOMAIN_READS.set(0);
         let css = serve(HeaderMap::new(), "app.css").await;
         assert_eq!(css.status(), StatusCode::OK);
         let mut headers = HeaderMap::new();
         headers.insert(header::IF_NONE_MATCH, css.headers()[header::ETAG].clone());
         let cached = serve(headers.clone(), "app.css").await;
         assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(TEST_DOMAIN_READS.get(), 0);
         assert_eq!(cached.headers()[header::CACHE_CONTROL], css.headers()[header::CACHE_CONTROL]);
         assert_eq!(crate::tests::body_text(cached).await, "");
         assert_eq!(crate::tests::body_text(css).await, "body{}");
