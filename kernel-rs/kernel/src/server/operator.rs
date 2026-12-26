@@ -194,8 +194,15 @@ async fn run_on_app(state: &AppState, name: &str, app: Option<String>, words: &m
 }
 
 fn read_rebuild_input(path: &std::path::Path) -> Result<Vec<u8>> {
-    let bytes = std::fs::read(path)?;
-    ensure!(bytes.len() <= crate::size::MAX_RELEASE_JSON_BYTES, "Rebuild payload exceeds the release limit.");
+    const LIMIT: usize = crate::size::MAX_RELEASE_JSON_BYTES;
+    const TOO_LARGE: &str = "Rebuild payload exceeds the release limit.";
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+    ensure!(len <= LIMIT as u64, TOO_LARGE);
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    // The file may grow after the length check or have no known length.
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= LIMIT, TOO_LARGE);
     Ok(bytes)
 }
 
