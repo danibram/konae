@@ -252,14 +252,14 @@ fn queue_notices(
 
 fn verified_email(state: &AppState, deployment_id: &str, account: &str) -> anyhow::Result<Option<String>> {
     let path = crate::layout::identity(&state.data_root, &deployment_id);
-    let Some(db) = crate::app_db::read_optional(&path)? else { return Ok(None) };
-    Ok(db
-        .query_row(
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    Ok(crate::app_db::read_current_identity(&path, |db| {
+        db.prepare_cached(
             "SELECT email FROM app_users WHERE id = ?1 AND state = 'active' AND verified_at IS NOT NULL",
-            [account],
-            |row| row.get(0),
-        )
-        .optional()?)
+        )?.query_row([account], |row| row.get(0)).optional()
+    })?)
 }
 #[cfg(test)]
 mod tests {
