@@ -139,20 +139,34 @@ pub async fn owner_files(
         cursor.split_once('.').and_then(|(created, id)| Some((created.parse::<u64>().ok()?, id)))
             .ok_or_else(|| anyhow::anyhow!("Pass nextCursor from the previous page as cursor."))
     }).transpose()?;
-    let mut files = {
+    let files = {
         let _index = lock_published_index(state, &deployment.id).await?;
         read_file_index(&crate::layout::files(&state.data_root, &deployment.id)).await
             .map_err(|_| anyhow::anyhow!("The app's file list could not be read."))?
     };
-    fn position(file: &Value) -> (u64, &str) {
-        (file["createdAt"].as_u64().unwrap_or(0), file["id"].as_str().unwrap_or(""))
-    }
     let total = files.len();
-    let bytes = files.iter().filter_map(|file| file["size"].as_u64()).sum::<u64>();
-    files.sort_by(|a, b| position(b).cmp(&position(a)));
-    let mut rest = files.iter().filter(|file| after.is_none_or(|after| position(file) < after));
-    let page = rest.by_ref().take(limit.clamp(1, OWNER_FILES_PAGE)).collect::<Vec<_>>();
-    let next = rest.next().and(page.last()).map(|file| { let (created, id) = position(file); format!("{created}.{id}") });
+    let mut bytes = 0_u64;
+    let mut page = Vec::with_capacity(total);
+    for (index, file) in files.iter().enumerate() {
+        bytes += file["size"].as_u64().unwrap_or(0);
+        let position = (file["createdAt"].as_u64().unwrap_or(0), file["id"].as_str().unwrap_or(""));
+        if after.is_none_or(|cursor| position < cursor) {
+            // The original index preserves file order when two positions match.
+            page.push((std::cmp::Reverse(position), index));
+        }
+    }
+    let limit = limit.clamp(1, OWNER_FILES_PAGE);
+    let more = page.len() > limit;
+    if more {
+        page.select_nth_unstable(limit);
+        page.truncate(limit);
+    }
+    page.sort_unstable();
+    let next = more.then(|| {
+        let (std::cmp::Reverse((created, id)), _) = page[limit - 1];
+        format!("{created}.{id}")
+    });
+    let page = page.into_iter().map(|(_, index)| &files[index]).collect::<Vec<_>>();
     let emails = if with_emails {
         let owners = page.iter().filter_map(|file| file_owner(file)).map(str::to_owned).collect();
         crate::invitations::emails(state, deployment, owners).await?
