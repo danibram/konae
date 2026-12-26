@@ -333,18 +333,26 @@ pub fn follow_settings(state: AppState) {
     tokio::spawn(async move {
         let mut seen: HashMap<String, SystemTime> = HashMap::new();
         loop {
-            let served = state.deployments.read().await.values().cloned().collect::<Vec<_>>();
-            for deployment in served {
-                let path = layout::settings(&state.data_root, &deployment.id);
-                let Ok(modified) = tokio::fs::metadata(&path).await.and_then(|metadata| metadata.modified()) else { continue };
-                match seen.insert(deployment.id.clone(), modified) {
-                    Some(before) if before != modified => reload(&state, deployment).await,
-                    _ => {}
-                }
-            }
+            let served = settings_watch_list(&state).await;
+            poll_settings(&state, served, &mut seen).await;
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     });
+}
+
+async fn settings_watch_list(state: &AppState) -> Vec<Deployment> {
+    state.deployments.read().await.values().cloned().collect()
+}
+
+async fn poll_settings(state: &AppState, served: Vec<Deployment>, seen: &mut HashMap<String, SystemTime>) {
+    for deployment in served {
+        let path = layout::settings(&state.data_root, &deployment.id);
+        let Ok(modified) = tokio::fs::metadata(&path).await.and_then(|metadata| metadata.modified()) else { continue };
+        match seen.insert(deployment.id.clone(), modified) {
+            Some(before) if before != modified => reload(state, deployment).await,
+            _ => {}
+        }
+    }
 }
 
 async fn reload(state: &AppState, deployment: Deployment) {
@@ -868,6 +876,94 @@ mod tests {
         assert!(decide_app_modules(&root, "../../x", ModuleSource::Installed).await.is_err());
         assert!(!outside.exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn settings_poll_updates_the_current_release_and_skips_removed_apps() -> Result<()> {
+        let root = crate::tests::TempRoot::new("konae-settings-poll");
+        let state = AppState::for_test(&root);
+        let id = "notes_app";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        let mut current = open(&state, id, None).await?;
+        let mut settings = Settings::read(&root, id)?;
+        settings.modules.get_mut("seo").unwrap()["on"] = json!(true);
+        settings.write(&root).await?;
+
+        let mut seen = HashMap::new();
+        poll_settings(&state, settings_watch_list(&state).await, &mut seen).await;
+        assert!(seen.contains_key(id));
+        assert_ne!(state.deployments.read().await[&current.hostname].modules["seo"]["on"], true);
+
+        let served = settings_watch_list(&state).await;
+        current.artifact_version = "newer".into();
+        let host = current.hostname.clone();
+        state.deployments.write().await.insert(host.clone(), current);
+        seen.insert(id.into(), SystemTime::UNIX_EPOCH);
+        poll_settings(&state, served, &mut seen).await;
+        {
+            let live = state.deployments.read().await;
+            assert_eq!(live[&host].artifact_version, "newer");
+            assert_eq!(live[&host].modules["seo"]["on"], true);
+        }
+
+        let served = settings_watch_list(&state).await;
+        state.deployments.write().await.clear();
+        seen.insert(id.into(), SystemTime::UNIX_EPOCH);
+        poll_settings(&state, served, &mut seen).await;
+        assert!(state.deployments.read().await.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "measures the settings watch list and an unchanged poll with local files"]
+    async fn bench_round3_settings() -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+
+        let mut program: Value = serde_json::from_str(ACTIONS)?;
+        let query = program["actions"]["notes.list"].clone();
+        for index in 1..32 {
+            program["actions"][format!("notes.list{index}")] = query.clone();
+        }
+        let actions = program.to_string();
+        for count in [1_usize, 100, 500] {
+            let root = crate::tests::TempRoot::new("konae-bench-settings");
+            let state = AppState::for_test(&root);
+            {
+                let mut live = state.deployments.write().await;
+                for index in 0..count {
+                    let id = format!("notes-{index}");
+                    let settings = Settings::new(&id, "Notes", &id, &json!({"version":1,"visibility":"public"}));
+                    std::fs::create_dir_all(layout::folder(&root, &id))?;
+                    std::fs::write(layout::settings(&root, &id), serde_json::to_vec(&settings)?)?;
+                    let app = settings.deployment(Installed {
+                        hostname: format!("{id}.localhost"), created_at: 1, released_at: Some(2),
+                        source_digest: None, actions: actions.clone(), artifact_version: "v1".into(), released: None,
+                    }, &state.public_origin);
+                    live.insert(app.hostname.clone(), app);
+                }
+            }
+            let mut seen = HashMap::new();
+            for phase in ["snapshot", "poll"] {
+                let mut samples = Vec::new();
+                for run in 0..36 {
+                    let start = Instant::now();
+                    let served = settings_watch_list(&state).await;
+                    let len = served.len();
+                    if phase == "poll" {
+                        poll_settings(&state, served, &mut seen).await;
+                    } else {
+                        drop(black_box(served));
+                    }
+                    let elapsed = start.elapsed().as_nanos();
+                    assert_eq!(len, count);
+                    if phase == "poll" { assert_eq!(seen.len(), count); }
+                    if run >= 5 { samples.push(elapsed); }
+                }
+                samples.sort_unstable();
+                eprintln!("settings case={phase}_{count} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
