@@ -633,11 +633,19 @@ fn list_users(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value, AuthError> {
-    let sql = "SELECT id, email, state, verified_at, created_at,
-             coalesce(display_name,(SELECT name FROM app_account_names WHERE user_id=app_users.id)) FROM app_users
-             WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
-             ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3";
-    let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1, account], |row| {
+    let sql = "SELECT page.id, email, state, verified_at, created_at,
+                    coalesce(display_name, names.name), links.hash, links.expires
+             FROM (
+                 SELECT id, email, state, verified_at, created_at, display_name FROM app_users
+                 WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1)
+                   AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
+                 ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3
+             ) AS page
+             LEFT JOIN app_account_names AS names ON names.user_id = page.id
+             LEFT JOIN passkey_links AS links ON links.user_id = page.id AND links.expires > ?5
+             ORDER BY coalesce(email,page.id) COLLATE NOCASE";
+    let args = params![state, cursor, limit as i64 + 1, account, auth::now_seconds()];
+    let mut users = crate::query_rows(db, sql, args, |row| {
         let verified_at: Option<i64> = row.get(3)?;
         Ok(json!({
             "userId": row.get::<_, String>(0)?,
@@ -646,6 +654,8 @@ fn list_users(
             "state": row.get::<_, String>(2)?,
             "verified": verified_at.is_some(),
             "verifiedAt": verified_at,
+            "enrollmentId": row.get::<_, Option<String>>(6)?.as_deref().map(auth::hash_token),
+            "enrollmentExpiresAt": row.get::<_, Option<i64>>(7)?,
             "createdAt": row.get::<_, i64>(4)?,
         }))
     })?;
@@ -659,19 +669,19 @@ fn list_users(
             }
         })
     });
+    let ids = users.iter().map(|user| user["userId"].as_str().unwrap_or_default());
+    let mut keys = super::passkeys::list_for_users(db, ids)?;
     for user in &mut users {
         let id = user["userId"].as_str().unwrap_or_default();
-        let credentials = super::passkeys::list(db, id)?;
-        let link = db.query_row("SELECT hash,expires FROM passkey_links WHERE user_id=?1 AND expires>?2",
-            params![id, auth::now_seconds()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).optional()?;
-        user["enrollmentId"] = json!(link.as_ref().map(|(hash, _)| auth::hash_token(hash)));
-        user["enrollmentExpiresAt"] = json!(link.map(|(_, expires)| expires));
+        let credentials = keys.remove(id).unwrap_or_default();
         user["name"] = user["displayName"].as_str().map_or_else(|| user["email"].clone(), |name| json!(name));
         user["passkeys"] = Value::Array(credentials.iter().filter(|k| k["revoked"].is_null())
             .map(|k| json!({"id":k["id"], "rp":k["rp"], "createdAt":k["created"]})).collect());
         user["credentials"] = Value::Array(credentials);
     }
-    Ok(json!({"users": users, "nextCursor": next.flatten()}))
+    let mut page = json!({"users": null, "nextCursor": next.flatten()});
+    page["users"] = Value::Array(users);
+    Ok(page)
 }
 
 fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
@@ -731,6 +741,97 @@ mod tests {
     const OTHER_HOST: &str = "invite-other.localhost";
     const OWNER: &str = "owner-1";
     const PASSWORD: &str = "correct horse battery";
+
+    fn user_page_db() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, password_hash TEXT,
+                created_at INTEGER, state TEXT, verified_at INTEGER);",
+        )?;
+        crate::passkeys::migrate(&db)?;
+        install(&db)?;
+        Ok(db)
+    }
+
+    #[test]
+    fn user_page_keeps_credentials_and_live_links_with_their_account() -> Result<()> {
+        let db = user_page_db()?;
+        db.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,created_at) VALUES
+                ('one','a@example.org','unset',1),('three','C@example.org','unset',2);
+             INSERT INTO app_users(id,display_name,handle,password_hash,created_at,state)
+                VALUES('b','Bea','handle','unset',3,'pending');
+             INSERT INTO passkeys VALUES
+                ('z','one','rp','{}',1,NULL,NULL),('c','one','rp','{}',2,NULL,NULL),
+                ('a','one','rp','{}',2,3,4),('other','three','rp','{}',1,NULL,NULL);
+             INSERT INTO passkey_links VALUES('expired','one','origin',1);",
+        )?;
+        let expires = auth::now_seconds() + 3600;
+        db.execute("INSERT INTO passkey_links VALUES('live','b','origin',?1)", [expires])?;
+
+        let page = list_users(&db, None, None, None, 2)?;
+        assert_eq!(page["nextCursor"], "b");
+        assert_eq!(page["users"].as_array().unwrap().len(), 2);
+        let one = &page["users"][0];
+        assert_eq!(one["userId"], "one");
+        assert_eq!(one["enrollmentId"], Value::Null);
+        assert_eq!(one["enrollmentExpiresAt"], Value::Null);
+        assert_eq!(one["credentials"], json!([
+            {"id":"z","rp":"rp","created":1,"used":null,"revoked":null},
+            {"id":"a","rp":"rp","created":2,"used":3,"revoked":4},
+            {"id":"c","rp":"rp","created":2,"used":null,"revoked":null}
+        ]));
+        assert_eq!(one["passkeys"], json!([
+            {"id":"z","rp":"rp","createdAt":1}, {"id":"c","rp":"rp","createdAt":2}
+        ]));
+        let bea = &page["users"][1];
+        assert_eq!(bea["name"], "Bea");
+        assert_eq!(bea["enrollmentId"], auth::hash_token("live"));
+        assert_eq!(bea["enrollmentExpiresAt"], expires);
+        assert_eq!(bea["credentials"], json!([]));
+        assert_eq!(bea["passkeys"], json!([]));
+
+        let last = list_users(&db, None, None, page["nextCursor"].as_str(), 2)?;
+        assert_eq!(last["nextCursor"], Value::Null);
+        assert_eq!(last["users"].as_array().unwrap().len(), 1);
+        assert_eq!(last["users"][0]["userId"], "three");
+        assert_eq!(last["users"][0]["credentials"][0]["id"], "other");
+        assert_eq!(last["users"][0]["enrollmentId"], Value::Null);
+        let filtered = list_users(&db, Some("one"), Some("pending"), None, 2)?;
+        assert_eq!(filtered, json!({"users":[], "nextCursor":null}));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark of list_users on an in-memory identity database"]
+    fn bench_user_page() -> Result<()> {
+        for count in [1, 50] {
+            let db = user_page_db()?;
+            for i in 0..count {
+                let id = format!("user{i:02}");
+                db.execute(
+                    "INSERT INTO app_users(id,email,password_hash,created_at)
+                     VALUES(?1,?1 || '@example.org','unset',1)",
+                    [&id],
+                )?;
+                db.execute("INSERT INTO passkeys VALUES(?1,?1,'rp','{}',1,NULL,NULL)", [&id])?;
+            }
+            let read = || list_users(&db, None, None, None, 50).unwrap();
+            assert_eq!(read()["users"].as_array().unwrap().len(), count);
+            for _ in 0..50 {
+                std::hint::black_box(read());
+            }
+            let mut samples = [0; 501];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                std::hint::black_box(read());
+                *sample = start.elapsed().as_nanos();
+            }
+            samples.sort_unstable();
+            eprintln!("list_users users={count} median_ns={}", samples[samples.len() / 2]);
+        }
+        Ok(())
+    }
 
     struct Fixture {
         state: AppState,
