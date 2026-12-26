@@ -614,22 +614,27 @@ async fn page_not_found(state: &AppState, deployment: &Deployment) -> Response {
 }
 
 fn match_page(pattern: &str, path: &str) -> Option<serde_json::Map<String, Value>> {
-    let pattern = pattern.trim_start_matches('/').split('/');
-    let segments = path.trim_start_matches('/').split('/');
-    let mut values = segments.clone();
-    for part in pattern.clone() {
-        let value = values.next()?;
-        if !part.starts_with(':') && part != value {
+    let mut segments = path.trim_start_matches('/').split('/');
+    let mut params = serde_json::Map::new();
+    // Keep the last capture borrowed until the rest of the path matches.
+    let mut pending = None;
+    for part in pattern.trim_start_matches('/').split('/') {
+        let value = segments.next()?;
+        if let Some(key) = part.strip_prefix(':') {
+            if let Some((key, value)) = pending.replace((key, value)) {
+                params.insert(key.to_owned(), Value::String(value.to_owned()));
+            }
+        } else if part != value {
             return None;
         }
     }
-    if values.next().is_some() {
+    if segments.next().is_some() {
         return None;
     }
-    let params = pattern.zip(segments).filter_map(|(part, value)| {
-        Some((part.strip_prefix(':')?.to_owned(), Value::String(value.to_owned())))
-    });
-    Some(params.collect())
+    if let Some((key, value)) = pending {
+        params.insert(key.to_owned(), Value::String(value.to_owned()));
+    }
+    Some(params)
 }
 
 fn typed_route_input(kind: Option<&str>, text: &str) -> Option<Value> {
@@ -697,7 +702,7 @@ mod page_path_tests {
         for first in ["/shop/:id", "/:shop/new"] {
             let paths = [
                 first, "/shop/new", "/shop/:name", "/posts/:slug/more", "/posts/:slug",
-                "/posts/:slug/by/:author", "/posts/:slug/by/:author/edit",
+                "/posts/:slug/by/:author", "/posts/:slug/by/:author/edit", "/pair/:id/:id",
             ];
             let table = RouteTable::parse(&page_program(paths.map(str::to_owned)));
             let mut reference = paths;
@@ -705,7 +710,7 @@ mod page_path_tests {
                 std::cmp::Reverse(path.split('/').filter(|part| !part.starts_with(':')).count())
             });
             for path in [
-                "/shop/new", "/shop/item", "///shop/", "/other/new", "/posts/100%",
+                "/pair/first/second", "/shop/new", "/shop/item", "///shop/", "/other/new", "/posts/100%",
                 "/posts/xy/by/abc", "/posts/xy/by/abc/edit", "/posts/xy/by/abc/view",
                 "posts/雪/more", "/posts//more", "/posts/a/", "/posts", "/", "/post/one",
             ] {
