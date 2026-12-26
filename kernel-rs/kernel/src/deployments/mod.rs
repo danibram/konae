@@ -37,6 +37,6 @@ pub(crate) use settings::released_settings;
 pub(crate) use records::{Recorded, persist_settings_and_record};
 
 pub use validation::{validate_import_release, validate_release};
-pub(crate) use validation::validate_published_release;
+pub(crate) use validation::lock_and_validate_published_folder;
 
 pub(crate) use import_staging::stage_import_release;

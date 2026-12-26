@@ -169,8 +169,13 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         contact_email: settings.contact_email.clone().or_else(|| released.as_ref().and_then(|snapshot| snapshot.contact_email.clone())),
         schema_confirmation: None,
     };
-    if read_candidate_sources { runtime::validate_release(state, &input, None).await?; }
-    else { crate::deployments::validate_published_release(state, &input, None).await?; }
+    let database = layout::database(root, id);
+    let (_database, validated_plan) = if read_candidate_sources {
+        runtime::validate_release(state, &input, None).await?;
+        (crate::database_lock(state, id).await, None)
+    } else {
+        crate::deployments::lock_and_validate_published_folder(state, &input).await?
+    };
     let search = crate::app_data::search::Search::from_manifest(&input.project.manifest, crate::modules::is_on(&settings.modules, "search"))?;
     let target_schema = || schema_change::TargetSchema {
         definition: &schema,
@@ -178,15 +183,17 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         transforms: schema_transforms.as_deref(),
         search: &search,
     };
-    let _database = crate::database_lock(state, id).await;
-    let database = layout::database(root, id);
     if actions_enabled || auth_enabled || server.is_some() {
         tokio::fs::create_dir_all(layout::data(root, id)).await?;
     }
     if actions_enabled && !database.exists() {
         initialize_database(&database)?;
     }
-    let plan = if actions_enabled { plan(state, &database, target_schema())? } else { schema_change::Change::default() };
+    let plan = match validated_plan {
+        Some(change) => change,
+        None if actions_enabled => plan(state, &database, target_schema())?,
+        None => schema_change::Change::default(),
+    };
     if let Some(expected) = plan.confirmation() {
         if confirmation != Some(expected.as_str()) {
             let mut effects = plan.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
@@ -292,7 +299,14 @@ async fn optional_text(path: &Path) -> Result<Option<String>> {
     Ok(crate::optional_file(tokio::fs::read_to_string(path).await)?)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FOLDER_PLANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn plan(state: &AppState, database: &Path, target: schema_change::TargetSchema<'_>) -> Result<schema_change::Change> {
+    #[cfg(test)]
+    FOLDER_PLANS.set(FOLDER_PLANS.get() + 1);
     let copy = state.data_root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
     schema_change::plan_copy(&copy, target, |path| crate::copies::vacuum_into(database, path))
 }
@@ -554,10 +568,21 @@ mod tests {
             "ALTER TABLE notes ADD COLUMN extra TEXT;
              INSERT INTO notes(body, extra) VALUES('kept', 'needs confirmation');"
         )?;
+        let plans = FOLDER_PLANS.get();
         let error = refused(open(&state, id, None).await);
+        assert_eq!(FOLDER_PLANS.get(), plans);
         assert!(error.contains(CONFIRM_SCHEMA), "{error}");
         let kept: String = Connection::open(&path)?.query_row("SELECT extra FROM notes", [], |row| row.get(0))?;
         assert_eq!(kept, "needs confirmation");
+        let token = error.rsplit('=').next().unwrap().trim_end_matches('.');
+        Connection::open(&path)?.execute("INSERT INTO notes(body, extra) VALUES('new', 'changed')", [])?;
+        let stale = refused(open(&state, id, Some(token)).await);
+        assert!(stale.contains(CONFIRM_SCHEMA), "{stale}");
+        let updated = stale.rsplit('=').next().unwrap().trim_end_matches('.');
+        assert_ne!(token, updated);
+        open(&state, id, Some(updated)).await?;
+        let rows: i64 = Connection::open(&path)?.query_row("SELECT count(*) FROM notes", [], |row| row.get(0))?;
+        assert_eq!(rows, 2);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
