@@ -58,14 +58,12 @@ pub(crate) fn json_string_cost(bytes: &[u8]) -> usize {
     while !remaining.is_empty() {
         match std::str::from_utf8(remaining) {
             Ok(valid) => {
-                cost = cost.saturating_add(valid.chars().map(json_char_cost).sum::<usize>());
+                cost = cost.saturating_add(escaped_len(valid.as_bytes()));
                 break;
             }
             Err(error_value) => {
                 let valid = &remaining[..error_value.valid_up_to()];
-                cost = cost.saturating_add(
-                    std::str::from_utf8(valid)
-.expect("Utf8Error marks the prefix as valid").chars().map(json_char_cost).sum::<usize>());
+                cost = cost.saturating_add(escaped_len(valid));
                 remaining = &remaining[error_value.valid_up_to()..];
                 let invalid_bytes = error_value.error_len().unwrap_or(remaining.len()).max(1);
                 cost = cost.saturating_add(invalid_bytes.saturating_mul(3));
@@ -76,12 +74,23 @@ pub(crate) fn json_string_cost(bytes: &[u8]) -> usize {
     cost
 }
 
-fn json_char_cost(character: char) -> usize {
-    match character {
-        '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
-        '\u{0}'..='\u{1f}' => 6,
-        _ => character.len_utf8(),
-    }
+fn escaped_len(valid: &[u8]) -> usize {
+    // JSON leaves every non-ASCII UTF-8 byte unchanged.
+    const LENGTH: [u8; 256] = {
+        let mut lengths = [1; 256];
+        let mut byte = 0;
+        while byte < 32 {
+            lengths[byte] = match byte {
+                8 | 9 | 10 | 12 | 13 => 2,
+                _ => 6,
+            };
+            byte += 1;
+        }
+        lengths[b'"' as usize] = 2;
+        lengths[b'\\' as usize] = 2;
+        lengths
+    };
+    valid.iter().map(|&byte| LENGTH[byte as usize] as usize).sum()
 }
 
 fn sql_json_cost(value: rusqlite::types::ValueRef<'_>) -> usize {
