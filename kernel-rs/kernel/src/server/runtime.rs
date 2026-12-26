@@ -612,7 +612,7 @@ fn runtime_action_result(reply: crate::actions::ActionReply) -> (Result<Value>, 
 pub use crate::deployments::{keep_private, validate_import_release, validate_release};
 
 async fn counted(state: &AppState, app: &str, headers: &HeaderMap) -> bool {
-    let deployment = crate::deployment_by_id(state, app).await;
+    let deployment = state.deployments.read().await.shared_by_id(app);
     match deployment {
         Some(deployment) => !crate::enter::entered_request(state, &deployment, headers).await,
         None => true,
@@ -629,14 +629,14 @@ pub async fn runtime_call(
 ) -> Result<Value> {
     if name.starts_with("auth_") {
         if let Some(id) = app {
-            if let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == id) {
+            if let Some(deployment) = state.deployments.read().await.by_id(id) {
                 crate::modules::require_on(&deployment.modules, "auth")?;
             }
         }
     }
     if name == "actions_invoke" {
         if let Some(id) = app {
-            if let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == id) {
+            if let Some(deployment) = state.deployments.read().await.by_id(id) {
                 crate::modules::require_on(&deployment.modules, "actions")?;
             }
         }

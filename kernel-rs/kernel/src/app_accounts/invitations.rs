@@ -114,8 +114,9 @@ pub async fn accept(
     let session = blocking(move || accept_in(&auth, &token, chosen, |email| {
         deployments
             .blocking_read()
-            .values()
-.find(|current| current.id == id).is_some_and(|current| !super::policy::passkeys_only(current) && current.signup_policy.allows_invitation(email)) })).await?;
+            .by_id(&id)
+            .is_some_and(|current| !super::policy::passkeys_only(current) && current.signup_policy.allows_invitation(email))
+    })).await?;
     crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Signup);
     Ok(session)
 }
