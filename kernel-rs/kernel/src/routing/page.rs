@@ -84,12 +84,93 @@ pub fn check_program(program: &ActionProgram) -> Result<(), crate::refusal::Refu
 }
 
 fn page_paths_overlap(left: &str, right: &str) -> bool {
-    let left = left.split('/').skip(1).collect::<Vec<_>>();
-    let right = right.split('/').skip(1).collect::<Vec<_>>();
-    left.len() == right.len() && left.iter().zip(right).all(|(left, right)| left.starts_with(':') || right.starts_with(':') || left == &right)
+    let mut left = left.split('/').skip(1);
+    let mut right = right.split('/').skip(1);
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) if a == b || a.starts_with(':') || b.starts_with(':') => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn selected_columns(statement: &str) -> Option<HashSet<String>> {
     let tokens = crate::sql_tokens(statement);
     Some(crate::actions::sql::page_column_tokens(&tokens)?.map(|token| token.text.to_ascii_lowercase()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pages(paths: &[String]) -> ActionProgram {
+        let actions = paths.iter().enumerate().map(|(index, path)| {
+            let name = format!("posts.get{index:03}");
+            let action = serde_json::from_value(json!({
+                "kind":"query", "access":"anonymous", "statement":"SELECT ?1 AS title LIMIT 1",
+                "bindings":[{"source":"input","key":"slug","type":"string"}],
+                "page":{"path":path, "file":"post.html"}
+            })).unwrap();
+            (name, action)
+        }).collect();
+        ActionProgram { version: 1, actions }
+    }
+
+    #[test]
+    fn overlap_requires_equal_depth_and_accepts_a_parameter_on_either_side() {
+        for (left, right, expected) in [
+            ("/posts/:slug", "/posts/a", true),
+            ("/posts/:slug", "/posts/:id", true),
+            ("/posts/:slug", "/posts", false),
+            ("/posts", "/posts/more", false),
+            ("/posts/:slug/raw", "/posts/one/print", false),
+            ("/posts/:slug/raw", "/posts/one/:view", true),
+            ("/posts/:slug", "/Posts/:slug", false),
+            ("/posts", "/posts", true),
+        ] {
+            assert_eq!(page_paths_overlap(left, right), expected);
+            assert_eq!(page_paths_overlap(right, left), expected);
+        }
+    }
+
+    #[test]
+    fn overlap_reports_the_first_conflicting_action_in_name_order() {
+        let program = pages(&["/a/x/:slug".into(), "/a/y/:slug".into(), "/a/:slug/z".into()]);
+        let error = check_program(&program).unwrap_err();
+        assert_eq!(error.code, "page.duplicate");
+        assert_eq!(error.message, "Actions posts.get000 and posts.get002 both bind page path /a/:slug/z.");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round7_pagecheck() {
+        for (case, count) in [("single", 1), ("ten", 10), ("distinct", 100), ("shared", 100), ("conflict", 100)] {
+            let mut paths: Vec<_> = (0..count).map(|i| match case {
+                "shared" => format!("/posts/category/{i}/:slug"),
+                _ => format!("/posts{i}/:slug"),
+            }).collect();
+            if case == "conflict" {
+                paths[99] = paths[98].clone();
+            }
+            let program = pages(&paths);
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let result = check_program(std::hint::black_box(&program));
+                let elapsed = start.elapsed().as_nanos();
+                if case == "conflict" {
+                    assert_eq!(result.unwrap_err().code, "page.duplicate");
+                } else {
+                    result.unwrap();
+                }
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("pagecheck case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+    }
 }
