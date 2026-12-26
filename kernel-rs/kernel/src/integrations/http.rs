@@ -452,7 +452,7 @@ pub async fn get_route(
     AxumPath(relative): AxumPath<String>,
     request: Request,
 ) -> Response {
-    if let Some(deployment) = deployment_for(&state, request.headers()).await {
+    if let Some(deployment) = crate::routing::shared_deployment_for(&state, request.headers()).await {
         let table = route_table(&deployment);
         if let Some(route) = table.find("GET", request.uri().path()) {
             return serve_action_route(&state, &deployment, &table, route, request).await;
