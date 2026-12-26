@@ -103,6 +103,37 @@ pub(super) struct BackupRestore<'a> {
     publication: Option<import::PreparedSourceRestore>,
 }
 
+struct RestoreImage(PathBuf);
+
+impl Drop for RestoreImage {
+    fn drop(&mut self) {
+        let _ = konae_backup::sqlite_files::remove_database(&self.0);
+    }
+}
+
+impl RestoreImage {
+    async fn stage(source: PathBuf, path: PathBuf, expected: u64) -> Result<Self> {
+        use std::io::Read;
+
+        konae_backup::sqlite_files::remove_database(&path)?;
+        let mut output = crate::private_file_options().write(true).create_new(true).open(&path)?;
+        let image = Self(path);
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut options = std::fs::OpenOptions::new();
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            let input = options.read(true).open(source)?;
+            let metadata = input.metadata()?;
+            anyhow::ensure!(metadata.is_file() && metadata.len() == expected, "The backup changed before restore.");
+            let mut reader = std::io::BufReader::with_capacity(256 * 1024, input.take(expected.saturating_add(1)));
+            let bytes = std::io::copy(&mut reader, &mut output)?;
+            anyhow::ensure!(bytes == expected, "The backup changed during restore.");
+            Ok(())
+        }).await??;
+        Ok(image)
+    }
+}
+
 impl<'a> BackupRestore<'a> {
     pub(super) async fn prepare(state: &'a AppState, id: &'a str, backup_id: &str) -> Result<Self> {
         if backup_id.is_empty() || backup_id.contains('/') || backup_id.contains("..") {
@@ -129,25 +160,99 @@ impl<'a> BackupRestore<'a> {
         }
         anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
         let backup_path = backup_dir(state, id).join(format!("{backup_id}.sqlite"));
-        let bytes = tokio::fs::read(&backup_path).await?;
+        let live = database_path(state, id);
+        let image = RestoreImage::stage(backup_path, live.with_extension("restore.sqlite"), record.size_bytes).await?;
         create_backup_held(state, id, "Before restore").await?;
-        let temp_path = database_path(state, id).with_extension("restore.sqlite");
-        tokio::fs::write(&temp_path, &bytes).await?;
-        let check = Connection::open(&temp_path)?;
+        let check = Connection::open_with_flags(&image.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let integrity = konae_backup::sqlite_files::integrity_check(&check)?;
         drop(check);
-        if integrity != "ok" {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            anyhow::bail!("The backup failed SQLite's integrity check.");
-        }
+        anyhow::ensure!(integrity == "ok", "The backup failed SQLite's integrity check.");
         if let Some(app) = &active {
-            if let Err(failure) = super::search::restore_projection(&temp_path, app) {
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(failure.context("Could not rebuild search indexes for the backup."));
-            }
+            super::search::restore_projection(&image.0, app).context("Could not rebuild search indexes for the backup.")?;
         }
         let _generation = state.copies.generations.read().await;
-        replace_database_file(&temp_path, &database_path(state, id))?;
-        Ok(json!({"id":backup_id,"sizeBytes":bytes.len()}))
+        replace_database_file(&image.0, &live)?;
+        Ok(json!({"id":backup_id,"sizeBytes":record.size_bytes}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{TempRoot, login_test_state};
+    use std::{fs, path::Path, time::Instant};
+
+    async fn local_backup(root: &Path, rows: i64) -> Result<(AppState, String, DatabaseBackup)> {
+        let (state, _) = login_test_state(root, "private").await;
+        let id = state.deployments.read().await.values().next().unwrap().id.clone();
+        let path = database_path(&state, &id);
+        crate::initialize_database(&path)?;
+        {
+            let db = Connection::open(&path)?;
+            db.execute_batch("CREATE TABLE payload(body BLOB NOT NULL)")?;
+            db.execute(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < ?1)
+                 INSERT INTO payload SELECT zeroblob(16384) FROM seq",
+                [rows],
+            )?;
+        }
+        let backup = create_backup(&state, &id, "Original").await?;
+        let record = copies::history::checked_record(&backup_dir(&state, &id), backup["id"].as_str().unwrap())?;
+        Connection::open(path)?.execute_batch("DELETE FROM payload; INSERT INTO payload VALUES(x'01')")?;
+        Ok((state, id, record))
+    }
+
+    fn payload_bytes(path: &Path) -> Result<u64> {
+        Ok(Connection::open(path)?.query_row("SELECT sum(length(body)) FROM payload", [], |row| row.get(0))?)
+    }
+
+    #[tokio::test]
+    async fn local_restore_preserves_the_original_and_reports_its_size() -> Result<()> {
+        let root = TempRoot::new("konae-restore-size");
+        let (state, id, record) = local_backup(&root, 8).await?;
+        let source = backup_dir(&state, &id).join(&record.key);
+        let before = copies::checksum_file(&source)?;
+        let live = database_path(&state, &id);
+        let scratch = live.with_extension("restore.sqlite");
+        fs::hard_link(&live, &scratch)?;
+        let result = restore_backup(&state, &id, &record.id).await?;
+        assert_eq!(result, json!({"id":record.id, "sizeBytes":before.0}));
+        assert_eq!(payload_bytes(&live)?, 8 * 16384);
+        assert_eq!(copies::checksum_file(&source)?, before);
+        assert!(!scratch.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&live)?.permissions().mode() & 0o077, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_restore_cleans_up_a_damaged_image_and_keeps_live_rows() -> Result<()> {
+        use std::io::Write;
+        let root = TempRoot::new("konae-restore-corrupt");
+        let (state, id, record) = local_backup(&root, 8).await?;
+        let source = backup_dir(&state, &id).join(&record.key);
+        fs::OpenOptions::new().write(true).open(source)?.write_all(b"damaged")?;
+        assert!(restore_backup(&state, &id, &record.id).await.is_err());
+        let live = database_path(&state, &id);
+        assert_eq!(payload_bytes(&live)?, 1);
+        assert!(konae_backup::sqlite_files::paths(&live.with_extension("restore.sqlite")).all(|p| !p.exists()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "measures a local restore with 32 MiB of row data"]
+    async fn bench_round2_restore() -> Result<()> {
+        let root = TempRoot::new("konae-bench-restore");
+        let (state, id, record) = local_backup(&root, 2048).await?;
+        let start = Instant::now();
+        let result = restore_backup(&state, &id, &record.id).await?;
+        let elapsed = start.elapsed();
+        assert_eq!(result["sizeBytes"], record.size_bytes);
+        assert_eq!(payload_bytes(&database_path(&state, &id))?, 32 * 1024 * 1024);
+        println!("bench_round2_restore bytes={} elapsed_us={}", record.size_bytes, elapsed.as_micros());
+        Ok(())
     }
 }
