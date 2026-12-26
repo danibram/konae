@@ -340,32 +340,36 @@ pub fn follow_settings(state: AppState) {
     });
 }
 
-async fn settings_watch_list(state: &AppState) -> Vec<Deployment> {
-    state.deployments.read().await.values().cloned().collect()
+async fn settings_watch_list(state: &AppState) -> Vec<String> {
+    state.deployments.read().await.values().map(|app| app.id.clone()).collect()
 }
 
-async fn poll_settings(state: &AppState, served: Vec<Deployment>, seen: &mut HashMap<String, SystemTime>) {
-    for deployment in served {
-        let path = layout::settings(&state.data_root, &deployment.id);
+async fn poll_settings(state: &AppState, served: Vec<String>, seen: &mut HashMap<String, SystemTime>) {
+    for id in served {
+        let path = layout::settings(&state.data_root, &id);
         let Ok(modified) = tokio::fs::metadata(&path).await.and_then(|metadata| metadata.modified()) else { continue };
-        match seen.insert(deployment.id.clone(), modified) {
-            Some(before) if before != modified => reload(state, deployment).await,
-            _ => {}
+        let Some(before) = seen.get_mut(&id) else {
+            seen.insert(id, modified);
+            continue;
+        };
+        if *before != modified {
+            *before = modified;
+            reload(state, &id).await;
         }
     }
 }
 
-async fn reload(state: &AppState, deployment: Deployment) {
-    let settings = match Settings::read(&state.data_root, &deployment.id) {
+async fn reload(state: &AppState, id: &str) {
+    let settings = match Settings::read(&state.data_root, id) {
         Ok(settings) => settings,
         Err(error_value) => {
-            eprintln!("Kept the settings of {}: konae.json is not readable ({error_value:#}).", deployment.id);
+            eprintln!("Kept the settings of {id}: konae.json is not readable ({error_value:#}).");
             return;
         }
     };
-    let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
+    let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let mut deployments = state.deployments.write().await;
-    let Some(current) = deployments.values().find(|item| item.id == deployment.id).cloned() else { return };
+    let Some(current) = deployments.values().find(|item| item.id == id).cloned() else { return };
     let previous = current.sign_in_methods.clone();
     let mut updated = current;
     updated.signup_policy = settings.signup_policy;
