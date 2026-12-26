@@ -394,6 +394,19 @@ pub(super) fn prune(db: &Connection, now: u64) -> Result<()> {
 }
 
 fn prune_daily(db: &Connection, table: &str, limit: i64, cutoff: &str) -> Result<()> {
+    let needed: bool = db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE day < ?1) OR (SELECT COUNT(*) FROM {table}) > ?2"),
+        params![cutoff, limit],
+        |row| row.get(0),
+    )?;
+    if !needed {
+        return Ok(());
+    }
+
+    prune_expired_or_excess(db, table, limit, cutoff)
+}
+
+fn prune_expired_or_excess(db: &Connection, table: &str, limit: i64, cutoff: &str) -> Result<()> {
     let predicate = format!(
         "day < ?1 OR rowid IN (SELECT rowid FROM {table} ORDER BY day LIMIT max(0, (SELECT COUNT(*) FROM {table}) - ?2))"
     );
@@ -460,3 +473,6 @@ mod cron_claim_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod retention;
