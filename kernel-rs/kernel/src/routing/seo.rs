@@ -710,3 +710,112 @@ mod tests {
         assert!(output.contains("property=\"og:description\" content=\"Notes &mdash; Caf&#233; &nbsp; fish &amp; chips &quot;today&quot;\""));
     }
 }
+
+#[cfg(test)]
+mod generated_sitemap {
+    use super::*;
+    use crate::accounts::tests::{APP_HOST, Fixture, fixture};
+    use crate::tests::body_text;
+    use axum::http::{StatusCode, header};
+    use serde_json::json;
+
+    async fn blog() -> (Fixture, Deployment, Address) {
+        let app = fixture(crate::auth::Verification::Local, false);
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.modules.insert("seo".into(), json!({"on": true}));
+        deployment.actions = json!({"version": 1, "actions": {
+            "posts.head": {
+                "kind": "query", "access": "anonymous",
+                "page": {"path": "/posts/:slug", "file": "post.html", "list": "posts.list"},
+                "statement": "SELECT title FROM posts WHERE slug = ?1 LIMIT 1",
+                "bindings": [{"source": "input", "key": "slug", "type": "string", "maxLength": 120}]
+            },
+            "posts.list": {
+                "kind": "query", "access": "anonymous",
+                "statement": "SELECT slug FROM posts WHERE published = 1 ORDER BY slug LIMIT 100",
+                "bindings": []
+            }
+        }}).to_string();
+        let dist = crate::layout::dist(&app.root, &deployment.id);
+        std::fs::create_dir_all(&dist).unwrap();
+        for file in ["index.html", "post.html"] {
+            std::fs::write(dist.join(file), "<head><title>Blog</title></head>").unwrap();
+        }
+        let db = rusqlite::Connection::open(crate::layout::database(&app.root, &deployment.id)).unwrap();
+        db.execute_batch("CREATE TABLE posts(slug TEXT, title TEXT, published INTEGER);
+            INSERT INTO posts VALUES ('z', 'Last', 1), ('a b', 'First', 1), ('hidden', 'Draft', 0);").unwrap();
+        let address = address(&app.state, &deployment);
+        (app, deployment, address)
+    }
+
+    async fn generate(app: &Fixture, deployment: &Deployment, address: &Address, headers: &HeaderMap) -> Response {
+        sitemap_response(&app.state, deployment, "sitemap.xml", None, address, headers, &ArtifactCache::of(deployment))
+            .await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn sitemap_uses_the_current_page_program_and_keeps_list_order() {
+        let (app, mut deployment, address) = blog().await;
+        let mut headers = HeaderMap::new();
+        let first = generate(&app, &deployment, &address, &headers).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        headers.insert(header::IF_NONE_MATCH, first.headers()[header::ETAG].clone());
+        let body = body_text(first).await;
+        assert_eq!(body.matches("<url>").count(), 3);
+        assert!(body.contains(&format!("<loc>{}/</loc>", address.url)));
+        assert!(body.find("/posts/a%20b<").unwrap() < body.find("/posts/z<").unwrap());
+        assert_eq!(generate(&app, &deployment, &address, &headers).await.status(), StatusCode::NOT_MODIFIED);
+
+        deployment.artifact_version = "v2".into();
+        deployment.actions = deployment.actions.replace("/posts/:slug", "/news/:slug");
+        let changed = body_text(generate(&app, &deployment, &address, &headers).await).await;
+        assert_eq!(changed, body.replace("/posts/", "/news/"));
+
+        deployment.artifact_version = "v3".into();
+        deployment.actions = "invalid".into();
+        let fallback = body_text(generate(&app, &deployment, &address, &headers).await).await;
+        assert_eq!(fallback.matches("<url>").count(), 2);
+        assert!(fallback.contains("/post</loc>"));
+    }
+
+    #[tokio::test]
+    async fn sitemap_skips_caching_when_a_list_fails() {
+        let (app, mut deployment, address) = blog().await;
+        deployment.actions = deployment.actions.replace("FROM posts WHERE published", "FROM missing WHERE published");
+        let body = body_text(generate(&app, &deployment, &address, &HeaderMap::new()).await).await;
+        assert_eq!(body.matches("<url>").count(), 1);
+        assert!(!sitemap_cache().lock().unwrap().contains_key(&deployment.id));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_round3_sitemap() {
+        let (app, mut deployment, address) = blog().await;
+        let headers = HeaderMap::new();
+        let mut program: serde_json::Value = serde_json::from_str(&deployment.actions).unwrap();
+        for count in [2, 100] {
+            for i in 2..count {
+                program["actions"][format!("posts.query{i}")] = json!({
+                    "kind": "query", "access": "anonymous", "bindings": [],
+                    "statement": format!("SELECT title FROM posts WHERE published = 1 LIMIT {i}")
+                });
+            }
+            deployment.actions = program.to_string();
+            assert_eq!(crate::action_shape::read(&deployment.actions).unwrap().actions.len(), count);
+            let mut samples = Vec::new();
+            for run in 0..110 {
+                deployment.artifact_version = format!("v{count}-{run}");
+                let start = std::time::Instant::now();
+                let response = generate(&app, &deployment, &address, &headers).await;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = body_text(response).await;
+                assert_eq!(body.matches("<url>").count(), 3);
+                assert!(body.contains("/posts/a%20b<") && body.contains("/posts/z<"));
+                if run >= 10 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("sitemap case=actions_{count} n=100 p50={} p95={} ns", samples[49], samples[94]);
+        }
+    }
+}
