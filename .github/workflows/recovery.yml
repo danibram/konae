@@ -29,6 +29,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    uses: ./.github/workflows/ci-scope.yml
+
   supervisor:
     if: inputs.supervised
     runs-on: ubuntu-24.04
@@ -102,7 +105,8 @@ jobs:
           if-no-files-found: warn
 
   build:
-    if: ${{ !inputs.thousand && !inputs.supervised }}
+    needs: scope
+    if: needs.scope.outputs.skip != 'true' && !inputs.thousand && !inputs.supervised
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -179,7 +183,7 @@ jobs:
         if: matrix.shard == 'e'
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/durable-restart.py "$CARGO_TARGET_DIR/release/konae"
       - name: Resolve rejected uploads and lost replies without restarting the Kernel
-        if: matrix.shard == 'd'
+        if: matrix.shard == 'b'
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/durable-demand.py "$CARGO_TARGET_DIR/release/konae"
           python3 tests/smoke/with-minio.py python3 tests/smoke/durable-head-timing.py "$CARGO_TARGET_DIR/release/konae"
@@ -195,7 +199,7 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           exit "$failed"
       - name: Download and upload only what changed since the last copy
-        if: matrix.shard == 'd'
+        if: matrix.shard == 'a'
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/unchanged-copies.py "$CARGO_TARGET_DIR/release/konae"
           python3 tests/smoke/with-minio.py scripts/ci-test.sh kernel 1 \
@@ -209,7 +213,7 @@ jobs:
         if: matrix.shard == 'b'
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/snapshot-startup.py "$CARGO_TARGET_DIR/release/konae"
       - name: Reopen an idle app and recover its file index without fetching uploads
-        if: matrix.shard == 'd'
+        if: matrix.shard == 'c'
         run: |
           scripts/ci-test.sh kernel 2 installation::source_objects::tests::startup_
           python3 tests/smoke/with-minio.py python3 tests/smoke/idle-reopen.py "$CARGO_TARGET_DIR/release/konae"
@@ -294,7 +298,7 @@ jobs:
           python3 tests/smoke/with-minio.py python3 tests/smoke/unchanged-copies.py \
             "$CARGO_TARGET_DIR/release/konae" --previous "$RUNNER_TEMP/konae-0.29.1"
       - name: Restore an app and an installation from the points in the bucket
-        if: matrix.shard == 'd'
+        if: matrix.shard == 'e'
         run: python3 tests/smoke/with-minio.py python3 tests/smoke/restore-points.py "$CARGO_TARGET_DIR/release/konae"
       - name: Move a private file to a named S3 key and reopen it by ID
         if: matrix.shard == 'c'
@@ -419,7 +423,7 @@ jobs:
 
   verdict:
     if: always() && github.event_name != 'push'
-    needs: [build, recovery, supervisor, scale]
+    needs: [scope, build, recovery, supervisor, scale]
     runs-on: ubuntu-24.04
     steps:
       - name: Check every requested recovery job
@@ -428,6 +432,11 @@ jobs:
           SUPERVISED: ${{ inputs.supervised }}
           THOUSAND: ${{ inputs.thousand }}
         run: |
+          jq -e '.scope.result == "success"' <<< "$RESULTS"
+          if jq -e '.scope.outputs.skip == "true"' <<< "$RESULTS"; then
+            echo "Only the release version, documentation or editor presentation changed."
+            exit 0
+          fi
           if [[ "$SUPERVISED" == true ]]; then jq -e '.supervisor.result == "success"' <<< "$RESULTS"; fi
           if [[ "$THOUSAND" == true ]]; then jq -e '.scale.result == "success"' <<< "$RESULTS"; fi
           if [[ "$SUPERVISED" != true && "$THOUSAND" != true ]]; then

@@ -26,7 +26,7 @@ class Placement(unittest.TestCase):
 
 
 class Qualification(unittest.TestCase):
-    def simulate(self, root, release, reference=None):
+    def simulate(self, root, release, reference=None, ratios=None):
         self.runs, self.copied = [], []
         self.delayed = True
 
@@ -35,6 +35,10 @@ class Qualification(unittest.TestCase):
                 self.assertEqual(args, ("--cycles", "30"))
                 return {"ok": True}
             self.runs.append((binary.name, int(args[1])))
+            if ratios is not None:
+                ratio = ratios[(len(self.runs) - 1) // 2] if binary.name == "candidate" else 1.0
+                return {"ok": True, "functionalOk": True, "generatorDelayed": False, "budgetFailures": [],
+                        "neighborP95Ratio": {"writers1": 1.0, "writers8": 1.0, "files": ratio}}
             if binary.name == "baseline":
                 return {"ok": False, "exitCode": 1}
             if self.delayed:
@@ -64,6 +68,19 @@ class Qualification(unittest.TestCase):
         self.assertEqual(len(report["inconclusive"]), 1)
         self.assertEqual([role for role, _ in self.runs[:5]], ["baseline", "candidate", "candidate", "candidate", "baseline"])
 
+    def test_release_stops_only_when_the_median_cannot_reach_the_limit(self):
+        for ratios, pairs, blocked in [
+            ([1.0, 1.1, 1.19], 3, False),
+            ([1.0, 1.2, 1.1, 1.0], 4, False),
+            ([1.3, 1.0, 1.2, 1.1, 1.0], 5, False),
+            ([1.3, 1.0, 1.2, 1.1, 1.2], 5, True),
+        ]:
+            with self.subTest(ratios=ratios), tempfile.TemporaryDirectory() as tmp:
+                report = self.simulate(Path(tmp), True, ratios=ratios)
+                self.assertEqual(len(report["capacity"]), pairs)
+                self.assertEqual(len(report["baseline"]), pairs)
+                self.assertEqual(bool(release_failures(report)), blocked)
+
     def test_unattended_rehearsal_stops_before_load_when_sign_in_is_required(self):
         upgrade = {"requiresSignIn": ["candidate", "rollback"]}
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.check_output") as docker:
@@ -79,7 +96,7 @@ class Qualification(unittest.TestCase):
 
     def test_operator_measures_three_scales(self):
         with tempfile.TemporaryDirectory() as tmp:
-            report = self.simulate(Path(tmp), False)
+            report = self.simulate(Path(tmp), False, ratios=[1.0] * 15)
         self.assertEqual(len(report["capacity"]), 15)
         self.assertEqual({size for _, size in self.runs}, {1, 100, 1000})
 

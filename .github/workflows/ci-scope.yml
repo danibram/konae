@@ -1,0 +1,38 @@
+name: Check CI scope
+
+on:
+  workflow_call:
+    outputs:
+      skip:
+        description: The PR changes only release metadata or editor presentation and documentation.
+        value: ${{ jobs.scope.outputs.skip }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.changes.outputs.skip == 'true' || steps.changes.outputs.version_only == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - name: Inspect the changes in the tested merge
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! base=$(git rev-parse --verify HEAD^1) || [[ "$(git rev-parse --verify HEAD^2)" != "$PR_HEAD" ]]; then
+            echo "Cannot confirm the merge parents. Running all checks."
+            exit 0
+          fi
+          python3 scripts/ci-scope.py "$base" >> "$GITHUB_OUTPUT"
+          if git diff --quiet --no-renames "$base" HEAD -- . \
+            ':(exclude)README.md' ':(exclude)CHANGELOG.md' ':(exclude,glob)docs/**/*.md' \
+            ':(exclude,glob)src/components/*.tsx' ':(exclude,glob)src/components/*.css'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
