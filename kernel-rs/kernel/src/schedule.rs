@@ -269,6 +269,10 @@ struct ScheduleBatch {
 
 impl ScheduleBatch {
     fn of(deployment: super::Deployment) -> Self {
+        // A JSON key can spell any letter of "schedule" with a Unicode escape.
+        if !deployment.actions.contains(r#""schedule""#) && !deployment.actions.contains(r"\u") {
+            return Self { deployment, work: Vec::new() };
+        }
         let mut work = declared_schedules(&deployment.actions).unwrap_or_default();
         work.sort_by(|a, b| a.0.cmp(&b.0));
         Self { deployment, work }
