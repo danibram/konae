@@ -165,6 +165,20 @@ impl Runtime {
         runtime
     }
 
+    /// Runs the binary in `KONAE_TEST_FUNCTION_WORKER` with the policy that the Kernel picks from the same environment.
+    #[cfg(test)]
+    pub(crate) fn real_worker(deadline: Duration, idle: Duration) -> Arc<Self> {
+        let executable = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
+        let policy = if let Some(root) = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP") {
+            MemoryPolicy::LinuxCgroup { delegated_root: root.into() }
+        } else if wasm_selected() && std::env::var("KONAE_FUNCTIONS_DEVELOPMENT").as_deref() != Ok("1") {
+            MemoryPolicy::Wasm
+        } else {
+            MemoryPolicy::DevelopmentPolling
+        };
+        Arc::new(Self::configured(executable.into(), policy, deadline, idle))
+    }
+
     fn new(config: Option<Config>, deadline: Duration, idle: Duration) -> Self {
         Self {
             config,
@@ -1141,14 +1155,7 @@ export function handle(request, context) {
         }
     }
     fn real_runtime(idle: Duration) -> Arc<Runtime> {
-        let path = PathBuf::from(
-            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("set KONAE_TEST_FUNCTION_WORKER to the built spike executable"));
-        Arc::new(Runtime::configured(
-            path,
-            MemoryPolicy::DevelopmentPolling,
-            Duration::from_secs(2),
-            idle,
-        ))
+        Runtime::real_worker(Duration::from_secs(2), idle)
     }
     fn prepare_fixture(fixture: &Fixture) {
         if !wasm_selected() {

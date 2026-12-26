@@ -21,6 +21,12 @@ on:
       - kernel-rs/kernel/src/server/http.rs
       - kernel-rs/kernel/src/server/operator.rs
       - kernel-rs/kernel/src/app_folders/folder.rs
+      - kernel-rs/kernel/src/app_folders/package.rs
+      - kernel-rs/kernel/src/startup.rs
+      - .github/actions/cargo/**
+      - scripts/ci-build.sh
+      - scripts/ci-isolated-worker.sh
+      - scripts/ci-wasm.py
       - scripts/build-functions-runner.sh
       - scripts/build-functions-images.sh
       - ops/kernel-entrypoint.sh
@@ -73,27 +79,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install pinned component tools
-        run: |
-          npm install --prefix "$RUNNER_TEMP/starling-tools" --no-audit --no-fund --save-exact \
-            @bytecodealliance/componentize-js@0.21.0 @bytecodealliance/jco@1.42.0 \
-            @bytecodealliance/wizer@10.0.0 esbuild@0.25.12 es-module-lexer@1.7.0
       - uses: ./.github/actions/cargo
-        env:
-          KONAE_STARLING_TOOLS: ${{ runner.temp }}/starling-tools
         with:
           directory: kernel-rs/functions-prepare
           variant: preparer
-          command: |
-            cargo test --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml --no-run
-            cargo build --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml
-      - name: Test and pack the preparation helper
+          command: scripts/ci-build.sh preparer
+      - name: Test the preparation helper
         if: github.event_name != 'push'
         env:
           KONAE_STARLING_TOOLS: ${{ runner.temp }}/starling-tools
-        run: |
-          cargo test --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml -- --test-threads=1
-          tar -cf "$RUNNER_TEMP/preparer.tar" -C kernel-rs functions-prepare/target/release/konae-functions-prepare
+        run: cargo test --release --locked --manifest-path kernel-rs/functions-prepare/Cargo.toml -- --test-threads=1
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'push'
         with:
@@ -285,16 +280,19 @@ jobs:
             } else {
               await exec.exec('scripts/build-functions-images.sh', [RUNNER_TEMP + '/functions-packaged', 'konae-export-ci', IMAGE])
             }
-      - name: Upgrade the last release and read candidate writes after rollback
-        if: github.event_name != 'push' && matrix.image == 'konae'
+      - name: Find the image of the last release
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          repo="ghcr.io/danibram/konae"
+          repo="ghcr.io/danibram/${{ matrix.image == 'konae' && 'konae' || 'konae-kernel' }}"
           tag=$(gh release view --json tagName --jq .tagName)
           [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
           digest=$(docker buildx imagetools inspect "$repo:${tag#v}" --format '{{.Manifest.Digest}}')
-          export PREVIOUS_IMAGE="$repo@$digest"
+          echo "PREVIOUS_IMAGE=$repo@$digest" >> "$GITHUB_ENV"
+      - name: Upgrade the last release and read candidate writes after rollback
+        if: github.event_name != 'push' && matrix.image == 'konae'
+        run: |
           CANDIDATE_IMAGE=$(docker image inspect konae-export-ci-konae --format '{{.Id}}')
           export CANDIDATE_IMAGE
           mkdir -p reports
@@ -317,9 +315,9 @@ jobs:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
           KONAE_FUNCTIONS_PARITY_REPORT: reports/functions-parity-deno.json
         run: scripts/test-exported-functions-compose.sh deno
-      - name: Measure packaged runners on native Linux
+      - name: Compare Functions with the last release on native Linux
         if: ${{ !cancelled() && github.event_name != 'push' && matrix.image == 'kernel' && steps.images.outcome == 'success' }}
-        run: python3 spikes/functions-performance/linux.py --image konae-export-ci-kernel --out reports/functions-performance.json
+        run: python3 spikes/functions-performance/linux.py --image konae-export-ci-kernel --previous "$PREVIOUS_IMAGE" --out reports/functions-performance.json
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name != 'push' && matrix.image == 'kernel'
         with:
@@ -332,6 +330,37 @@ jobs:
           name: functions-parity-${{ matrix.arch }}
           path: reports/functions-parity-*.json
           if-no-files-found: warn
+
+  isolated-worker:
+    needs: bundle
+    if: github.event_name != 'push'
+    strategy:
+      fail-fast: false
+      matrix: *linux
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/cargo
+        with:
+          profile: debug
+          variant: kernel-tests
+          command: |
+            cargo test --locked --manifest-path kernel-rs/Cargo.toml -p konae-functions-executor
+            cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --no-run --message-format=json |
+              jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "kernel" and .profile.test and .executable) | .executable]
+                | if length == 1 then .[0] else error("Expected one Kernel library test executable") end' > "$RUNNER_TEMP/kernel-test-path"
+      - name: Run the real-worker tests with the worker isolation of the published images
+        run: |
+          mkdir "$RUNNER_TEMP/functions-packaged"
+          tar -C "$RUNNER_TEMP/functions-packaged" -xf "$RUNNER_TEMP/bundle.tar"
+          sudo scripts/ci-isolated-worker.sh "$(cat "$RUNNER_TEMP/kernel-test-path")" "$RUNNER_TEMP/functions-packaged"
 
   strict-linux:
     strategy:
@@ -425,7 +454,7 @@ jobs:
 
   verdict:
     if: always() && github.event_name != 'push'
-    needs: [functions-runner, preparer, wasm-build, wasm-worker, wasm-files, bundle, images, strict-linux]
+    needs: [functions-runner, preparer, wasm-build, wasm-worker, wasm-files, bundle, images, isolated-worker, strict-linux]
     runs-on: ubuntu-24.04
     steps:
       - name: Check every Functions job

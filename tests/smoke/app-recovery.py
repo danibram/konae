@@ -479,14 +479,12 @@ def main():
     parser.add_argument("--s3-files", action="store_true",
                         help="Delete live S3 file objects after the crash and recover them from the cut")
     parser.add_argument("--functions-runner", type=Path,
-                        help="Write through a Function with a local runner")
+                        help="Write through a Function with this runner")
     parser.add_argument("--functions-preparer", type=Path,
-                        help="Use a Wasm runner with this local component preparer")
-    parser.add_argument("--starling-tools", type=Path,
-                        help="Directory containing the Wasm preparation tools")
+                        help="Component preparer from the same build as the runner")
     args = parser.parse_args()
-    if args.functions_preparer and not args.functions_runner:
-        parser.error("--functions-preparer requires --functions-runner")
+    if bool(args.functions_preparer) != bool(args.functions_runner):
+        parser.error("--functions-runner and --functions-preparer go together")
     with tempfile.TemporaryDirectory(prefix="konae-app-recovery-") as root:
         env = installation.setting(Path(root))
         env.update(KONAE_SETUP_KEY=SETUP_KEY, KONAE_COPY_INTERVAL_SECONDS="3600")
@@ -501,17 +499,12 @@ def main():
         function_writes = args.functions_runner is not None
         write = partial(add_entry, function_writes=function_writes)
         if args.functions_runner:
-            env.update(KONAE_FUNCTIONS_RUNNER=str(args.functions_runner.resolve(strict=True)),
-                       KONAE_FUNCTIONS_RUNNER_KIND="wasm" if args.functions_preparer else "deno",
-                       KONAE_FUNCTIONS_DEVELOPMENT="1", KONAE_FUNCTIONS_TIMEOUT_MS="10000")
-        if args.functions_preparer:
             cache = Path(root) / "wasm-cache"
             cache.mkdir(mode=0o700)
-            env["PATH"] = os.environ["PATH"]
-            env["KONAE_FUNCTIONS_PREPARER"] = str(args.functions_preparer.resolve(strict=True))
-            env["KONAE_FUNCTIONS_WASM_CACHE"] = str(cache)
-        if args.starling_tools:
-            env["KONAE_STARLING_TOOLS"] = str(args.starling_tools.resolve(strict=True))
+            env.update(KONAE_FUNCTIONS_RUNNER=str(args.functions_runner.resolve(strict=True)),
+                       KONAE_FUNCTIONS_PREPARER=str(args.functions_preparer.resolve(strict=True)),
+                       KONAE_FUNCTIONS_WASM_CACHE=str(cache),
+                       KONAE_FUNCTIONS_DEVELOPMENT="1", KONAE_FUNCTIONS_TIMEOUT_MS="10000")
         publisher = args.publisher or args.binary.with_name("konae")
         with server(publisher, env) as (port, _process):
             owner = owner_cookie(port)

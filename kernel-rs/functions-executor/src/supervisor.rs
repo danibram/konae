@@ -1263,6 +1263,43 @@ mod tests {
     }
 
     #[test]
+    fn a_runner_that_rejects_the_first_message_is_a_protocol_mismatch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = std::env::temp_dir().join(format!("konae-runner-{}", nonce().unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+        let runner = directory.join("runner");
+        std::fs::write(&runner, "#!/bin/sh\nhead -c 4 >/dev/null\necho invalid_init >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let components = BTreeMap::from([("orders".into(), std::fs::File::open(&runner).unwrap())]);
+        let error = Worker::spawn_prepared_with_policy(
+            &runner, components, &crate::Budget::new(Duration::from_secs(10)), WorkerLimits::default(), MemoryPolicy::DevelopmentPolling,
+        ).err().unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(error_code(&error), "worker_protocol_mismatch");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_outlives_the_thread_that_asked_for_it() {
+        let mut child = thread::spawn(|| {
+            let mut command = Command::new("sleep");
+            command.arg("60");
+            unsafe {
+                command.pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                });
+            }
+            spawn_child(command).unwrap()
+        }).join().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let ended = child.try_wait().unwrap();
+        discard_child(&mut child);
+        assert!(ended.is_none(), "the child died with the thread: {ended:?}");
+    }
+
+    #[test]
     fn bounds_worker_error_detail_to_four_kibibytes() {
         let error = WorkerError::with_detail("handler_error", Some("x".repeat(4097))).to_string();
         assert_eq!(error, "handler_error");

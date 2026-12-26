@@ -1,7 +1,6 @@
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use axum::{ Json, extract::{Path, State}, http::{HeaderMap, HeaderValue, StatusCode}, };
-use konae_functions_executor::MemoryPolicy;
 use rusqlite::Connection;
 use time::{Date, Month, Time};
 
@@ -205,15 +204,9 @@ async fn an_unavailable_runner_still_uses_the_minute_once_across_a_restart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built JavaScript worker"]
 async fn real_cron_runs_through_the_worker_once_per_minute_and_rolls_back_on_failure() {
-    let executable = PathBuf::from(std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap());
     let root = std::env::temp_dir().join(format!("konae-cron-runner-{}", uuid::Uuid::new_v4()));
     let mut state = AppState::for_test(&root);
-    state.functions = Arc::new(Runtime::configured(
-        executable,
-        MemoryPolicy::DevelopmentPolling,
-        Duration::from_secs(5),
-        Duration::from_secs(1),
-    ));
+    state.functions = Runtime::real_worker(Duration::from_secs(5), Duration::from_secs(1));
     let id = "cron-runner";
     let deployment = publish(&state, &cron_release(id)).await;
     let at = (slot(deployment.released_at) as u64 + 1) * MINUTE_MS;

@@ -1055,9 +1055,9 @@ Before serving traffic, run an exported app through the final image with an empt
 - worker PID and UID/GID, `CapEff`, `NoNewPrivs` and `Seccomp`
 - host kernel, image digest and Docker security options
 
-Exercise deadline and RSS kills, and confirm the worker exits before its slot is reused. Cold start after preparation must stay below 250 ms. Paired warm GET, POST and the slowest repeated Hono case must stay at or below 1.5 times the deno_core snapshot result.
+Exercise deadline and RSS kills, and confirm the worker exits before its slot is reused. Cold start after preparation must stay below 250 ms. Warm GET, POST and the slowest repeated Hono case must stay at or below 1.5 times the last release, measured side by side.
 
-On Ubuntu 24.04 amd64 and arm64, the Kernel image job runs the Wasm export under Docker defaults. The same job checks the packaged deno_core runner with development polling. The `strict-linux` job checks deno_core with delegated cgroups, Landlock and seccomp.
+On Ubuntu 24.04 amd64 and arm64, the Kernel image job runs the Wasm export under Docker defaults. The same job checks the packaged deno_core runner with development polling. The `isolated-worker` job runs the Kernel tests that need a real worker with StarlingMonkey and the capabilities and worker UID of the published images. The `strict-linux` job runs them with deno_core, delegated cgroups, Landlock and seccomp.
 
 The Wasm worker policy differs from the deno_core containment contract. `konae dev` remains a local development path and does not prove Linux worker isolation.
 

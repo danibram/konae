@@ -173,16 +173,11 @@ async fn ftps_intake_function_scans_through_the_ocr_sidecar() {
 
 async fn ftps_intake_ocr(use_sidecar: bool) {
     use serde_json::json;
-    use std::{path::PathBuf, sync::Arc, time::Duration};
+    use std::{sync::Arc, time::Duration};
 
     let root = std::path::Path::new("/tmp").join(format!("konae-intake-runner-{}", uuid::Uuid::new_v4()));
     let mut state = crate::AppState::for_test(&root);
-    state.functions = Arc::new(crate::functions::runtime::Runtime::configured(
-        PathBuf::from(std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap()),
-        konae_functions_executor::MemoryPolicy::DevelopmentPolling,
-        Duration::from_secs(10),
-        Duration::from_secs(1),
-    ));
+    state.functions = crate::functions::runtime::Runtime::real_worker(Duration::from_secs(10), Duration::from_secs(1));
     let handler = r#"
         export async function handle(request, ctx) {
             const event = new URL(request.url).searchParams;

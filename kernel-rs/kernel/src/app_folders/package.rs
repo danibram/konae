@@ -1146,21 +1146,19 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn functions_export_import_preserves_published_bundles_accounts_rows_and_rules() {
-        functions_round_trip(None, false).await;
+        functions_round_trip(false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
     async fn functions_export_import_executes_the_published_bundle_with_imported_identity() {
-        functions_round_trip(Some(
-            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER").into()), false).await;
+        functions_round_trip(true, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires a Functions worker, Typst and the Poppler executables"]
     async fn functions_compose_documents_files_and_ocr_with_actions() {
-        let worker = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").expect("KONAE_TEST_FUNCTION_WORKER");
-        functions_round_trip(Some(worker.into()), true).await;
+        functions_round_trip(true, true).await;
     }
 
     async fn verify_module_awaits(
@@ -1219,29 +1217,21 @@ mod tests {
         assert_eq!(confirmed_count(), 1);
     }
 
-    async fn functions_round_trip(worker: Option<PathBuf>, providers: bool) {
+    async fn functions_round_trip(real_worker: bool, providers: bool) {
         let root = std::env::temp_dir().join(format!("konae-functions-transfer-{}", Uuid::new_v4()));
         let (a_root, b_root) = (root.join("a"), root.join("b"));
         std::fs::create_dir_all(&a_root).unwrap();
         std::fs::create_dir_all(&b_root).unwrap();
         let (mut a, mut b) = (AppState::for_test(&a_root), AppState::for_test(&b_root));
-        let configured_runtime = || worker.as_ref().map(|worker| {
-            let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
-                .map(|root| konae_functions_executor::MemoryPolicy::LinuxCgroup {
-                    delegated_root: root.into(),
-                }).unwrap_or(konae_functions_executor::MemoryPolicy::DevelopmentPolling);
-            Arc::new(crate::functions::runtime::Runtime::configured(
-                worker.clone(),
-                policy,
-                std::time::Duration::from_secs(if providers { 15 } else { 2 }),
-                std::time::Duration::from_millis(100),
-)) });
-        if let Some((source, destination)) = configured_runtime().zip(configured_runtime()) {
-            a.functions = source;
-            b.functions = destination;
+        let runtime = || crate::functions::runtime::Runtime::real_worker(
+            std::time::Duration::from_secs(if providers { 15 } else { 2 }),
+            std::time::Duration::from_millis(100));
+        if real_worker {
+            a.functions = runtime();
+            b.functions = runtime();
         }
         let id = "portable_functions";
-        let bundle = if worker.is_some() {
+        let bundle = if real_worker {
             r#"
             export async function handle(request, context) {
                 const params = new URL(request.url).searchParams;
@@ -1322,7 +1312,7 @@ mod tests {
         }});
         payload["serverArtifact"]["manifest"]["functions"]["orders"]["access"] = json!("authenticated");
         payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] = json!(["notes.list", "notes.touch"]);
-        if worker.is_some() {
+        if real_worker {
             payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] = json!(["files.open", "files.save"]);
             payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
                 json!(["notes.check", "notes.hash", "notes.list", "notes.stage", "notes.touch"]);
@@ -1396,7 +1386,7 @@ mod tests {
         let mut original_rows = None;
         let mut file_proof = None;
         let mut save_proof = None;
-        if worker.is_some() {
+        if real_worker {
             let bytes: Vec<u8> = (0..2 * 1024 * 1024).map(|offset| (offset % 251) as u8).collect();
             let source = root.join("function-file.bin");
             std::fs::write(&source, &bytes).unwrap();
@@ -1687,8 +1677,8 @@ mod tests {
             std::fs::read_to_string(crate::layout::sources(&b_root, id).join("functions.json")).unwrap(), "invalid newer draft");
         assert!(!crate::layout::sources(&b_root, id).join("functions/orders.ts").exists());
         let mut restart = AppState::for_test(&b_root);
-        if let Some(runtime) = configured_runtime() {
-            restart.functions = runtime;
+        if real_worker {
+            restart.functions = runtime();
         }
         restart.execution_mode = crate::execution::ExecutionMode::Live;
         let reopened = crate::folder::open(&restart, id, None).await.unwrap();
