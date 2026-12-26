@@ -1,0 +1,39 @@
+name: Check CI scope
+
+on:
+  workflow_call:
+    outputs:
+      skip:
+        description: The PR changes only release metadata or editor presentation and documentation.
+        value: ${{ jobs.scope.outputs.skip }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.changes.outputs.skip == 'true' || steps.version.outputs.version_only == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - name: Check for a release version change
+        id: version
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci-scope.py "$BASE" >> "$GITHUB_OUTPUT"
+      - name: Check for changes outside documentation and editor presentation
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE" HEAD -- . \
+            ':(exclude)README.md' ':(exclude)CHANGELOG.md' ':(exclude,glob)docs/**/*.md' \
+            ':(exclude,glob)src/components/*.tsx' ':(exclude,glob)src/components/*.css'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
