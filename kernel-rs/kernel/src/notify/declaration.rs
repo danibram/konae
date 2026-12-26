@@ -274,3 +274,55 @@ pub fn check_columns(
         ))
     }
 }
+
+#[cfg(test)]
+mod returning_tests {
+    use super::*;
+
+    #[test]
+    fn returning_keeps_quoted_semicolons_and_unicode_before_the_terminator() {
+        let columns = ["title".to_owned(), "owner".to_owned()];
+        for (statement, expected) in [
+            ("UPDATE t SET title='café'  ", "UPDATE t SET title='café'"),
+            ("UPDATE t SET title='雪;山' ; -- done", "UPDATE t SET title='雪;山'"),
+            ("UPDATE t SET title='it''s;ready' /* ; */;", "UPDATE t SET title='it''s;ready' /* ; */"),
+            ("UPDATE t SET [a;b]=?1 -- tail;", "UPDATE t SET [a;b]=?1 -- tail;"),
+            ("UPDATE t SET title='🚀' -- ;\nWHERE id=?1;", "UPDATE t SET title='🚀' -- ;\nWHERE id=?1"),
+        ] {
+            assert_eq!(with_returning(statement, &columns), format!("{expected}\nRETURNING [title], [owner]"));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round7_returning() {
+        let columns: Vec<_> = ["title", "owner", "status", "due", "id", "team", "zone", "tag"]
+            .into_iter().map(str::to_owned).collect();
+        let plain = "UPDATE tasks SET status=?1 WHERE id=?2 AND owner=?3";
+        let quoted = "UPDATE tasks SET title='La reunión; mañana' WHERE id=?1";
+        for (case, statement, body, count) in [
+            ("plain", plain.to_owned(), plain, 1),
+            ("multiple", plain.to_owned(), plain, 8),
+            ("terminated", format!("{plain};"), plain, 1),
+            ("quoted", format!("{quoted}; -- done"), quoted, 1),
+        ] {
+            let returned = &columns[..count];
+            let expected = format!("{body}\nRETURNING [{}]", returned.join("], ["));
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                for _ in 0..100 {
+                    let result = with_returning(std::hint::black_box(&statement), returned);
+                    std::hint::black_box(result);
+                }
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(with_returning(&statement, returned), expected);
+                if run >= 5 {
+                    samples.push((elapsed + 50) / 100);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("returning case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+    }
+}
