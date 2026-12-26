@@ -51,6 +51,7 @@ pub(super) fn update(
         "The table has a column named rowid. Use SQL to edit it."
     );
     let tx = db.unchecked_transaction()?;
+    let mut statements = std::collections::BTreeMap::new();
     for edit in edits {
         let column = edit["columnName"]
             .as_str()
@@ -64,27 +65,35 @@ pub(super) fn update(
             edit.get("expected").is_some() && edit.get("value").is_some(),
             "Missing cell value."
         );
-        let name = quote_identifier(column);
         let id = edit["rowId"]
             .as_i64()
             .ok_or_else(|| anyhow::anyhow!("Invalid row ID."))?;
-        let sql =
-            format!("UPDATE {table} SET {name}=?1 WHERE rowid=?2 AND {name} IS ?3 COLLATE BINARY");
+        let sql = || {
+            let name = quote_identifier(column);
+            format!("UPDATE {table} SET {name}=?1 WHERE rowid=?2 AND {name} IS ?3 COLLATE BINARY")
+        };
         let values = (
             value_to_sql(edit.get("value"))?,
             id,
             value_to_sql(edit.get("expected"))?,
         );
-        let matches = if edits.len() == 1 {
-            tx.execute(&sql, values)?
+        // More edits than columns guarantees reuse in a valid batch.
+        let matches = if edits.len() <= columns.len() {
+            tx.execute(&sql(), values)?
         } else {
-            tx.prepare_cached(&sql)?.execute(values)?
+            use std::collections::btree_map::Entry;
+            let statement = match statements.entry(column) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(tx.prepare(&sql())?),
+            };
+            statement.execute(values)?
         };
         ensure!(
             matches == 1,
             "The row changed. Discard edits and refresh the table."
         );
     }
+    drop(statements);
     tx.commit()?;
     Ok(edits.len())
 }
