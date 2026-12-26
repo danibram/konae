@@ -43,6 +43,8 @@ Pushing the tag builds the `kernel` and compiled `konae` CLI binaries and the in
 
 Watch the Release workflow to the end. Then check that the tag has been published, that the GitHub Release body matches the changelog section, and that each named asset in [Release files](#release-files) exists. Do this before you share a download link. A configured workflow is not evidence of a published release.
 
+If GitHub cancels a macOS job before assigning a runner, check whether `merge` already published both image tags. Rerun the cancelled binary job from the Actions page. The GitHub Release waits for all eight binaries. Reuse the same tag and commit.
+
 After the first release, set each package's visibility to Public under the repository's Packages settings. Otherwise GHCR keeps them private to the account.
 
 ## Track changes
@@ -86,7 +88,9 @@ The compiled CLI downloads the Kernel that matches its version and verifies it a
 
 ### How the workflow builds it
 
-For each Linux architecture, the workflow builds both function runners and the Wasm preparer once. It passes them to both image jobs as the `functions-runner` BuildKit context. Each Dockerfile verifies the SHA-256 of all three executables.
+For each Linux architecture, Release looks for the Functions bundle that `main` built from the same runner sources, build script, Dockerfile, ignore rules and base image digests. A cache miss builds the bundle once for both images. The image jobs check the architecture, permissions and SHA-256 of both runners and the Wasm preparer before packaging them. Each Dockerfile checks the hashes again.
+
+The [Functions workflow](../.github/workflows/functions-runner.yml) also caches the `dependencies` stage of each Rust image on `main`. That stage compiles dependencies with empty local crates at a fixed workspace version. The final build copies the original Cargo manifest, lockfile and sources back in and runs Cargo with `--locked`. A version bump alone can reuse the dependency layer. A tag pushed alongside a change to the dependencies or runners may need to build them before the cache is ready.
 
 Before tagging a Konae image, the native runner pulls the previous release and the candidate by digest, rehearses the round trip, and extracts both binaries. It runs 30 handoffs of the candidate and five paired load trials with one dormant app, alternating the order. The workflow retains `upgrade.json` and `capacity.json`. The upgrade and rollback must both pass.
 
@@ -100,6 +104,7 @@ The Kernel speaks `konae-functions-ipc/7` to the runner and `konae-functions-was
 | --- | --- |
 | `prepare` | Validates the version and extracts the changelog section |
 | `binaries` | Builds the Kernel and CLI for each configured platform |
+| `functions-runner` | Restores or builds one Functions bundle per Linux architecture |
 | `images` | Pushes each product for each architecture by digest |
 | `merge` | Joins the two digests under `X.Y.Z`, `X.Y` and `latest` |
 | `release` | Attaches the eight binaries and `SHA256SUMS` after both images and all binaries are available |

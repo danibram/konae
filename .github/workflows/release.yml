@@ -149,17 +149,15 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build the functions runner once for this architecture
-        run: scripts/build-functions-runner.sh "${{ matrix.arch }}" "${RUNNER_TEMP}/functions-runner"
-
-      - name: Pack both runners and the preparation helper with their modes
-        run: tar -cf "${RUNNER_TEMP}/functions-runner.tar" -C "${RUNNER_TEMP}/functions-runner" konae-functions-runner-wasm konae-functions-runner-deno konae-functions-prepare
+      - uses: ./.github/actions/functions-bundle
+        with:
+          arch: ${{ matrix.arch }}
 
       - name: Keep the runner artifact
         uses: actions/upload-artifact@v4
         with:
           name: functions-runner-${{ matrix.arch }}
-          path: ${{ runner.temp }}/functions-runner.tar
+          path: ${{ runner.temp }}/bundle.tar
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -191,17 +189,24 @@ jobs:
 
       - name: Unpack the runner artifact
         id: unpack-runner
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p "${RUNNER_TEMP}/functions-runner"
-          tar -xf "${RUNNER_TEMP}/runner-artifact/functions-runner.tar" -C "${RUNNER_TEMP}/functions-runner"
-          test -x "${RUNNER_TEMP}/functions-runner/konae-functions-runner-wasm"
-          test -x "${RUNNER_TEMP}/functions-runner/konae-functions-runner-deno"
-          test -x "${RUNNER_TEMP}/functions-runner/konae-functions-prepare"
-          file "${RUNNER_TEMP}/functions-runner/konae-functions-runner-wasm"
+          cd "$RUNNER_TEMP/functions-runner"
+          tar -xf "$RUNNER_TEMP/runner-artifact/bundle.tar"
+          sha256sum --strict -c SHA256SUMS
+          for tool in konae-functions-runner-wasm konae-functions-runner-deno konae-functions-prepare; do
+            test -x "$tool"
+            case "$ARCH:$(file -b "$tool")" in
+              amd64:*x86-64*|arm64:*"ARM aarch64"*) ;;
+              *) echo "Unexpected architecture for $tool" >&2; exit 1 ;;
+            esac
+          done
           {
-            echo "deno_runner_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-runner-deno" | cut -d ' ' -f 1)"
-            echo "runner_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-runner-wasm" | cut -d ' ' -f 1)"
-            echo "preparer_sha256=$(sha256sum "${RUNNER_TEMP}/functions-runner/konae-functions-prepare" | cut -d ' ' -f 1)"
+            echo "deno_runner_sha256=$(sha256sum konae-functions-runner-deno | cut -d ' ' -f 1)"
+            echo "runner_sha256=$(sha256sum konae-functions-runner-wasm | cut -d ' ' -f 1)"
+            echo "preparer_sha256=$(sha256sum konae-functions-prepare | cut -d ' ' -f 1)"
           } >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
@@ -231,8 +236,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/danibram/konae
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=dependencies-${{ matrix.image == 'konae-kernel' && 'kernel' || 'konae' }}-${{ matrix.arch }}
 
       - name: Rehearse the published Konae image and its rollback
         if: matrix.image == 'konae'
