@@ -125,9 +125,13 @@ async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Optio
         .into_iter()
         .filter(|file| folder.is_none_or(|value| file["folder"].as_str().unwrap_or("") == value))
 .filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file)).collect();
-    let files = super::destinations::filter_readable(&state, &deployment, actor_id, candidates).await;
-    let visible = files.iter().map(|file| file_view(&deployment, file, actor_id)).collect::<Vec<_>>();
-    Ok(Json(json!({"result": visible})))
+    let mut files = super::destinations::filter_readable(&state, &deployment, actor_id, candidates).await;
+    for file in &mut files {
+        super::policy::redact_file_view(&deployment, file, actor_id);
+    }
+    let mut response = json!({});
+    response["result"] = Value::Array(files);
+    Ok(Json(response))
 }
 
 pub const OWNER_FILES_PAGE: usize = 100;

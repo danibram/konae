@@ -625,3 +625,81 @@ async fn assigning_folders_preserves_file_identity_and_access() {
     assert_eq!(after,before);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn file_lists_keep_index_order_and_hide_internal_fields_per_reader() -> anyhow::Result<()> {
+    let root = crate::tests::TempRoot::new("konae-file-views");
+    let (state, visitor) = login_test_state(&root, "public").await;
+    let app = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, owner) = signed_in(&state, &app.id, &visitor, "alice@example.test");
+    let directory = crate::layout::files(&root, &app.id);
+    tokio::fs::create_dir_all(&directory).await?;
+    let rows = json!([
+        {"id":"z","folder":"docs","visibility":"public","ownerId":owner,
+         "url":"internal","sha256":"hash","ftpsUploadId":"upload",
+         "functionSaveKey":"key","functionSaveFingerprint":"fingerprint"},
+        {"id":"y","folder":"docs","visibility":"private","ownerId":owner,"ownerOnly":true},
+        {"id":"x","folder":"other","visibility":"public"},
+        {"id":"b","folder":"docs","fileDestination":{"id":"inbox"},"visibility":"public"},
+        {"id":"a","folder":"docs","visibility":"public","ownerId":"another"}
+    ]);
+    tokio::fs::write(directory.join("index.json"), rows.to_string()).await?;
+
+    let listed = response_json(list_files_in(&state, &visitor, Some("docs")).await).await;
+    assert_eq!(listed, json!({"result":[
+        {"id":"z","folder":"docs","visibility":"public"},
+        {"id":"a","folder":"docs","visibility":"public"}
+    ]}));
+    let mine = response_json(list_files_in(&state, &alice, Some("docs")).await).await;
+    assert_eq!(mine, json!({"result":[
+        {"id":"z","folder":"docs","visibility":"public","ownerId":owner},
+        {"id":"y","folder":"docs","visibility":"private","ownerId":owner,"ownerOnly":true},
+        {"id":"a","folder":"docs","visibility":"public"}
+    ]}));
+    let empty = response_json(list_files_in(&state, &visitor, Some("empty")).await).await;
+    assert_eq!(empty, json!({"result":[]}));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "manual benchmark, run with --release and --nocapture"]
+async fn bench_round6_fileviews() -> anyhow::Result<()> {
+    let root = crate::tests::TempRoot::new("konae-bench-file-views");
+    let (state, visitor) = login_test_state(&root, "public").await;
+    let app = state.deployments.read().await.values().next().cloned().unwrap();
+    let directory = crate::layout::files(&root, &app.id);
+    tokio::fs::create_dir_all(&directory).await?;
+    for (case, count, folder, visibility, expected) in [
+        ("small", 1, None, "public", 1),
+        ("public", 1000, None, "public", 1000),
+        ("folder", 1000, Some("docs"), "public", 250),
+        ("hidden", 1000, None, "private", 0),
+    ] {
+        let rows = (0..count).map(|i| json!({
+            "id":format!("00000000-0000-4000-8000-{i:012x}"),
+            "name":format!("report-{i}.txt"),"type":"text/plain","size":i+1,"createdAt":i,
+            "folder":if i % 4 == 0 { "docs" } else { "archive" },
+            "visibility":visibility,"ownerId":"alice","sha256":"a".repeat(64)
+        })).collect::<Vec<_>>();
+        tokio::fs::write(directory.join("index.json"), serde_json::to_vec_pretty(&rows)?).await?;
+        let mut samples = Vec::with_capacity(31);
+        for run in 0..36 {
+            let start = std::time::Instant::now();
+            let response = list_files_in(&state, &visitor, folder).await;
+            let elapsed = start.elapsed().as_nanos();
+            if run >= 5 { samples.push(elapsed); }
+            assert_eq!(response.status(), StatusCode::OK);
+            let page = response_json(response).await;
+            let files = page["result"].as_array().unwrap();
+            assert_eq!(files.len(), expected);
+            for (i, file) in files.iter().enumerate() {
+                let position = if folder.is_some() { i * 4 } else { i };
+                assert_eq!(file["id"], rows[position]["id"]);
+                assert!(file.get("ownerId").is_none() && file.get("sha256").is_none());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("fileviews case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+    }
+    Ok(())
+}
