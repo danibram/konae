@@ -354,6 +354,83 @@ mod tests {
     use std::time::Instant;
 
     #[tokio::test]
+    async fn owner_file_pages_keep_index_order_for_equal_keys_and_count_every_file() -> anyhow::Result<()> {
+        let root = crate::tests::TempRoot::new("konae-file-pages");
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+        let directory = crate::layout::files(&root, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await?;
+        let index = json!([
+            {"id":"a","createdAt":7,"size":1,"name":"first","visibility":"public"},
+            {"size":2,"name":"legacy"},
+            {"id":"b","createdAt":7,"size":3,"name":"second","fileDestination":{"id":"inbox"}},
+            {"id":"a","createdAt":7,"size":4,"name":"later","ownerOnly":true,"visibility":"public"},
+            {"id":"z","createdAt":8,"size":5,"name":"newest"}
+        ]);
+        tokio::fs::write(directory.join("index.json"), index.to_string()).await?;
+
+        let first = owner_files(&state, &deployment, 0, None, false).await?;
+        assert_eq!(first["files"].as_array().unwrap().len(), 1);
+        assert_eq!(first["nextCursor"], "8.z");
+        let page = owner_files(&state, &deployment, 3, first["nextCursor"].as_str(), false).await?;
+        assert_eq!(page["files"][0]["destination"], "inbox");
+        assert_eq!(page["files"][1]["name"], "first");
+        assert_eq!(page["files"][1]["visibility"], "public");
+        assert_eq!(page["files"][2]["name"], "later");
+        assert_eq!(page["files"][2]["visibility"], "private");
+        assert_eq!(page["nextCursor"], "7.a");
+        let last = owner_files(&state, &deployment, 1, page["nextCursor"].as_str(), false).await?;
+        assert_eq!(last["files"][0]["name"], "legacy");
+        assert!(last["nextCursor"].is_null());
+        let end = owner_files(&state, &deployment, 1, Some("0."), false).await?;
+        assert_eq!(end, json!({"files": [], "total":5, "totalBytes":15, "nextCursor":null}));
+        let split = owner_files(&state, &deployment, 1, Some("7.b"), false).await?;
+        assert_eq!(split["files"][0]["name"], "first");
+        assert_eq!(split["nextCursor"], "7.a");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_round3_filepage() -> anyhow::Result<()> {
+        let root = crate::tests::TempRoot::new("konae-bench-file-page");
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+        let directory = crate::layout::files(&root, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await?;
+        let id = |i: usize| format!("00000000-0000-4000-8000-{i:012x}");
+        let cursor = |i: usize| format!("{}.{}", i / 8, id(i));
+        for (case, count, skip) in [("small", 32, 0), ("first", MAX_FILES, 0), ("deep", MAX_FILES, 9_000)] {
+            let rows = (0..count).map(|i| {
+                let key = i * 7919 % count;
+                json!({"id":id(key),"createdAt":key / 8,"size":key + 1,"name":format!("file-{key}"),
+                    "type":"text/plain","ownerId":"alice","visibility":"private"})
+            }).collect::<Vec<_>>();
+            tokio::fs::write(directory.join("index.json"), serde_json::to_vec_pretty(&rows)?).await?;
+            let upper = count - skip;
+            let lower = upper.saturating_sub(OWNER_FILES_PAGE);
+            let after = (skip != 0).then(|| cursor(upper));
+            let expected = (lower..upper).rev().map(id).collect::<Vec<_>>();
+            let next = json!((lower != 0).then(|| cursor(lower)));
+            let mut samples = Vec::new();
+            for run in 0..35 {
+                let start = Instant::now();
+                let page = owner_files(&state, &deployment, 200, after.as_deref(), false).await?;
+                let elapsed = start.elapsed().as_nanos();
+                if run >= 4 { samples.push(elapsed); }
+                assert_eq!(page["total"], count);
+                assert_eq!(page["totalBytes"], count * (count + 1) / 2);
+                assert_eq!(page["nextCursor"], next);
+                let actual = page["files"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap());
+                assert!(actual.eq(expected.iter().map(String::as_str)));
+            }
+            samples.sort_unstable();
+            eprintln!("filepage case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn hot_metadata_reads_use_the_cached_index() {
         let root = std::env::temp_dir().join(format!("konae-file-index-hot-{}", Uuid::new_v4()));
         let state = AppState::for_test(&root);
