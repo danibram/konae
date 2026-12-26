@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS orders(
+  id INTEGER PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  quantity INTEGER NOT NULL
+);
