@@ -732,6 +732,97 @@ mod tests {
     const OWNER: &str = "owner-1";
     const PASSWORD: &str = "correct horse battery";
 
+    fn user_page_db() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE app_users(id TEXT PRIMARY KEY, email TEXT, password_hash TEXT,
+                created_at INTEGER, state TEXT, verified_at INTEGER);",
+        )?;
+        crate::passkeys::migrate(&db)?;
+        install(&db)?;
+        Ok(db)
+    }
+
+    #[test]
+    fn user_page_keeps_credentials_and_live_links_with_their_account() -> Result<()> {
+        let db = user_page_db()?;
+        db.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,created_at) VALUES
+                ('one','a@example.org','unset',1),('three','C@example.org','unset',2);
+             INSERT INTO app_users(id,display_name,handle,password_hash,created_at,state)
+                VALUES('b','Bea','handle','unset',3,'pending');
+             INSERT INTO passkeys VALUES
+                ('z','one','rp','{}',1,NULL,NULL),('c','one','rp','{}',2,NULL,NULL),
+                ('a','one','rp','{}',2,3,4),('other','three','rp','{}',1,NULL,NULL);
+             INSERT INTO passkey_links VALUES('expired','one','origin',1);",
+        )?;
+        let expires = auth::now_seconds() + 3600;
+        db.execute("INSERT INTO passkey_links VALUES('live','b','origin',?1)", [expires])?;
+
+        let page = list_users(&db, None, None, None, 2)?;
+        assert_eq!(page["nextCursor"], "b");
+        assert_eq!(page["users"].as_array().unwrap().len(), 2);
+        let one = &page["users"][0];
+        assert_eq!(one["userId"], "one");
+        assert_eq!(one["enrollmentId"], Value::Null);
+        assert_eq!(one["enrollmentExpiresAt"], Value::Null);
+        assert_eq!(one["credentials"], json!([
+            {"id":"z","rp":"rp","created":1,"used":null,"revoked":null},
+            {"id":"a","rp":"rp","created":2,"used":3,"revoked":4},
+            {"id":"c","rp":"rp","created":2,"used":null,"revoked":null}
+        ]));
+        assert_eq!(one["passkeys"], json!([
+            {"id":"z","rp":"rp","createdAt":1}, {"id":"c","rp":"rp","createdAt":2}
+        ]));
+        let bea = &page["users"][1];
+        assert_eq!(bea["name"], "Bea");
+        assert_eq!(bea["enrollmentId"], auth::hash_token("live"));
+        assert_eq!(bea["enrollmentExpiresAt"], expires);
+        assert_eq!(bea["credentials"], json!([]));
+        assert_eq!(bea["passkeys"], json!([]));
+
+        let last = list_users(&db, None, None, page["nextCursor"].as_str(), 2)?;
+        assert_eq!(last["nextCursor"], Value::Null);
+        assert_eq!(last["users"].as_array().unwrap().len(), 1);
+        assert_eq!(last["users"][0]["userId"], "three");
+        assert_eq!(last["users"][0]["credentials"][0]["id"], "other");
+        assert_eq!(last["users"][0]["enrollmentId"], Value::Null);
+        let filtered = list_users(&db, Some("one"), Some("pending"), None, 2)?;
+        assert_eq!(filtered, json!({"users":[], "nextCursor":null}));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark of list_users on an in-memory identity database"]
+    fn bench_user_page() -> Result<()> {
+        for count in [1, 50] {
+            let db = user_page_db()?;
+            for i in 0..count {
+                let id = format!("user{i:02}");
+                db.execute(
+                    "INSERT INTO app_users(id,email,password_hash,created_at)
+                     VALUES(?1,?1 || '@example.org','unset',1)",
+                    [&id],
+                )?;
+                db.execute("INSERT INTO passkeys VALUES(?1,?1,'rp','{}',1,NULL,NULL)", [&id])?;
+            }
+            let read = || list_users(&db, None, None, None, 50).unwrap();
+            assert_eq!(read()["users"].as_array().unwrap().len(), count);
+            for _ in 0..50 {
+                std::hint::black_box(read());
+            }
+            let mut samples = [0; 501];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                std::hint::black_box(read());
+                *sample = start.elapsed().as_nanos();
+            }
+            samples.sort_unstable();
+            eprintln!("list_users users={count} median_ns={}", samples[samples.len() / 2]);
+        }
+        Ok(())
+    }
+
     struct Fixture {
         state: AppState,
         mailbox: Arc<MemoryMailbox>,
