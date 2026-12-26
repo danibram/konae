@@ -405,7 +405,7 @@ mod receipts {
     #[test]
     fn invalid_new_receipts_still_fail_the_inventory() -> Result<()> {
         let root = scratch()?;
-        for count in [0, 64] {
+        for count in [0, 128] {
             let db = journal()?;
             for i in 0..count {
                 let id = Uuid::from_u128(i).to_string();
