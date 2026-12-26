@@ -70,14 +70,16 @@ pub(super) fn update(
             .ok_or_else(|| anyhow::anyhow!("Invalid row ID."))?;
         let sql =
             format!("UPDATE {table} SET {name}=?1 WHERE rowid=?2 AND {name} IS ?3 COLLATE BINARY");
-        let matches = tx.execute(
-            &sql,
-            (
-                value_to_sql(edit.get("value"))?,
-                id,
-                value_to_sql(edit.get("expected"))?,
-            ),
-        )?;
+        let values = (
+            value_to_sql(edit.get("value"))?,
+            id,
+            value_to_sql(edit.get("expected"))?,
+        );
+        let matches = if edits.len() == 1 {
+            tx.execute(&sql, values)?
+        } else {
+            tx.prepare_cached(&sql)?.execute(values)?
+        };
         ensure!(
             matches == 1,
             "The row changed. Discard edits and refresh the table."
