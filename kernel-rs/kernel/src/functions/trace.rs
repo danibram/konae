@@ -544,7 +544,13 @@ impl CompletedTrace {
                 "rowsRead": row.rows_read, "rowsWritten": row.rows_written, "replyBytes": row.reply_bytes,
                 "sqliteUs": row.sqlite_us, "errorCode": records.name(row.error_code),
             })).collect::<Vec<_>>();
-        json!({"at":at,"traceId":hex(&self.inner.context.trace_id),"spanId":hex(&self.inner.response_span),"runnerKind":self.inner.runner_kind,"status":self.status,"outcome":self.outcome,"truncated":records.truncated,"spans":spans})
+        let mut trace = json!({
+            "at": at, "traceId": hex(&self.inner.context.trace_id), "spanId": hex(&self.inner.response_span),
+            "runnerKind": self.inner.runner_kind, "status": self.status, "outcome": self.outcome,
+            "truncated": records.truncated
+        });
+        trace["spans"] = Value::Array(spans);
+        trace
     }
 
     pub(crate) fn action_timings(&self, version: &str) -> Vec<crate::usage::FunctionActionTiming> {
