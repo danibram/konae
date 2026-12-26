@@ -633,11 +633,19 @@ fn list_users(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value, AuthError> {
-    let sql = "SELECT id, email, state, verified_at, created_at,
-             coalesce(display_name,(SELECT name FROM app_account_names WHERE user_id=app_users.id)) FROM app_users
-             WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
-             ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3";
-    let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1, account], |row| {
+    let sql = "SELECT page.id, email, state, verified_at, created_at,
+                    coalesce(display_name, names.name), links.hash, links.expires
+             FROM (
+                 SELECT id, email, state, verified_at, created_at, display_name FROM app_users
+                 WHERE (?4 IS NULL OR id = ?4) AND (?1 IS NULL OR state = ?1)
+                   AND (?2 IS NULL OR coalesce(email,id) COLLATE NOCASE > ?2)
+                 ORDER BY coalesce(email,id) COLLATE NOCASE LIMIT ?3
+             ) AS page
+             LEFT JOIN app_account_names AS names ON names.user_id = page.id
+             LEFT JOIN passkey_links AS links ON links.user_id = page.id AND links.expires > ?5
+             ORDER BY coalesce(email,page.id) COLLATE NOCASE";
+    let args = params![state, cursor, limit as i64 + 1, account, auth::now_seconds()];
+    let mut users = crate::query_rows(db, sql, args, |row| {
         let verified_at: Option<i64> = row.get(3)?;
         Ok(json!({
             "userId": row.get::<_, String>(0)?,
@@ -646,6 +654,8 @@ fn list_users(
             "state": row.get::<_, String>(2)?,
             "verified": verified_at.is_some(),
             "verifiedAt": verified_at,
+            "enrollmentId": row.get::<_, Option<String>>(6)?.as_deref().map(auth::hash_token),
+            "enrollmentExpiresAt": row.get::<_, Option<i64>>(7)?,
             "createdAt": row.get::<_, i64>(4)?,
         }))
     })?;
@@ -659,19 +669,19 @@ fn list_users(
             }
         })
     });
+    let ids = users.iter().map(|user| user["userId"].as_str().unwrap_or_default());
+    let mut keys = super::passkeys::list_for_users(db, ids)?;
     for user in &mut users {
         let id = user["userId"].as_str().unwrap_or_default();
-        let credentials = super::passkeys::list(db, id)?;
-        let link = db.query_row("SELECT hash,expires FROM passkey_links WHERE user_id=?1 AND expires>?2",
-            params![id, auth::now_seconds()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).optional()?;
-        user["enrollmentId"] = json!(link.as_ref().map(|(hash, _)| auth::hash_token(hash)));
-        user["enrollmentExpiresAt"] = json!(link.map(|(_, expires)| expires));
+        let credentials = keys.remove(id).unwrap_or_default();
         user["name"] = user["displayName"].as_str().map_or_else(|| user["email"].clone(), |name| json!(name));
         user["passkeys"] = Value::Array(credentials.iter().filter(|k| k["revoked"].is_null())
             .map(|k| json!({"id":k["id"], "rp":k["rp"], "createdAt":k["created"]})).collect());
         user["credentials"] = Value::Array(credentials);
     }
-    Ok(json!({"users": users, "nextCursor": next.flatten()}))
+    let mut page = json!({"users": null, "nextCursor": next.flatten()});
+    page["users"] = Value::Array(users);
+    Ok(page)
 }
 
 fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
