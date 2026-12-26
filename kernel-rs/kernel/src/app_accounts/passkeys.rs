@@ -42,20 +42,42 @@ pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
         actor TEXT NOT NULL, operation TEXT NOT NULL, user_id TEXT NOT NULL, created INTEGER NOT NULL);")
 }
 
-pub(super) fn list(db: &Connection, user: &str) -> rusqlite::Result<Vec<Value>> {
+fn credential(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": row.get::<_, String>(0)?,
+        "rp": row.get::<_, String>(1)?,
+        "created": row.get::<_, i64>(2)?,
+        "used": row.get::<_, Option<i64>>(3)?,
+        "revoked": row.get::<_, Option<i64>>(4)?,
+    }))
+}
+
+fn list(db: &Connection, user: &str) -> rusqlite::Result<Vec<Value>> {
     db.prepare(
         "SELECT id,rp,created,used,revoked FROM passkeys WHERE user_id=?1 ORDER BY created,id",
     )?
-    .query_map([user], |row| {
-        Ok(json!({
-            "id": row.get::<_, String>(0)?,
-            "rp": row.get::<_, String>(1)?,
-            "created": row.get::<_, i64>(2)?,
-            "used": row.get::<_, Option<i64>>(3)?,
-            "revoked": row.get::<_, Option<i64>>(4)?,
-        }))
-    })?
+    .query_map([user], credential)?
     .collect()
+}
+
+pub(super) fn list_for_users<'a>(
+    db: &Connection,
+    ids: impl ExactSizeIterator<Item = &'a str>,
+) -> rusqlite::Result<std::collections::HashMap<String, Vec<Value>>> {
+    let mut keys = std::collections::HashMap::<String, Vec<Value>>::new();
+    if ids.len() == 0 {
+        return Ok(keys);
+    }
+    let slots = vec!["?"; ids.len()].join(",");
+    let mut query = db.prepare(&format!(
+        "SELECT id,rp,created,used,revoked,user_id FROM passkeys
+         WHERE user_id IN ({slots}) ORDER BY created,id"
+    ))?;
+    let mut rows = query.query(rusqlite::params_from_iter(ids))?;
+    while let Some(row) = rows.next()? {
+        keys.entry(row.get(5)?).or_default().push(credential(row)?);
+    }
+    Ok(keys)
 }
 
 pub(super) fn invalidate(db: &Connection, user: &str) -> rusqlite::Result<()> {
