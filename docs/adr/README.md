@@ -38,6 +38,8 @@ Update the existing record when a decision changes. Git keeps the previous text.
 
 ## Transfer and recovery
 
+For a move to a new owner or installation, use [app export and import](0001-an-app-is-one-folder-that-the-kernel-serves-with-or-without-konae.md#export-and-import). For the same installation, [choose a recovery path](../reference/store-inventory.md#which-operation-to-run). A point refers to history in the live bucket. An independent copy carries its own data.
+
 | ADR | Question |
 | --- | --- |
 | [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | How does S3 confirm SQLite writes and reopen idle apps? |

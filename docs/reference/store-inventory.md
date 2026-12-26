@@ -33,11 +33,24 @@ A successful count certifies classification. The operator still verifies the man
 
 ## Which operation to run
 
+```mermaid
+flowchart TB
+  A{"What do you need?"} -->|Move one app| E["Export with data<br/>and import"]
+  A -->|Recover this installation| B{"What survived?"}
+  B -->|Only a copy| C["Restore from<br/>the copy"]
+  B -->|Live S3 history| D{"Which state?"}
+  D -->|Latest| F["Start on an<br/>empty volume"]
+  D -->|Earlier| G["Restore a point<br/>or an older copy"]
+```
+
+An owner [exports one app](../guides/take-the-app-elsewhere.md) to move it. An operator can recover the latest confirmed state from synchronous S3 storage after a disk loss. If a mistaken change already reached S3, restarting brings it back too. Choose an earlier point instead. For an experimental disk replica, follow [disk recovery](../disk-async.md).
+
 | What the operator needs | Operation and destination | What happens to access |
 | --- | --- | --- |
 | Recover the latest confirmed state after disk loss with `KONAE_STORAGE_*` | Start the matching server binary on an empty data root with the same bucket and secret. Rebuild any pending publications from their published sources. | App accounts, their rules and private files survive. Check access by signing in again. |
 | Recover a local installation from a copy | Restore the directory or S3 copy into an empty data root. A Konae copy carries owner accounts and projects as well as app folders. | Restore signs out users and owners, drops agent credentials and open links, ends pending mail and applies the copy target's revocation record. The copy carries per-app secrets. |
-| Rewind an installation protected by `KONAE_STORAGE_*` | Stop the server and restore the selected copy as new versions of its existing S3 heads. Rebuild any publications that are waiting for their artifacts. | The Kernel reconciles revocations before installing the copy. Apps created after the cut stay unavailable. |
+| Undo a change in one app or the whole installation with [one folder per app](../adr/0027-each-app-has-one-folder-in-the-bucket.md) | [Verify and restore a point](../operate.md#restore-an-earlier-point). Use `--app` to limit the restore to one app. The point includes the published build. | The selected users sign in again. Later suspensions and revocations still apply. |
+| Rewind an installation from an [earlier S3 copy](../operate.md#restore-an-earlier-s3-copy) | Stop the server and restore the selected copy as new versions of its existing S3 heads. Rebuild any publications that are waiting for their artifacts. | The Kernel reconciles revocations before installing the copy. Apps created after the cut stay unavailable. |
 | Move one published app to another installation | Export the app folder and import its sources and selected data parts. The destination runs the same rules and has its own installation metadata. | The portable identity file carries accounts. Imported session tokens and API keys grant no access. The destination supplies secrets. Import into an existing app preserves its current access under the import rules. |
 | Rewind one app to a signed split v3 point | [Verify the point in isolation](../operate.md#verify-one-app-while-other-apps-run). Use [live restore](../operate.md#restore-one-running-app) for an eligible app on the same publication, or [stop the Kernel](../operate.md#restore-one-app-from-a-split-v3-copy) for the offline procedure. | The selected app loses later changes. Restore applies revocations and signs out its users. Other apps keep their data. |
 | Undo a change using an app backup | Use the Data panel or `database_execute` with `list-backups` and `restore-backup`. The record names its database snapshot or the data and sources it holds. Restore first saves the state it replaces. | An internal restore keeps the app on its installation. Compound restores preserve current sessions and keys according to the import rules. |

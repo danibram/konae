@@ -42,4 +42,4 @@ For a move, keep the origin in maintenance from the final export until the desti
 
 ## Consequences
 
-The owner can complete a move even when the installations cannot contact each other. Separating secrets from portable accounts keeps exports independent of row filtering. [Historical restore](0021-historical-copies-run-per-app-in-object-storage.md) returns the same installation to an earlier point and applies different rules to keys and queued work.
+The owner can complete a move even when the installations cannot contact each other. Separating secrets from portable accounts keeps exports independent of row filtering. Restoring a [bucket point](0028-a-restore-point-names-what-the-bucket-already-holds.md) or an [independent copy](0021-historical-copies-run-per-app-in-object-storage.md) returns the same installation to an earlier state. Restore applies different rules to keys and queued work.

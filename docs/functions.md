@@ -386,6 +386,19 @@ The Kernel authenticates the request before it starts the function. Authenticate
 
 The handler sees `context.actor.userId`, with `null` for an anonymous request. The Kernel checks each action's access and bindings against the actor fixed at request admission. Keep row access rules in `actions.json`, and do not trust a user ID from the request body. A `GET` function may call queries only. The Kernel keeps the HTTP `Idempotency-Key` private to the invocation.
 
+### Retry a POST after a lost response
+
+```mermaid
+flowchart TB
+  A["Repeat the original POST<br/>with the same key"] --> B{"Receipt found?"}
+  B -->|Yes| C["409 idempotency_replay<br/>Query the saved result"]
+  B -->|No| D["Run the handler"]
+  D -->|Valid success| E["Commit rows<br/>and receipt together"]
+  D -->|Action fails| F["Roll back<br/>pending rows"]
+```
+
+For a POST with an Actions allowlist, keep the same actor, Function, request and `Idempotency-Key`. A replay tells you the first attempt committed. Read the result through an authorized query. A changed request under a committed key returns `409 idempotency_conflict`. Files saved before an Action failure survive the rollback.
+
 ### What each await guarantees
 
 <!-- BEGIN function await contract -->

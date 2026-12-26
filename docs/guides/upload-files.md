@@ -118,7 +118,7 @@ const stored = await ctx.files.save(name, bytes, {
 
 The destination supplies the folder and read policy. The Kernel checks upload access again before publishing the file. The published read query controls listings, direct file URLs, and Functions, including when `fileAccess` is `app-users`. An export carries the declaration, folder, and file binding.
 
-A Files folder organizes the catalog on either storage backend. S3 still stores blobs under their stable IDs. Listing a folder reads the catalog without moving blob keys.
+A Files folder organizes the catalog on either storage backend. Listing a folder reads the catalog without moving bytes. With [one folder per app](../adr/0027-each-app-has-one-folder-in-the-bucket.md), S3 uses the file ID as the key under `files/`. Older installations can have [named keys](../operate.md#put-existing-files-under-named-s3-keys).
 
 ## Check it worked
 

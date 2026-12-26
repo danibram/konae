@@ -114,11 +114,13 @@ const rows = await miniapp.actions.call("tasks.list");
 
 ## Take the app to another machine
 
-Export carries the app folder with its accounts, data and rules. The editor downloads a tar from **More** > **Export**. From a folder:
+Export carries the app folder with its accounts, data and rules. In the editor, choose **Settings > Move the app > Export** to download a tar archive. From the CLI, run the following command.
 
 ```sh
 konae export --dir /tmp/my-list --out /tmp/my-list-export --with-data
 ```
+
+Export before you [delete a project](./docs/reference/projects-and-releases.md#delete-a-project). Deletion closes the app to everyone, including you. The installation retains the stored data.
 
 Keep the export private. It contains the app's data and password hashes. Choose how you want to open it.
 
@@ -137,7 +139,7 @@ cp -R /tmp/my-list-export "/tmp/kernel-data/apps/$(bun -e 'console.log(require("
 KONAE_DATA_DIR=/tmp/kernel-data KONAE_PUBLIC_ORIGIN=http://localhost:8787 kernel-rs/target/debug/kernel
 ```
 
-Open the address the Kernel prints. Check that the item you saved in the published list appears. For an app with accounts, sign in with an existing password. Configure Google sign-in and service secrets again on the destination. The exported folder's `AGENTS.md` lists the commands for managing users, keys and secrets.
+Open the address the Kernel prints. Check that the item you saved in the published list appears. For an app with accounts, sign in as an existing user. If the hostname changes, follow [Moving passkeys](./docs/reference/export-and-import.md#moving-passkeys). Configure Google sign-in and service secrets again on the destination. The exported folder's `AGENTS.md` lists the commands for managing users, keys and secrets.
 
 ## Run it in Docker
 
@@ -151,10 +153,16 @@ docker run -d --name konae -p 127.0.0.1:8787:8787 -v konae-data:/data \
 
 Open [http://localhost:8787](http://localhost:8787), press **Create owner account** and enter that setup key.
 
-- **Version tag.** Pin a version tag such as `0.18.2` on a long-running server. Images ship for `linux/amd64` and `linux/arm64`.
+- **Version tag.** Pin the [release tag](./docs/releasing.md) you tested on a long-running server. Images ship for `linux/amd64` and `linux/arm64`.
 - **Persistence.** Keep the `konae-data` volume across [upgrades](./docs/operate.md#verify-an-upgrade). SQLite runs locally even with [installation storage in S3](./docs/operate.md#installation-storage-in-s3).
 - **Email.** Without `KONAE_MAIL_TRANSPORT`, the container refuses app invitations; set `KONAE_MAIL_TRANSPORT=development` to write links to `mailbox.jsonl` in the volume.
 - **Public access.** Before exposing the installation, configure a domain, a TLS proxy and email as [Operate an installation](./docs/operate.md#before-a-kernel-is-reachable) describes.
+
+### Protect the installation
+
+With [synchronous S3 storage](./docs/operate.md#installation-storage-in-s3), the Kernel confirms writes in the bucket. A new installation keeps one folder per app and records [restore points](./docs/operate.md#restore-points-in-the-bucket) there. Upgrading an older installation preserves its layout until you [convert it](./docs/operate.md#move-an-installation-to-one-folder-per-app).
+
+Keep a copy on another disk in case you lose the bucket. [Choose a recovery path](./docs/reference/store-inventory.md#which-operation-to-run) to recover a lost volume, undo a change or move an app.
 
 ## Run it locally
 

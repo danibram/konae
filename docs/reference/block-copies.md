@@ -2,7 +2,7 @@
 
 Format v3 is an experimental installation copy made of encrypted blocks that later copies reuse. This page covers its settings, restore and format.
 
-The ordinary copies in [Operate an installation](../operate.md#data-directory-and-copies) stay the default. Try v3 only in an isolated installation, next to them.
+A new installation with synchronous S3 storage records [restore points](../operate.md#restore-points-in-the-bucket) by default. These point to live history in the same bucket. A v3 repository stores its own blocks. Test it on an isolated installation alongside the [existing copy targets](../operate.md#copies-to-other-destinations).
 
 The installation worker writes a v3 block repository from the same staged cut as a directory v1 or S3 v2 copy. The Kernel still compacts its private SQLite images with `VACUUM INTO` before publication, including identity and secrets. An internal backup payload or a file in an app's sources keeps its original bytes.
 
@@ -21,7 +21,7 @@ The installation worker writes a v3 block repository from the same staged cut as
 
 3. **Check each target.** Each target reports its own result under `/_konae/health`. The v3 names are `directory-v3` and `s3-v3`.
 
-The ordinary `KONAE_COPY_DIR` and `KONAE_COPY_S3` settings still select the original writers. When you set the v3 destinations alongside them, the worker writes all configured targets from one capture, with its pending-operation check and blob verification.
+`KONAE_COPY_DIR` selects directory copies. `KONAE_COPY_S3` selects points on layout 2 and bucket copies on layout 1 or local storage. Directory, bucket and v3 copies share one capture. The worker records layout 2 points separately, without staging the files.
 
 After publication the worker prunes expired points and collects unreachable blocks. See [Pruning and recovery permissions](../recovery-drill.md#pruning-v3-copies).
 

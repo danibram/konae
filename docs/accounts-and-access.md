@@ -143,17 +143,19 @@ The first passkey adds a button to the sign-in page. It keeps existing sign-in m
 
 For a family app, select **Private** and **Passkeys only**. After deployment, choose **Create my account and enter** to make your own app account. This leaves your editor login separate. In **Settings > Access > Users**, enter a display name and choose **Invite without email**. Each person scans their own QR code or opens their link and confirms on their device. **Invite another person** keeps previous links active. To withdraw one, open **Passkeys** beside that account and choose **Cancel link**.
 
-Choose **Passkeys only** on the first deployment to keep email and Google off. For an empty app, choose **Use passkeys only** in **Settings > Access > Sign-in**. You can also invite people by email if the installation sends mail. Their link creates a passkey and never asks for a password. Signup is then either **Invitation only**, where you choose each person, or **Open**, where anyone creates an account with a passkey. The Kernel refuses a switch that would lock out an email account or invalidate a pending invitation. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
+Choose **Passkeys only** on the first deployment to keep email and Google off. For an empty app, choose **Use passkeys only** in **Settings > Access > Sign-in**. You can also invite people by email if the installation sends mail. Their link creates a passkey and never asks for a password. Signup is then either **Invitation only**, where you choose each person, or **Open**, where anyone creates an account with a passkey. The Kernel refuses to remove password sign-in while any account or unexpired pending invitation exists. An account without email cannot use passwords, Google or **Open as**, even when other people in the app use them.
 
 ### Keep a second way in
 
 Open `/_konae/passkeys` on the app host. **Add another passkey** first asks for an existing one, then asks where to store the new one. In **App accounts > Passkeys**, **Revoke** ends that account's sessions and cancels outstanding enrollment links. Revoking the last usable passkey locks an account without email.
 
-For a lost device or a [new hostname](./reference/export-and-import.md#moving-passkeys), email users can sign in with their other method and register a replacement. For an account without email, choose **Reset lost passkeys**, enter the account ID and confirm your Konae password. With Clerk, sign in again first. This lets the owner take over the account. It revokes all old passkeys and issues a new enrollment link for the same ID, rows and files. A suspended account stays locked. Delegated credentials cannot request a link.
+For a lost device or a [new hostname](./reference/export-and-import.md#moving-passkeys), people with another sign-in method can use it and register a replacement. For an account without email, choose **Reset lost passkeys**, enter the account ID and confirm your Konae password. With Clerk, sign in again first. This lets the owner take over the account. It revokes all old passkeys and issues a new enrollment link for the same ID, rows and files. A suspended account stays locked. Delegated credentials cannot request a link.
+
+If someone accepted an email invitation to a passkeys-only app, the editor has no reset button for that account. The email address alone cannot recover it. Register a second passkey while the first works and [keep the same hostname when moving the app](./reference/export-and-import.md#moving-passkeys).
 
 ## Sign in with Google
 
-Apps with email accounts keep password sign-in. The owner can add Google for one app, with that app's own Google OAuth client. The installation holds no Google client.
+An app that offers Google sign-in also offers passwords. The owner can add Google for one app, with that app's own Google OAuth client. The installation holds no Google client.
 
 1. Make a Web application client in your Google Cloud console.
 2. Set its two halves as the signing secrets `google_client_id` and `google_client_secret`. Use one of these:

@@ -10,12 +10,21 @@ The bucket already holds the history of every database as immutable objects. A c
 
 With one folder per app ([ADR-0027](0027-each-app-has-one-folder-in-the-bucket.md)), a scheduled round writes restore points instead of copies.
 
-- A point of an app is one object, `apps/<app>/data/points/<time>`. It holds the four confirmed heads of the app at one moment, and the references of its sources. The head of its rows names the published build.
+- A point of an app is one object, `apps/<app>/data/points/<time>`. It records the source references. For a published app it also holds the four confirmed database heads. The head for the rows names the published build. A project that has never been published has no database heads.
 - A point of the installation is one object, `installation/points/<time>`. It holds the head of the installation database, the references that its rows name, and the apps that the round could not save.
-- A round writes a point only for an app that was open since the last one, or whose publication changed. An app that nobody opens causes no request.
+- A round checks resident apps, apps opened since the previous round and projects with new or changed source or publication references. It writes an app point only when its contents differ from the last one.
 - The state at a time is the newest point at or before it. A round that found nothing new writes none.
 
-A point stays for 48 hours after the next one replaces it. The last one of each day stays for 30 days, and the newest one stays always. An app point stays one more day, so a listed installation point always finds the app points it needs.
+```mermaid
+flowchart LR
+  P["09:00<br/>File added"] --> F[("One file<br/>in S3")]
+  Q["10:00<br/>Row edited"] --> F
+  R["11:00<br/>File deleted"] -.-> C["No file reference"]
+```
+
+Suppose someone uploads a file before 09:00, edits a row at 10:00 and deletes the file before 11:00. The first two points share one file. The app stops serving it on deletion, but a restore to either earlier point still needs its bytes. The sweep can remove them once the current state and every retained point have dropped the reference.
+
+A point stays for 48 hours after the next one replaces it. The last point of a UTC day stays for 30 days after its replacement. The newest point stays until another replaces it or the project is deleted. An app point stays one more day, so a listed installation point always finds the app points it needs.
 
 ### A restore keeps the state it replaces
 
@@ -32,11 +41,13 @@ A sweep removes the objects of one folder that neither the current heads nor a k
 
 A write never names an object that the current head does not name, so an object that both visits found unused cannot come back. Two kinds of object are the exception. The name of a saved source is the hash of its content, and an import or a restore can bring back a deleted upload under its ID. Writing one of them and removing one exclude each other. Before each batch of removals the Kernel checks that it still holds the installation's lease.
 
-A sweep visits a folder one day after its last change. If nobody changes the app again, it returns every five days until it has nothing left to remove, at most eight times for an app with a month of points. So a point of a sleeping app, and what only that point needs, can stay up to ten days longer than the rule says. The folder of a deleted project keeps its last state for good, because deletion keeps the data. Its points expire like those of any other app, and what only they need goes with them. The folder of a published app that a restore turned back into a draft is not swept while its points hold databases. An unfinished publication, import or restore keeps the sweep away from that app.
+By default, the sweep waits a day before its first visit. On a quiet app it schedules further visits at least five days apart while objects or points await removal. [Changing the delay](../operate.md#restore-points-in-the-bucket) changes that schedule. A zero delay disables the sweep.
+
+[Deleting a project](../reference/projects-and-releases.md#delete-a-project) retains its final data. For retention purposes the start of the next UTC day replaces its last app point. The folder of a published app that a restore turned back into a draft is not swept while its points hold databases. An unfinished publication, import or restore keeps the sweep away from that app.
 
 ## Consequences
 
-- The cost of protecting an app follows its use. A round over a thousand sleeping apps makes no request for them.
+- The cost of protecting an app follows its use. The Kernel skips sleeping apps with unchanged references when recording points. A separate directory copy still reads their heads.
 - A point is small and copies nothing, and undoing a mistake reads only what the app needs.
 - Points do not protect from losing the bucket or its credentials. `konae restore --export` writes a point as a complete directory copy, and `KONAE_COPY_DIR` still sends complete copies to another disk.
 - An installation on layout 1 keeps its copies in `copies/` as before.

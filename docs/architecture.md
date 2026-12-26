@@ -186,10 +186,10 @@ Both binaries open `konae.sqlite`. The standalone Kernel creates no owner accoun
 | Configuration | What the bucket holds | What the volume holds |
 | --- | --- | --- |
 | [File store only](./operate.md#file-bytes-in-a-bucket) with `KONAE_S3_BUCKET` | Uploaded bytes under `<app id>/<file id>` by default | Authoritative SQLite databases, the file index, sources and builds |
-| [Installation storage](./operate.md#installation-storage-in-s3) with `KONAE_STORAGE_*` | Confirmed SQLite histories, configuration, separate draft and published sources, uploads and optional [published builds](./operate.md#keep-exact-published-artifacts-in-installation-storage) | Active SQLite databases and WAL, closed images and receipts, working folders, file indexes, builds, staging and quarantine |
+| [Installation storage](./operate.md#installation-storage-in-s3) with `KONAE_STORAGE_*` | Confirmed SQLite histories, configuration, separate draft and published sources, uploads and [published builds](./operate.md#keep-exact-published-artifacts-in-installation-storage) for all apps on layout 2 or selected apps on layout 1 | Active SQLite databases and WAL, closed images and receipts, working folders, file indexes, builds, staging and quarantine |
 | [Disk with an S3 replica](./disk-async.md) with `KONAE_STORAGE_MODE=disk-async`, experimental | Encrypted points captured in the background. The scope selects databases, assets or both. | All authoritative databases, files, sources and builds. A separate authority directory holds the writer grant and revocations. |
 
-A scheduled copy has its own recovery points and retention policy in each mode. With installation storage, the Kernel verifies each source object before recording its reference in `konae.sqlite`. Each database confirms writes independently. A transaction cannot span apps.
+A [restore point](./adr/0028-a-restore-point-names-what-the-bucket-already-holds.md) references objects in the live bucket. To recover after losing that bucket, keep an independent copy elsewhere. With installation storage, the Kernel verifies each source object before recording its reference in `konae.sqlite`. Each database confirms writes independently. A transaction cannot span apps.
 
 The [file index](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md) controls access. An installed app can reopen and verify its index while uploads stay in S3. The Kernel checks each requested file on download.
 
@@ -204,11 +204,12 @@ This table covers synchronous S3 storage. In [disk-async mode](./adr/0025-serve-
 | Dynamic request, owner operation or due job | Concurrent callers share the opening. Check each S3 head and the publication before serving the app. | Four independent histories for business data, identity, Usage and secrets |
 | Protected write | Commit locally and publish the confirmed change to S3 before reporting success. | The corresponding head references its snapshot and WAL history |
 | Last operation finishes | After the idle window, drain Usage, release owned leases and close the databases. Only recoverable images enter the disk cache. | The same confirmed histories, even if the cache is empty |
-| Scheduled copy | Capture the dormant app through its catalog entry and confirmed objects. | A historical recovery point with its own retention policy |
+| Scheduled round on layout 2 | Skip unchanged sleeping apps. Save references when the app state changes. | A point in the app folder and a point for the installation |
+| Directory copy or layout 1 bucket copy | Read confirmed histories even for dormant apps. | A copy with its own data and file bytes |
 
 After a clean restart, matching installation and identity [receipts](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#idle-close-and-verified-reuse) can preserve sessions. A crash requires a new sign-in even if the Kernel can reuse an older SQLite image.
 
-A [scheduled copy](./adr/0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) snapshots local SQLite stores or captures the confirmed histories of enrolled apps. Each copy retains its own file bytes. [Restore](./adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) keeps the installation's authority and applies later suspensions and key revocations.
+A [separate copy](./adr/0021-historical-copies-run-per-app-in-object-storage.md#capture-a-complete-point) snapshots local SQLite stores or captures the confirmed histories of enrolled apps. Each copy retains its own file bytes. [Restore](./adr/0021-historical-copies-run-per-app-in-object-storage.md#choose-the-restore-scope) keeps the installation's authority and applies later suspensions and key revocations.
 
 ### Moving an app
 
