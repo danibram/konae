@@ -437,29 +437,32 @@ mod tests {
         let (search, _) = read(&notes_action(), "notes.search")?.unwrap();
         let generation = uuid::Uuid::new_v4();
         let cache = cache_slot(generation, &search);
-        let found = |sequence, snapshot: &str| {
+        let found = |sequence, snapshot_sequence, snapshot: &str| {
             cached_matches(
                 generation,
                 &source,
                 search.clone(),
                 Revision::Protected(ReadRevision {
                     sequence,
+                    snapshot_sequence,
                     snapshot_sha256: snapshot.into(),
                 }),
                 "\"apple\"",
                 Instant::now() + Duration::from_secs(2),
 ) };
-        assert_eq!(found(10, "a")?, "[1,2]");
+        assert_eq!(found(10, 10, "a")?, "[1,2]");
         cache.lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
-        assert_eq!(found(10, "a")?, "[1,2]");
+        assert_eq!(found(10, 10, "a")?, "[1,2]");
         let marker = || {
             cache.lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)) };
         assert_eq!(marker()?, 1);
         source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-        assert_eq!(found(11, "a")?, "[2]");
+        assert_eq!(found(11, 10, "a")?, "[2]");
         assert_eq!(marker()?, 0);
         source.execute("UPDATE notes SET body='Apple' WHERE id=1", [])?;
-        assert_eq!(found(11, "b")?, "[1,2]");
+        assert_eq!(found(11, 11, "a")?, "[1,2]");
+        source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
+        assert_eq!(found(11, 11, "b")?, "[2]");
         Ok(())
     }
 
@@ -492,6 +495,8 @@ mod tests {
         let seed = root.join("seed.sqlite");
         let path = root.join("app.sqlite");
         notes(&Connection::open(&seed)?)?;
+        let replacement = root.join("replacement.sqlite");
+        std::fs::copy(&seed, &replacement)?;
         let repository = Repository::new(
             client,
             std::env::var("KONAE_TEST_S3_BUCKET")?,
@@ -529,13 +534,28 @@ mod tests {
             cache_slot(generation, &projection)
 .lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 0);
 
-        let replacement = root.join("replacement.sqlite");
-        notes(&Connection::open(&replacement)?)?;
+        assert!(updated.snapshot_sequence < updated.sequence);
         database.replace_image(replacement).await?;
-        let ((_, replaced), alice) = search("alice")?;
+        let ((current, replaced), alice) = search("alice")?;
+        assert_eq!(current, generation);
+        assert_eq!(replaced.snapshot_sha256, updated.snapshot_sha256);
         assert_eq!(replaced.sequence, updated.sequence);
-        assert_ne!(replaced.snapshot_sha256, updated.snapshot_sha256);
+        assert_eq!(replaced.snapshot_sequence, replaced.sequence);
+        assert!(replaced.snapshot_sequence > updated.snapshot_sequence);
         assert_eq!(alice, vec![json!({ "id": 1 })]);
+
+        let different = root.join("different.sqlite");
+        {
+            let db = Connection::open(&different)?;
+            notes(&db)?;
+            db.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
+        }
+        database.replace_image(different).await?;
+        let ((_, changed), alice) = search("alice")?;
+        assert_eq!(changed.sequence, replaced.sequence);
+        assert_eq!(changed.snapshot_sequence, replaced.snapshot_sequence);
+        assert_ne!(changed.snapshot_sha256, replaced.snapshot_sha256);
+        assert!(alice.is_empty());
         drop(database);
         let root = state.data_root.clone();
         drop(state);
