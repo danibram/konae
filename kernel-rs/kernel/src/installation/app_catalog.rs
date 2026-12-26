@@ -693,6 +693,69 @@ mod tests {
     }
 
     #[test]
+    fn catalog_upgrade_keeps_build_metadata_and_tombstones() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE installation_app_catalog(
+                app_id TEXT PRIMARY KEY NOT NULL, publication_revision INTEGER,
+                publication_cut TEXT, schedules TEXT, hostname TEXT, next_schedule_ms INTEGER,
+                next_cron_ms INTEGER, pending_cut TEXT, build_reference TEXT
+             );
+             INSERT INTO installation_app_catalog(app_id,build_reference) VALUES('a','saved');",
+        )?;
+        install(&db)?;
+        db.execute("UPDATE installation_app_catalog SET deleted_at_ms=42", [])?;
+        install(&db)?;
+        let saved: String = db.query_row(
+            "SELECT build_reference FROM installation_app_catalog
+             WHERE app_id='a' AND build_cut IS NULL AND pending_build IS NULL",
+            [], |row| row.get(0),
+        )?;
+        assert_eq!(saved, "saved");
+        assert!(is_deleted_on(&db, "a")?);
+        assert!(stage(&db, "a", &projection("menu"), "next").is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "times catalog setup and staging a publication"]
+    fn bench_round5_catalog() -> Result<()> {
+        let publication = projection("menu");
+        for case in ["fresh", "installed", "stage"] {
+            let db = Connection::open_in_memory()?;
+            if case != "fresh" {
+                install(&db)?;
+            }
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let tx = db.unchecked_transaction()?;
+                let start = std::time::Instant::now();
+                if case == "stage" {
+                    stage(&tx, "app", &publication, "next")?;
+                } else {
+                    install(&tx)?;
+                }
+                let elapsed = start.elapsed().as_nanos();
+                assert!(crate::table_has_column(&tx, "installation_app_catalog", "pending_build")?);
+                if case == "stage" {
+                    let pending: String = tx.query_row(
+                        "SELECT pending_cut FROM installation_app_catalog WHERE app_id='app'",
+                        [], |row| row.get(0),
+                    )?;
+                    assert_eq!(pending, "next");
+                }
+                tx.rollback()?;
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("catalog case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_a_confirmed_current_publication_can_serve_assets() -> Result<()> {
         let db = Connection::open_in_memory()?;
         install(&db)?;
