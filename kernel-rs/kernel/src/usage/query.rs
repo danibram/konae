@@ -235,17 +235,28 @@ impl AccountSummary {
             return Ok(self.totals);
         }
         let identity = read_optional(identity)?;
-        let email = |account: &str| -> Option<String> {
-            identity
-                .as_ref()?
-.query_row("SELECT email FROM app_users WHERE id = ?1", [account], |row| row.get(0)).ok() };
-        let display_name = |account: &str| -> Option<String> {
-            identity.as_ref()?.query_row("SELECT display_name FROM app_users WHERE id=?1", [account], |row| row.get(0)).ok()
-        };
-        self.totals["top"] = json!(self.most_active.into_iter().map(|account| json!({
-            "account": account.id, "email": email(&account.id), "displayName": display_name(&account.id), "opens": account.opens, "actions": account.actions,
-            "activeDays": account.days, "lastAt": account.last_at,
-        })).collect::<Vec<_>>());
+        let mut profiles = BTreeMap::new();
+        if let Some(db) = identity.as_ref() {
+            let slots = vec!["?"; self.most_active.len()].join(",");
+            let select = |columns: &str| {
+                query_rows(db, &format!("SELECT id, {columns} FROM app_users WHERE id IN ({slots})"),
+                    rusqlite::params_from_iter(self.most_active.iter().map(|a| &a.id)), |row| {
+                        Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1).ok(), row.get::<_, String>(2).ok())))
+                    })
+            };
+            // Earlier identity stores have email but no display name.
+            if let Ok(rows) = select("email, display_name").or_else(|_| select("email, NULL")) {
+                profiles.extend(rows);
+            }
+        }
+        self.totals["top"] = Value::Array(self.most_active.into_iter().map(|account| {
+            let (email, display_name) = profiles.remove(&account.id).unwrap_or_default();
+            json!({
+                "account": account.id, "email": email, "displayName": display_name,
+                "opens": account.opens, "actions": account.actions,
+                "activeDays": account.days, "lastAt": account.last_at,
+            })
+        }).collect());
         Ok(self.totals)
     }
 }
