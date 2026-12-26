@@ -146,24 +146,33 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)) })?)
     }).await?;
     let mut expired = Vec::new();
+    let mut uploads = HashMap::<PathBuf, std::collections::HashSet<String>>::new();
     for (id, principal, body) in ids {
         if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-.contains_key(&format!("transfer:{id}")) { continue;
+            .contains_key(&format!("transfer:{id}"))
+        {
+            continue;
         }
         let _ = tokio::fs::remove_file(transfer_path(state, &id)?).await;
-        if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true) {
-            if let Some(deployment) = principal.strip_prefix("runtime:").and_then(|rest| rest.split(':').next()) {
-                let directory = crate::layout::files(&state.data_root, deployment);
-                if let Ok(mut entries) = tokio::fs::read_dir(directory).await {
-                    while let Some(entry) = entries.next_entry().await? {
-                        if entry.file_name().to_str().is_some_and(|name| name.starts_with(&format!(".{id}.blob.upload-"))) {
-                            let _ = tokio::fs::remove_file(entry.path()).await;
-                        }
-                    }
-                }
-            }
+        if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true)
+            && let Some(deployment) = principal.strip_prefix("runtime:").and_then(|rest| rest.split(':').next())
+        {
+            let directory = crate::layout::files(&state.data_root, deployment);
+            uploads.entry(directory).or_default().insert(id.clone());
         }
         expired.push(id);
+    }
+    for (directory, ids) in uploads {
+        let Ok(mut entries) = tokio::fs::read_dir(directory).await else { continue };
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            if let Some(name) = name.to_str().and_then(|name| name.strip_prefix('.'))
+                && let Some((id, _)) = name.split_once(".blob.upload-")
+                && ids.contains(id)
+            {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+        }
     }
     for batch in expired.chunks(128) {
         let ids = batch.to_vec();
