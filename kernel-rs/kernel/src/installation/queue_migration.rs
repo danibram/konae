@@ -74,7 +74,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
                     continue;
                 };
                 consumers_paused &= crate::maintenance::pause(data_root, app).is_some();
-                if let Err(error) = crate::calls::preflight_legacy_calls(data_root, deployment) {
+                if let Err(error) = crate::calls::check_pending_calls(&db, deployment) {
                     blockers.push(format!("App {app}: {error:#}"));
                 }
             }
