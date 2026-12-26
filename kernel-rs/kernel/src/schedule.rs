@@ -625,6 +625,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_timer_recognizes_an_escaped_schedule_key() {
+        let rig = Rig::new("escaped").await;
+        let mut deployment = rig.publish(&release(json!({"every": "15m"}))).await.deployment;
+        deployment.actions = deployment.actions.replace(r#""schedule""#, r#""sche\u0064ule""#);
+        assert!(!deployment.actions.contains(r#""schedule""#));
+        let batch = ScheduleBatch::of(deployment);
+        assert_eq!(batch.work.len(), 1);
+        assert_eq!(batch.work[0].0, "holds.release");
+        assert_eq!(batch.work[0].2, Schedule::Every { minutes: 15 });
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_round4_schedules() {
+        let rig = Rig::new("benchmark").await;
+        for (case, count, scheduled) in [
+            ("one_unscheduled", 1, false),
+            ("hundred_unscheduled", 100, false),
+            ("hundred_one_schedule", 100, true),
+        ] {
+            let mut actions = if scheduled { release(json!({"every": "15m"})) } else { json!({}) };
+            for i in actions.as_object().unwrap().len()..count {
+                actions[format!("holds.list{i}")] = json!({
+                    "kind": "query", "access": "authenticated",
+                    "statement": "SELECT id FROM holds WHERE released_at IS NULL LIMIT 20",
+                    "bindings": []
+                });
+            }
+            let deployment = rig.publish(&actions).await.deployment;
+            assert_eq!(crate::action_shape::read(&deployment.actions).unwrap().actions.len(), count);
+            let mut samples = Vec::new();
+            for iteration in 0..56 {
+                let input = deployment.clone();
+                let start = std::time::Instant::now();
+                let batch = ScheduleBatch::of(std::hint::black_box(input));
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(batch.work.len(), usize::from(scheduled));
+                if scheduled {
+                    assert_eq!(batch.work[0].0, "holds.release");
+                    assert_eq!(batch.work[0].2, Schedule::Every { minutes: 15 });
+                }
+                if iteration >= 5 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("schedules case={case} n={} p50={} p95={} ns", samples.len(), samples[25], samples[48]);
+        }
+    }
+
+    #[tokio::test]
     async fn the_timer_runs_once_a_slot_resumes_from_the_store_and_retries_a_failure() {
         let rig = Rig::new("every").await;
         let real = Clock { test_seconds: None };
