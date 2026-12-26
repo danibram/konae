@@ -263,9 +263,14 @@ jobs:
       - name: Build the image
         if: github.event_name != 'push'
         id: images
+        uses: actions/github-script@v7
         env:
           KONAE_IMAGE_CACHE: dependencies-${{ matrix.image }}-${{ matrix.arch }}
-        run: scripts/build-functions-images.sh "$RUNNER_TEMP/functions-packaged" konae-export-ci "${{ matrix.image }}"
+          IMAGE: ${{ matrix.image }}
+        with:
+          script: |
+            const { IMAGE, RUNNER_TEMP } = process.env
+            await exec.exec('scripts/build-functions-images.sh', [RUNNER_TEMP + '/functions-packaged', 'konae-export-ci', IMAGE])
       - name: Upgrade the last release and read candidate writes after rollback
         if: github.event_name != 'push' && matrix.image == 'konae'
         env:
