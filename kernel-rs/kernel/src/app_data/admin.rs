@@ -249,6 +249,74 @@ fn query_result(mut statement: rusqlite::Statement<'_>, first: &str, started: st
     )
 }
 
+#[cfg(test)]
+mod query_result_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn select(db: &Connection, sql: &str) -> Result<Value> {
+        query_result(db.prepare(sql)?, "SELECT", Instant::now())
+    }
+
+    #[test]
+    fn query_result_preserves_names_rows_and_metadata() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut result = select(&db, "SELECT 1 AS n, 'first' AS s, NULL AS x UNION ALL SELECT 2, 'second', 3").unwrap();
+        assert!(result["elapsedMs"].is_u64());
+        result["elapsedMs"] = json!(0);
+        assert_eq!(result, json!({
+            "columns": ["n", "s", "x"],
+            "rows": [{"n": 1, "s": "first", "x": null}, {"n": 2, "s": "second", "x": 3}],
+            "changes": 0, "elapsedMs": 0, "statement": "SELECT"
+        }));
+        let duplicate = select(&db, "SELECT 1 AS n, 2 AS n").unwrap();
+        assert_eq!(duplicate["columns"], json!(["n", "n"]));
+        assert_eq!(duplicate["rows"], json!([{"n": 2}]));
+        assert_eq!(select(&db, "SELECT 1 WHERE 0").unwrap()["rows"], json!([]));
+    }
+
+    #[test]
+    fn query_result_retains_row_and_byte_limits() {
+        let db = Connection::open_in_memory().unwrap();
+        let many = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1001) SELECT n FROM seq";
+        assert_eq!(select(&db, many).unwrap_err().to_string(), "SQL returned more than 1000 rows.");
+        assert_eq!(select(&db, "SELECT printf('%2097152s', 'x')").unwrap_err().to_string(), "SQL result exceeds 2 MiB.");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round6_sqlrows() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE tasks AS WITH RECURSIVE seq(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000
+             ) SELECT n AS id, 'task ' || n AS title, printf('%0512d', n) AS body FROM seq;"
+        ).unwrap();
+        for (case, columns, count) in [
+            ("empty", "id, title", 0), ("one", "id, title", 1),
+            ("narrow", "id, title", 1000), ("wide", "id, title, body", 1000),
+        ] {
+            let sql = format!("SELECT {columns} FROM tasks LIMIT {count}");
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let statement = db.prepare(&sql).unwrap();
+                let start = Instant::now();
+                let result = query_result(statement, "SELECT", start).unwrap();
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result["rows"].as_array().unwrap().len(), count);
+                if count > 0 {
+                    assert_eq!(result["rows"][count - 1]["id"], count);
+                }
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("sqlrows case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+    }
+}
+
 pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     if sql.trim().is_empty() {
         anyhow::bail!("Write a SQL statement first.");
