@@ -613,6 +613,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleanup_only_removes_expired_unlocked_uploads_in_their_own_directory() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-upload-cleanup-{}", Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let a = crate::layout::files(&root, "a");
+        let b = crate::layout::files(&root, "b");
+        std::fs::create_dir_all(&a)?;
+        std::fs::create_dir_all(&b)?;
+        let db = store(&state)?;
+        let [first, second, other, locked, live, ordinary] =
+            std::array::from_fn(|_| Uuid::new_v4().to_string());
+        for (id, app) in [(&first, "a"), (&second, "a"), (&other, "b"), (&locked, "a"), (&live, "a"), (&ordinary, "a")] {
+            db.execute(
+                "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
+                params![id, format!("runtime:{app}:{id}"), json!({"directUpload":id != &ordinary}).to_string(),
+                    if id == &live { now_ms() + 60_000 } else { 0 }],
+            )?;
+        }
+        let remove = [
+            a.join(format!(".{first}.blob.upload-one")),
+            a.join(format!(".{first}.blob.upload-retry")),
+            a.join(format!(".{second}.blob.upload-one")),
+            b.join(format!(".{other}.blob.upload-one")),
+        ];
+        let keep = [
+            a.join(format!(".{first}.blob")),
+            a.join(format!(".{first}0.blob.upload-one")),
+            a.join(format!(".{first}.blob.upload")),
+            a.join(format!(".{other}.blob.upload-one")),
+            b.join(format!(".{first}.blob.upload-one")),
+            a.join(format!(".{ordinary}.blob.upload-one")),
+            a.join(format!(".{live}.blob.upload-one")),
+        ];
+        let busy = a.join(format!(".{locked}.blob.upload-one"));
+        for path in remove.iter().chain(&keep).chain([&busy]) {
+            std::fs::write(path, b"data")?;
+        }
+        let guard = database_lock(&state, &format!("transfer:{locked}")).await;
+        cleanup_transfers(&state).await?;
+        assert!(remove.iter().all(|path| !path.exists()));
+        assert!(busy.exists());
+        let count = || db.query_row("SELECT count(*) FROM transfers", [], |row| row.get::<_, usize>(0));
+        assert_eq!(count()?, 2);
+        drop(guard);
+        cleanup_transfers(&state).await?;
+        assert!(!busy.exists());
+        assert_eq!(count()?, 1);
+        assert!(keep.iter().all(|path| path.exists()));
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "measures cleanup of expired transfers and staged uploads"]
+    async fn bench_round5_expired() -> Result<()> {
+        for (case, uploads, files) in [("single", 1, 8), ("batch", 32, 1_000)] {
+            let root = std::env::temp_dir().join(format!("konae-expired-bench-{}", Uuid::new_v4()));
+            let state = AppState::for_test(&root);
+            let folder = crate::layout::files(&root, "a");
+            std::fs::create_dir_all(&folder)?;
+            for i in 0..files {
+                std::fs::write(folder.join(format!("{i}.blob")), b"published")?;
+            }
+            let db = store(&state)?;
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let tx = db.unchecked_transaction()?;
+                for user in 0..uploads {
+                    let id = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,0)",
+                        params![id, format!("runtime:a:user-{user}"), r#"{"directUpload":true}"#],
+                    )?;
+                    let path = folder.join(format!(".{id}.blob.upload-{}", Uuid::new_v4()));
+                    std::fs::write(path, b"partial")?;
+                }
+                tx.commit()?;
+                let start = std::time::Instant::now();
+                cleanup_transfers(&state).await?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(std::fs::read_dir(&folder)?.count(), files);
+                assert_eq!(db.query_row("SELECT count(*) FROM transfers", [], |r| r.get::<_, usize>(0))?, 0);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("expired case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            drop(db);
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn restart_reclaims_abandoned_transfers_without_another_request() {
         let root = std::env::temp_dir().join(format!("konae-expiry-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(&root).await.unwrap();
