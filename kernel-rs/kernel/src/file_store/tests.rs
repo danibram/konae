@@ -351,6 +351,127 @@ fn index(root: &Path, deployment: &str, files: &[(&str, u64)]) {
     std::fs::write(directory.join("index.json"), serde_json::to_vec(&entries).unwrap()).unwrap();
 }
 
+mod receipts {
+    use super::*;
+    use crate::temporary::TemporaryDirectory;
+    use rusqlite::{Connection, params};
+    use uuid::Uuid;
+
+    fn scratch() -> Result<TemporaryDirectory> {
+        Ok(TemporaryDirectory::create(&std::env::temp_dir(), "konae-ftps-receipts-")?)
+    }
+
+    fn journal() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE __konae_ftps_uploads(
+                upload_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, file_id TEXT NOT NULL UNIQUE,
+                metadata_json TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','indexed'))
+            ) WITHOUT ROWID;",
+        )?;
+        Ok(db)
+    }
+
+    #[test]
+    fn pending_receipts_preserve_index_order_and_skip_known_ids_before_parsing() -> Result<()> {
+        let root = scratch()?;
+        let directory = crate::layout::files(&root.0, "app");
+        let known = Uuid::new_v4().to_string();
+        index(&root.0, "app", &[(&known, 4), (&known, 8)]);
+        let indexed = vec![(known.clone(), 4), (known.clone(), 8)];
+        assert_eq!(file_references_from_view(&directory, None)?, indexed);
+        let db = Connection::open_in_memory()?;
+        assert_eq!(file_references_from_view(&directory, Some(&db))?, indexed);
+        // This fixture permits repeated file IDs to check the first receipt wins.
+        db.execute_batch("CREATE TABLE __konae_ftps_uploads(file_id TEXT,metadata_json TEXT,state TEXT)")?;
+        db.execute("INSERT INTO __konae_ftps_uploads VALUES(?1,'bad','pending')", [&known])?;
+        db.execute("INSERT INTO __konae_ftps_uploads VALUES('ignored','bad','indexed')", [])?;
+        assert_eq!(file_references_from_view(&directory, Some(&db))?, indexed);
+        let mut expected = indexed;
+        for i in (0..64).rev() {
+            let id = Uuid::from_u128(i).to_string();
+            let size = i as u64 + 1;
+            db.execute("INSERT INTO __konae_ftps_uploads VALUES(?1,?2,'pending')",
+                params![id, serde_json::json!({"size": size}).to_string()])?;
+            db.execute("INSERT INTO __konae_ftps_uploads VALUES(?1,'bad','pending')", [&id])?;
+            expected.push((id, size));
+            if i == 63 || i == 0 {
+                assert_eq!(file_references_from_view(&directory, Some(&db))?, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_new_receipts_still_fail_the_inventory() -> Result<()> {
+        let root = scratch()?;
+        for count in [0, 128] {
+            let db = journal()?;
+            for i in 0..count {
+                let id = Uuid::from_u128(i).to_string();
+                db.execute(
+                    r#"INSERT INTO __konae_ftps_uploads VALUES(?1,'owner',?1,'{"size":1}','pending')"#,
+                    [&id],
+                )?;
+            }
+            db.execute("INSERT INTO __konae_ftps_uploads VALUES('last','owner',?1,'bad','pending')",
+                [Uuid::new_v4().to_string()])?;
+            let error = file_references_from_view(&root.0, Some(&db)).unwrap_err();
+            assert!(error.is::<serde_json::Error>());
+            db.execute("UPDATE __konae_ftps_uploads SET metadata_json='{}' WHERE upload_id='last'", [])?;
+            let error = file_references_from_view(&root.0, Some(&db)).unwrap_err();
+            assert_eq!(error.to_string(), "Pending FTPS receipt has no size.");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    fn bench_round2_receipts() -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+
+        let root = scratch()?;
+        let directory = crate::layout::files(&root.0, "app");
+        let file_id = |i: usize| Uuid::from_u128(((i as u128) * 7919) << 96).to_string();
+        let indexed: Vec<_> = (0..9_500).map(|i| (file_id(i), 7_u64)).collect();
+        let files: Vec<_> = indexed.iter().map(|(id, size)| (id.as_str(), *size)).collect();
+        index(&root.0, "app", &files);
+        for pending in [0_usize, 1, 8, 16, 32, 1_000] {
+            let db = journal()?;
+            let mut expected = indexed.clone();
+            for i in 0..pending {
+                let id = if i % 2 == 0 {
+                    let id = file_id(indexed.len() + i);
+                    expected.push((id.clone(), 11));
+                    id
+                } else {
+                    indexed[i * 7919 % indexed.len()].0.clone()
+                };
+                db.execute(
+                    r#"INSERT INTO __konae_ftps_uploads VALUES(?1,'owner',?2,'{"size":11}','pending')"#,
+                    params![format!("{i:05}"), id],
+                )?;
+            }
+            for _ in 0..3 {
+                assert_eq!(file_references_from_view(&directory, Some(&db))?, expected);
+            }
+            let mut samples = [0_u128; 31];
+            for sample in &mut samples {
+                let start = Instant::now();
+                let actual = black_box(file_references_from_view(&directory, Some(&db))?);
+                *sample = start.elapsed().as_nanos();
+                assert_eq!(actual, expected);
+            }
+            samples.sort_unstable();
+            let median = samples[samples.len() / 2];
+            let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+            eprintln!("receipts files=9500 pending={pending} new={} samples={} median_ns={median} p95_ns={p95}",
+                pending.div_ceil(2), samples.len());
+        }
+        Ok(())
+    }
+}
+
 async fn put_bytes(store: &dyn FileStore, root: &Path, deployment: &str, id: &str, bytes: &[u8]) {
     std::fs::create_dir_all(root).unwrap();
     let temp = root.join(format!("put-{}", uuid::Uuid::new_v4()));
