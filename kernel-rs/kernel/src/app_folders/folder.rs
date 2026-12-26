@@ -542,6 +542,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reopening_a_publication_still_checks_the_current_rows() -> Result<()> {
+        let root = scratch();
+        let mut state = AppState::for_test(&root);
+        state.execution_mode = crate::execution::ExecutionMode::Live;
+        let id = "notes_app";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        open(&state, id, None).await?;
+        let path = layout::database(&root, id);
+        Connection::open(&path)?.execute_batch(
+            "ALTER TABLE notes ADD COLUMN extra TEXT;
+             INSERT INTO notes(body, extra) VALUES('kept', 'needs confirmation');"
+        )?;
+        let error = refused(open(&state, id, None).await);
+        assert!(error.contains(CONFIRM_SCHEMA), "{error}");
+        let kept: String = Connection::open(&path)?.query_row("SELECT extra FROM notes", [], |row| row.get(0))?;
+        assert_eq!(kept, "needs confirmation");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_published_folder_reopen() -> Result<()> {
+        let root = scratch();
+        let mut state = AppState::for_test(&root);
+        state.execution_mode = crate::execution::ExecutionMode::Live;
+        let id = "notes_app";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        let first = open(&state, id, None).await?;
+        let path = layout::database(&root, id);
+        for rows in [0, 8192] {
+            if rows > 0 {
+                Connection::open(&path)?.execute(
+                    "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?1)
+                     INSERT INTO notes(body) SELECT printf('%04096d',i) FROM seq",
+                    [rows],
+                )?;
+            }
+            let mut times = Vec::new();
+            for i in 0..8 {
+                let start = std::time::Instant::now();
+                let reopened = open(&state, id, None).await?;
+                if i > 0 { times.push(start.elapsed().as_micros()); }
+                assert_eq!(first.artifact_version, reopened.artifact_version);
+                let actual: i64 = Connection::open(&path)?.query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
+                assert_eq!(actual, rows);
+            }
+            times.sort_unstable();
+            eprintln!("{rows} rows, median reopen {} us, samples {times:?}", times[3]);
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn an_exported_folder_is_served_and_keeps_its_address_and_rows() {
         let root = scratch();
         let state = AppState::for_test(&root);
