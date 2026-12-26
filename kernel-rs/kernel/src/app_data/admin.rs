@@ -93,10 +93,14 @@ pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
     let sql = format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names());
     let names = crate::query_rows(&db, &sql, [], |row| row.get::<_, String>(0))?;
     names.into_iter().map(|name| {
-        let columns = table_columns(&db, &name)?;
-        let count_sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(&name));
+        anyhow::ensure!(!schema_transform::is_internal_table(&name), "Reserved Kernel table.");
+        let table = quote_identifier(&name);
+        let columns = crate::query_rows(&db, &format!("PRAGMA table_info({table})"), [], |row| {
+            row.get::<_, String>(1)
+        })?;
+        let count_sql = format!("SELECT COUNT(*) FROM {table}");
         let count: i64 = db.query_row(&count_sql, [], |row| row.get(0))?;
-        Ok(json!({"name": name, "columns": columns.iter().map(|column| column["name"].clone()).collect::<Vec<_>>(), "totalRows": count}))
+        Ok(json!({"name": name, "columns": columns, "totalRows": count}))
     }).collect()
 }
 
