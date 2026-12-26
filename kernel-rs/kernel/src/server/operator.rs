@@ -178,8 +178,7 @@ async fn run_on_app(state: &AppState, name: &str, app: Option<String>, words: &m
             return Ok(json!({"appId":id,"rebuilt":true}).to_string());
         }
         let file = file.expect("one rebuild input was checked");
-        let bytes = std::fs::read(file)?;
-        ensure!(bytes.len() <= crate::size::MAX_RELEASE_JSON_BYTES, "Rebuild payload exceeds the release limit.");
+        let bytes = read_rebuild_input(std::path::Path::new(&file))?;
         let input = crate::functions::parse_deploy_input(serde_json::from_slice(&bytes)?)?;
         crate::deployments::rebuild_deployment(state, &id, input).await?;
         return Ok(json!({"appId":id,"rebuilt":true}).to_string());
@@ -192,6 +191,19 @@ async fn run_on_app(state: &AppState, name: &str, app: Option<String>, words: &m
     state.app_recovery.verify_available("installation").await?;
     state.app_recovery.verify_available(&id).await?;
     Ok(serde_json::to_string_pretty(&answer?)?)
+}
+
+fn read_rebuild_input(path: &std::path::Path) -> Result<Vec<u8>> {
+    const LIMIT: usize = crate::size::MAX_RELEASE_JSON_BYTES;
+    const TOO_LARGE: &str = "Rebuild payload exceeds the release limit.";
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+    ensure!(len <= LIMIT as u64, TOO_LARGE);
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    // The file may grow after the length check or have no known length.
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= LIMIT, TOO_LARGE);
+    Ok(bytes)
 }
 
 fn schema_fingerprint(schema: Option<&str>, database: Option<&str>) -> Result<String> {
@@ -635,6 +647,62 @@ impl Arguments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuild_input_accepts_the_exact_limit_and_rejects_one_more_byte() -> Result<()> {
+        let root = crate::tests::TempRoot::new("konae-rebuild-input");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("release.json");
+        let err = read_rebuild_input(&path).unwrap_err();
+        assert_eq!(err.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::NotFound);
+        std::fs::write(&path, b"{}")?;
+        assert_eq!(read_rebuild_input(&path)?, b"{}");
+        let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+        let limit = crate::size::MAX_RELEASE_JSON_BYTES;
+        file.set_len(limit as u64)?;
+        assert_eq!(read_rebuild_input(&path)?.len(), limit);
+        file.set_len(limit as u64 + 1)?;
+        assert_eq!(read_rebuild_input(&path).unwrap_err().to_string(), "Rebuild payload exceeds the release limit.");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures the input read before JSON parsing and rebuild"]
+    fn bench_round3_rebuild() -> Result<()> {
+        use std::{io::Write, time::Instant};
+
+        let root = crate::tests::TempRoot::new("konae-bench-rebuild");
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("release.json");
+        for (case, blocks) in [("accepted_64k", 1), ("oversize_64m", 1024)] {
+            {
+                let mut file = std::fs::File::create(&path)?;
+                let mut block = vec![b' '; 65536];
+                block[..2].copy_from_slice(b"{}");
+                file.write_all(&block)?;
+                block[..2].fill(b' ');
+                for _ in 1..blocks { file.write_all(&block)?; }
+                file.sync_all()?;
+            }
+            let mut samples = Vec::new();
+            for run in 0..34 {
+                let start = Instant::now();
+                let result = read_rebuild_input(&path);
+                let elapsed = start.elapsed().as_nanos();
+                if blocks == 1 {
+                    let bytes = result?;
+                    assert_eq!(bytes.len(), 65536);
+                    assert_eq!(&bytes[..2], b"{}");
+                } else {
+                    assert_eq!(result.unwrap_err().to_string(), "Rebuild payload exceeds the release limit.");
+                }
+                if run >= 3 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("rebuild case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_word_that_is_no_command_does_not_start_a_server() {
