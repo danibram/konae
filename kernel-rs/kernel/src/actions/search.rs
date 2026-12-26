@@ -306,6 +306,69 @@ mod tests {
         Ok(())
     }
 
+    fn notes_column(column: &str) -> ActionDefinition {
+        let mut action = notes_action();
+        action.extra.get_mut("search").unwrap()["columns"] = json!([column]);
+        action
+    }
+
+    #[test]
+    fn alternating_columns_follow_writes_and_rollback() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("konae-columns-{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Connection::open(&path)?;
+        notes(&db)?;
+        let other = Connection::open(&path)?;
+        let title = notes_column("title");
+        let body = notes_column("body");
+        let check = |titles: &[i64], bodies: &[i64]| {
+            assert_eq!(query_as(&db, &title, "alice", "apple"), titles);
+            assert_eq!(query_as(&db, &body, "alice", "apple"), bodies);
+        };
+        check(&[], &[1]);
+        db.execute_batch("UPDATE notes SET title='Apple', body='Pie' WHERE id=1")?;
+        check(&[1], &[]);
+        other.execute_batch("UPDATE notes SET title='Pear', body='Apple' WHERE id=1")?;
+        check(&[], &[1]);
+        db.execute_batch("BEGIN; UPDATE notes SET title='Apple', body='Pie' WHERE id=1")?;
+        check(&[1], &[]);
+        db.execute_batch("ROLLBACK")?;
+        check(&[], &[1]);
+        drop(other);
+        drop(db);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures repeated and alternating full-text queries"]
+    fn bench_round4_projections() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        notes(&db)?;
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+             INSERT INTO notes SELECT i,'alice',CASE WHEN i=3 THEN 'Apple' ELSE 'Title' END,'Text' FROM n;"
+        )?;
+        crate::restrict_database(&db)?;
+        let actions = [notes_column("body"), notes_column("title")];
+        for (case, width) in [("hot", 1), ("alternate", 2)] {
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let column = run % width;
+                crate::app_data::arm_deadline(&db)?;
+                let start = Instant::now();
+                let ids = query_as(&db, &actions[column], "alice", "apple");
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(ids, [[1], [3]][column]);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("projections case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
+    }
+
     #[test]
     fn search_respects_the_actor_refreshes_the_index_and_rebuilds_after_reopen() {
         let root = std::env::temp_dir().join(format!("konae-search-{}", uuid::Uuid::new_v4()));
