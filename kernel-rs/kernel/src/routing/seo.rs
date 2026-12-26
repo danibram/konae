@@ -238,33 +238,52 @@ pub fn html_response(
     headers: &HeaderMap,
     cache: &ArtifactCache,
 ) -> Option<Response> {
+    html_response_in(None, deployment, candidate, bytes, address, headers, cache)
+}
+
+pub(super) fn html_response_in(
+    data_root: Option<&Path>,
+    deployment: &Deployment,
+    candidate: &str,
+    bytes: &[u8],
+    address: &Address,
+    headers: &HeaderMap,
+    cache: &ArtifactCache,
+) -> Option<Response> {
     if !super::serving::is_html_file(candidate) {
         return None;
     }
-    let is_template = page_template(&deployment.actions, candidate);
-    let canonical = page_canonical(&address.url, candidate, crate::artifact::routing(&deployment.manifest));
-    let Some(title) = title(&bytes) else {
+    let Some(title) = title(bytes) else {
         let mut response = cache.respond(headers, bytes.to_vec(), candidate);
         response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
         return Some(response);
     };
-    let description = description(&bytes);
+    let canonical = page_canonical(&address.url, candidate, crate::artifact::routing(&deployment.manifest));
+    let description = description(bytes);
     let image = deployment.modules["seo"]["image"].as_str().map(|image| format!("{}/{}", address.url.trim_end_matches('/'), image.trim_start_matches('/')));
     let body = enrich_html(bytes, &canonical, &title, &description, image.as_deref());
     let option_state = serde_json::to_string(&deployment.modules["seo"]).unwrap_or_default();
-    let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes(), option_state.as_bytes()].concat());
+    let digest = sha2::Sha256::new()
+        .chain_update(&body)
+        .chain_update(address.url.as_bytes())
+        .chain_update(option_state.as_bytes())
+        .finalize();
     let tagged = cache.for_document(deployment, digest);
-    if crate::etag_matches(headers, &tagged.version_tag()) { return Some(tagged.not_modified(tagged.version_tag())); }
-    let mut response = tagged.respond(&HeaderMap::new(), body, candidate);
-    if is_template { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
+    let mut response = tagged.respond(headers, body, candidate);
+    if response.status().is_success() && page_template(data_root, deployment, candidate) {
+        response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    }
     Some(response)
 }
 
-fn page_template(actions: &str, candidate: &str) -> bool {
-    crate::action_shape::read(actions)
-        .is_ok_and(|program| program.actions.values().any(|action| {
-            action.page.as_ref().and_then(|page| page.get("file")).and_then(serde_json::Value::as_str) == Some(candidate)
-        }))
+fn page_template(data_root: Option<&Path>, deployment: &Deployment, candidate: &str) -> bool {
+    let program = match data_root {
+        Some(root) => crate::actions::checked_program(root, deployment),
+        None => crate::action_shape::read(&deployment.actions).map(std::sync::Arc::new),
+    };
+    program.is_ok_and(|program| program.actions.values().any(|action| {
+        action.page.as_ref().and_then(|page| page.get("file")).and_then(serde_json::Value::as_str) == Some(candidate)
+    }))
 }
 
 pub fn robots_response(
