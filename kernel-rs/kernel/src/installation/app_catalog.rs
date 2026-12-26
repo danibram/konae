@@ -148,24 +148,30 @@ fn write_routes(
         "DELETE FROM installation_app_routes WHERE app_id=?1 AND pending=?2",
         params![app, pending],
     )?;
+    if publication.routes.is_empty() {
+        return Ok(());
+    }
+    let mut reservation = db.prepare(
+        "SELECT app_id FROM installation_app_routes
+         WHERE kind=?1 AND address=?2 AND app_id<>?3 LIMIT 1",
+    )?;
+    let mut insert = None;
     for ((kind, address), serves) in &publication.routes {
-        let holder: Option<String> = db
-            .query_row(
-                "SELECT app_id FROM installation_app_routes
-             WHERE kind=?1 AND address=?2 AND app_id<>?3 LIMIT 1",
-                params![kind, address, app],
-                |row| row.get(0),
-            )
+        let holder: Option<String> = reservation
+            .query_row(params![kind, address, app], |row| row.get(0))
             .optional()?;
         ensure!(
             holder.is_none(),
             "Address {address} is already reserved by app {}.",
             holder.unwrap_or_default()
         );
-        db.execute(
-            "INSERT INTO installation_app_routes(kind,address,app_id,pending,serves) VALUES(?1,?2,?3,?4,?5)",
-            params![kind, address, app, pending, serves],
-        )?;
+        let writer = match &mut insert {
+            Some(statement) => statement,
+            None => insert.insert(db.prepare(
+                "INSERT INTO installation_app_routes(kind,address,app_id,pending,serves) VALUES(?1,?2,?3,?4,?5)",
+            )?),
+        };
+        writer.execute(params![kind, address, app, pending, serves])?;
     }
     Ok(())
 }
