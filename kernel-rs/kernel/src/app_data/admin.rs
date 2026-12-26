@@ -362,3 +362,65 @@ pub fn value_to_sql(value: Option<&Value>) -> Result<SqlValue> {
         _ => anyhow::bail!("Unsupported SQLite value."),
     }
 }
+
+#[cfg(test)]
+mod inspect_tests {
+    use super::*;
+
+    #[test]
+    fn inspect_database_preserves_column_order_counts_and_reserved_names() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("inspect-{}.sqlite", uuid::Uuid::new_v4()));
+        Connection::open(&path)?.execute_batch(
+            r#"CREATE TABLE "a""b" (z INTEGER, "title text" TEXT, g AS (z + 1));
+               CREATE TABLE empty (x TEXT);
+               CREATE TABLE __konae_documents (secret TEXT);
+               CREATE TABLE __konae_fts_notes (secret TEXT);
+               CREATE VIEW names AS SELECT z FROM "a""b";
+               INSERT INTO "a""b" VALUES (1,'one'), (2,'two');"#,
+        )?;
+        let report = inspect_database(&path)?;
+        assert_eq!(report, vec![
+            json!({"name":"a\"b","columns":["z","title text"],"totalRows":2}),
+            json!({"name":"empty","columns":["x"],"totalRows":0}),
+        ]);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures the owner database inventory"]
+    fn bench_round5_inspect() -> Result<()> {
+        for (case, tables) in [("single", 1), ("many", 100)] {
+            let path = std::env::temp_dir().join(format!("inspect-{}.sqlite", uuid::Uuid::new_v4()));
+            let db = Connection::open(&path)?;
+            let tx = db.unchecked_transaction()?;
+            for i in 0..tables {
+                tx.execute_batch(&format!(
+                    "CREATE TABLE t{i:03}(id INTEGER PRIMARY KEY, title TEXT, done INTEGER DEFAULT 0, note TEXT);
+                     INSERT INTO t{i:03}(title) VALUES ('one'),('two');"
+                ))?;
+            }
+            tx.commit()?;
+            drop(db);
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let result = inspect_database(&path)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result.len(), tables);
+                for (i, row) in result.iter().enumerate() {
+                    assert_eq!(row["name"], format!("t{i:03}"));
+                    assert_eq!(row["columns"], json!(["id","title","done","note"]));
+                    assert_eq!(row["totalRows"], 2);
+                }
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("inspect case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
