@@ -4,7 +4,7 @@ import {
   createAppInvitations, enableAccountMethod, listAppUsers, managePasskey,
   type AppUser, type SignInMethods,
 } from "../deployments/client";
-import { formatDate, invitationResultMessage } from "./app-access";
+import { accountChoice, canResetPasskeys, formatDate, invitationResultMessage } from "./app-access";
 import { message } from "./access-requests";
 import { CopyLine } from "./IntegrationsView";
 import { Button, Dialog, Field, Input } from "./ui";
@@ -27,6 +27,9 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
   const [error, setError] = useState("");
   const [newAccount, setNewAccount] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [confirmed, setConfirmed] = useState("");
+  const passkeysOnly = accountChoice(signIn.methods) === "personal";
+  const canReset = user && canResetPasskeys(user, passkeysOnly);
   const credentials = user?.credentials ?? [];
   const active = credentials.filter(key => !key.revoked);
   const needsEmail = !signIn.methods.includes("password");
@@ -117,7 +120,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
             {key.used && <small>Last used {formatDate(key.used)}</small>}
             {key.revoked ? <small>Revoked {formatDate(key.revoked)}</small> :
               <Button size="sm" disabled={busy} onClick={() => {
-                if (window.confirm(active.length === 1 && !user.email
+                if (window.confirm(active.length === 1 && canReset
                   ? "Revoke the last passkey? This locks the account until you reset access."
                   : "Revoke this passkey and end all sessions and enrollment links for this user?"))
                   void change("revoke", key.id);
@@ -125,14 +128,16 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
           </li>)}
         </ul>}
         {user.state === "suspended" ? <p>Resume this user before registering a passkey.</p>
-          : user.state === "pending" && user.email ? <p>The user must finish email verification first.</p>
+          : user.state === "pending" && user.email && !canReset ? <p>{passkeysOnly
+            ? "This person has not accepted the invitation. Resend it from Invitations."
+            : "The user must finish email verification first."}</p>
           : <>
             {user.state === "active" && (user.email || active.length > 0) && <>
               {needsKeys && <EnableNote />}
               <p className="access-note">The user must sign in to this account to register a new passkey.</p>
               <Button variant="primary" loading={busy} onClick={() => void change("add")}>Add passkey</Button>
             </>}
-            {!user.email && (user.state === "pending" && !credentials.length ?
+            {canReset && (!user.email && user.state === "pending" && !credentials.length ?
               <Button loading={busy} onClick={() => void change("restart")}>Replace enrollment link</Button> :
               <details>
                 <summary>Reset access</summary>
@@ -141,13 +146,14 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
                   event.preventDefault();
                   const form = new FormData(event.currentTarget);
                   event.currentTarget.reset();
+                  setConfirmed("");
                   void change("reset", undefined, form);
                 }}>
-                  <Field label="Enter the account ID"><Input required name="confirm" autoComplete="off" /></Field>
+                  <Field label="Enter the account ID"><Input required name="confirm" autoComplete="off" value={confirmed} onChange={event => setConfirmed(event.target.value)} /></Field>
                   <Field label="Your Konae password" help="With Clerk, sign in again first and leave this blank.">
                     <Input name="password" type="password" autoComplete="current-password" />
                   </Field>
-                  <Button type="submit" variant="danger" loading={busy}>Revoke all and issue link</Button>
+                  <Button type="submit" variant="danger" loading={busy} disabled={confirmed !== user.userId}>Revoke all and issue link</Button>
                 </form>
               </details>)}
           </>}

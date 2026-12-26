@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- In a passkeys-only app, owners can now [reset access](./docs/accounts-and-access.md#recover-a-lost-passkey) for people who accepted an invitation by email. A replacement passkey keeps the same account, rows and files.
+
 ## [0.30.3] - 2026-12-25
 
 0.30.1 and 0.30.2 were never published. This version has their changes.

@@ -7,7 +7,7 @@ import googleCases from "../../kernel-rs/kernel/src/google-client-cases.json";
 import { ownerFixes } from "../kernel/refusal";
 import { McpError } from "../mcp/client";
 import {
-  accountChoice, accessEffect, firstPublishAccess, apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
+  accountChoice, canResetPasskeys, accessEffect, firstPublishAccess, apiKeyProblem, batchKey, googleRefusal, redirectUriLabel, revokedKeyNotes, expiryText, fileCurl, firstPublishModes, invitationResultMessage, invitationView,
   mailReadiness, parseEmailBatch, republishAccessNote, routeActions, routeCurl, secretProblem, secretUsage, signupModeCopy,
   userStateView, visibilityCopy, selfInviteOutcome } from "./app-access";
 
@@ -39,6 +39,27 @@ function allCopy() {
     republishAccessNote({ visibility: "private", mode: "invitation" }, "public"),
     republishAccessNote({ visibility: "private", mode: "invitation" }, "private")];
 }
+
+describe("owner passkey recovery", () => {
+  const member = { state: "active", email: "member@example.test", verified: true } as const;
+
+  test("accepted email accounts can reset only in passkeys-only apps, including after a lost reset link", () => {
+    for (const state of ["active", "pending"] as const) {
+      expect(canResetPasskeys({ ...member, state }, true)).toBe(true);
+      expect(canResetPasskeys({ ...member, state }, false)).toBe(false);
+      expect(canResetPasskeys({ ...member, state, verified: false }, true)).toBe(false);
+    }
+  });
+
+  test("accounts without email keep recovery in mixed apps and suspension blocks both paths", () => {
+    const personal = { ...member, email: null, verified: false };
+    for (const only of [true, false]) {
+      expect(canResetPasskeys(personal, only)).toBe(true);
+      expect(canResetPasskeys({ ...personal, state: "suspended" }, only)).toBe(false);
+      expect(canResetPasskeys({ ...member, state: "suspended" }, only)).toBe(false);
+    }
+  });
+});
 
 describe("signup policy copy", () => {
   test("explains each mode in one sentence and marks Allowlist advanced", () => {

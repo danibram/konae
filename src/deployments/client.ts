@@ -153,17 +153,14 @@ export async function managePasskey(
   options: { key?: string; confirm?: string; password?: string } = {},
 ) {
   const result = await requestAppPasskey(projectId, action, target, options);
-  let cursor: string | undefined;
-  do {
-    const page = await listAppUsers(projectId, { cursor, limit: 100 });
-    const user = page.users.find((user) => user.userId === result.userId);
-    if (user) {
-      if (action === "revoke" && user.credentials?.some((key) => key.id === options.key && key.revoked)) return "";
-      if (user.state === (action === "add" ? "active" : "pending") && "url" in result && typeof result.url === "string") return result.url;
-      break;
-    }
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor);
+  const userId = action === "enroll" ? result.userId : target;
+  const { users } = await listAppUsers(projectId, { userId });
+  const user = users.find(row => row.userId === userId);
+  if (user && result.userId === userId) {
+    if (action === "revoke" && user.credentials?.some(key => key.id === options.key && key.revoked)) return "";
+    if (user.state === (action === "add" ? "active" : "pending") && result.enrollmentId
+      && user.enrollmentId === result.enrollmentId && typeof result.url === "string") return result.url;
+  }
   throw Error("Could not confirm the change. Refresh the accounts list.");
 }
 

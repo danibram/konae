@@ -16,7 +16,7 @@ An owner can add a passkey without migrating existing accounts. Refuse removing 
 
 ### The owner authorizes enrollment and the user creates the passkey
 
-Use a single App accounts list with Create user and a Manage dialog per row. An optional email uses the invitation flow and preserves email verification. The invitation page offers a passkey wherever the app does, and the Kernel consumes the invitation and stores the key in one transaction. This works in an app whose only method is passkeys. For an active account the owner can issue an addition link. The Kernel checks a live session for that same ID at both the start and end of registration. It rejects impersonation sessions. A new addition link cancels the previous one without ending normal sessions.
+Use one App accounts list with a **Passkeys** control per row. For new accounts without email, offer **Invite without email** in passkeys-only apps and **Create user** in apps that offer passwords. An email address starts the invitation flow and preserves email verification. The invitation page offers a passkey wherever the app does, and the Kernel consumes the invitation and stores the key in one transaction. This works in an app whose only method is passkeys. For an active account the owner can issue an addition link. The Kernel checks a live session for that same ID at both the start and end of registration. It rejects impersonation sessions. A new addition link cancels the previous one without ending normal sessions.
 
 For a new user without email:
 
@@ -26,7 +26,7 @@ For a new user without email:
 
 An email account uses its existing UUID as the WebAuthn user handle. A user without email has a stable ID, a separate opaque WebAuthn handle and a display name. Multiple credentials can belong to it. An account created this way has no email, no usable password and no email verification timestamp. This narrows [ADR-0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) to accounts that use email for verification. Switching verification modes must leave passkey accounts alone. [Account notices](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md) skip recipients without verified addresses.
 
-Server Actions still authorize the Runtime Actor by `actor.id`. A name grants no permissions. The owner's Konae session cannot open the app. Disable "Open as" and `kernel enter` for accounts without email so they cannot bypass the passkey requirement.
+Server Actions still authorize the Runtime Actor by `actor.id`. A name grants no permissions. The owner's Konae session cannot open the app. Disable "Open as" and `kernel enter` for accounts without email and for all accounts in passkeys-only apps.
 
 ### An open app can let people enroll themselves
 
@@ -46,11 +46,11 @@ Use a maintained server library for [WebAuthn registration and authentication](h
 
 Users can add a second passkey after proving possession of an existing one. Access > Users lists credentials and lets the owner revoke one. Revocation ends the account's sessions and outstanding authorizations. Warn before removing the last usable credential, but allow immediate revocation after loss.
 
-The editor offers an owner reset for accounts without email. An account with email can use email recovery when the app offers passwords. In a passkeys-only app, the Kernel also accepts an owner reset for an email account that has accepted its invitation. The [editor dialog](../../src/components/AccountPasskeyDialog.tsx) hides that control for all email accounts. Keep the [original hostname](../reference/export-and-import.md#moving-passkeys) when moving such an app.
+An email address can identify an invited user even when the app offers no password recovery. The editor offers [owner recovery](../accounts-and-access.md#recover-a-lost-passkey) for [accounts without email](../../src/components/PersonalEnrollment.tsx) and for [verified email accounts](../../src/components/AccountPasskeyDialog.tsx) whose app uses only `["passkey"]`. The [Kernel](../../kernel-rs/kernel/src/app_accounts/passkeys.rs) checks the live policy and account again. It refuses suspended accounts and unaccepted email invitations. When the app offers passwords, email accounts use their own recovery method.
 
-For a reset, use the [owner session](../../kernel-rs/konae/src/mcp/mod.rs) and the [Kernel account checks](../../kernel-rs/kernel/src/app_accounts/passkeys.rs). Require fresh owner authentication, identify the account by ID, record the operation, revoke old credentials and sessions, and issue a new enrollment link. Recovery preserves the ID and rows. It cannot resume a suspended account. A standalone Kernel needs an equivalent local administrative operation.
+The editor warns that anyone holding the new link can take over the account. The owner must confirm the account ID in their [own session](../../kernel-rs/konae/src/mcp/mod.rs). The Kernel also requires the owner's password or a Clerk sign-in within the last five minutes. Delegated credentials cannot issue enrollment or recovery links, even with `manage_users`. The Kernel audits the operation, revokes old keys, ends sessions and replaces earlier links. Keep tokens and challenges out of logs. The standalone Kernel exposes [local passkey commands](../cli.md).
 
-This gives the owner the power to take over a personal account through a visible reset. Limit that power to accounts created under this policy. Delegated credentials, including those with `manage_users`, cannot obtain enrollment or recovery links. Never put a link or challenge in audit logs.
+A reset sets the account to `pending` and preserves `verified_at`. The editor reads `verified` from `app_users_list` to distinguish a lost reset link from an invitation that nobody accepted. It checks the account ID, pending state and `enrollmentId` before showing the link. The link allows one registration within ten minutes. Registration reactivates the same ID and preserves access to its rows and files.
 
 ### Moving the app
 

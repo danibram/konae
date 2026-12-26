@@ -1,5 +1,5 @@
 import { currentSignupMode } from "../lib/module-state";
-import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
+import type { ApiKey, AppInvitation, AppUser, AppUserState, InvitationDelivery, InvitationResult, MailStatus, ModuleRead, SignInMethod, SignInMethods, SignupMode, SignupPolicy } from "../deployments/client";
 import { usesAppAccounts } from "../deployments/client";
 import type { CandidateProject } from "../deployments/source-digest-identity";
 import type { DeploymentVisibility } from "../deployments/manifest";
@@ -54,6 +54,10 @@ export function firstPublishAccess(project: CandidateProject, visibility: Deploy
 
 export function accountChoice(methods: SignInMethod[]): AccountChoice {
   return methods.includes("passkey") ? methods.includes("password") ? "optional" : "personal" : "email";
+}
+
+export function canResetPasskeys(user: Pick<AppUser, "state" | "email" | "verified">, passkeysOnly: boolean) {
+  return user.state !== "suspended" && (user.email === null || (passkeysOnly && user.verified));
 }
 
 export function methodLabel(methods: SignInMethod[]) {

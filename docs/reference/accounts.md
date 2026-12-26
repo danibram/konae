@@ -52,7 +52,11 @@ The `auth` module's `signInMethods` option defaults to `["password"]`. An app ca
 
 A verified email user can add or remove a key in their own session after confirming their password or signing in with Google or a passkey within five minutes. Support sessions cannot do this.
 
-Only the owner's editor session can issue an [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps. An owner can reset accounts without email, and any account in an app whose only method is passkeys. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret. Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
+Only the owner's editor session can issue an [enrollment link](../accounts-and-access.md#manage-passkeys-in-app-accounts). An active account must present its own session at both registration steps.
+
+An owner can [reset access](../accounts-and-access.md#recover-a-lost-passkey) for accounts without email. An email account also qualifies when `verified` is true and the app uses only passkeys. A reset leaves `verified` unchanged and sets `state` to `pending` until registration. An unaccepted invitation needs a resend. Suspended accounts cannot reset. A reset requires the account ID and fresh owner authentication. The Kernel records the actor, operation, account ID and time in `passkey_audit`. It stores a hash of the enrollment secret.
+
+Email verification settings leave accounts without email unchanged. Suspension closes sessions and cancels enrollment. For accounts without email, resume returns an account with a remaining credential to active status and one without a credential to pending status.
 
 ### The app's Google client
 
@@ -108,9 +112,9 @@ These tools take a `projectId` and need `manage_users` and the project grant. Ea
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `app_users_list` | `userId`, `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, name, passkeys, enrollmentId, enrollmentExpiresAt, state, verified, verifiedAt, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Passkey accounts sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
+| `app_users_list` | `userId`, `limit` (1 to 100, default 50), `cursor`, `state` | `{ users: [{ userId, email, displayName, name, passkeys, enrollmentId, enrollmentExpiresAt, state, verified, verifiedAt, createdAt, credentials? }], nextCursor }`. Email accounts sort by email. Accounts without email sort by ID, have null `email` and `verifiedAt`, and list each credential's `id`, `rp`, `created`, `used` and `revoked`. |
 | `app_user_suspend`, `app_user_resume` | `userId` | `{ userId, email, state }`. Suspension ends sessions and open links and keeps the ID, password and rows. For email accounts, resume returns `active` if the account ever verified, otherwise `pending`. |
-| `app_user_enter` | `userId` | `{ userId, email, url, expiresAt }`. `url` is `/_konae/enter#entry=<token>` on the app's host and signs the browser that opens it in as that active account, once, within two minutes. Needs the owner's own browser session. The audit row names the account, and Usage and Signals do not count the session. |
+| `app_user_enter` | `userId` | `{ userId, email, url, expiresAt }`. `url` is `/_konae/enter#entry=<token>` on the app's host and signs the browser that opens it in as that active account, once, within two minutes. Needs the owner's own browser session. Passkeys-only apps refuse this operation. The audit row names the account, and Usage and Signals do not count the session. |
 | `app_invitations_create` | `emails` (1 to 50), `idempotencyKey` (8 to 128 characters) | `{ policy, results: [...] }`, one per distinct address: `invited` with `invitationId`, `expiresAt`, `acceptable` and `delivery`; `already-invited` with the pending `invitationId`; `already-member`; `suspended`; or `invalid-email`. |
 | `app_invitations_list` | `limit`, `cursor` | `{ invitations: [{ invitationId, email, status, invitedBy, createdAt, expiresAt, acceptedAt, revokedAt, delivery, sends }], nextCursor }`, newest first. |
 | `app_invitation_resend` | `invitationId`, `idempotencyKey` | A new seven-day link for a pending invitation; the earlier link stops working. Refused for an accepted or revoked invitation and for an active or suspended account. |
