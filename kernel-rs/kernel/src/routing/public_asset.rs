@@ -63,7 +63,8 @@ pub(crate) async fn public_asset(
     let cache = ArtifactCache::of(app);
     let mut response = if html && modules::is_on(&app.modules, "seo") {
         let bytes = file.read().await?;
-        let Some(response) = seo::html_response(
+        let Some(response) = seo::html_response_in(
+            Some(&state.data_root),
             app,
             &file.path,
             &bytes,
