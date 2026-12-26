@@ -72,3 +72,67 @@ pub fn json_sql(value: &Value) -> std::result::Result<SqlValue, String> {
         _ => Err("Literal values must be scalar.".into()),
     }
 }
+
+#[cfg(test)]
+mod string_limits {
+    use super::*;
+    use serde_json::json;
+
+    fn action(limit: Option<usize>) -> ActionDefinition {
+        serde_json::from_value(json!({
+            "kind": "query", "access": "anonymous", "statement": "SELECT ?1 LIMIT 1",
+            "bindings": [{"source":"input", "key":"q", "type":"string", "maxLength":limit}]
+        })).unwrap()
+    }
+
+    #[test]
+    fn string_limits_count_utf16_code_units_and_keep_the_original_text() {
+        for text in ["a", "ñ", "東京", "a🚀", "e\u{301}", " q "] {
+            let input = json!({"q": text});
+            let units = text.encode_utf16().count();
+            for limit in 0..=text.len() + 1 {
+                let bound = resolve_bindings(&action(Some(limit)), &input, None);
+                if limit < units {
+                    assert_eq!(bound.unwrap_err(), "q is too long.");
+                } else {
+                    assert_eq!(bound.unwrap(), vec![SqlValue::Text(text.to_owned())]);
+                }
+            }
+        }
+        let default = action(None);
+        assert!(resolve_bindings(&default, &json!({"q":"🚀".repeat(5000)}), None).is_ok());
+        assert_eq!(resolve_bindings(&default, &json!({"q":"x".repeat(10001)}), None).unwrap_err(), "q is too long.");
+        assert_eq!(resolve_bindings(&default, &json!({"q":" "}), None).unwrap_err(), "q must be a non-empty string.");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round6_bindings() {
+        for (case, text, limit, accepts) in [
+            ("short", "hello".to_owned(), None, true),
+            ("ascii", "a".repeat(8000), None, true),
+            ("utf8", "東京".repeat(1000), None, true),
+            ("boundary", "🚀".repeat(5000), None, true),
+            ("reject", "a".repeat(8000), Some(20), false),
+        ] {
+            let action = action(limit);
+            let input = json!({"q": text});
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let mut accepted = 0;
+                for _ in 0..100 {
+                    let result = resolve_bindings(&action, std::hint::black_box(&input), None);
+                    accepted += usize::from(std::hint::black_box(result).is_ok());
+                }
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(accepted, if accepts { 100 } else { 0 });
+                if run >= 5 {
+                    samples.push((elapsed + 50) / 100);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("bindings case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+    }
+}
