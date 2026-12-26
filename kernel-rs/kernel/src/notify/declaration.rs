@@ -236,12 +236,28 @@ fn parts(
 }
 
 pub fn with_returning(statement: &str, columns: &[String]) -> String {
-    let tokens = crate::sql_tokens(statement);
-    let end = tokens
-.iter().find(|token| token.is_symbol(";")).map_or(statement.chars().count(), |token| token.start);
-    let kept: String = statement.chars().take(end).collect();
-    let list = columns.iter().map(|column| format!("[{column}]")).collect::<Vec<_>>().join(", ");
-    format!("{}\nRETURNING {list}", kept.trim_end())
+    let mut body = statement;
+    if statement.contains(';')
+        && let Some(end) = crate::sql_tokens(statement).iter().find(|token| token.is_symbol(";"))
+    {
+        // SQL token offsets count characters, including those in quoted strings.
+        if let Some((offset, _)) = statement.char_indices().nth(end.start) {
+            body = &statement[..offset];
+        }
+    }
+    let body = body.trim_end();
+    let mut sql = String::with_capacity(body.len() + 11 + columns.iter().map(|name| name.len() + 4).sum::<usize>());
+    sql.push_str(body);
+    sql.push_str("\nRETURNING ");
+    for (index, column) in columns.iter().enumerate() {
+        if index != 0 {
+            sql.push_str(", ");
+        }
+        sql.push('[');
+        sql.push_str(column);
+        sql.push(']');
+    }
+    sql
 }
 
 pub fn returning(name: &str, action: &ActionDefinition) -> Vec<String> {
