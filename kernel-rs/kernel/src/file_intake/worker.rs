@@ -65,28 +65,21 @@ pub(crate) fn spawn_worker(state: AppState) {
 async fn recover_legacy_wakes(state: &AppState, timers: &mut AppTimers) -> Result<()> {
     let resource = WorkResource::FileIntake;
     let mut apps = crate::deployments::deployment_ids(state).await;
-    apps.sort();
-    let mut after = app_wakes::backfill_after(state, resource).await?;
-    loop {
-        let batch = apps.iter().filter(|app| after.as_deref().is_none_or(|last| app.as_str() > last))
-            .take(8).cloned().collect::<Vec<_>>();
-        if batch.is_empty() {
-            app_wakes::finish_migration(state, resource).await?;
-            return Ok(());
-        }
+    let after = app_wakes::backfill_after(state, resource).await?;
+    for batch in app_wakes::backfill_batches(&mut apps, after.as_deref()) {
         for id in batch {
-            let _app_handle = state.open_app(&id).await?;
-            state.app_recovery.allow_store_change(&id, "backfill File intake deadlines")?;
-            reset_expired_action_leases(state, &id).await?;
-            let deadline = intake_deadline_held(state, &id).await?;
-            app_wakes::record_backfill(state, resource, &id, deadline).await?;
+            let _app_handle = state.open_app(id).await?;
+            state.app_recovery.allow_store_change(id, "backfill File intake deadlines")?;
+            reset_expired_action_leases(state, id).await?;
+            let deadline = intake_deadline_held(state, id).await?;
+            app_wakes::record_backfill(state, resource, id, deadline).await?;
             if let Some(at) = deadline {
                 timers.schedule(id.clone(), app_wakes::instant(at));
             }
-            after = Some(id);
         }
         tokio::task::yield_now().await;
     }
+    app_wakes::finish_migration(state, resource).await
 }
 
 async fn reset_expired_action_leases(state: &AppState, app: &str) -> Result<()> {
