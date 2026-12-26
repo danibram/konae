@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -184,21 +184,38 @@ pub(crate) async fn serve_serial_work(
 
 #[derive(Default)]
 pub struct AppTimers {
-    deadlines: BTreeMap<String, Instant>,
+    deadlines: BTreeSet<(Instant, String)>,
+    by_app: HashMap<String, Instant>,
     retries: std::collections::HashMap<String, u32>,
 }
 
 impl AppTimers {
     pub fn schedule(&mut self, app: String, deadline: Instant) {
-        self.deadlines.entry(app).and_modify(|old| *old = (*old).min(deadline)).or_insert(deadline);
+        use std::collections::hash_map::Entry;
+        match self.by_app.entry(app) {
+            Entry::Occupied(mut entry) => {
+                if *entry.get() <= deadline {
+                    return;
+                }
+                let previous = entry.insert(deadline);
+                self.deadlines.remove(&(previous, entry.key().clone()));
+                self.deadlines.insert((deadline, entry.key().clone()));
+            }
+            Entry::Vacant(entry) => {
+                self.deadlines.insert((deadline, entry.key().clone()));
+                entry.insert(deadline);
+            }
+        }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        self.deadlines.values().copied().min()
+        self.deadlines.first().map(|(at, _)| *at)
     }
 
     pub fn cancel(&mut self, app: &str) {
-        self.deadlines.remove(app);
+        if let Some((id, at)) = self.by_app.remove_entry(app) {
+            self.deadlines.remove(&(at, id));
+        }
     }
 
     pub fn schedule_retry(&mut self, app: String, now: Instant) {
@@ -218,11 +235,23 @@ impl AppTimers {
     }
 
     fn take_due(&mut self, now: Instant) -> Vec<String> {
-        let due: Vec<String> = self
-.deadlines.iter().filter(|(_, deadline)| **deadline <= now).map(|(app, _)| app.clone()).collect();
-        for app in &due {
-            self.deadlines.remove(app);
+        if self.deadlines.last().is_some_and(|(at, _)| *at <= now) {
+            self.by_app.clear();
+            let mut due = std::mem::take(&mut self.deadlines)
+                .into_iter()
+                .map(|(_, app)| app)
+                .collect::<Vec<_>>();
+            due.sort_unstable();
+            return due;
         }
+        let mut due = Vec::new();
+        while self.next_deadline().is_some_and(|at| at <= now) {
+            let (_, app) = self.deadlines.pop_first().unwrap();
+            self.by_app.remove(&app);
+            due.push(app);
+        }
+        // Dispatch in app order even when several different deadlines have passed.
+        due.sort_unstable();
         due
     }
 }
