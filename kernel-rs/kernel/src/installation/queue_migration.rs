@@ -87,16 +87,18 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
     let mut key_fingerprint = None;
     if mail_path.is_file() {
         let db = Connection::open_with_flags(&mail_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let user_tables: usize = db.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        let (user_tables, has_jobs): (usize, bool) = db.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE name='jobs')
+             FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         ensure!(
-            user_tables == 0 || table_exists(&db, "jobs")?,
+            user_tables == 0 || has_jobs,
             "mail.sqlite has tables but no supported jobs queue. Preserve it and use the Kernel release that owns its format."
         );
-        if table_exists(&db, "jobs")? {
+        if has_jobs {
+            let existing = crate::table_column_names(&db, "jobs")?;
             let columns = [
                 "id",
                 "purpose",
@@ -113,7 +115,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
             ];
             for column in columns {
                 ensure!(
-                    crate::table_has_column(&db, "jobs", column)?,
+                    existing.contains(column),
                     "mail.sqlite uses an unsupported jobs format (missing {column}). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
                 );
             }
@@ -295,5 +297,96 @@ mod tests {
         assert_eq!(std::fs::read(root.join("mail.sqlite")).unwrap(), b"mail after");
         assert_eq!(std::fs::read(root.join("calls.sqlite")).unwrap(), b"calls after");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn mail_root() -> Result<PathBuf> {
+        let root = std::env::temp_dir().join(format!("konae-mail-preflight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        Ok(root)
+    }
+
+    fn install_jobs(db: &Connection, count: usize) -> Result<()> {
+        crate::mail::install(db)?;
+        db.execute(
+            "WITH RECURSIVE seq(i) AS (SELECT 1 WHERE ?1 > 0 UNION ALL SELECT i+1 FROM seq WHERE i < ?1)
+             INSERT INTO jobs(id,purpose,recipient,scope,app_name,token_hash,link_expires_at,state,
+                              next_attempt_at,created_at,updated_at)
+             SELECT 'job-' || i,'notify','reader@example.invalid','deployment:app','App','hash',0,
+                    'pending',i,i,i FROM seq",
+            [count],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_requires_the_exact_jobs_table_and_reports_the_first_missing_column() -> Result<()> {
+        let root = mail_root()?;
+        let db = Connection::open(root.join("mail.sqlite"))?;
+        assert!(preflight(&root, &[])?.notes.is_empty());
+        db.execute_batch("CREATE TABLE Jobs(id TEXT)")?;
+        assert_eq!(
+            preflight(&root, &[]).err().unwrap().to_string(),
+            "mail.sqlite has tables but no supported jobs queue. Preserve it and use the Kernel release that owns its format."
+        );
+        db.execute_batch("DROP TABLE Jobs; CREATE TABLE jobs(id TEXT, Purpose TEXT)")?;
+        assert_eq!(
+            preflight(&root, &[]).err().unwrap().to_string(),
+            "mail.sqlite uses an unsupported jobs format (missing purpose). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
+        );
+        db.execute_batch("DROP TABLE jobs")?;
+        install_jobs(&db, 0)?;
+        db.execute_batch("ALTER TABLE jobs RENAME COLUMN updated_at TO modified")?;
+        assert!(preflight(&root, &[]).err().unwrap().to_string().contains("missing updated_at"));
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_counts_mail_and_still_checks_sealed_links() -> Result<()> {
+        let root = mail_root()?;
+        let db = Connection::open(root.join(crate::mail::MAIL_DATABASE))?;
+        install_jobs(&db, 2)?;
+        let report = preflight(&root, &[])?;
+        assert_eq!(report.mail_rows, 2);
+        assert_eq!(report.notes, ["mail.sqlite has no sealed links; no mail key was needed"]);
+        assert!(report.mail_key_fingerprint.is_none());
+
+        std::fs::write(root.join(crate::operator::MAIL_KEY_FILE), "test-key-for-mail-preflight")?;
+        db.execute("UPDATE jobs SET link_sealed=X'01' WHERE id='job-2'", [])?;
+        let error = preflight(&root, &[]).err().unwrap();
+        assert!(error.to_string().contains("job job-2 has incomplete encrypted link data"));
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures mail queue preflight with no Calls database"]
+    fn bench_round6_mailcheck() -> Result<()> {
+        for (case, jobs) in [("no_tables", None), ("single", Some(1)), ("many", Some(10_000))] {
+            let root = mail_root()?;
+            let db = Connection::open(root.join(crate::mail::MAIL_DATABASE))?;
+            if let Some(count) = jobs {
+                install_jobs(&db, count)?;
+            }
+            drop(db);
+            let mut samples = Vec::with_capacity(31);
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let report = preflight(&root, &[])?;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(report.mail_rows, jobs.unwrap_or_default());
+                assert_eq!(report.notes.is_empty(), jobs.is_none());
+                assert!(report.blockers.is_empty());
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("mailcheck case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
     }
 }
