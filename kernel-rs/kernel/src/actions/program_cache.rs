@@ -19,6 +19,8 @@ impl CachedProgram {
 }
 
 const MAX_ENTRIES: usize = 64;
+const INVOCATION_BYTES: usize = 1024 * 1024;
+const MAX_INVOCATION_SOURCE: usize = INVOCATION_BYTES / 4;
 
 struct Entry<T> {
     data_root: PathBuf,
@@ -96,7 +98,7 @@ pub(crate) fn get(
     deployment: &Deployment,
 ) -> Result<Arc<CachedProgram>, serde_json::Error> {
     static CACHE: OnceLock<Mutex<Cache<CachedProgram>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(1024 * 1024, 64 * 1024)));
+    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(INVOCATION_BYTES, MAX_INVOCATION_SOURCE)));
     Cache::get_or_load(cache, data_root, deployment, parse)
 }
 
@@ -212,6 +214,8 @@ mod tests {
         let source = json!({"version": 1, "actions": actions}).to_string();
         assert!(source.len() > 64 * 1024);
         let mut deployment = deployment("reports", "r1", source);
+        let invoked = get(root, &deployment).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&invoked, &get(root, &deployment).unwrap()));
         let first = checked(root, &deployment).unwrap();
         assert!(std::sync::Arc::ptr_eq(&first, &checked(root, &deployment).unwrap()));
 
@@ -219,6 +223,50 @@ mod tests {
         assert!(get(root, &deployment).is_ok());
         let error = checked(root, &deployment).err().unwrap();
         assert_eq!(error.downcast_ref::<crate::refusal::Refusal>().unwrap().code, "query.limit-missing");
+    }
+
+    #[test]
+    fn large_invocation_entries_stay_within_the_source_budget() {
+        use super::{Cache, INVOCATION_BYTES, MAX_INVOCATION_SOURCE, parse};
+        let cache = std::sync::Mutex::new(Cache::new(INVOCATION_BYTES, MAX_INVOCATION_SOURCE));
+        let root = Path::new("/cache-test/large");
+        let mut app = deployment("report", "v1", STARTER_ACTIONS.into());
+        app.actions.push_str(&" ".repeat(MAX_INVOCATION_SOURCE - app.actions.len()));
+        for i in 0..5 {
+            app.artifact_version = format!("rev{i}");
+            Cache::get_or_load(&cache, root, &app, parse).unwrap();
+        }
+        app.actions.push(' ');
+        Cache::get_or_load(&cache, root, &app, parse).unwrap();
+        let cache = cache.lock().unwrap();
+        assert_eq!(cache.source_bytes, INVOCATION_BYTES);
+        assert_eq!(cache.entries.len(), 4);
+        assert_eq!(cache.entries.front().unwrap().revision, "rev1");
+        assert_eq!(cache.entries.back().unwrap().source.len(), MAX_INVOCATION_SOURCE);
+    }
+
+    #[test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    fn bench_invocation_source_limit() {
+        use super::{Cache, INVOCATION_BYTES, MAX_INVOCATION_SOURCE, parse};
+        let root = Path::new("/cache-benchmark/large");
+        for size in [65536, 65537, MAX_INVOCATION_SOURCE, MAX_INVOCATION_SOURCE + 1] {
+            let mut app = deployment("starter", "v1", STARTER_ACTIONS.into());
+            app.actions.push_str(&" ".repeat(size - app.actions.len()));
+            for cap in [65536, MAX_INVOCATION_SOURCE] {
+                let cache = std::sync::Mutex::new(Cache::new(INVOCATION_BYTES, cap));
+                let mut times = Vec::new();
+                for i in 0..511 {
+                    let start = Instant::now();
+                    std::hint::black_box(Cache::get_or_load(&cache, root, &app, parse).unwrap());
+                    if i >= 10 {
+                        times.push(start.elapsed().as_nanos());
+                    }
+                }
+                times.sort_unstable();
+                eprintln!("bytes={size} cap={cap} median={} ns", times[250]);
+            }
+        }
     }
 
     const STARTER_ACTIONS: &str =
