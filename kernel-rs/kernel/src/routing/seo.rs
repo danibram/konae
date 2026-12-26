@@ -327,11 +327,13 @@ pub fn sitemap_response(
                 }
             }
         }
-        let deployment = deployment.clone();
-        let deployment_id = deployment.id.clone();
+        let dist = crate::layout::dist(&root, &id);
+        let routing = crate::artifact::routing(&deployment.manifest);
         let base = address.url.clone();
-        let built = tokio::task::spawn_blocking(move || sitemap(&root, &deployment, &base, lists)).await.ok()?;
-        if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(deployment_id, (key, built.clone())); }
+        let built = tokio::task::spawn_blocking(move || {
+            render_sitemap(&dist, routing, &base, program.as_ref(), lists)
+        }).await.ok()?;
+        if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, (key, built.clone())); }
         built };
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
     let tagged = cache.for_document(deployment, digest);
@@ -444,28 +446,40 @@ fn head_range(html: &str) -> (usize, usize) {
 
 pub fn sitemap(root: &Path, deployment: &Deployment, base: &str, lists: std::collections::HashMap<String, Vec<serde_json::Value>>) -> Vec<u8> {
     let program = crate::action_shape::read(&deployment.actions).ok();
-    let page_files = program.as_ref().map(|program| program.actions.values().filter_map(|action| {
-        action.page.as_ref()?.get("file")?.as_str().map(str::to_owned)
+    let dist = crate::layout::dist(root, &deployment.id);
+    let routing = crate::artifact::routing(&deployment.manifest);
+    render_sitemap(&dist, routing, base, program.as_ref(), lists)
+}
+
+fn render_sitemap(
+    dist: &Path,
+    routing: crate::artifact::Routing,
+    base: &str,
+    program: Option<&crate::ActionProgram>,
+    lists: std::collections::HashMap<String, Vec<serde_json::Value>>,
+) -> Vec<u8> {
+    let page_files = program.map(|program| program.actions.values().filter_map(|action| {
+        action.page.as_ref()?.get("file")?.as_str()
     }).collect::<std::collections::HashSet<_>>()).unwrap_or_default();
     let mut files = Vec::new();
-    if crate::artifact::routing(&deployment.manifest) == crate::artifact::Routing::Spa {
+    if routing == crate::artifact::Routing::Spa {
         files.push("index.html".to_owned());
     } else {
-        visit_html(&crate::layout::dist(root, &deployment.id), |_, relative| files.push(relative));
+        visit_html(dist, |_, relative| files.push(relative));
     }
     files.sort();
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
     );
     for file in files {
-        if file.eq_ignore_ascii_case("404.html") || crate::app_accounts::screens::is_screen(&file) || page_files.contains(&file) {
+        if file.eq_ignore_ascii_case("404.html") || crate::app_accounts::screens::is_screen(&file) || page_files.contains(file.as_str()) {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(crate::layout::dist(root, &deployment.id).join(&file)) {
+        if let Ok(bytes) = std::fs::read(dist.join(&file)) {
             if title(&bytes).is_some() {
                 xml.push_str(&format!(
                     "<url><loc>{}</loc></url>",
-                    escape(&page_canonical(base, &file, crate::artifact::routing(&deployment.manifest)))));
+                    escape(&page_canonical(base, &file, routing))));
             }
         }
     }
