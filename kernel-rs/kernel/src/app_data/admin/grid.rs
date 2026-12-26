@@ -51,6 +51,7 @@ pub(super) fn update(
         "The table has a column named rowid. Use SQL to edit it."
     );
     let tx = db.unchecked_transaction()?;
+    let mut statements = std::collections::BTreeMap::new();
     for edit in edits {
         let column = edit["columnName"]
             .as_str()
@@ -64,25 +65,35 @@ pub(super) fn update(
             edit.get("expected").is_some() && edit.get("value").is_some(),
             "Missing cell value."
         );
-        let name = quote_identifier(column);
         let id = edit["rowId"]
             .as_i64()
             .ok_or_else(|| anyhow::anyhow!("Invalid row ID."))?;
-        let sql =
-            format!("UPDATE {table} SET {name}=?1 WHERE rowid=?2 AND {name} IS ?3 COLLATE BINARY");
-        let matches = tx.execute(
-            &sql,
-            (
-                value_to_sql(edit.get("value"))?,
-                id,
-                value_to_sql(edit.get("expected"))?,
-            ),
-        )?;
+        let sql = || {
+            let name = quote_identifier(column);
+            format!("UPDATE {table} SET {name}=?1 WHERE rowid=?2 AND {name} IS ?3 COLLATE BINARY")
+        };
+        let values = (
+            value_to_sql(edit.get("value"))?,
+            id,
+            value_to_sql(edit.get("expected"))?,
+        );
+        // More edits than columns guarantees reuse in a valid batch.
+        let matches = if edits.len() <= columns.len() {
+            tx.execute(&sql(), values)?
+        } else {
+            use std::collections::btree_map::Entry;
+            let statement = match statements.entry(column) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(tx.prepare(&sql())?),
+            };
+            statement.execute(values)?
+        };
         ensure!(
             matches == 1,
             "The row changed. Discard edits and refresh the table."
         );
     }
+    drop(statements);
     tx.commit()?;
     Ok(edits.len())
 }
@@ -141,5 +152,70 @@ mod tests {
         let page = browse_table(&path, &json!({"tableName":"notes"})).unwrap();
         assert_eq!(page["rows"][1]["values"]["title"], "");
         assert!(page["rows"][2]["values"]["title"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod edit_batches {
+    use super::*;
+    use crate::table_columns;
+    use serde_json::json;
+
+    #[test]
+    fn reusing_a_column_keeps_edit_order_and_rolls_back_a_late_conflict() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, rank INTEGER);
+                          INSERT INTO notes VALUES(1, 'draft', 1), (2, 'next', 2);")?;
+        let columns = table_columns(&db, "notes")?;
+        let mut edits = json!([
+            {"columnName":"title","rowId":1,"expected":"draft","value":"ready"},
+            {"columnName":"rank","rowId":2,"expected":2,"value":null},
+            {"columnName":"title","rowId":1,"expected":"ready","value":"published"},
+            {"columnName":"title","rowId":2,"expected":"stale","value":"done"}
+        ]);
+        assert_eq!(update(&db, "notes", &columns, &edits).unwrap_err().to_string(),
+                   "The row changed. Discard edits and refresh the table.");
+        let matches = |sql| db.query_row(sql, [], |row| row.get::<_, bool>(0));
+        assert!(matches("SELECT title='draft' FROM notes WHERE id=1")?);
+        assert!(matches("SELECT rank=2 FROM notes WHERE id=2")?);
+        edits[3]["expected"] = json!("next");
+        assert_eq!(update(&db, "notes", &columns, &edits)?, 4);
+        assert!(matches("SELECT title='published' FROM notes WHERE id=1")?);
+        assert!(matches("SELECT rank IS NULL AND title='done' FROM notes WHERE id=2")?);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_round7_gridwrites() -> Result<()> {
+        for (case, count, width) in [("single", 1, 1), ("pair", 2, 2), ("mixed", 100, 4), ("batch", 500, 1)] {
+            let edits = Value::Array((1..=count).map(|id| json!({
+                "columnName": format!("c{}", (id - 1) % width),
+                "rowId": id, "expected": 0, "value": id
+            })).collect());
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let db = Connection::open_in_memory()?;
+                db.execute_batch(
+                    "CREATE TABLE notes(c0 INTEGER, c1 INTEGER, c2 INTEGER, c3 INTEGER);
+                     WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<500)
+                     INSERT INTO notes SELECT 0,0,0,0 FROM seq;"
+                )?;
+                let columns = table_columns(&db, "notes")?;
+                let start = std::time::Instant::now();
+                let changed = update(&db, "notes", &columns, &edits)?;
+                db.flush_prepared_statement_cache();
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(changed, count);
+                let sum: usize = db.query_row("SELECT SUM(c0+c1+c2+c3) FROM notes", [], |row| row.get(0))?;
+                assert_eq!(sum, count * (count + 1) / 2);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("gridwrites case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+        }
+        Ok(())
     }
 }
