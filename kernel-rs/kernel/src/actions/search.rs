@@ -104,21 +104,37 @@ enum Revision {
 
 struct CachedIndex {
     revision: Revision,
-    search: Search,
     index: Connection,
 }
 
 type IndexSlot = Arc<Mutex<Option<CachedIndex>>>;
 
-static INDEXES: Mutex<VecDeque<(uuid::Uuid, IndexSlot)>> = Mutex::new(VecDeque::new());
+struct Projection {
+    generation: uuid::Uuid,
+    table: String,
+    columns: Vec<String>,
+    slot: IndexSlot,
+}
 
-fn cache_slot(generation: uuid::Uuid) -> IndexSlot {
+static INDEXES: Mutex<VecDeque<Projection>> = Mutex::new(VecDeque::new());
+
+fn cache_slot(generation: uuid::Uuid, search: &Search) -> IndexSlot {
     let mut indexes = INDEXES.lock().unwrap_or_else(|error| error.into_inner());
     let entry = indexes
         .iter()
-        .position(|(id, _)| *id == generation)
-.and_then(|position| indexes.remove(position)).unwrap_or_else(|| (generation, Arc::default()));
-    let index = entry.1.clone();
+        .position(|entry| {
+            entry.generation == generation
+                && entry.table == search.table
+                && entry.columns == search.columns
+        })
+        .and_then(|position| indexes.remove(position))
+        .unwrap_or_else(|| Projection {
+            generation,
+            table: search.table.clone(),
+            columns: search.columns.clone(),
+            slot: Arc::default(),
+        });
+    let index = entry.slot.clone();
     indexes.push_back(entry);
     if indexes.len() > MAX_INDEXES_RETAINED {
         indexes.pop_front();
@@ -129,7 +145,7 @@ fn cache_slot(generation: uuid::Uuid) -> IndexSlot {
 unsafe extern "C" fn drop_connection_key(pointer: *mut c_void) {
     // SQLite passes back the boxed key when it drops the connection's client data.
     let key = unsafe { Box::from_raw(pointer.cast::<uuid::Uuid>()) };
-    INDEXES.lock().unwrap_or_else(|error| error.into_inner()).retain(|(id, _)| id != key.as_ref());
+    INDEXES.lock().unwrap_or_else(|error| error.into_inner()).retain(|entry| entry.generation != *key);
 }
 
 fn connection_key(connection: &Connection) -> Result<uuid::Uuid> {
@@ -209,22 +225,16 @@ fn cached_matches(
     phrase: &str,
     deadline: Instant,
 ) -> Result<String> {
-    let index = cache_slot(generation);
+    let index = cache_slot(generation, &search);
     let mut cache = index.lock().unwrap_or_else(|error| error.into_inner());
     ensure!(Instant::now() <= deadline, "Search index exceeded its time limit.");
-    if let Some(entry) = cache.as_ref().filter(|entry| {
-        entry.revision == revision
-            && entry.search.table == search.table
-            && entry.search.columns == search.columns }) { return matching_ids(&entry.index, phrase, deadline);
+    if let Some(entry) = cache.as_ref().filter(|entry| entry.revision == revision) {
+        return matching_ids(&entry.index, phrase, deadline);
     }
     *cache = None;
     let index = build_index(source, &search, deadline)?;
     let matches = matching_ids(&index, phrase, deadline)?;
-    *cache = Some(CachedIndex {
-        revision,
-        search,
-        index,
-    });
+    *cache = Some(CachedIndex { revision, index });
     Ok(matches)
 }
 fn build_index(source: &Connection, search: &Search, deadline: Instant) -> Result<Connection> {
@@ -379,19 +389,20 @@ mod tests {
         notes(&source).unwrap();
         crate::restrict_database(&source).unwrap();
         let action = notes_action();
+        let projection = read(&action, "notes.search").unwrap().unwrap().0;
         crate::validate_action("notes.search", &action).unwrap();
         assert!(crate::resolve_bindings(&action, &json!({ "terms": "Apple" }), None).is_err());
         assert_eq!(query_as(&source, &action, "alice", "apple"), [1]);
         assert!(source.prepare("SELECT * FROM documents_data LIMIT 1").is_err());
         assert!(source.execute_batch("CREATE VIRTUAL TABLE unmanaged USING fts5(body)").is_err());
         {
-            let slot = cache_slot(connection_key(&source).unwrap());
+            let slot = cache_slot(connection_key(&source).unwrap(), &projection);
             let cache = slot.lock().unwrap();
             cache.as_ref().unwrap().index.execute_batch("PRAGMA user_version = 1").unwrap();
         }
         assert_eq!(query_as(&source, &action, "bob", "apple"), [2]);
         assert_eq!(
-            cache_slot(connection_key(&source).unwrap())
+            cache_slot(connection_key(&source).unwrap(), &projection)
 .lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 
         let other = Connection::open(&path).unwrap();
@@ -425,7 +436,7 @@ mod tests {
         notes(&source)?;
         let (search, _) = read(&notes_action(), "notes.search")?.unwrap();
         let generation = uuid::Uuid::new_v4();
-        let cache = cache_slot(generation);
+        let cache = cache_slot(generation, &search);
         let found = |sequence, snapshot: &str| {
             cached_matches(
                 generation,
@@ -491,6 +502,7 @@ mod tests {
         let database = Database::create(repository.clone(), seed, path.clone()).await?;
         state.app_recovery.install_database(id, path.clone(), repository, database.clone())?;
         let action = notes_action();
+        let projection = read(&action, "notes.search")?.unwrap().0;
         let search = |actor: &str| -> Result<_> {
             let connection = crate::app_recovery::open_read_for_response(&path)?;
             let revision = connection.read_revision()?.unwrap();
@@ -500,12 +512,12 @@ mod tests {
 
         let ((generation, cold), alice) = search("alice")?;
         assert_eq!(alice, vec![json!({ "id": 1 })]);
-        cache_slot(generation).lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
+        cache_slot(generation, &projection).lock().unwrap().as_ref().unwrap().index.execute_batch("PRAGMA user_version=1")?;
         let ((_, warm), bob) = search("bob")?;
         assert_eq!(cold, warm);
         assert_eq!(bob, vec![json!({ "id": 2 })]);
         assert_eq!(
-            cache_slot(generation)
+            cache_slot(generation, &projection)
 .lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 1);
 
         database.write(|transaction| { transaction.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
@@ -514,7 +526,7 @@ mod tests {
         assert!(updated.sequence > warm.sequence);
         assert!(alice.is_empty());
         assert_eq!(
-            cache_slot(generation)
+            cache_slot(generation, &projection)
 .lock().unwrap().as_ref().unwrap().index.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?, 0);
 
         let replacement = root.join("replacement.sqlite");
