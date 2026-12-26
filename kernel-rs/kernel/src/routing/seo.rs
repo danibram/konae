@@ -327,11 +327,13 @@ pub fn sitemap_response(
                 }
             }
         }
-        let deployment = deployment.clone();
-        let deployment_id = deployment.id.clone();
+        let dist = crate::layout::dist(&root, &id);
+        let routing = crate::artifact::routing(&deployment.manifest);
         let base = address.url.clone();
-        let built = tokio::task::spawn_blocking(move || sitemap(&root, &deployment, &base, lists)).await.ok()?;
-        if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(deployment_id, (key, built.clone())); }
+        let built = tokio::task::spawn_blocking(move || {
+            render_sitemap(&dist, routing, &base, program.as_ref(), lists)
+        }).await.ok()?;
+        if cacheable { sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, (key, built.clone())); }
         built };
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
     let tagged = cache.for_document(deployment, digest);
@@ -444,28 +446,40 @@ fn head_range(html: &str) -> (usize, usize) {
 
 pub fn sitemap(root: &Path, deployment: &Deployment, base: &str, lists: std::collections::HashMap<String, Vec<serde_json::Value>>) -> Vec<u8> {
     let program = crate::action_shape::read(&deployment.actions).ok();
-    let page_files = program.as_ref().map(|program| program.actions.values().filter_map(|action| {
-        action.page.as_ref()?.get("file")?.as_str().map(str::to_owned)
+    let dist = crate::layout::dist(root, &deployment.id);
+    let routing = crate::artifact::routing(&deployment.manifest);
+    render_sitemap(&dist, routing, base, program.as_ref(), lists)
+}
+
+fn render_sitemap(
+    dist: &Path,
+    routing: crate::artifact::Routing,
+    base: &str,
+    program: Option<&crate::ActionProgram>,
+    lists: std::collections::HashMap<String, Vec<serde_json::Value>>,
+) -> Vec<u8> {
+    let page_files = program.map(|program| program.actions.values().filter_map(|action| {
+        action.page.as_ref()?.get("file")?.as_str()
     }).collect::<std::collections::HashSet<_>>()).unwrap_or_default();
     let mut files = Vec::new();
-    if crate::artifact::routing(&deployment.manifest) == crate::artifact::Routing::Spa {
+    if routing == crate::artifact::Routing::Spa {
         files.push("index.html".to_owned());
     } else {
-        visit_html(&crate::layout::dist(root, &deployment.id), |_, relative| files.push(relative));
+        visit_html(dist, |_, relative| files.push(relative));
     }
     files.sort();
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
     );
     for file in files {
-        if file.eq_ignore_ascii_case("404.html") || crate::app_accounts::screens::is_screen(&file) || page_files.contains(&file) {
+        if file.eq_ignore_ascii_case("404.html") || crate::app_accounts::screens::is_screen(&file) || page_files.contains(file.as_str()) {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(crate::layout::dist(root, &deployment.id).join(&file)) {
+        if let Ok(bytes) = std::fs::read(dist.join(&file)) {
             if title(&bytes).is_some() {
                 xml.push_str(&format!(
                     "<url><loc>{}</loc></url>",
-                    escape(&page_canonical(base, &file, crate::artifact::routing(&deployment.manifest)))));
+                    escape(&page_canonical(base, &file, routing))));
             }
         }
     }
@@ -708,5 +722,114 @@ mod tests {
         let output = String::from_utf8(enrich_html(html, "https://app.example/", &title, &description, None)).unwrap();
         assert!(output.contains("property=\"og:title\" content=\"Notes &mdash; Caf&#233; &nbsp; fish &amp; chips &quot;today&quot;\""));
         assert!(output.contains("property=\"og:description\" content=\"Notes &mdash; Caf&#233; &nbsp; fish &amp; chips &quot;today&quot;\""));
+    }
+}
+
+#[cfg(test)]
+mod generated_sitemap {
+    use super::*;
+    use crate::accounts::tests::{APP_HOST, Fixture, fixture};
+    use crate::tests::body_text;
+    use axum::http::{StatusCode, header};
+    use serde_json::json;
+
+    async fn blog() -> (Fixture, Deployment, Address) {
+        let app = fixture(crate::auth::Verification::Local, false);
+        let mut deployment = app.app(APP_HOST).await;
+        deployment.modules.insert("seo".into(), json!({"on": true}));
+        deployment.actions = json!({"version": 1, "actions": {
+            "posts.head": {
+                "kind": "query", "access": "anonymous",
+                "page": {"path": "/posts/:slug", "file": "post.html", "list": "posts.list"},
+                "statement": "SELECT title FROM posts WHERE slug = ?1 LIMIT 1",
+                "bindings": [{"source": "input", "key": "slug", "type": "string", "maxLength": 120}]
+            },
+            "posts.list": {
+                "kind": "query", "access": "anonymous",
+                "statement": "SELECT slug FROM posts WHERE published = 1 ORDER BY slug LIMIT 100",
+                "bindings": []
+            }
+        }}).to_string();
+        let dist = crate::layout::dist(&app.root, &deployment.id);
+        std::fs::create_dir_all(&dist).unwrap();
+        for file in ["index.html", "post.html"] {
+            std::fs::write(dist.join(file), "<head><title>Blog</title></head>").unwrap();
+        }
+        let db = rusqlite::Connection::open(crate::layout::database(&app.root, &deployment.id)).unwrap();
+        db.execute_batch("CREATE TABLE posts(slug TEXT, title TEXT, published INTEGER);
+            INSERT INTO posts VALUES ('z', 'Last', 1), ('a b', 'First', 1), ('hidden', 'Draft', 0);").unwrap();
+        let address = address(&app.state, &deployment);
+        (app, deployment, address)
+    }
+
+    async fn generate(app: &Fixture, deployment: &Deployment, address: &Address, headers: &HeaderMap) -> Response {
+        sitemap_response(&app.state, deployment, "sitemap.xml", None, address, headers, &ArtifactCache::of(deployment))
+            .await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn sitemap_uses_the_current_page_program_and_keeps_list_order() {
+        let (app, mut deployment, address) = blog().await;
+        let mut headers = HeaderMap::new();
+        let first = generate(&app, &deployment, &address, &headers).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        headers.insert(header::IF_NONE_MATCH, first.headers()[header::ETAG].clone());
+        let body = body_text(first).await;
+        assert_eq!(body.matches("<url>").count(), 3);
+        assert!(body.contains(&format!("<loc>{}/</loc>", address.url)));
+        assert!(body.find("/posts/a%20b<").unwrap() < body.find("/posts/z<").unwrap());
+        assert_eq!(generate(&app, &deployment, &address, &headers).await.status(), StatusCode::NOT_MODIFIED);
+
+        deployment.artifact_version = "v2".into();
+        deployment.actions = deployment.actions.replace("/posts/:slug", "/news/:slug");
+        let changed = body_text(generate(&app, &deployment, &address, &headers).await).await;
+        assert_eq!(changed, body.replace("/posts/", "/news/"));
+
+        deployment.artifact_version = "v3".into();
+        deployment.actions = "invalid".into();
+        let fallback = body_text(generate(&app, &deployment, &address, &headers).await).await;
+        assert_eq!(fallback.matches("<url>").count(), 2);
+        assert!(fallback.contains("/post</loc>"));
+    }
+
+    #[tokio::test]
+    async fn sitemap_skips_caching_when_a_list_fails() {
+        let (app, mut deployment, address) = blog().await;
+        deployment.actions = deployment.actions.replace("FROM posts WHERE published", "FROM missing WHERE published");
+        let body = body_text(generate(&app, &deployment, &address, &HeaderMap::new()).await).await;
+        assert_eq!(body.matches("<url>").count(), 1);
+        assert!(!sitemap_cache().lock().unwrap().contains_key(&deployment.id));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_round3_sitemap() {
+        let (app, mut deployment, address) = blog().await;
+        let headers = HeaderMap::new();
+        let mut program: serde_json::Value = serde_json::from_str(&deployment.actions).unwrap();
+        for count in [2, 100] {
+            for i in 2..count {
+                program["actions"][format!("posts.query{i}")] = json!({
+                    "kind": "query", "access": "anonymous", "bindings": [],
+                    "statement": format!("SELECT title FROM posts WHERE published = 1 LIMIT {i}")
+                });
+            }
+            deployment.actions = program.to_string();
+            assert_eq!(crate::action_shape::read(&deployment.actions).unwrap().actions.len(), count);
+            let mut samples = Vec::new();
+            for run in 0..110 {
+                deployment.artifact_version = format!("v{count}-{run}");
+                let start = std::time::Instant::now();
+                let response = generate(&app, &deployment, &address, &headers).await;
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = body_text(response).await;
+                assert_eq!(body.matches("<url>").count(), 3);
+                assert!(body.contains("/posts/a%20b<") && body.contains("/posts/z<"));
+                if run >= 10 { samples.push(elapsed); }
+            }
+            samples.sort_unstable();
+            eprintln!("sitemap case=actions_{count} n=100 p50={} p95={} ns", samples[49], samples[94]);
+        }
     }
 }
