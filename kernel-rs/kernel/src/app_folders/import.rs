@@ -440,9 +440,7 @@ pub async fn import_folder(
             &deployment.id,
             crate::folder::ModuleSource::Installed,
 ).await? { let mut deployments = state.deployments.write().await;
-            if let Some(current) = deployments.by_id_mut(&deployment.id) {
-                current.modules = modules;
-            }
+            deployments.set_modules(&deployment.id, modules);
         }
     }
     Ok(outcome)
