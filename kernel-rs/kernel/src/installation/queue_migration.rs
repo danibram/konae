@@ -74,7 +74,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
                     continue;
                 };
                 consumers_paused &= crate::maintenance::pause(data_root, app).is_some();
-                if let Err(error) = crate::calls::preflight_legacy_calls(data_root, deployment) {
+                if let Err(error) = crate::calls::check_pending_calls(&db, deployment) {
                     blockers.push(format!("App {app}: {error:#}"));
                 }
             }
@@ -279,6 +279,80 @@ fn migration_secret(data_root: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legacy_queue(count: usize) -> Result<(PathBuf, Vec<Deployment>)> {
+        let root = std::env::temp_dir().join(format!("konae-preflight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let db = Connection::open(root.join(crate::calls::CALLS_DATABASE))?;
+        db.execute_batch(&format!(
+            include_str!("../integrations/calls.sql"),
+            table = "calls",
+            release_columns = ""
+        ))?;
+        let mut apps = Vec::new();
+        let tx = db.unchecked_transaction()?;
+        for i in 0..count {
+            let mut app = crate::accounts::tests::deployment("legacy.localhost");
+            app.id = format!("app-{i:04}");
+            app.actions = serde_json::json!({"version": 1, "actions": {
+                "hook.send": {"kind":"call","access":"anonymous","method":"POST",
+                              "url":"https://hooks.invalid/legacy","bindings":[]}
+            }}).to_string();
+            tx.execute(
+                "INSERT INTO calls(id,deployment,action,input,state,next_attempt_at,created_at,updated_at)
+                 VALUES (?1,?2,'hook.send','{}','pending',0,1,1)",
+                [format!("call-{i}"), app.id.clone()],
+            )?;
+            apps.push(app);
+        }
+        tx.commit()?;
+        Ok((root, apps))
+    }
+
+    #[test]
+    fn preflight_preserves_blockers_and_does_not_consume_calls() -> Result<()> {
+        let (root, mut apps) = legacy_queue(4)?;
+        apps[1].actions = "{}".into();
+        apps.remove(2);
+        let report = preflight(&root, &apps)?;
+        assert_eq!(report.calls_rows, 4);
+        assert_eq!(report.affected_apps, ["app-0000", "app-0001", "app-0002", "app-0003"]);
+        assert!(!report.consumers_paused);
+        assert_eq!(report.blockers.len(), 2);
+        assert!(report.blockers[0].contains("App app-0001: Cannot convert pending legacy Call call-1"));
+        assert!(report.blockers[1].contains("Legacy Calls references app app-0002"));
+        let db = Connection::open(root.join(crate::calls::CALLS_DATABASE))?;
+        let pending: usize = db.query_row("SELECT count(*) FROM calls WHERE state='pending'", [], |r| r.get(0))?;
+        assert_eq!(pending, 4);
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures legacy Calls preflight across deployments"]
+    fn bench_round4_migration() -> Result<()> {
+        for (case, count) in [("single", 1), ("many", 200)] {
+            let (root, apps) = legacy_queue(count)?;
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let start = std::time::Instant::now();
+                let report = preflight(&root, &apps)?;
+                let elapsed = start.elapsed().as_nanos();
+                assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+                assert_eq!(report.calls_rows, count);
+                assert_eq!(report.affected_apps.len(), count);
+                assert!(!report.consumers_paused);
+                if run >= 5 {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("migration case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn corrupt_backup_is_rejected_before_any_database_is_replaced() {
