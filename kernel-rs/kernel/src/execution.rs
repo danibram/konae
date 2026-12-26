@@ -548,6 +548,91 @@ mod tests {
     }
 
     #[test]
+    fn timers_keep_app_order_across_reschedules_cancellation_and_drain() {
+        let start = Instant::now();
+        let later = start + std::time::Duration::from_secs(2);
+        let mut timers = AppTimers::default();
+        for app in ["c", "a", "b", "d"] {
+            timers.schedule(app.into(), later);
+        }
+        timers.schedule("c".into(), start);
+        timers.schedule("c".into(), later);
+        timers.schedule("b".into(), start);
+        timers.cancel("b");
+        timers.cancel("b");
+        timers.schedule("z".into(), later + std::time::Duration::from_secs(1));
+        assert_eq!(timers.next_deadline(), Some(start));
+        assert_eq!(timers.take_due(later), ["a", "c", "d"]);
+        assert!(timers.take_due(later).is_empty());
+        timers.cancel("z");
+        assert_eq!(timers.next_deadline(), None);
+        timers.schedule("b".into(), start);
+        assert_eq!(timers.take_due(start), ["b"]);
+        assert_eq!(timers.next_deadline(), None);
+    }
+
+    #[test]
+    #[ignore = "measures scheduling and dispatch for local worker deadlines"]
+    fn bench_round4_timers() {
+        use std::{hint::black_box, time::Duration};
+
+        for (case, count, due) in [
+            ("small", 8, 1),
+            ("idle_128", 10_000, 0),
+            ("single", 10_000, 1),
+            ("all", 10_000, 10_000),
+            ("mixed", 10_000, 10_000),
+        ] {
+            let now = Instant::now();
+            let apps = (0..count).map(|i| format!("app-{i:05}")).collect::<Vec<_>>();
+            let cutoff = if case == "mixed" { now + Duration::from_secs(89) } else { now };
+            let mut setup = Vec::new();
+            let mut samples = Vec::new();
+            for run in 0..36 {
+                let mut timers = AppTimers::default();
+                let start = Instant::now();
+                for (i, app) in apps.iter().enumerate() {
+                    let delay = if case == "mixed" {
+                        (i % 90) as u64
+                    } else if i < due {
+                        0
+                    } else {
+                        (i % 90 + 1) as u64
+                    };
+                    timers.schedule(app.clone(), now + Duration::from_secs(delay));
+                }
+                let scheduled = start.elapsed().as_nanos();
+                let start = Instant::now();
+                if due == 0 {
+                    for _ in 1..128 {
+                        black_box(black_box(&timers).next_deadline());
+                    }
+                }
+                let deadline = black_box(black_box(&timers).next_deadline());
+                let ready = if deadline.is_some_and(|at| at <= cutoff) {
+                    timers.take_due(cutoff)
+                } else {
+                    Vec::new()
+                };
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(ready, apps[..due]);
+                assert_eq!(deadline, Some(if due == 0 { now + Duration::from_secs(1) } else { now }));
+                assert_eq!(timers.next_deadline().is_none(), due == count);
+                if run >= 5 {
+                    setup.push(scheduled);
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!("timers case={case} n=31 p50={} p95={} ns", samples[15], samples[29]);
+            if case == "single" {
+                setup.sort_unstable();
+                eprintln!("timers case=schedule n=31 p50={} p95={} ns", setup[15], setup[29]);
+            }
+        }
+    }
+
+    #[test]
     fn app_timers_coalesce_to_one_earliest_deadline_per_app() {
         let now = Instant::now();
         let mut timers = AppTimers::default();
