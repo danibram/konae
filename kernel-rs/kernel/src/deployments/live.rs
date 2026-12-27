@@ -33,22 +33,17 @@ impl LiveDeployments {
         self.ids = Some(Arc::new(ids));
     }
 
-
     fn entry_by_id(
         &self, id: &str, accepts: impl Fn(&Deployment) -> bool,
-    ) -> Option<(&String, &Arc<Deployment>)> {
-        if self.hosts.len() > 4 {
-            if let Some(ids) = &self.ids {
-                if let Some(host) = ids.get(id)? {
-                    return self.hosts.get_key_value(host).filter(|(_, app)| accepts(app));
-                }
-            }
+    ) -> Option<&Arc<Deployment>> {
+        if self.hosts.len() > 4 && let Some(ids) = &self.ids && let Some(host) = ids.get(id)? {
+            return self.hosts.get(host).filter(|app| accepts(app));
         }
-        self.hosts.iter().find(|(_, app)| app.id == id && accepts(app))
+        self.hosts.values().find(|app| app.id == id && accepts(app))
     }
 
     pub(crate) fn by_id_where(&self, id: &str, accepts: impl Fn(&Deployment) -> bool) -> Option<&Deployment> {
-        self.entry_by_id(id, accepts).map(|(_, app)| app.as_ref())
+        self.entry_by_id(id, accepts).map(Arc::as_ref)
     }
 
     pub(crate) fn by_id(&self, id: &str) -> Option<&Deployment> {
@@ -56,7 +51,7 @@ impl LiveDeployments {
     }
 
     pub(crate) fn shared_by_id(&self, id: &str) -> Option<Arc<Deployment>> {
-        self.entry_by_id(id, |_| true).map(|(_, app)| Arc::clone(app))
+        self.entry_by_id(id, |_| true).cloned()
     }
 
     pub(crate) fn set_modules(&mut self, id: &str, modules: std::collections::BTreeMap<String, serde_json::Value>) {
