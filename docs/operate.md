@@ -183,9 +183,9 @@ In both layouts, SQLite runs on local disk. Each protected database has its own 
 
 For a small write to the business database, a writer with a lease normally sends one conditional PUT. The [confirmation record](./adr/0018-s3-holds-the-confirmed-sqlite-history.md#keep-the-active-wal-tail-in-the-head) contains the latest WAL pages. Filling a segment or saving a large transaction requires extra requests. Up to eight eligible queued mutations can share one confirmation.
 
-Existing buckets, copies and points need no conversion. Version 0.31.0 cannot open a live head containing WAL pages, even after shutdown. Before rolling back, stop writes and confirm that a complete point or independent copy includes the last changes. With the new Kernel, [verify and restore that state](#restore-an-earlier-point) before starting the previous release. Restoring drops later changes and ends active sessions. Rehearse the rollback on a disposable installation first.
+Existing buckets, copies and points need no conversion. During a slow WAL transfer the writer renews its lease on the last confirmed state. The new rows become durable when S3 accepts the final conditional update. If another Kernel takes over, the old writer cannot confirm the write.
 
-A full restore also seals the last WAL segment of each deleted project in the restored catalog so 0.31.0 can sweep its files. Check standard error for `Do not roll back to 0.31.0`. The command can still exit successfully because it restored the active apps. Keep the new Kernel, resolve the reported storage or lease error and repeat the restore before switching versions.
+Before switching back to the previous release, follow [Return to 0.31.0](#return-to-0310). Stopping the server leaves the latest WAL pages in S3.
 
 The installation keeps the routing catalog, deadlines and shared services available. A request, an owner operation or due work can open an app. Its four stores have independent heads. S3 confirms protected writes before success is reported. Closing the app releases resources without deferring durability until shutdown.
 
@@ -714,6 +714,15 @@ KONAE_DATA_DIR=/data konae reconcile --without-record
 Stop the Kernel before you run `reconcile`. For a held restore of an encrypted S3 copy, supply the same copy key and the signed S3 record. Start the Kernel after the command finishes.
 
 An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
+
+#### Return to 0.31.0
+
+Version 0.31.0 cannot read a live head that contains WAL pages. Rehearse the rollback on a disposable installation first. Restoring ends active sessions and discards changes after the selected point.
+
+1. Pause writes. Confirm that a complete restore point or independent copy includes the last write to every app.
+2. Stop the server. Use the **new Kernel** to verify and restore the whole installation. Follow the steps for [a point](#restore-an-earlier-point) or [verify the copy](#check-a-complete-installation-copy-in-isolation) and [restore it](#restore-an-earlier-s3-copy). Leave out `--app`. Verification alone leaves the live heads unchanged. Wait until the next step before restarting the server.
+3. Check standard error before starting 0.31.0. A full restore seals the last WAL segment of deleted projects so the old Kernel can sweep them. If you see `Do not roll back to 0.31.0`, keep the new Kernel even if the command exited successfully. It can recover active apps while a deleted project remains unreadable. Resolve the storage or lease error and repeat the restore while writes remain paused.
+4. Once the restore succeeds without that warning, start 0.31.0. Sign in again, check the last confirmed rows and private files, and check the next sweep for errors before resuming writes.
 
 #### Restore an earlier point
 
