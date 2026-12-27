@@ -567,8 +567,22 @@ pub(crate) fn file_references_from_view(directory: &Path, connection: Option<&ru
             let pending = crate::query_rows(connection,
                 "SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'",
                 [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            // Small batches avoid hashing the whole file index. Larger batches
+            // track only pending IDs and consume them in receipt order.
+            let index_pending_at = if references.len() < 256 { 128 } else { 32 };
+            let mut unseen = (pending.len() >= index_pending_at).then(|| {
+                let mut ids = pending.iter().map(|(id, _)| id.clone()).collect::<std::collections::HashSet<_>>();
+                for (id, _) in &references {
+                    ids.remove(id);
+                }
+                ids
+            });
             for (id, metadata) in pending {
-                if references.iter().any(|(existing, _)| existing == &id) { continue; }
+                let is_new = match &mut unseen {
+                    Some(ids) => ids.remove(&id),
+                    None => !references.iter().any(|(existing, _)| existing == &id),
+                };
+                if !is_new { continue; }
                 let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
                 let size = metadata["size"].as_u64().context("Pending FTPS receipt has no size.")?;
                 references.push((id, size));
