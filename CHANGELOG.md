@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-27
+
 ### Added
 
 - On experimental [disk-async installations](./docs/disk-async.md#require-s3-for-selected-actions) with full replication, set `KONAE_STORAGE_DURABLE_ACTIONS` to require a verified S3 copy for selected Server Actions. This also covers HTTP POST requests to Functions that allow those actions. If confirmation fails or takes over 30 seconds, the Kernel returns HTTP 503. The local write still stands. Check the result before retrying a direct action.
