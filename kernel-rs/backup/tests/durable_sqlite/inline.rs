@@ -210,6 +210,67 @@ async fn check_missing_segment(middle: bool) -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn sealing_a_closed_database_keeps_its_history_and_refuses_a_live_lease() -> Result<()> {
+    for payload in [16, 262144] {
+        let fault = Arc::new(LoseHeadResponse::default());
+        let writes = Arc::new(AtomicU64::new(0));
+        let (config, bucket) = s3_config()?;
+        let repo = Repository::in_folder(
+            Client::from_conf(config.interceptor(AfterPublish(fault.clone()))
+                .interceptor(CountHeadWrites(writes.clone())).build()),
+            bucket,
+            &format!("apps/{}/data", Uuid::new_v4().simple()),
+            Arc::new(CopyKey::derive("test")),
+            Duration::from_secs(60),
+        )?
+        .for_app_volume(Some(Uuid::new_v4()), Duration::from_secs(5))?;
+        let root = Scratch::new()?;
+        drop(app_writer(&repo, &root).await?);
+        let mut recovery = repo.begin_recovery(&root.0.join("owner.sqlite"), HeadClaim::Startup).await?;
+        assert!(recovery.reuse_app_cut(|_, _| true)?.is_some());
+        recovery.mark_app_cut_ready().await?;
+        let db = Database::open_recovered(recovery).await?;
+        db.write(move |tx| {
+            tx.execute_batch(&format!("INSERT INTO writes VALUES(1);
+                CREATE TABLE payload AS SELECT randomblob({payload}) AS bytes;"))?;
+            Ok(())
+        }).await?;
+        let live = serde_json::to_value(repo.capture_confirmed_head().await?)?;
+        assert_eq!(live["head"]["inline"].get("prefix").is_some(), payload > 131072);
+        let failure = repo.seal_tail().await.unwrap_err();
+        assert_eq!(failure.to_string(), "Durable database already has a writer.");
+        assert_eq!(serde_json::to_value(repo.capture_confirmed_head().await?)?, live);
+
+        db.close().await?;
+        let closed = repo.capture_confirmed_head().await?;
+        let cache = konae_backup::database_log::CopyObjects::open(&root.0.join("copies"), "test", 0, false)?;
+        let cached = repo.clone().with_copy_objects(Arc::new(cache));
+        assert!(cached.seal_tail().await.is_err());
+        assert_eq!(serde_json::to_value(repo.capture_confirmed_head().await?)?, serde_json::to_value(&closed)?);
+        fault.arm.store(true, Ordering::Relaxed);
+        repo.seal_tail().await?;
+        assert!(fault.lost.load(Ordering::Relaxed));
+        let before = writes.load(Ordering::Relaxed);
+        repo.seal_tail().await?;
+        assert_eq!(writes.load(Ordering::Relaxed), before, "a sealed head was written again");
+
+        let sealed = repo.capture_confirmed_head().await?;
+        assert_eq!(sealed.contents()?, closed.contents()?);
+        let (sealed, closed) = (serde_json::to_value(&sealed)?, serde_json::to_value(&closed)?);
+        assert_eq!(sealed["head"]["format"], 1);
+        assert!(sealed["head"].get("inline").is_none());
+        for field in ["owner", "node", "epoch", "until_ms"] {
+            assert_eq!(sealed["head"][field], closed["head"][field], "sealing changed {field}");
+        }
+        let cold = root.0.join("cold.sqlite");
+        repo.begin_recovery(&cold, HeadClaim::ReadOnly).await?;
+        assert_eq!(ids(&cold)?, [1]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn split_tail_survives_sweep_and_a_copy_survives_prefix_loss() -> Result<()> {
     let (client, bucket) = store()?;
     let folder = format!("apps/{}/data", Uuid::new_v4().simple());
