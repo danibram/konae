@@ -1,6 +1,6 @@
 # Run Konae on persistent disk with an asynchronous S3 replica
 
-This mode is experimental. Use a disposable installation for the drill. Keep one Kernel on an exclusively attached persistent volume. A successful request commits locally. A background task captures a consistent set of databases and files on startup and after each interval. It releases the write barrier before uploading encrypted blocks and publishing the manifest. A failed transfer leaves the last confirmed point in place. The next attempt captures the current state without replaying requests.
+This mode is experimental. Use a disposable installation for the drill. Keep one Kernel on an exclusively attached persistent volume. By default the Kernel answers writes after the local commit. You can [require S3 for selected actions](#require-s3-for-selected-actions). A background task captures a consistent set of databases and files on startup and after each interval. It releases the write barrier before uploading encrypted blocks and publishing the manifest. A failed transfer leaves the last confirmed point in place. The next attempt captures the current state without replaying requests.
 
 A process restart can use the same disk during an S3 outage. If the disk is destroyed too, recovery stops at the last usable remote cut. That gap can grow throughout an outage. The Kernel locks both the data directory and an independent writer authority. Before moving a volume, fence the previous machine at the provider and confirm it has lost write access. Directory locks alone cannot fence another machine with its own clone of both volumes.
 
@@ -34,6 +34,31 @@ Suspensions and revocations of app invitations, API keys and passkeys use the au
 
 Do not set `KONAE_STORAGE_BOOTSTRAP`, legacy durability, a direct S3 file store or remote `KONAE_COPY_*` targets in this mode. Keep the scope, endpoint, bucket, volume identity and secret stable. Independent directory copies follow their own policy.
 
+## Require S3 for selected actions
+
+On an enrolled `disk-async` installation with scope `all`, set this variable on the serving Kernel and restart it.
+
+```sh
+export KONAE_STORAGE_DURABLE_ACTIONS=app_knowledge_base_example/notes.save
+```
+
+Use the deployment ID and the exact Server Action name. Separate pairs with commas. The Kernel refuses spaces, wildcards, duplicates, empty entries, invalid names, other modes and partial scopes. Unset the variable to clear the list. Apps can be published after startup, so the Kernel checks syntax at startup and matches names at request time. Check the IDs and action names again after a rename.
+
+| Request | When the Kernel waits for S3 |
+| --- | --- |
+| Direct runtime SDK action or a published App MCP action tool | The action succeeds and its pair is listed. |
+| HTTP Function POST | The published Function allows at least one listed action. This covers successful responses and matching receipt replays, even when the handler skips that action. |
+| Function GET, an action's own HTTP route, scheduled work, intake, owner tools or standalone file operations | The selector does not cover these paths. |
+
+In the knowledge-base example, both `POST /api/notes` and `POST /api/scan-document` allow `notes.save`. The selector above covers both. Their `files.save` operation writes files that the full copy includes. Only Server Actions belong in the selector.
+
+SQLite uses `synchronous=FULL` for local writes. The Kernel flushes local file contents before renaming them and syncs their directory. Use storage that honors these flushes. A critical request releases its locks after the local commit and wakes the same worker that takes periodic copies. Requests already waiting can share the next cut. An upload already in progress cannot confirm them. The worker publishes the full point and reads its authenticated manifest back. Later writes can change the same rows before the cut.
+
+Allow up to 30 seconds for confirmation after the handler finishes. A failed attempt or an expired wait returns HTTP 503. **The local commit stands.** The worker continues copying the current state without executing the action again. Other requests can still write locally while S3 is down.
+
+- For a Function, retry with the same actor, request and `Idempotency-Key`. A matching receipt waits for a new point and returns the usual `409 idempotency_replay` after confirmation. Read current state through an authorized query.
+- For a direct action, check the result before resubmitting. A second call can execute the mutation again.
+
 ## Observe and restore
 
 Run `konae storage-migrate status` on the volume. The public health response includes `diskReplica`. Alert on repeated failures, low free space and `lastCutAgeSeconds` beyond your loss budget. A missing age means there is no recorded success. The Kernel can keep serving during a replication failure. A confirmed manifest is evidence of publication. A separate restore checks every downloaded block.
@@ -62,7 +87,7 @@ Reconciliation checks the chain again, applies any newer revocations and transfe
 2. Export `KONAE_STORAGE_AUTHORITY_DIR` with the path of a fresh mounted authority. Set the optional provider ID for the destination. Run `konae storage-migrate to-disk /new-volume all`. This opens dormant apps and materializes their databases, stored builds, files and drafts. It checks the source heads again after staging. An unavailable source or missing artifact blocks the migration. Keep the original stopped. A pending destination cannot serve.
 3. Switch `KONAE_DATA_DIR` to the new volume, set mode and scope as above and keep the original S3 settings. Run `konae storage-migrate activate`. It publishes the first point in a new prefix, restores it independently and checks the files before removing the pending marker. Retry an interrupted activation against the same staged bytes. If staging itself failed, start again in another empty directory. Keep both volumes until acceptance.
 4. Start only the new Kernel. Test owner and app sign-in, permissions, a write and a private download. Record any new writes. From this point the original bucket is stale.
-5. To return, stop the disk Kernel and all writers. Keep disk mode active for `konae storage-migrate stage-s3 /return-volume`. This copies the current disk state. Switch the data directory to that staging volume. Unset the mode, scope, sync interval, authority path and provider ID. Configure a **new empty bucket** for synchronous storage and set `KONAE_STORAGE_BOOTSTRAP=1`. Run `konae storage-migrate to-s3`. It uploads and checks files and enrolls all databases and builds without serving traffic. If interrupted, run it again on the same directory. If it says that the directory changed, repeat staging from the stopped source into another empty volume and use the same bucket.
+5. To return, stop the disk Kernel and all writers. Keep disk mode active for `konae storage-migrate stage-s3 /return-volume`. This copies the current disk state. Switch the data directory to that staging volume. Unset the mode, scope, sync interval, authority path, provider ID and `KONAE_STORAGE_DURABLE_ACTIONS`. Configure a **new empty bucket** for synchronous storage and set `KONAE_STORAGE_BOOTSTRAP=1`. Run `konae storage-migrate to-s3`. It uploads and checks files and enrolls all databases and builds without serving traffic. If interrupted, run it again on the same directory. If it says that the directory changed, repeat staging from the stopped source into another empty volume and use the same bucket.
 6. Unset bootstrap. Keep the disk Kernel stopped. Start Konae on a clean volume with the new bucket. If `to-s3` was interrupted, first wait for `KONAE_STORAGE_LEASE_SECONDS` to pass. `to-s3` writes [one folder per app](adr/0027-each-app-has-one-folder-in-the-bucket.md), which versions before 0.30 cannot read. Check the same accounts, rows, drafts, published pages, permissions and files. Only then change traffic. The operator must prevent an independent restart of the stale installation.
 
 ## Exercise it locally

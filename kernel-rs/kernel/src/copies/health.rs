@@ -67,6 +67,7 @@ fn read_report<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 
 #[derive(Default)]
 pub struct CopyStatus {
+    pub(crate) replica: super::disk::Replica,
     pub(crate) operations: Arc<tokio::sync::RwLock<()>>,
     pub generations: std::sync::Arc<tokio::sync::RwLock<()>>,
     pub(super) worker: tokio::sync::Mutex<super::cut::SourceCache>,
