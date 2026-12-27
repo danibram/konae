@@ -645,8 +645,13 @@ fn list_users(
              LEFT JOIN passkey_links AS links ON links.user_id = page.id AND links.expires > ?5
              ORDER BY coalesce(email,page.id) COLLATE NOCASE";
     let args = params![state, cursor, limit as i64 + 1, account, auth::now_seconds()];
+    let mut links = Vec::new();
     let mut users = crate::query_rows(db, sql, args, |row| {
         let verified_at: Option<i64> = row.get(3)?;
+        if links.len() < limit {
+            let expires: Option<i64> = row.get(7)?;
+            links.push(expires.map(|at| (at, row.get::<_, String>(6))));
+        }
         Ok(json!({
             "userId": row.get::<_, String>(0)?,
             "email": row.get::<_, Option<String>>(1)?,
@@ -654,32 +659,34 @@ fn list_users(
             "state": row.get::<_, String>(2)?,
             "verified": verified_at.is_some(),
             "verifiedAt": verified_at,
-            "enrollmentId": row.get::<_, Option<String>>(6)?.as_deref().map(auth::hash_token),
-            "enrollmentExpiresAt": row.get::<_, Option<i64>>(7)?,
             "createdAt": row.get::<_, i64>(4)?,
         }))
     })?;
-    let next = (users.len() > limit).then(|| {
+    let next = if users.len() > limit {
         users.truncate(limit);
         users.last().map(|user| {
-            if user["email"].is_null() {
-                user["userId"].clone()
-            } else {
-                user["email"].clone()
-            }
+            if user["email"].is_null() { user["userId"].clone() } else { user["email"].clone() }
         })
-    });
+    } else {
+        None
+    };
     let ids = users.iter().map(|user| user["userId"].as_str().unwrap_or_default());
     let mut keys = super::passkeys::list_for_users(db, ids)?;
-    for user in &mut users {
+    for (user, link) in users.iter_mut().zip(links) {
         let id = user["userId"].as_str().unwrap_or_default();
         let credentials = keys.remove(id).unwrap_or_default();
+        let (enrollment, expires) = match link {
+            Some((at, hash)) if at > auth::now_seconds() => (Some(auth::hash_token(&hash?)), Some(at)),
+            _ => (None, None),
+        };
+        user["enrollmentId"] = enrollment.into();
+        user["enrollmentExpiresAt"] = expires.into();
         user["name"] = user["displayName"].as_str().map_or_else(|| user["email"].clone(), |name| json!(name));
         user["passkeys"] = Value::Array(credentials.iter().filter(|k| k["revoked"].is_null())
             .map(|k| json!({"id":k["id"], "rp":k["rp"], "createdAt":k["created"]})).collect());
         user["credentials"] = Value::Array(credentials);
     }
-    let mut page = json!({"users": null, "nextCursor": next.flatten()});
+    let mut page = json!({"users": null, "nextCursor": next});
     page["users"] = Value::Array(users);
     Ok(page)
 }
@@ -751,6 +758,21 @@ mod tests {
         crate::passkeys::migrate(&db)?;
         install(&db)?;
         Ok(db)
+    }
+
+    #[test]
+    fn enrollment_errors_only_affect_the_page_that_shows_the_link() -> Result<()> {
+        let db = user_page_db()?;
+        db.execute_batch(
+            "INSERT INTO app_users(id,email,password_hash,created_at) VALUES
+                ('one','a@example.org','unset',1),('two','b@example.org','unset',2);
+             INSERT INTO passkey_links VALUES('link','two','origin','bad');",
+        )?;
+        let first = list_users(&db, None, None, None, 1)?;
+        assert_eq!(first["users"][0]["userId"], "one");
+        assert_eq!(first["nextCursor"], "a@example.org");
+        assert!(list_users(&db, None, None, first["nextCursor"].as_str(), 1).is_err());
+        Ok(())
     }
 
     #[test]
