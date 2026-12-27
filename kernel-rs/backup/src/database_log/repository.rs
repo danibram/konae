@@ -574,6 +574,10 @@ impl std::fmt::Display for HeadTimeout {
 }
 impl std::error::Error for HeadTimeout {}
 
+pub fn head_timed_out(failure: &anyhow::Error) -> bool {
+    failure.is::<HeadTimeout>()
+}
+
 #[derive(Clone)]
 struct PendingHead {
     proposed: Arc<Head>,

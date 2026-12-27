@@ -610,6 +610,16 @@ impl AppRecovery {
         self.verify(app_id, scope, ReadVerification::Connection).await
     }
 
+    /// Starts the head checks that later steps of a request wait for one after another.
+    /// Each step still runs its own check and decides, so success carries no permission.
+    /// Only a timeout fails here, because the next step would wait for the same timeout.
+    pub(crate) async fn check_ahead(&self, app_id: &str, scope: RequiredStores) -> Result<()> {
+        match self.verify(app_id, scope, ReadVerification::Connection).await {
+            Err(failure) if konae_backup::database_log::head_timed_out(&failure) => Err(failure),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) async fn verify_read_response(&self, app_id: &str) -> Result<()> {
         self.verify(app_id, RequiredStores::All, ReadVerification::Response).await
     }

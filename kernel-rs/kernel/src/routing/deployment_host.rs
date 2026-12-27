@@ -18,6 +18,13 @@ pub(crate) async fn shared_deployment_for(state: &AppState, headers: &HeaderMap)
     state.deployments.read().await.shared_by_id(id)
 }
 
+/// The app that a host probably names, without reading S3. The catalog still decides the route.
+pub(crate) async fn expected_app(state: &AppState, headers: &HeaderMap) -> Option<Arc<Deployment>> {
+    let host = headers.get(header::HOST)?.to_str().ok()?.split(':').next()?;
+    let deployments = state.deployments.read().await;
+    deployments.shared_by_host(host).or_else(|| deployments.shared_by_id(&domain::serving(state, host)?))
+}
+
 async fn shared_for_host(state: &AppState, headers: &HeaderMap) -> Option<Arc<Deployment>> {
     let host = headers.get(header::HOST)?.to_str().ok()?.split(':').next()?;
     if domain::Rules::of(state).installation_hosts.iter().any(|own| own.eq_ignore_ascii_case(host.trim_end_matches('.'))) {
