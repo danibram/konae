@@ -318,24 +318,23 @@ fn percentiles(values: &mut [i64]) -> Value {
 }
 
 pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<Value> {
-    let empty = json!({"series": [], "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
+    let mut report = json!({"series": [], "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
         "seriesTruncated": false, "retainedOnly": true,
         "prunedThrough": null, "retainedFrom": null});
     let Some(db) = snapshot else {
-        return Ok(empty);
+        return Ok(report);
     };
     if !Samples::Function.exists(db)? {
-        return Ok(empty);
+        return Ok(report);
     }
     let (pruned, retained_from) = Samples::Function.retention_bounds(db)?;
-    let columns = crate::table_column_names(db, "function_latency")?;
-    let error_fields = if columns.contains("error_code") {
-        "substr(error_code,1,64),NULL" } else { "NULL,NULL" };
+    let has_code = crate::table_has_column(db, "function_latency", "error_code")?;
+    let error_code = if has_code { "substr(error_code,1,64)" } else { "NULL" };
     let mut groups: BTreeMap<(String, String, i64), Group> = BTreeMap::new();
     let mut query = db.prepare(&format!(
         "SELECT substr(name,1,64),substr(version,1,128),budget_us,total_us,
         queue_us,initialization_us,execution_us,cold,timed_out,substr(outcome,1,32),at,
-        {error_fields} FROM function_latency WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3"
+        {error_code} FROM function_latency WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3"
     ))?;
     let mut rows = query.query(params![from, to, MAX_SAMPLES])?;
     while let Some(row) = rows.next()? {
@@ -373,11 +372,11 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
             "execution": percentiles(&mut group.execution), "lastAt": group.last_at,
             "errorCounts": group.errors})
         }).collect();
-    Ok(
-        json!({"series": series, "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
-        "seriesTruncated": truncated, "retainedOnly": true,
-        "prunedThrough": pruned, "retainedFrom": retained_from}),
-    )
+    report["series"] = Value::Array(series);
+    report["seriesTruncated"] = truncated.into();
+    report["prunedThrough"] = pruned.into();
+    report["retainedFrom"] = retained_from.into();
+    Ok(report)
 }
 #[cfg(test)]
 mod tests {
