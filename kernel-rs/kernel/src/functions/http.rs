@@ -781,6 +781,9 @@ pub(super) async fn invoke(
 .filter(|function| function.access == "scheduled") else { return Ok(intake_release_unavailable());
             };
             (event.function.clone(), function.clone()) } };
+    let require_replica = matches!(trigger, Trigger::Http)
+        && request.method() == Method::POST
+        && function.actions.iter().any(|action| state.copies.replica.requires(&deployment.id, action));
     let server_digest = super::pinned_release::release_digest(&deployment);
     if let Trigger::Cron { id, at, manual: false } = trigger {
         let folder = crate::layout::data(&state.data_root, &deployment.id);
@@ -920,7 +923,7 @@ pub(super) async fn invoke(
             body_pump,
         })) };
     let prepared = tokio::time::timeout_at(deadline, prepare).await;
-    let timed = match prepared {
+    let mut timed = match prepared {
         Err(_) => preparation_timeout(),
         Ok(Err(_)) if Instant::now() >= budget.deadline() => preparation_timeout(),
         Ok(Err(response)) => Timed::refusal(response, started.elapsed()),
@@ -1197,6 +1200,9 @@ pub(super) async fn invoke(
                     let progress = progress.lock().unwrap_or_else(|error| error.into_inner());
                     abort_after_cancel_grace(budget.clone());
                     interrupted(&budget, "deadline_exceeded", started, &progress) } } } };
+    if require_replica && matches!(timed.outcome, FunctionOutcome::Ok | FunctionOutcome::Replayed) {
+        timed.response.extensions_mut().insert(crate::copies::disk::RequireReplica);
+    }
     Ok(record_invocation(&deployment, name, timed))
 }
 
