@@ -45,7 +45,7 @@ async function checkTypes(directory: string, entries: string[], projects?: TypeP
     } else {
       await save(path.join(work, "konae-" + id + ".json"), {
         ...appTypeScriptConfig,
-        compilerOptions: { strict: false, types: ["*"], noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
+        compilerOptions: { strict: false, types: ["*"], typeRoots: ["./node_modules/@types", "./app/node_modules/@types"], noUncheckedSideEffectImports: false, ...appTypeScriptConfig.compilerOptions },
         files: functions.length ? functions : undefined,
       });
       checks.push(created[0]);

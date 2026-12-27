@@ -255,8 +255,12 @@ async function prepareGeneration(store: string, pending: string, entries: Folder
   await verify(staged, digest);
   const directory = path.join(store, digest);
   if (await statIfPresent(directory)) {
-    await remove(staged);
-    return verify(directory, digest);
+    const intact = await verify(directory, digest).catch(() => undefined);
+    if (intact) {
+      await remove(staged);
+      return intact;
+    }
+    await remove(directory);
   }
   await fs.rename(staged, directory);
   return { directory, inventory, artifactDigest: digest };

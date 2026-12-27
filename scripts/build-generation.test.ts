@@ -71,6 +71,15 @@ for (const damage of ["same size", "extra file", "missing file", "missing genera
   });
 }
 
+test("a new commit of the same bytes replaces a damaged generation", async () => {
+  const { directory } = await commitBuildGeneration(root, entries("page"));
+  await writeFile(path.join(directory, "dist/index.html"), "damaged");
+  await expect(readBuildGeneration(root)).rejects.toThrow("Build inventory mismatch");
+  await commitBuildGeneration(root, entries("page"));
+  expect(await readFile(path.join(directory, "dist/index.html"), "utf8")).toBe("page");
+  expect(await read("dist/index.html")).toBe("page");
+});
+
 test("refuses a staged file whose reread differs from the submitted bytes", async () => {
   const previous = await commitBuildGeneration(root, entries("A"));
   const broken = Bun.spawn([process.execPath, "-e", `

@@ -75,6 +75,7 @@ test.skipIf(old)("a type check reads installed declarations of globals", async (
   const config = { "app/tsconfig.json": JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler" }, include: ["src"] }) };
   await appFolder({ ...main, ...globals }, async root => { await develop(root); });
   const nested = Object.fromEntries(Object.entries(globals).map(([file, text]) => ["app/" + file, text]));
+  await appFolder({ ...main, ...nested }, async root => { await develop(root); });
   await appFolder({ ...main, ...nested, ...config }, async root => { await develop(root); });
 });
 
