@@ -90,6 +90,8 @@ For each Linux architecture, the workflow builds both function runners and the W
 
 Before tagging a Konae image, the native runner pulls the previous release and the candidate by digest, rehearses the round trip, and extracts both binaries. It runs 30 handoffs of the candidate and five paired load trials with one dormant app, alternating the order. The workflow retains `upgrade.json` and `capacity.json`. The upgrade and rollback must both pass. For a rollback to 0.30.x or 0.31.0, the candidate verifies and restores a point that includes its last write. The report records the point in `rollbackPoint` and lists phases that require a fresh sign-in in `requiresSignIn`.
 
+The [rollback rehearsal](./operate.md#return-to-0310) also writes to an app and deletes it before taking the point. The previous Kernel must sweep that project after the restore. Check `sweptDeletedApp` in the rollback step of `upgrade.json`. A successful startup alone does not exercise the sweep.
+
 The load trials run beside the version in `LATENCY_REFERENCE_IMAGE`, in the workflow, on the same worker. A load blocks tagging when its median passes 1.2 times the idle latency and is at least 10% worse than the median of that version. A failed request, a late load generator or an idle p95 of 10 ms also blocks. The reference stays the same between releases, so small losses add up until they block. The log and the `latency` field of `capacity.json` give the change for each load. Only the owner of Konae changes the reference.
 
 The [operator rehearsal](operate.md#supervise-a-kernel-update) uses the installed digest, checks session continuity and repeats the trials at 100 and 1,000 additional apps. A release cannot certify the installation's reverse proxy, supervisor or storage provider.

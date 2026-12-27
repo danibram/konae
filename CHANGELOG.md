@@ -8,10 +8,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
-- Small writes to an app's business database in [S3 installation storage](./docs/operate.md#installation-storage-in-s3) now usually take one conditional PUT once the writer holds its lease. Existing buckets, historical copies and restore points need no conversion. Before rolling back to 0.31.0, use the new Kernel to restore a verified point or copy. The older Kernel cannot open the new live WAL tail.
+- Small writes to an app's business database in [S3 installation storage](./docs/operate.md#installation-storage-in-s3) normally take one conditional PUT while the writer holds its lease. Existing buckets, historical copies and restore points need no conversion.
+- Before returning to 0.31.0, use the new Kernel to [verify and restore the whole installation](./docs/operate.md#return-to-0310). The older Kernel cannot open a live head that contains WAL pages.
 
 ### Fixed
 
+- A small write after a large transaction can now finish even when transferring the WAL takes longer than one lease. The writer renews its lease during the transfer and stops if another Kernel takes over.
+- A full restore now seals the last WAL segment of deleted apps so 0.31.0 can sweep them after rollback. If sealing fails, the Kernel warns the operator to stay on the new version.
 - Verifying a restore point no longer uploads sources to the bucket.
 - The sweep checks the exact WAL links before deleting objects. An older copy occupying the same sequence range can no longer hide a missing segment.
 
