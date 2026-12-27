@@ -9,7 +9,7 @@ pub use repository::{
     AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, AppCutSource, BucketLayout, ConfirmedAppCut,
     ConfirmedAppCutFile, ConfirmedHead, ConfirmedHistory, ConfirmedObject, ConfirmedSnapshot,
     ConfirmedWalSegment, ClosedImage, HeadClaim, Lease, PreparedAppCut, Recovery, Repository, Roots, StillOwner, Swept,
-    V1_SCOPE,
+    V1_SCOPE, head_timed_out,
 };
 pub use wal::{Segment, WalCursor};
 mod writer;

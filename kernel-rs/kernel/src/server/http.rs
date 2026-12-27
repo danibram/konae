@@ -255,6 +255,29 @@ pub(super) fn unconfirmed(failure: &anyhow::Error) -> Response {
     FailedRequest { navigation: false, spanish: false, google: false, safe_read: false }.respond(failure)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AppRoute {
+    Runtime,
+    Basic,
+    Full,
+}
+
+impl AppRoute {
+    fn of(method: &Method, path: &str) -> Self {
+        match path {
+            "/_konae/mcp" if method == Method::POST => Self::Runtime,
+            "/" | "/_konae/login" if method == Method::GET => Self::Basic,
+            "/_konae/auth/login" if method == Method::POST => Self::Basic,
+            _ => Self::Full,
+        }
+    }
+
+    fn stores(self) -> crate::app_recovery::RequiredStores {
+        use crate::app_recovery::RequiredStores;
+        if self == Self::Full { RequiredStores::All } else { RequiredStores::DataAndIdentity }
+    }
+}
+
 async fn logical_request(State(state): State<AppState>, mut request: Request, next: axum::middleware::Next) -> Response {
     static DRILL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         std::env::var("KONAE_TEST_TIMING").as_deref() == Ok("1")
@@ -264,8 +287,19 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
     let installation = crate::app_recovery::storage::INSTALLATION_ID;
     let failed = FailedRequest::from_request(&request);
     let host = request.headers().get(header::HOST).cloned();
+    let stores = AppRoute::of(request.method(), request.uri().path()).stores();
+    let app = crate::routing::expected_app(&state, request.headers()).await
+        .filter(|app| state.app_recovery.protects(&app.id));
     let available = async {
-        state.app_recovery.verify_request(installation, crate::app_recovery::RequiredStores::All).await?;
+        tokio::try_join!(
+            state.app_recovery.verify_request(installation, crate::app_recovery::RequiredStores::All),
+            async {
+                match &app {
+                    Some(app) => state.app_recovery.check_ahead(&app.id, stores).await,
+                    None => Ok(()),
+                }
+            },
+        )?;
         let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
         request.extensions_mut().insert(operation);
         if let Some(started) = started {
@@ -313,13 +347,9 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
         }
     } else { None };
     let matched = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
-    let runtime = matched == Some("/_konae/mcp") && request.method() == Method::POST;
-    use crate::app_recovery::RequiredStores;
-    let basic_route = matches!(matched, Some("/" | "/_konae/login")) && request.method() == Method::GET
-        || matched == Some("/_konae/auth/login") && request.method() == Method::POST;
-    let scope = if runtime || basic_route { RequiredStores::DataAndIdentity } else { RequiredStores::All };
+    let route = AppRoute::of(request.method(), matched.unwrap_or_default());
     if let Some(app_id) = app_id
-        && let Err(failure) = state.app_recovery.admit_request(app_id, scope).await
+        && let Err(failure) = state.app_recovery.admit_request(app_id, route.stores()).await
     {
         return failed.respond(&failure);
     }
@@ -340,9 +370,9 @@ async fn logical_route(State(state): State<AppState>, request: Request, next: ax
     } else {
         request };
     if let Some(app_id) = app_id {
-        if runtime {
+        if route == AppRoute::Runtime {
             request.extensions_mut().insert(RuntimeAppCheck(app_id.to_owned()));
-        } else if basic_route {
+        } else if route == AppRoute::Basic {
             if let Err(failure) = state.app_recovery.verify_runtime_response(app_id).await {
                 return failed.respond(&failure);
             }
