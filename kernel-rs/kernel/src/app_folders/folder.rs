@@ -333,15 +333,11 @@ pub fn follow_settings(state: AppState) {
     tokio::spawn(async move {
         let mut seen: HashMap<String, SystemTime> = HashMap::new();
         loop {
-            let served = settings_watch_list(&state).await;
+            let served = crate::deployments::deployment_ids(&state).await;
             poll_settings(&state, served, &mut seen).await;
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     });
-}
-
-async fn settings_watch_list(state: &AppState) -> Vec<String> {
-    state.deployments.read().await.values().map(|app| app.id.clone()).collect()
 }
 
 async fn poll_settings(state: &AppState, served: Vec<String>, seen: &mut HashMap<String, SystemTime>) {
@@ -369,15 +365,14 @@ async fn reload(state: &AppState, id: &str) {
     };
     let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let mut deployments = state.deployments.write().await;
-    let Some(current) = deployments.values().find(|item| item.id == id).cloned() else { return };
-    let previous = current.sign_in_methods.clone();
-    let mut updated = current;
+    let Some(current) = deployments.by_id(id) else { return };
+    let mut updated = current.clone();
     updated.signup_policy = settings.signup_policy;
     updated.sign_in_methods = settings.sign_in_methods;
     updated.contact_email = settings.contact_email;
     updated.modules = settings.modules;
     if crate::app_accounts::policy::validate_app(&updated).is_err()
-        || crate::modules::check_method_change(&state.data_root, &updated.id, &previous, &updated.sign_in_methods).is_err()
+        || crate::modules::check_method_change(&state.data_root, &updated.id, &current.sign_in_methods, &updated.sign_in_methods).is_err()
         || (crate::app_accounts::policy::passkeys(&updated) && crate::path::read_record(state, &updated.id).is_some_and(|p| p.enabled))
     {
         eprintln!("Kept the sign-in settings of {}. Check the app address, signup policy and existing accounts.", updated.id);
@@ -894,11 +889,11 @@ mod tests {
         settings.write(&root).await?;
 
         let mut seen = HashMap::new();
-        poll_settings(&state, settings_watch_list(&state).await, &mut seen).await;
+        poll_settings(&state, crate::deployments::deployment_ids(&state).await, &mut seen).await;
         assert!(seen.contains_key(id));
         assert_ne!(state.deployments.read().await[&current.hostname].modules["seo"]["on"], true);
 
-        let served = settings_watch_list(&state).await;
+        let served = crate::deployments::deployment_ids(&state).await;
         current.artifact_version = "newer".into();
         let host = current.hostname.clone();
         state.deployments.write().await.insert(host.clone(), current);
@@ -910,7 +905,7 @@ mod tests {
             assert_eq!(live[&host].modules["seo"]["on"], true);
         }
 
-        let served = settings_watch_list(&state).await;
+        let served = crate::deployments::deployment_ids(&state).await;
         state.deployments.write().await.clear();
         seen.insert(id.into(), SystemTime::UNIX_EPOCH);
         poll_settings(&state, served, &mut seen).await;
@@ -951,7 +946,7 @@ mod tests {
                 let mut samples = Vec::new();
                 for run in 0..36 {
                     let start = Instant::now();
-                    let served = settings_watch_list(&state).await;
+                    let served = crate::deployments::deployment_ids(&state).await;
                     let len = served.len();
                     if phase == "poll" {
                         poll_settings(&state, served, &mut seen).await;
