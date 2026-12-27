@@ -179,7 +179,8 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
     let metadata_bytes = columns.iter().fold(128usize, |bytes, column| {
         bytes.saturating_add(browse_column_json_cost(column)) });
     anyhow::ensure!(budget.reserve(metadata_bytes), "{QUERY_RESULT_TOO_LARGE}");
-    let paging = [SqlValue::Integer(page_size), SqlValue::Integer(page.saturating_mul(page_size))];
+    let offset = page.saturating_mul(page_size);
+    let paging = [SqlValue::Integer(page_size), SqlValue::Integer(offset)];
     let bindings = params_from_iter(params.iter().chain(&paging));
     let rows = bounded_rows(statement
         .query_map(bindings, |row| {
@@ -206,8 +207,14 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
                 }
             }
             Ok(json!({"rowId": row_id, "values": values})) })?)?;
-    let count_sql = format!("SELECT COUNT(*) FROM {}{predicate}", quote_identifier(table));
-    let total: i64 = db.query_row(&count_sql, params_from_iter(params), |row| row.get(0))?;
+    let returned = rows.len() as i64;
+    // An empty page beyond the first can start past the last matching row.
+    let total = if returned < page_size && (offset == 0 || returned > 0) {
+        offset + returned
+    } else {
+        let count_sql = format!("SELECT COUNT(*) FROM {}{predicate}", quote_identifier(table));
+        db.query_row(&count_sql, params_from_iter(params), |row| row.get(0))?
+    };
     Ok(
         json!({"columns": columns, "rows": rows, "totalRows": total, "page": page, "pageSize": page_size}),
     )
