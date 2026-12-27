@@ -129,7 +129,7 @@ export function AccountPasskeyDialog({ deploymentId, signIn, mailReady, user, on
         </ul>}
         {user.state === "suspended" ? <p>Resume this user before registering a passkey.</p>
           : user.state === "pending" && user.email && !canReset ? <p>{passkeysOnly
-            ? "This person has not accepted the invitation. Resend it from Invitations."
+            ? "This person has not accepted the invitation. Resend it from the invitation list."
             : "The user must finish email verification first."}</p>
           : <>
             {user.state === "active" && (user.email || active.length > 0) && <>
